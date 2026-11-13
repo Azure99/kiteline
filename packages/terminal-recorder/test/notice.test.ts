@@ -5,14 +5,21 @@ import { Model } from "../src/model.js";
 
 const base64 = (text: string) => Buffer.from(text).toString("base64");
 
-test("ordinary OSC notifications preserve numeric text and semicolons, excluding progress", () => {
-  expect(terminalNotice(9, "123;message")).toEqual({
-    title: "",
-    body: "123;message",
-    blocked: false,
-  });
-  expect(terminalNotice(9, "4")).toBeUndefined();
-  expect(terminalNotice(9, "4;1;50")).toBeUndefined();
+test.each(["2;text", "123;message", "90;x", "12345"])(
+  "ordinary OSC 9 notifications preserve %s",
+  (body) => {
+    expect(terminalNotice(9, body)).toEqual({ title: "", body, blocked: false });
+  },
+);
+
+test.each(["4", "4;1;50", "9", "9;/home/user/project", "12", "12;prompt"])(
+  "OSC 9 ignores the ConEmu control body %s",
+  (body) => {
+    expect(terminalNotice(9, body)).toBeUndefined();
+  },
+);
+
+test("OSC 777 notifications preserve titles and semicolons", () => {
   expect(terminalNotice(777, "notify;Build;Done;next")).toEqual({
     title: "Build",
     body: "Done;next",
