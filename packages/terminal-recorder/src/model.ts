@@ -107,10 +107,9 @@ export class Model {
     this.terminal.parser.registerOscHandler(7501, (body) => {
       const report = parseProgramStatus(body);
       if (report) {
-        this.programStatus.apply(report);
+        const appeared = this.programStatus.apply(report);
         this.events.programStatus?.(this.programStatus.summary());
-        // Historical notices remain independent of the current program records.
-        if (report.state === "blocked") {
+        if (appeared && report.state === "blocked") {
           this.events.notice?.({
             title: report.title ?? "",
             body: report.msg ?? "",

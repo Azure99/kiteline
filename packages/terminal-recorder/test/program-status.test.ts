@@ -80,19 +80,35 @@ test("unknown and malformed fields have protocol semantics and invalid text reje
     ).toBeUndefined();
 });
 
-test("a blocked record produces one historical notice independent of later states", async () => {
+test("blocked notices follow new appearances and survive later record changes", async () => {
   const { target, notices } = model();
   try {
-    expect((await target.observe({}, false)).reason).toBe("full");
-    expect(target.programStatus.summary()).toEqual({ states: [], records: 0 });
-    await write(
-      target,
-      osc(`state=blocked:title=${base64("Question")}:msg=${base64("Continue?")}`),
-    );
+    const blocked = osc(`state=blocked:title=${base64("Question")}:msg=${base64("Continue?")}`);
+    await write(target, blocked + blocked);
     expect(notices).toEqual([{ title: "Question", body: "Continue?", blocked: true }]);
-    await write(target, osc("state=working") + osc("state=clear"));
-    expect(notices).toHaveLength(1);
+    await write(target, osc(`state=blocked:msg=${base64("Another question?")}`));
+    expect(notices).toHaveLength(2);
+    expect(notices[1]).toEqual({ title: "", body: "Another question?", blocked: true });
+    await write(target, osc("state=working") + blocked);
+    expect(notices).toHaveLength(3);
+    await write(target, osc("state=clear"));
+    expect(notices).toHaveLength(3);
     expect(target.programStatus.summary()).toEqual({ states: [], records: 0 });
+    await write(target, blocked);
+    expect(notices).toHaveLength(4);
+  } finally {
+    await target.dispose();
+  }
+});
+
+test("a blocked kind change alone creates another notice", async () => {
+  const { target, notices } = model();
+  try {
+    await write(target, osc("state=blocked:kind=question") + osc("state=blocked:kind=permission"));
+    expect(notices).toHaveLength(2);
+    expect(target.programStatus.snapshot()).toEqual([
+      { id: "", state: "blocked", kind: "permission" },
+    ]);
   } finally {
     await target.dispose();
   }

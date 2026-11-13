@@ -178,7 +178,7 @@ Web owner 在 `POST /api/credentials` 提交 `{name, deviceIds, expiresAt}`，�
 
 ### 在线终端报告
 
-recorder 接收 OSC 9 通知、`OSC 777;notify;title;body`，并将每条合法 OSC 7501 `state=blocked` 记录投影为一次历史报告。当前记录的替换、清除和其他状态不会撤销已经收到的历史报告。
+recorder 接收 OSC 9 通知、`OSC 777;notify;title;body`，并将新出现的合法 OSC 7501 `state=blocked` 记录投影为一次历史报告。当前记录的替换、清除和其他状态不会撤销已经收到的历史报告。
 
 报告独立于终端显示和工作区 watch。recorder 只发送解码后的展示内容与真实 session ID；agent 从会话记录补工作区和会话名称；server 从已认证的连接补设备 ID，并生成 `noticeId` 和接收时间 `receivedAt`，检查补齐字段后的完整 `terminal.notice` 事件不超过 `controlMessageBytes`，再按设备权限分发。不信任程序提供的 app、id 或路径作为来源。恢复 capture 不产生新报告。报告超限时丢弃并记录原因，不中断终端记录；未到达 server 的消息不补发。
 

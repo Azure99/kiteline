@@ -129,23 +129,24 @@ export class ProgramStatusStore {
           if (id === report.id || id.startsWith(`${report.id}/`)) this.records.delete(id);
         }
       }
-      return;
+      return false;
     }
     // New records, state changes and changed kind/title/msg on blocked/done/error move to the
     // end. Repeats, working progress and idle text keep their place.
     const previous = this.records.get(report.id);
-    if (
+    const appeared =
       !previous ||
       previous.state !== report.state ||
       ((report.state === "blocked" || report.state === "done" || report.state === "error") &&
         (previous.kind !== report.kind ||
           previous.title !== report.title ||
-          previous.msg !== report.msg))
-    ) {
+          previous.msg !== report.msg));
+    if (appeared) {
       this.records.delete(report.id);
       if (this.records.size >= 256) this.records.delete(this.records.keys().next().value!);
     }
     this.records.set(report.id, { ...report });
+    return appeared;
   }
 
   promptOrExit() {
