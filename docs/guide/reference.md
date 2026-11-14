@@ -85,7 +85,7 @@ Kiteline 新建的终端带有环境变量 `KITELINE_WORKSPACE_ID` 和 `KITELINE
 
 `wait` 默认安静窗口 300 ms，quiet/change 默认超时 1,000 ms，state/contains 默认总超时 10,000 ms；quiet/change 和 send 的 timeout 接受 1–10,000 ms。state/contains 的总超时可以超过 10,000 ms。用法见[用短命令操作终端](cli.md#用短命令操作终端)，参数规则见 `terminal COMMAND --help`。
 
-这些本机命令成功时退出 0，用法错误退出 2，结果未确认（`unknown`）时退出 3，其他失败退出 1。
+这些本机命令成功时退出 0，用法错误退出 2，结果未确认（`unknown`）时退出 3，其他失败退出 1。录制器在请求期间退出时，`snapshot`、`wait` 返回 `failed`，`send` 返回 `unknown`；未收到请求应答而超时时也返回 `unknown`。
 
 snapshot/send/wait 使用 `--json` 时，失败也在 stdout 返回 `{outcome, error}`，回复有结果时包含 `result`。其余失败诊断写入 stderr，格式为 `code: message`；回复已有 `sessionId` 时追加 ` (sessionId=...)`。
 

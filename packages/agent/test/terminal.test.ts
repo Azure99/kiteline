@@ -5,7 +5,13 @@ import { tmpdir } from "node:os";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
-import { AppError, limits, type AgentEvent, type Reply } from "@kiteline/shared/protocol";
+import {
+  AppError,
+  errorReply,
+  limits,
+  type AgentEvent,
+  type Reply,
+} from "@kiteline/shared/protocol";
 import { sessionFiles, tmux, shellWords } from "@kiteline/shared/terminal/node";
 import * as terminalNode from "@kiteline/shared/terminal/node";
 import {
@@ -739,6 +745,54 @@ test("recovery restores the same task and pending Shell input, then redraw and e
   await agent.sessions.end({ workspaceId: workspace.id, sessionId: session.id });
   expect(agent.sessions.list().sessions).toEqual([]);
 }, 15000);
+
+test("recorder exit fails pending snapshot and wait requests while send remains unknown", async () => {
+  const { agent, workspace, signal } = await fixture();
+  const session = await agent.sessions.create({ workspaceId: workspace.id }, signal);
+  const target = { workspaceId: workspace.id, sessionId: session.id };
+  const pid = agent.sessions.recorder.pid!;
+  process.kill(pid, "SIGSTOP");
+  const pending = Promise.all(
+    [
+      agent.dispatch("sessions.snapshot", target, signal),
+      agent.dispatch("sessions.wait", { ...target, timeoutMs: 8000 }, signal),
+      agent.dispatch("sessions.send", { ...target, input: { type: "text", text: "x" } }, signal),
+    ].map((operation) =>
+      operation.then(
+        (result) => ({ outcome: "succeeded", result }),
+        (error: unknown) => errorReply("test", error),
+      ),
+    ),
+  );
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  process.kill(pid, "SIGKILL");
+  expect(await pending).toMatchObject([
+    { outcome: "failed", error: { code: "recording_unavailable" } },
+    { outcome: "failed", error: { code: "recording_unavailable" } },
+    { outcome: "unknown", error: { code: "recording_unavailable" } },
+  ]);
+});
+
+test.each(["sessions.snapshot", "sessions.wait"] as const)(
+  "%s keeps an unacknowledged recorder timeout unknown",
+  async (method) => {
+    const { agent, workspace, signal } = await fixture();
+    const session = await agent.sessions.create({ workspaceId: workspace.id }, signal);
+    const target = { workspaceId: workspace.id, sessionId: session.id };
+    const pid = agent.sessions.recorder.pid!;
+    Object.assign(limits, interactionTimeoutOverrides.stalled);
+    process.kill(pid, "SIGSTOP");
+    try {
+      const failure = await agent.dispatch(method, target, signal).catch((error: unknown) => error);
+      expect(errorReply("test", failure)).toMatchObject({
+        outcome: "unknown",
+        error: { code: "timeout" },
+      });
+    } finally {
+      process.kill(pid, "SIGKILL");
+    }
+  },
+);
 
 test("an unresponsive recorder cannot leave a phantom creation or block agent shutdown", async () => {
   const { agent, workspace, signal } = await fixture();

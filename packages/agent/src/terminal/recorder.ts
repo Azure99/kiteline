@@ -25,6 +25,7 @@ interface Pending {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
   timer?: NodeJS.Timeout;
+  readOnly: boolean;
 }
 interface Instance {
   ready: Promise<void>;
@@ -178,7 +179,11 @@ export class Recorder {
           : "Terminal recorder exited");
     for (const pending of instance.pending.values()) {
       clearTimeout(pending.timer);
-      pending.reject(new OperationError("recording_unavailable", reason, "unknown"));
+      pending.reject(
+        pending.readOnly
+          ? new AppError("recording_unavailable", reason)
+          : new OperationError("recording_unavailable", reason, "unknown"),
+      );
     }
     instance.pending.clear();
     this.instance = undefined;
@@ -227,7 +232,12 @@ export class Recorder {
                 ),
               );
             }, limits.interactionTimeout);
-      instance.pending.set(id, { resolve: (value) => resolve(value as T), reject, timer });
+      instance.pending.set(id, {
+        resolve: (value) => resolve(value as T),
+        reject,
+        timer,
+        readOnly: message.type === "snapshot" || message.type === "wait",
+      });
       try {
         this.write(instance, { ...message, id } as RecorderRequest);
       } catch (error) {

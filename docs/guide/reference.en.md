@@ -85,7 +85,7 @@ Terminals created by Kiteline have the environment variables `KITELINE_WORKSPACE
 
 `wait` defaults to a 300 ms quiet interval, a 1,000 ms quiet/change timeout, and a 10,000 ms state/contains total timeout. Quiet/change and send accept 1–10,000 ms timeouts. State/contains total timeouts can exceed 10,000 ms. See [Operate terminals with short commands](cli.en.md#operate-terminals-with-short-commands) for usage and `terminal COMMAND --help` for parameter rules.
 
-These local commands exit 0 on success, 2 for usage errors, 3 when the result is unconfirmed (`unknown`), and 1 for other failures.
+These local commands exit 0 on success, 2 for usage errors, 3 when the result is unconfirmed (`unknown`), and 1 for other failures. If the recorder exits during a request, `snapshot` and `wait` return `failed`, while `send` returns `unknown`. A request that times out without a reply also returns `unknown`.
 
 With `--json`, snapshot/send/wait also return failures in stdout as `{outcome, error}`, including `result` when the reply provides one. Other failure diagnostics go to stderr as `code: message`, with ` (sessionId=...)` appended when the reply includes a `sessionId`.
 
