@@ -149,6 +149,23 @@ Each call is a separate short command; terminal and shell state remain on the de
 
 For conditional input (`--if-input`), incremental observation (`--if-changed`), style intervals (`--attrs`) and deadlines, see `kiteline terminal <command> --help`. The mechanisms are described in [Remote observation (Chinese)](../design/terminal.md#远程观察).
 
+To wait for a reported completion, waiting for input, or error after an observed position:
+
+```sh
+kiteline terminal wait --state done,blocked,error --after EPOCH:SEQ --timeout-ms 60000 --json
+```
+
+Build `EPOCH:SEQ` from `result.position` in a previous JSON snapshot reply, or `result.before` in a send reply. Without `--after`, the wait checks current reports first and waits for new reports if none match.
+
+Read `result.reason` to decide what to do next:
+
+- `matched`: the matching report is in `result.record`. Read the terminal output to judge the result; a reported done state does not prove task success.
+- `timeout`: no report matched within the timeout. You can continue waiting if needed.
+- `gap`: some report history after the starting position is no longer retained.
+- `reset`: terminal recording has reset. For `gap` or `reset`, inspect the returned screen before deciding whether to continue from the new position.
+
+To continue, build the next `--after` from `result.snapshot.position`, keeping the same target. State selection and parameter rules are in `terminal wait --help`; history and batch boundaries are described in [Remote observation (Chinese)](../design/terminal.md#远程观察).
+
 ### Local terminal commands
 
 Use the running local agent on the device without remote credentials. This example sends a command to a target at a POSIX shell prompt, then waits for the marker it prints:

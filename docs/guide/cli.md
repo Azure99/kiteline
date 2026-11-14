@@ -149,6 +149,23 @@ kiteline web url
 
 条件输入（`--if-input`）、增量观察（`--if-changed`）、样式区间（`--attrs`）和各项期限见 `kiteline terminal <命令> --help`，机制见[远程观察](../design/terminal.md#远程观察)。
 
+要等待某次观察位置之后的完成、等待输入或错误报告，可运行：
+
+```sh
+kiteline terminal wait --state done,blocked,error --after EPOCH:SEQ --timeout-ms 60000 --json
+```
+
+用先前 snapshot 的 JSON 结果 `result.position`，或 send 的 `result.before`，按 `epoch:seq` 拼出 `EPOCH:SEQ`。不带 `--after` 时先检查当前报告，没有匹配才等待新报告。
+
+根据 `result.reason` 判断下一步：
+
+- `matched`：匹配报告在 `result.record` 中。结合终端输出判断结果，程序报告 done 不证明任务成功。
+- `timeout`：期限内没有匹配报告，需要时可以继续等待。
+- `gap`：起点之后的部分报告历史已不在保留范围内。
+- `reset`：终端记录已重置。遇到 `gap` 或 `reset` 时，先查看返回的画面，再决定是否从新位置继续。
+
+继续等待时，用 `result.snapshot.position` 拼出下一次的 `--after`，并保持目标不变。状态选择和参数规则见 `terminal wait --help`，历史与批次边界见[远程观察](../design/terminal.md#远程观察)。
+
 ### 本机终端命令
 
 在设备上可通过正在运行的本机 agent 操作终端，无需远程凭据。以下示例要求目标终端位于 POSIX Shell 提示符，先输出一行标记，再等待该标记：

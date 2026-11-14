@@ -18,4 +18,5 @@ export const limits = {
   terminalMaxCols: 500,
   terminalMaxRows: 200,
   terminalHistoryLines: 50_000,
+  terminalStateHistoryAppearances: 256,
 } as const;

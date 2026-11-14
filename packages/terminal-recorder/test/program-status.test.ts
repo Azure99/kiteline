@@ -13,13 +13,13 @@ const base64 = (text: string) => Buffer.from(text).toString("base64");
 
 test("reports replace whole records, resolve ancestor app and clear path subtrees", () => {
   const store = new ProgramStatusStore();
-  for (const body of [
+  for (const [index, body] of [
     "state=idle:app=build",
     `state=blocked:id=worker:kind=question:progress=40:msg=${base64("Approve?")}`,
     "state=done:id=worker/test",
     "state=working:id=worker2",
-  ])
-    store.apply(parseProgramStatus(body)!);
+  ].entries())
+    store.apply(parseProgramStatus(body)!, index + 1);
   expect(store.summary()).toEqual({
     states: ["working", "done", "blocked", "idle"],
     records: 4,
@@ -27,14 +27,14 @@ test("reports replace whole records, resolve ancestor app and clear path subtree
   const child = store.snapshot().find((record) => record.id === "worker")!;
   expect(programStatusApp(child, store.snapshot())).toBe("build");
   expect(child.app).toBeUndefined();
-  store.apply(parseProgramStatus("state=working:id=worker")!);
+  store.apply(parseProgramStatus("state=working:id=worker")!, 5);
   expect(store.snapshot().find((record) => record.id === "worker")).toEqual({
     id: "worker",
     state: "working",
   });
-  store.apply(parseProgramStatus("state=clear:id=worker")!);
+  store.apply(parseProgramStatus("state=clear:id=worker")!, 6);
   expect(store.snapshot().map((record) => record.id)).toEqual(["", "worker2"]);
-  store.apply(parseProgramStatus("state=clear")!);
+  store.apply(parseProgramStatus("state=clear")!, 7);
   expect(store.summary()).toEqual({ states: [], records: 0 });
 });
 
@@ -141,9 +141,9 @@ test.each([
 test("record eviction removes the earliest appearance, including the root, at the 256-record cap", () => {
   const store = new ProgramStatusStore();
   for (let index = 0; index < 256; index++)
-    store.apply({ id: index === 0 ? "" : `worker${index}`, state: "working" });
-  store.apply({ id: "", state: "done" });
-  store.apply({ id: "new", state: "idle" });
+    store.apply({ id: index === 0 ? "" : `worker${index}`, state: "working" }, index + 1);
+  store.apply({ id: "", state: "done" }, 257);
+  store.apply({ id: "new", state: "idle" }, 258);
   expect(store.snapshot()).toHaveLength(256);
   expect(store.snapshot().some((record) => record.id === "worker1")).toBe(false);
   expect(store.snapshot().some((record) => record.id === "")).toBe(true);
@@ -151,25 +151,25 @@ test("record eviction removes the earliest appearance, including the root, at th
 
 test("record order follows state changes; repeated reports and text updates keep their place", () => {
   const store = new ProgramStatusStore();
-  store.apply({ id: "", state: "blocked", msg: "Choose" });
-  store.apply({ id: "worker", state: "working", msg: "Tests 1/2" });
-  store.apply({ id: "finished", state: "done" });
-  store.apply({ id: "worker", state: "working", msg: "Tests 2/2" });
-  store.apply({ id: "", state: "blocked", msg: "Choose" });
+  store.apply({ id: "", state: "blocked", msg: "Choose" }, 1);
+  store.apply({ id: "worker", state: "working", msg: "Tests 1/2" }, 2);
+  store.apply({ id: "finished", state: "done" }, 3);
+  store.apply({ id: "worker", state: "working", msg: "Tests 2/2" }, 4);
+  store.apply({ id: "", state: "blocked", msg: "Choose" }, 5);
   expect(store.snapshot().map((record) => record.id)).toEqual(["", "worker", "finished"]);
   expect(store.snapshot()[1]?.msg).toBe("Tests 2/2");
-  store.apply({ id: "worker", state: "done" });
+  store.apply({ id: "worker", state: "done" }, 6);
   expect(store.snapshot().map((record) => record.id)).toEqual(["", "finished", "worker"]);
 });
 
 test("changed blocked fields move the record; working updates and repeats do not", () => {
   const store = new ProgramStatusStore();
-  store.apply({ id: "", state: "blocked", kind: "question", msg: "Q1" });
-  store.apply({ id: "w", state: "working", msg: "1/2" });
-  store.apply({ id: "w", state: "working", msg: "2/2", progress: 90 });
+  store.apply({ id: "", state: "blocked", kind: "question", msg: "Q1" }, 1);
+  store.apply({ id: "w", state: "working", msg: "1/2" }, 2);
+  store.apply({ id: "w", state: "working", msg: "2/2", progress: 90 }, 3);
   expect(store.snapshot().map((record) => record.id)).toEqual(["", "w"]);
   expect(store.summary().states).toEqual(["working", "blocked"]);
-  store.apply({ id: "", state: "blocked", kind: "permission", msg: "Run rm -rf build?" });
+  store.apply({ id: "", state: "blocked", kind: "permission", msg: "Run rm -rf build?" }, 4);
   expect(store.snapshot().map((record) => record.id)).toEqual(["w", ""]);
   expect(store.summary().states).toEqual(["blocked", "working"]);
 });

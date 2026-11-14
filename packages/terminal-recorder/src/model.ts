@@ -12,6 +12,8 @@ import type {
   CellStyle,
   TerminalNotice,
   ProgramStatusSummary,
+  ProgramStatusRecord,
+  ObservedProgramStatusRecord,
 } from "@kiteline/shared/protocol";
 import { StringDecoder } from "node:string_decoder";
 import headless from "@xterm/headless";
@@ -69,6 +71,8 @@ export class Model {
   readonly programStatus = new ProgramStatusStore();
   private epoch = randomUUID();
   private seq = 0;
+  private programEvents: ObservedProgramStatusRecord[] = [];
+  private discardedProgramEventSeq = 0;
   private inputSeq = 0;
   private observers = new AbortController();
   private serializer = new SerializeAddon();
@@ -107,7 +111,13 @@ export class Model {
     this.terminal.parser.registerOscHandler(7501, (body) => {
       const report = parseProgramStatus(body);
       if (report) {
-        const appeared = this.programStatus.apply(report);
+        // OSC handlers run before record() advances this output batch's position.
+        const appeared = this.programStatus.apply(report, this.seq + 1);
+        if (appeared && report.state !== "clear") {
+          this.programEvents.push({ ...report, appearanceSeq: this.seq + 1 });
+          if (this.programEvents.length > limits.terminalStateHistoryAppearances)
+            this.discardedProgramEventSeq = this.programEvents.shift()!.appearanceSeq;
+        }
         this.events.programStatus?.(this.programStatus.summary());
         if (appeared && report.state === "blocked") {
           this.events.notice?.({
@@ -463,6 +473,7 @@ export class Model {
       let timer: NodeJS.Timeout | undefined;
       let quietAt = 0;
       let done = false;
+      let stateAfter = options.mode === "state" ? options.after : undefined;
       const cleanup = () => {
         done = true;
         clearTimeout(timer);
@@ -478,6 +489,22 @@ export class Model {
         try {
           const position = this.position();
           let reason: ScreenWaitResult["reason"] | undefined;
+          let matched: ObservedProgramStatusRecord | undefined;
+          if (options.mode === "state") {
+            const matches = (record: ProgramStatusRecord) =>
+              record.id === (options.recordId ?? "") && options.states.includes(record.state);
+            if (stateAfter === undefined) matched = this.programStatus.find(matches);
+            else if (position.epoch !== stateAfter.epoch) reason = "reset";
+            else {
+              const after = stateAfter;
+              matched = this.programEvents.findLast(
+                (event) => event.appearanceSeq > after.seq && matches(event),
+              );
+              if (!matched && after.seq < this.discardedProgramEventSeq) reason = "gap";
+            }
+            if (matched) reason = "matched";
+            else if (!reason) stateAfter = position;
+          }
           if (options.mode === "change") {
             if (position.epoch !== options.after.epoch) reason = "reset";
             else if (position.seq > options.after.seq) reason = "changed";
@@ -487,7 +514,15 @@ export class Model {
           if (!reason && Date.now() >= deadline) reason = "timeout";
           if (reason) {
             cleanup();
-            resolve({ reason, snapshot: this.screen(options, historyGap) });
+            const snapshot = this.screen(options, historyGap);
+            if (reason === "matched") resolve({ reason, snapshot, record: matched! });
+            else if (reason === "gap")
+              resolve({
+                reason,
+                snapshot,
+                retainedAfter: { epoch: this.epoch, seq: this.discardedProgramEventSeq },
+              });
+            else resolve({ reason, snapshot });
             return;
           }
           clearTimeout(timer);

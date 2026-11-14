@@ -42,6 +42,7 @@ import type {
   SessionInput,
   ScreenOptions,
   ScreenWaitResult,
+  StateWait,
 } from "./terminal-observation.js";
 
 type Contract<P, R, E = unknown> = { params: P; result: R; errorResult: E };
@@ -138,6 +139,7 @@ interface RpcMethods extends GitWriteMethods {
       ScreenOptions & { timeoutMs?: number } & (
         | { mode?: "quiet"; quietMs?: number }
         | { mode: "change"; after: TerminalPosition }
+        | StateWait
       ),
     ScreenWaitResult
   >;

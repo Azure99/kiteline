@@ -1,8 +1,8 @@
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
-const states = ["idle", "working", "done", "blocked", "error"] as const;
+export const programStates = ["idle", "working", "done", "blocked", "error"] as const;
 
-export type ProgramState = (typeof states)[number];
+export type ProgramState = (typeof programStates)[number];
 export type ProgramStatusKind = "permission" | "question" | "auth";
 export interface ProgramStatusRecord {
   id: string;
@@ -73,7 +73,7 @@ export function parseProgramStatus(body: string): ProgramStatusReport | undefine
   const state = fields.get("state");
   const id = fields.get("id") ?? "";
   if (state === "clear") return { id, state };
-  if (!states.includes(state as ProgramState)) return;
+  if (!programStates.includes(state as ProgramState)) return;
 
   const report: ProgramStatusRecord = { id, state: state as ProgramState };
   const app = fields.get("app");
@@ -110,17 +110,22 @@ export function programStatusApp(record: ProgramStatusRecord, records: ProgramSt
 }
 
 export class ProgramStatusStore {
-  private records = new Map<string, ProgramStatusRecord>();
+  private records = new Map<string, { record: ProgramStatusRecord; appearanceSeq: number }>();
 
   snapshot() {
-    return [...this.records.values()].map((record) => ({ ...record }));
+    return [...this.records.values()].map(({ record }) => ({ ...record }));
+  }
+
+  find(matches: (record: ProgramStatusRecord) => boolean) {
+    for (const { record, appearanceSeq } of this.records.values())
+      if (matches(record)) return { ...record, appearanceSeq };
   }
 
   summary(): ProgramStatusSummary {
-    return summarizeProgramStatus([...this.records.values()]);
+    return summarizeProgramStatus([...this.records.values()].map(({ record }) => record));
   }
 
-  apply(report: ProgramStatusReport) {
+  apply(report: ProgramStatusReport, appearanceSeq: number) {
     if (report.state === "clear") {
       if (!report.id) {
         this.records.clear();
@@ -136,21 +141,24 @@ export class ProgramStatusStore {
     const previous = this.records.get(report.id);
     const appeared =
       !previous ||
-      previous.state !== report.state ||
+      previous.record.state !== report.state ||
       ((report.state === "blocked" || report.state === "done" || report.state === "error") &&
-        (previous.kind !== report.kind ||
-          previous.title !== report.title ||
-          previous.msg !== report.msg));
+        (previous.record.kind !== report.kind ||
+          previous.record.title !== report.title ||
+          previous.record.msg !== report.msg));
     if (appeared) {
       this.records.delete(report.id);
       if (this.records.size >= 256) this.records.delete(this.records.keys().next().value!);
     }
-    this.records.set(report.id, { ...report });
+    this.records.set(report.id, {
+      record: { ...report },
+      appearanceSeq: appeared ? appearanceSeq : previous!.appearanceSeq,
+    });
     return appeared;
   }
 
   promptOrExit() {
-    for (const [id, record] of this.records) {
+    for (const [id, { record }] of this.records) {
       if (record.state === "working" || record.state === "blocked") this.records.delete(id);
     }
   }

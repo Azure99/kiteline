@@ -187,11 +187,19 @@ send、resize、wait 在全部值解析成功后按 timeoutMs 建立一次绝对
 
 `sessions.wait` 使用相同输出事件和有序队列。quiet 从 recorder 完成已有解析后计时，输出与 resize 重置窗口；change 比较 `after` 的 epoch/seq，能看到请求到达前已发生的变化。总等待始终有限。quiet、changed、timeout、reset 都返回当时完整画面；quiet 只表示近期没有输出活动，不表示业务完成。
 
+`sessions.wait` 的 state 分支接受状态集合及精确 `recordId`，默认只匹配根记录。带 `after` 时，返回其后保留历史中最新匹配的完整报告，报告可已从当前记录中清除。不带 `after` 时，先检查当前记录；没有匹配才以当前位置为锚点等待新出现，不回放调用前已清除的报告。
+
+recorder 在当前记录之外保存有限的出现 FIFO，容量见[限额](../guide/reference.md#终端)。重复报告及不构成出现的进度更新不占历史；clear、prompt、RIS 只清当前记录，同 epoch 历史仍可查询。`record.appearanceSeq` 与 `snapshot.position` 共用输出序列，同批出现都标记为该批解析完成后的位置。同批多个匹配只返回最后一个，以结果的 `snapshot.position` 续等会从该批之后继续。
+
+淘汰某批的任一出现后，`retainedAfter` 推进到该批位置。查询先返回仍保留的最新匹配；没有匹配且 `after` 早于该边界时才返回 `gap`，等于边界时可查其后的完整批次。其他 epoch 返回 `reset`。历史检查和结果快照在同一有序任务内完成，`gap`、`reset` 也返回当前画面。
+
+CLI 的 state 长等待仅在分段 `timeout` 后以结果的 `snapshot.position` 作为下一段 `after`，`matched`、`gap`、`reset` 直接返回。长等待和文本匹配的使用见[用短命令操作终端](../guide/cli.md#用短命令操作终端)。
+
 观察结果超过 `controlMessageBytes` 时返回 `failed/limit_exceeded`，保留终端运行；不截屏、不自动调整尺寸。等待中的 model 关闭以 `recording_unavailable` 结束。显式 `sessions.recover` 后的新 model 使用新 epoch，能观察时直接返回 reset，不要求先返回错误再抓屏。
 
 ## 程序报告状态
 
-recorder 持续解析程序主动发送的 OSC 7501，不依赖网页附着。shared 的 `program-status.ts` 实现 [Program Status Protocol rev 0.4](https://www.superlogical.com/rex/docs/build/program-status) 的原子报告解析与记录集合：根与 child 可并存，同 id 的新报告完整替换旧记录，clear 删除所指子树；非法 id 不回落根，未知 state 忽略，文本和尺寸超限拒绝整条报告。新记录、state 变化，或 blocked／done／error 状态下 kind／title／msg 变化视为一次新的状态出现，移到记录顺序的末尾；重复上报、working 的文本与进度和 idle 的文本更新保持原位。每终端最多 256 条，超过时淘汰当前顺序中最早的一条，因此持续更新进度但不改变状态的记录也可能先被淘汰。
+recorder 持续解析程序主动发送的 OSC 7501，不依赖网页附着。shared 的 `program-status.ts` 实现 [Program Status Protocol rev 0.4](https://www.superlogical.com/rex/docs/build/program-status) 的原子报告解析与记录集合：根与 child 可并存，同 id 的新报告完整替换旧记录，clear 删除所指子树；非法 id 不回落根，未知 state 忽略，文本和尺寸超限拒绝整条报告。新记录、state 变化，或 blocked／done／error 状态下 kind／title／msg 变化视为一次新的状态出现，移到记录顺序的末尾；重复上报、working 的文本与进度和 idle 的文本更新保持原位。超过[当前记录容量](../guide/reference.md#终端)时淘汰当前顺序中最早的一条，因此持续更新进度但不改变状态的记录也可能先被淘汰。
 
 私有 tmux preset 开启默认 off 的 `program-status` 选项。tmux 解析 `OSC 7501;?` 后在同 pane 输入流中固定回复 `OSC 7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth ST`，同时支持 ST/BEL 终止符；随后 DA1 的应答仍按原顺序到达。应答不包含报告内容，不依赖网页或 recorder 附着；headless 和网页不代答，普通报告不产生应答。
 

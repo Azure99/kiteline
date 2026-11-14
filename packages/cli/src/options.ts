@@ -9,6 +9,8 @@ import {
   maxTerminalQuietMs,
   maxTerminalTimeoutMs,
   parseInputPosition,
+  parseProgramStates,
+  programStates,
   parseScreenPosition,
   parseTerminalCols,
   parseTerminalKey,
@@ -39,6 +41,8 @@ const options = {
   name: { type: "string" },
   shortcut: { type: "string" },
   contains: { type: "string" },
+  state: { type: "string" },
+  "record-id": { type: "string" },
   tail: { type: "string" },
   attrs: { type: "boolean" },
   "if-changed": { type: "string" },
@@ -75,7 +79,17 @@ const commands = {
   },
   "terminal wait": {
     target: "session",
-    options: [...session, ...screen, "mode", "after", "quiet-ms", "timeout-ms", "contains"],
+    options: [
+      ...session,
+      ...screen,
+      "mode",
+      "after",
+      "quiet-ms",
+      "timeout-ms",
+      "contains",
+      "state",
+      "record-id",
+    ],
   },
   "terminal resize": { target: "session", options: [...session, "cols", "rows", "timeout-ms"] },
   "terminal recover": { target: "session", options: session },
@@ -248,18 +262,45 @@ function observationTimeout(value: unknown) {
 }
 
 function parseWait(raw: RawOptions) {
-  if (raw.contains !== undefined) {
-    if (raw.mode !== undefined || raw["quiet-ms"] !== undefined || raw.after !== undefined)
-      throw new AppError("invalid_argument", "--contains cannot use --mode, --quiet-ms or --after");
-    return {
-      mode: "contains" as const,
-      contains: string(raw.contains, "--contains"),
+  if (raw.state !== undefined || raw.contains !== undefined) {
+    if (raw.state !== undefined && raw.contains !== undefined)
+      throw new AppError("invalid_argument", "--state cannot be combined with --contains");
+    if (raw.mode !== undefined || raw["quiet-ms"] !== undefined)
+      throw new AppError(
+        "invalid_argument",
+        "--state and --contains cannot use --mode or --quiet-ms",
+      );
+    const observation = {
       tail: numberOption(raw.tail, "tail", parseTerminalTail),
       attrs: raw.attrs,
       timeoutMs:
         numberOption(raw["timeout-ms"], "timeout-ms", observationTimeout) ?? maxTerminalTimeoutMs,
     };
+    if (raw.contains !== undefined) {
+      if (raw.after !== undefined || raw["record-id"] !== undefined)
+        throw new AppError("invalid_argument", "--contains cannot use --after or --record-id");
+      return {
+        mode: "contains" as const,
+        contains: string(raw.contains, "--contains"),
+        ...observation,
+      };
+    }
+    return {
+      mode: "state" as const,
+      states: optionValue("state", () => parseProgramStates(raw.state!.split(","))),
+      recordId:
+        raw["record-id"] === undefined || raw["record-id"] === ""
+          ? raw["record-id"]
+          : optionValue("record-id", () => string(raw["record-id"], "recordId", 128)),
+      after:
+        raw.after === undefined
+          ? undefined
+          : optionValue("after", () => parseTerminalPosition(positionParts(raw.after!))),
+      ...observation,
+    };
   }
+  if (raw["record-id"] !== undefined)
+    throw new AppError("invalid_argument", "--record-id requires --state");
   const mode =
     raw.mode === undefined ? undefined : optionValue("mode", () => parseTerminalWaitMode(raw.mode));
   if (mode === "change") {
@@ -436,6 +477,8 @@ export type WebUrlPlan = Extract<CommandPlan, { command: "web url" }>;
 const targetHelp = `Use --device D --workspace W --session S, or defaults in cwd .kiteline.json.
 Full IDs come from targets and terminal list. Explicit options override this call.
 `;
+const observationBoundaries = `Program done is a reported state, not proof of task success. Missing status is not idle.
+`;
 const observationHelp = `Text stdout contains only physical terminal lines, tail first. Metadata, positions,
 wrapped 0-based line indices and requested named attrs go to stderr. --json keeps
 all lines and metadata in one structured stdout result. Attributes use cell columns.
@@ -455,9 +498,34 @@ const commandHelp: Record<string, string> = {
   "terminal list": `terminal list --device D --workspace W\nList terminals with actual state and recorder webStatus.\nIgnores a cwd default session; rejects explicit --session.\n`,
   "terminal create": `terminal create --device D --workspace W [--name NAME] [--shortcut ID]\nCreate a persistent terminal in the workspace, shared with Web.\nIgnores a cwd default session; rejects explicit --session.\n`,
   "terminal attach": `terminal attach\n${targetHelp}Interact with an existing running terminal. Requires stdin and stdout TTYs.\nCtrl+B d detaches; Ctrl+B [ opens tmux history; Ctrl+B Ctrl+B sends the prefix.\nInput and size are shared with Web. --if-input does not count attach input.\nSlow output can end this connection; run attach again to reconnect.\nExit 0 means detached and local output drained, not the last remote command status.\n`,
-  "terminal snapshot": `terminal snapshot [--tail N] [--attrs] [--if-changed JSON]\n${targetHelp}${observationHelp}Copy the entire position JSON into --if-changed, using the same target and options.\nunchanged has empty stdout but current input metadata; a new epoch returns reset\nwith a full screen. Changing tail/attrs returns full data. There is no position cache.\n`,
+  "terminal snapshot": `terminal snapshot [--tail N] [--attrs] [--if-changed JSON]\n${targetHelp}${observationHelp}${observationBoundaries}Copy the entire position JSON into --if-changed, using the same target and options.\nunchanged has empty stdout but current input metadata; a new epoch returns reset\nwith a full screen. Changing tail/attrs returns full data. There is no position cache.\n`,
   "terminal send": `terminal send (--text TEXT | --paste TEXT) [--enter] [--if-input EPOCH:INPUTSEQ] [--timeout-ms N]\nterminal send --key KEY [--if-input EPOCH:INPUTSEQ] [--timeout-ms N]\n${targetHelp}Keys: ${terminalKeys.join(", ")}. --key cannot use --enter.\n--text sends literal text; the word Enter is not a key. --paste uses terminal paste\nmode. --enter appends Enter after the text or paste. No stdin is read.\n--if-input compares input accepted by this recorder, including Web input; conflict\nmeans no input accepted. Reobserve before choosing a new condition. Acceptance\ndoes not mean echo, exclusivity or command completion. Local tmux and remote attach input is uncounted.\nTimeout: 1..${maxTerminalTimeoutMs}ms, default ${defaultTerminalOperationTimeoutMs}ms. unknown may have sent input; observe before\ndeciding to repeat. No automatic resend or waiting. before is EPOCH:SEQ for wait,\nnot a conditional snapshot position. recording_unavailable requires remote kiteline terminal recover.\n`,
-  "terminal wait": `terminal wait [--mode quiet] [--quiet-ms N] [--timeout-ms N] [--tail N] [--attrs]\nterminal wait --mode change --after EPOCH:SEQ [--timeout-ms N] [--tail N] [--attrs]\nterminal wait --contains TEXT [--timeout-ms N] [--tail N] [--attrs]\n${targetHelp}${observationHelp}quiet defaults to ${defaultTerminalQuietMs}ms within a total ${defaultTerminalWaitTimeoutMs}ms; quiet: 1..${maxTerminalQuietMs}ms,\ntimeout: 1..${maxTerminalTimeoutMs}ms. Timeout may be shorter than quiet.\nOutput/resize activity resets quiet, even for identical text. change requires\n--after from snapshot.position or send.before; it rejects --quiet-ms.\nquiet rejects --after. quiet/changed/timeout/reset return full screens.\nA quiet terminal does not confirm program or command completion.\n--contains checks the current screen using snapshot plus change waits. Soft-wrapped\nrows are joined; real newlines remain. Overwritten text can be missed.\nContains accepts a positive safe-integer total timeout, default ${maxTerminalTimeoutMs}ms;\nunderlying waits are at most ${maxTerminalTimeoutMs}ms. It rejects --mode, --quiet-ms and --after.\n`,
+  "terminal wait": `terminal wait [--mode quiet] [--quiet-ms N] [--timeout-ms N] [--tail N] [--attrs]
+terminal wait --mode change --after EPOCH:SEQ [--timeout-ms N] [--tail N] [--attrs]
+terminal wait --state done,blocked,error [--record-id ID] [--after EPOCH:SEQ] [--timeout-ms N] [--tail N] [--attrs]
+terminal wait --contains TEXT [--timeout-ms N] [--tail N] [--attrs]
+${targetHelp}${observationHelp}${observationBoundaries}quiet defaults to ${defaultTerminalQuietMs}ms within a total ${defaultTerminalWaitTimeoutMs}ms; quiet: 1..${maxTerminalQuietMs}ms,
+timeout: 1..${maxTerminalTimeoutMs}ms. Timeout may be shorter than quiet.
+Output/resize activity resets quiet, even for identical text. change requires
+--after from snapshot.position or send.before; it rejects --quiet-ms.
+quiet rejects --after. quiet/changed/timeout/reset return full screens.
+A quiet terminal does not confirm program or command completion.
+--state accepts comma-separated states: ${programStates.join(", ")}. With --after it returns
+the latest retained matching appearance after that position. Without --after it checks
+current records first, then waits for new appearances using the same history rule.
+--record-id ID matches one record; the default "" is the root. Snapshot shows all
+current records.
+The latest ${limits.terminalStateHistoryAppearances} appearances are retained in recorder memory; clear keeps that history.
+Another epoch returns reset. With no retained match, a position before retained history
+returns gap with retainedAfter. Neither result is skipped automatically. matched,
+timeout, gap and reset all exit 0; inspect reason to distinguish them.
+To continue after any state result, pass its snapshot.position as --after.
+State and contains accept a positive safe-integer total timeout, default ${maxTerminalTimeoutMs}ms;
+underlying waits are at most ${maxTerminalTimeoutMs}ms.
+--contains checks the current screen using snapshot plus change waits. Soft-wrapped
+rows are joined; real newlines remain. Overwritten text can be missed.
+State/contains cannot use --mode or --quiet-ms; contains rejects --after/--record-id.
+`,
   "terminal resize": `terminal resize --cols N --rows N [--timeout-ms N]\n${targetHelp}Explicitly resize the same shared terminal.\ncols: 1..${limits.terminalMaxCols}; rows: 1..${limits.terminalMaxRows}. Timeout: 1..${maxTerminalTimeoutMs}ms, default ${defaultTerminalOperationTimeoutMs}ms.\nunknown requires observing the terminal before deciding to repeat.\n`,
   "terminal recover": `terminal recover\n${targetHelp}Request recorder recovery and show actual Session/webStatus. Acceptance does not\nconfirm availability; use terminal list/snapshot afterward. Recovery can reset\nepoch and report a history gap. Input is not resent; there is no automatic polling.\n`,
   "files download": `files download PATH --output LOCAL\n${fileTargetHelp}Stream the remote file into a new local file; an existing LOCAL is never overwritten.\nFailure may leave an empty or partial LOCAL. Download follows a leaf symlink.\nSuccess returns path, output and size; file bytes are not JSON output.\n`,
@@ -497,6 +565,7 @@ Commands:
   terminal snapshot [--tail N] [--attrs]     Observe screen and current positions
   terminal send --session S --text TEXT     Send explicitly targeted input
   terminal wait [--mode quiet|change]       Wait for activity conditions
+  terminal wait --state done,blocked,error  Wait for matching state appearances
   terminal wait --contains TEXT             Observe screen text; join soft wraps
 
 Use terminal COMMAND --help for parameters and behavior; snapshot/send/wait accept --json.
@@ -504,7 +573,7 @@ New defaults workspace to KITELINE_WORKSPACE_ID; without it, new requires --work
 List includes all local terminals unless --workspace is given.
 Snapshot/wait default workspace/session to KITELINE_WORKSPACE_ID/KITELINE_SESSION_ID.
 Send defaults only workspace and always requires --session. No command starts the agent.
-Exit: 0 succeeded; 1 failed/partial; 2 usage error; 3 unknown. Observe unknown before repeating.
+${observationBoundaries}Exit: 0 succeeded; 1 failed/partial; 2 usage error; 3 unknown. Observe unknown before repeating.
 `;
   }
   if (Object.hasOwn(commandHelp, command))
@@ -527,6 +596,7 @@ Commands:
   terminal snapshot [--tail N] [--attrs]     Observe screen and current positions
   terminal send --text TEXT [--enter]        Send input; also --paste or --key
   terminal wait [--mode quiet|change]        Wait for terminal activity conditions
+  terminal wait --state done,blocked,error   Wait for matching state appearances
   terminal wait --contains TEXT              Observe screen text; join soft wraps
   terminal resize --cols N --rows N          Resize the shared terminal
   terminal recover                          Explicitly request recorder recovery

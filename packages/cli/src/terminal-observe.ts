@@ -39,6 +39,23 @@ export async function waitForText(
   }
 }
 
+export async function waitForProgramState(
+  wait: (after: TerminalPosition | undefined, timeoutMs: number) => Promise<ScreenWaitResult>,
+  after: TerminalPosition | undefined,
+  timeoutMs: number,
+): Promise<ScreenWaitResult> {
+  const deadline = Date.now() + timeoutMs;
+  let cursor = after;
+  for (;;) {
+    const reply = await wait(
+      cursor,
+      Math.max(1, Math.min(maxTerminalTimeoutMs, deadline - Date.now())),
+    );
+    if (reply.reason !== "timeout" || Date.now() >= deadline) return reply;
+    cursor = reply.snapshot.position;
+  }
+}
+
 type ObservationPlan = Extract<
   TerminalPlan,
   { command: "terminal snapshot" | "terminal send" | "terminal wait" }
@@ -66,6 +83,16 @@ export async function observeTerminalCommand(
     );
   }
   const params = plan.params;
+  if (params.mode === "state") {
+    const { timeoutMs, after, ...observation } = params;
+    const reply = await waitForProgramState(
+      (cursor, segmentMs) =>
+        rpc.wait({ ...target, ...observation, after: cursor, timeoutMs: segmentMs }),
+      after,
+      timeoutMs,
+    );
+    return screenResult(reply, plan.json);
+  }
   if (params.mode === "contains") {
     const { tail, attrs, contains, timeoutMs } = params;
     const reply = await waitForText(

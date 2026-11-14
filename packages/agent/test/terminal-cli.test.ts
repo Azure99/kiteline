@@ -81,6 +81,8 @@ test.each(
     ["snapshot", "--tail=bad"],
     ["snapshot", "--if-changed", "not-json"],
     ["send", "--key", "Enter", "--enter"],
+    ["wait", "--state", "bogus"],
+    ["wait", "--state", "done", "--contains", "x"],
   ].map((tail) => ({ tail })),
 )(
   "local and remote observation usage errors have identical JSON and exit 2 for $tail",
@@ -518,3 +520,51 @@ test("local observations default pane identity while send requires an explicit s
     params: { workspaceId: "explicit", sessionId: "other" },
   });
 }, 15000);
+
+test("local state waits preserve matching records and explicit history gaps", async () => {
+  const root = await mkdtemp("/var/tmp/kiteline-terminal-cli-");
+  cleanups.push(() => rm(root, { recursive: true, force: true }));
+  const config = testConfig(root);
+  await mkdir(config.runDir);
+  const snapshot = terminalScreen(5);
+  const record = { id: "", state: "done", appearanceSeq: 4 };
+  const gap = { reason: "gap", snapshot, retainedAfter: { epoch: "e", seq: 3 } };
+  const calls: unknown[] = [];
+  const local = new LocalServer(config, async (method, params) => {
+    calls.push({ method, params });
+    return calls.length === 1 ? { reason: "matched", snapshot, record } : gap;
+  });
+  cleanups.push(() => local.close());
+  await local.start();
+  const args = [
+    "terminal",
+    "wait",
+    "--workspace",
+    "w",
+    "--session",
+    "s",
+    "--state",
+    "done,error",
+    "--after",
+    "e:1",
+  ];
+  const matched = await cli(root, ...args, "--json");
+  expect(JSON.parse(matched.stdout).result).toEqual({ reason: "matched", snapshot, record });
+  const missing = await cli(root, ...args);
+  expect(missing.stdout).toBe("");
+  expect(missing.stderr).toContain("reason=gap");
+  expect(missing.stderr).toContain('retainedAfter={"epoch":"e","seq":3}');
+  expect(calls).toEqual(
+    Array.from({ length: 2 }, () => ({
+      method: "sessions.wait",
+      params: {
+        workspaceId: "w",
+        sessionId: "s",
+        mode: "state",
+        states: ["done", "error"],
+        after: { epoch: "e", seq: 1 },
+        timeoutMs: expect.any(Number),
+      },
+    })),
+  );
+});

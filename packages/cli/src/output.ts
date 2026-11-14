@@ -2,6 +2,7 @@ import type {
   ScreenLine,
   Session,
   SnapshotResult,
+  ScreenWaitResult,
   TerminalScreen,
 } from "@kiteline/shared/protocol";
 
@@ -29,7 +30,7 @@ function textLines(lines: ScreenLine[]) {
 }
 
 export function screenResult(
-  value: SnapshotResult | { reason: string; snapshot: TerminalScreen },
+  value: SnapshotResult | ScreenWaitResult | { reason: "matched"; snapshot: TerminalScreen },
   json: boolean | undefined,
 ) {
   if (json) return result(value, "", json);
@@ -39,6 +40,9 @@ export function screenResult(
     `position=${JSON.stringify(snapshot.position)}`,
     `input=${snapshot.input.epoch}:${snapshot.input.inputSeq}`,
   ];
+  if ("record" in value) metadata.push(`record=${JSON.stringify(value.record)}`);
+  if ("retainedAfter" in value)
+    metadata.push(`retainedAfter=${JSON.stringify(value.retainedAfter)}`);
   if ("screen" in snapshot) {
     const screen = snapshot;
     const tailCount = screen.tail?.lines.length ?? 0;

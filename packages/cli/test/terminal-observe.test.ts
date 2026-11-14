@@ -1,6 +1,14 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { maxTerminalTimeoutMs, type TerminalScreen } from "@kiteline/shared/protocol";
-import { observeTerminalCommand, waitForText } from "../src/terminal-observe.js";
+import {
+  maxTerminalTimeoutMs,
+  type ScreenWaitResult,
+  type TerminalScreen,
+} from "@kiteline/shared/protocol";
+import {
+  observeTerminalCommand,
+  waitForProgramState,
+  waitForText,
+} from "../src/terminal-observe.js";
 import { parse } from "../src/options.js";
 import { terminalScreen } from "./support/terminal-screen.js";
 
@@ -127,3 +135,36 @@ test("contains spaces short responses and includes polling delays in its total d
   }
   expect(Date.now()).toBe(5000);
 });
+
+test("state segments advance only from the prior atomic timeout snapshot", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(0);
+  const calls: unknown[] = [];
+  const reply = await waitForProgramState(
+    async (after, timeoutMs) => {
+      calls.push({ after, timeoutMs });
+      vi.setSystemTime(calls.length * 10000);
+      return { reason: "timeout", snapshot: screen(calls.length * 20) };
+    },
+    undefined,
+    15000,
+  );
+  expect(reply).toEqual({ reason: "timeout", snapshot: screen(40) });
+  expect(calls).toEqual([
+    { after: undefined, timeoutMs: 10000 },
+    { after: screen(20).position, timeoutMs: 5000 },
+  ]);
+});
+
+test.each(["gap", "reset"] as const)(
+  "state %s is returned without skipping history",
+  async (reason) => {
+    const reply: ScreenWaitResult =
+      reason === "gap"
+        ? { reason, snapshot: screen(20), retainedAfter: { epoch: "e", seq: 10 } }
+        : { reason, snapshot: screen(20) };
+    const wait = vi.fn(async () => reply);
+    expect(await waitForProgramState(wait, { epoch: "e", seq: 1 }, 30000)).toBe(reply);
+    expect(wait).toHaveBeenCalledTimes(1);
+  },
+);

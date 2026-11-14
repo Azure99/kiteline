@@ -8,6 +8,7 @@ import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
 import { appVersion, limits, type Device } from "@kiteline/shared/protocol";
 import { ptyBridgeBinary } from "@kiteline/shared/terminal/node";
+import { terminalScreen } from "./support/terminal-screen.js";
 
 const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -1161,4 +1162,38 @@ test.each([2, 3])("a closed stderr pipe preserves text-mode exit code %s", async
     env: { KITELINE_URL: server.url, KITELINE_TOKEN: "token" },
   });
   expect(reply).toMatchObject({ code, signal: null, stdout: "", stderr: "" });
+});
+
+test("remote state waits preserve states, default root filtering and history gaps", async () => {
+  const root = await directory();
+  await writeFile(
+    join(root, ".kiteline.json"),
+    JSON.stringify({ device: "d", workspace: "w", session: "s" }),
+  );
+  const snapshot = terminalScreen(5);
+  const result = { reason: "gap", snapshot, retainedAfter: { epoch: "e", seq: 3 } };
+  const server = await fixture((_request, response) =>
+    json(response, { outcome: "succeeded", result }),
+  );
+  await save(root, server.url);
+  const reply = await cli(root, [
+    "terminal",
+    "wait",
+    "--state",
+    "done,blocked,error",
+    "--after",
+    "e:1",
+    "--json",
+  ]);
+  expect(reply.code).toBe(0);
+  expect(JSON.parse(reply.stdout)).toEqual({ outcome: "succeeded", result });
+  expect(server.requests).toHaveLength(1);
+  expect(JSON.parse(server.requests[0]!.body).params).toEqual({
+    workspaceId: "w",
+    sessionId: "s",
+    mode: "state",
+    states: ["done", "blocked", "error"],
+    after: { epoch: "e", seq: 1 },
+    timeoutMs: expect.any(Number),
+  });
 });

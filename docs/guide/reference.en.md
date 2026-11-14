@@ -43,23 +43,23 @@ Use the full invocation above for capture, pipelines or redirection.
 
 Running `kiteline-agent` with no arguments, or with `--help` or `-h` alone, prints a subcommand summary; `--version` alone prints its version. Unknown top-level commands or extra arguments to root help/version, `check`, `run`, or `doctor` report an error and exit with a nonzero status. `schedule`, `terminal` and their subcommands, plus `workspace` and `workspace list`, provide offline `--help`. Arguments for the other subcommands are listed below.
 
-| Command                   | Options                                                                                                                                                | Run as                | Agent process           |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------- | ----------------------- |
-| `install`                 | `--user PROJECT_USER`; Windows also accepts `--data-dir PATH`, `--run-dir PATH`                                                                        | root or administrator | Irrelevant              |
-| `upgrade`                 | `--archive FILE` (required), `--yes`                                                                                                                   | root or administrator | All must be stopped     |
-| `uninstall`               | `--purge`, `--yes`                                                                                                                                     | root or administrator | All must be stopped     |
-| `check`                   | None                                                                                                                                                   | Project user          | Irrelevant              |
-| `bind`                    | `--server URL` (required), `--if-unbound`                                                                                                              | Project user          | Must be stopped         |
-| `run`                     | None                                                                                                                                                   | Project user          | Started by this command |
-| `doctor`                  | None                                                                                                                                                   | Project user          | Optional                |
-| `workspace list`          | None                                                                                                                                                   | Project user          | Must be running         |
-| `terminal list`           | `--workspace WORKSPACE_ID`                                                                                                                             | Project user          | Must be running         |
-| `terminal new`            | `--workspace WORKSPACE_ID`, `--shortcut SHORTCUT_ID`                                                                                                   | Project user          | Must be running         |
-| `terminal end SESSION_ID` | None                                                                                                                                                   | Project user          | Must be running         |
-| `terminal snapshot`       | `--workspace`, `--session`, `--tail N`, `--attrs`, `--if-changed JSON`, `--json`                                                                       | Project user          | Must be running         |
-| `terminal send`           | `--workspace`, explicit `--session`, one of `--text`/`--paste`/`--key`, `--enter`, `--if-input EPOCH:INPUTSEQ`, `--timeout-ms N`, `--json`             | Project user          | Must be running         |
-| `terminal wait`           | `--workspace`, `--session`, `--mode MODE` or `--contains TEXT`, `--after EPOCH:SEQ`, `--quiet-ms N`, `--timeout-ms N`, `--tail N`, `--attrs`, `--json` | Project user          | Must be running         |
-| `schedule …`              | See [Scheduled tasks: command line](scheduled-tasks.en.md#command-line)                                                                                | Project user          | Must be running         |
+| Command                   | Options                                                                                                                                                                                        | Run as                | Agent process           |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- | ----------------------- |
+| `install`                 | `--user PROJECT_USER`; Windows also accepts `--data-dir PATH`, `--run-dir PATH`                                                                                                                | root or administrator | Irrelevant              |
+| `upgrade`                 | `--archive FILE` (required), `--yes`                                                                                                                                                           | root or administrator | All must be stopped     |
+| `uninstall`               | `--purge`, `--yes`                                                                                                                                                                             | root or administrator | All must be stopped     |
+| `check`                   | None                                                                                                                                                                                           | Project user          | Irrelevant              |
+| `bind`                    | `--server URL` (required), `--if-unbound`                                                                                                                                                      | Project user          | Must be stopped         |
+| `run`                     | None                                                                                                                                                                                           | Project user          | Started by this command |
+| `doctor`                  | None                                                                                                                                                                                           | Project user          | Optional                |
+| `workspace list`          | None                                                                                                                                                                                           | Project user          | Must be running         |
+| `terminal list`           | `--workspace WORKSPACE_ID`                                                                                                                                                                     | Project user          | Must be running         |
+| `terminal new`            | `--workspace WORKSPACE_ID`, `--shortcut SHORTCUT_ID`                                                                                                                                           | Project user          | Must be running         |
+| `terminal end SESSION_ID` | None                                                                                                                                                                                           | Project user          | Must be running         |
+| `terminal snapshot`       | `--workspace`, `--session`, `--tail N`, `--attrs`, `--if-changed JSON`, `--json`                                                                                                               | Project user          | Must be running         |
+| `terminal send`           | `--workspace`, explicit `--session`, one of `--text`/`--paste`/`--key`, `--enter`, `--if-input EPOCH:INPUTSEQ`, `--timeout-ms N`, `--json`                                                     | Project user          | Must be running         |
+| `terminal wait`           | `--workspace`, `--session`, `--mode MODE`, `--contains TEXT` or `--state STATES` with `--record-id ID`, `--after EPOCH:SEQ`, `--quiet-ms N`, `--timeout-ms N`, `--tail N`, `--attrs`, `--json` | Project user          | Must be running         |
+| `schedule …`              | See [Scheduled tasks: command line](scheduled-tasks.en.md#command-line)                                                                                                                        | Project user          | Must be running         |
 
 The project user is the account recorded at installation. Other accounts receive `Use project user PROJECT_USER to run this command` after installation.
 
@@ -83,7 +83,7 @@ For procedures, prerequisites and data effects, see [Manual installation](device
 
 Terminals created by Kiteline have the environment variables `KITELINE_WORKSPACE_ID` and `KITELINE_SESSION_ID`. Explicit options override these IDs. `new` defaults to the current terminal's workspace and requires `--workspace` without it. `snapshot` and `wait` default both IDs. `send` always requires an explicit `--session`; it only defaults the workspace. Remote `kiteline` uses default targets from `.kiteline.json` in the current directory.
 
-`wait` defaults to a 300 ms quiet interval, a 1,000 ms quiet/change timeout, and a 10,000 ms contains total timeout. Quiet/change and send accept 1–10,000 ms timeouts. Contains total timeouts can exceed 10,000 ms. See [Operate terminals with short commands](cli.en.md#operate-terminals-with-short-commands) for usage and `terminal COMMAND --help` for parameter rules.
+`wait` defaults to a 300 ms quiet interval, a 1,000 ms quiet/change timeout, and a 10,000 ms state/contains total timeout. Quiet/change and send accept 1–10,000 ms timeouts. State/contains total timeouts can exceed 10,000 ms. See [Operate terminals with short commands](cli.en.md#operate-terminals-with-short-commands) for usage and `terminal COMMAND --help` for parameter rules.
 
 These local commands exit 0 on success, 2 for usage errors, 3 when the result is unconfirmed (`unknown`), and 1 for other failures.
 
@@ -217,13 +217,15 @@ By default, a source is the TCP peer address, so requests through one reverse-pr
 
 ### Terminal
 
-| Item                                             | Value                            | Configuration               |
-| ------------------------------------------------ | -------------------------------- | --------------------------- |
-| Terminal sessions per device                     | 32                               | `terminalSessionsPerDevice` |
-| Web/short-command single paste and queued input  | 256 KiB                          | `terminalInputBytes`        |
-| Web live backlog or unconsumed CLI attach output | 4 MiB per connection             | Fixed                       |
-| New-session scrollback lines                     | Default 5,000; range 0 to 50,000 | Web "Terminal settings"     |
-| Runtime directory path                           | 76 bytes (UTF-8)                 | Fixed                       |
+| Item                                             | Value                                         | Configuration               |
+| ------------------------------------------------ | --------------------------------------------- | --------------------------- |
+| Terminal sessions per device                     | 32                                            | `terminalSessionsPerDevice` |
+| Web/short-command single paste and queued input  | 256 KiB                                       | `terminalInputBytes`        |
+| Web live backlog or unconsumed CLI attach output | 4 MiB per connection                          | Fixed                       |
+| New-session scrollback lines                     | Default 5,000; range 0 to 50,000              | Web "Terminal settings"     |
+| Current program records per terminal             | 256                                           | Fixed                       |
+| State-wait appearance history                    | Latest 256 appearances in each recorder epoch | Fixed                       |
+| Runtime directory path                           | 76 bytes (UTF-8)                              | Fixed                       |
 
 ### Files
 

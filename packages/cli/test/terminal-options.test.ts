@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import { help, parse } from "../src/options.js";
 
 test.each([
+  { args: ["--state", "done"], timeoutMs: 10000 },
   { args: ["--contains", "ready"], timeoutMs: 10000 },
   { args: ["--mode", "quiet"], timeoutMs: undefined },
   { args: ["--mode", "change", "--after", "e:1"], timeoutMs: undefined },
@@ -42,3 +43,42 @@ test.each(["snapshot", "send", "wait"])(
     );
   },
 );
+
+test("state waits accept multiple states, optional after and exact root selection", () => {
+  expect(
+    parse([
+      "terminal",
+      "wait",
+      "--state",
+      "done,blocked,error,done",
+      "--record-id",
+      "",
+      "--timeout-ms",
+      "20001",
+    ]),
+  ).toMatchObject({
+    params: {
+      mode: "state",
+      states: ["done", "blocked", "error"],
+      recordId: "",
+      after: undefined,
+      timeoutMs: 20001,
+    },
+  });
+  expect(
+    parse(["terminal", "wait", "--state", "done", "--after", "e:2", "--record-id", "worker"]),
+  ).toMatchObject({
+    params: { mode: "state", states: ["done"], recordId: "worker", after: { epoch: "e", seq: 2 } },
+  });
+  for (const args of [
+    ["--state", ""],
+    ["--state", "clear"],
+    ["--state", "done", "--mode", "quiet"],
+    ["--state", "done", "--contains", "ready"],
+    ["--state", "done", "--quiet-ms", "10"],
+    ["--record-id", "child"],
+    ["--contains", "ready", "--record-id", "child"],
+    ["--state", "done", "--state", "error"],
+  ])
+    expect(() => parse(["terminal", "wait", ...args])).toThrow();
+});

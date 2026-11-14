@@ -43,23 +43,23 @@ Linux 和 macOS 的命令入口是 `/usr/local/bin/kiteline-agent`；用 `sudo` 
 
 不带参数执行 `kiteline-agent`，或单独使用 `--help`、`-h`，会打印子命令概要；单独使用 `--version` 打印版本号。未知根命令，以及根帮助/版本选项或 `check`、`run`、`doctor` 的多余参数，都会报错并以非零状态退出。`schedule`、`terminal` 及其子命令，以及 `workspace` 和 `workspace list`，提供离线 `--help`；其他子命令的参数以下表为准。
 
-| 命令                      | 选项                                                                                                                                                   | 执行者        | agent 进程   |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------- | ------------ |
-| `install`                 | `--user PROJECT_USER`；Windows 另有 `--data-dir PATH`、`--run-dir PATH`                                                                                | root 或管理员 | 无关         |
-| `upgrade`                 | `--archive FILE`（必填）、`--yes`                                                                                                                      | root 或管理员 | 必须全部停止 |
-| `uninstall`               | `--purge`、`--yes`                                                                                                                                     | root 或管理员 | 必须全部停止 |
-| `check`                   | 无                                                                                                                                                     | 项目用户      | 无关         |
-| `bind`                    | `--server URL`（必填）、`--if-unbound`                                                                                                                 | 项目用户      | 必须停止     |
-| `run`                     | 无                                                                                                                                                     | 项目用户      | 由它启动     |
-| `doctor`                  | 无                                                                                                                                                     | 项目用户      | 可选         |
-| `workspace list`          | 无                                                                                                                                                     | 项目用户      | 必须运行     |
-| `terminal list`           | `--workspace WORKSPACE_ID`                                                                                                                             | 项目用户      | 必须运行     |
-| `terminal new`            | `--workspace WORKSPACE_ID`、`--shortcut SHORTCUT_ID`                                                                                                   | 项目用户      | 必须运行     |
-| `terminal end SESSION_ID` | 无                                                                                                                                                     | 项目用户      | 必须运行     |
-| `terminal snapshot`       | `--workspace`、`--session`、`--tail N`、`--attrs`、`--if-changed JSON`、`--json`                                                                       | 项目用户      | 必须运行     |
-| `terminal send`           | `--workspace`、显式 `--session`、`--text`/`--paste`/`--key` 三选一、`--enter`、`--if-input EPOCH:INPUTSEQ`、`--timeout-ms N`、`--json`                 | 项目用户      | 必须运行     |
-| `terminal wait`           | `--workspace`、`--session`、`--mode MODE` 或 `--contains TEXT`、`--after EPOCH:SEQ`、`--quiet-ms N`、`--timeout-ms N`、`--tail N`、`--attrs`、`--json` | 项目用户      | 必须运行     |
-| `schedule …`              | 见[定时任务的命令行](scheduled-tasks.md#命令行)                                                                                                        | 项目用户      | 必须运行     |
+| 命令                      | 选项                                                                                                                                                                                         | 执行者        | agent 进程   |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- | ------------ |
+| `install`                 | `--user PROJECT_USER`；Windows 另有 `--data-dir PATH`、`--run-dir PATH`                                                                                                                      | root 或管理员 | 无关         |
+| `upgrade`                 | `--archive FILE`（必填）、`--yes`                                                                                                                                                            | root 或管理员 | 必须全部停止 |
+| `uninstall`               | `--purge`、`--yes`                                                                                                                                                                           | root 或管理员 | 必须全部停止 |
+| `check`                   | 无                                                                                                                                                                                           | 项目用户      | 无关         |
+| `bind`                    | `--server URL`（必填）、`--if-unbound`                                                                                                                                                       | 项目用户      | 必须停止     |
+| `run`                     | 无                                                                                                                                                                                           | 项目用户      | 由它启动     |
+| `doctor`                  | 无                                                                                                                                                                                           | 项目用户      | 可选         |
+| `workspace list`          | 无                                                                                                                                                                                           | 项目用户      | 必须运行     |
+| `terminal list`           | `--workspace WORKSPACE_ID`                                                                                                                                                                   | 项目用户      | 必须运行     |
+| `terminal new`            | `--workspace WORKSPACE_ID`、`--shortcut SHORTCUT_ID`                                                                                                                                         | 项目用户      | 必须运行     |
+| `terminal end SESSION_ID` | 无                                                                                                                                                                                           | 项目用户      | 必须运行     |
+| `terminal snapshot`       | `--workspace`、`--session`、`--tail N`、`--attrs`、`--if-changed JSON`、`--json`                                                                                                             | 项目用户      | 必须运行     |
+| `terminal send`           | `--workspace`、显式 `--session`、`--text`/`--paste`/`--key` 三选一、`--enter`、`--if-input EPOCH:INPUTSEQ`、`--timeout-ms N`、`--json`                                                       | 项目用户      | 必须运行     |
+| `terminal wait`           | `--workspace`、`--session`、`--mode MODE`、`--contains TEXT` 或 `--state STATES` 及 `--record-id ID`、`--after EPOCH:SEQ`、`--quiet-ms N`、`--timeout-ms N`、`--tail N`、`--attrs`、`--json` | 项目用户      | 必须运行     |
+| `schedule …`              | 见[定时任务的命令行](scheduled-tasks.md#命令行)                                                                                                                                              | 项目用户      | 必须运行     |
 
 表中的项目用户指安装时记录的账户。安装后以其他账户执行会报错 `Use project user PROJECT_USER to run this command`。
 
@@ -83,7 +83,7 @@ Linux 和 macOS 的命令入口是 `/usr/local/bin/kiteline-agent`；用 `sudo` 
 
 Kiteline 新建的终端带有环境变量 `KITELINE_WORKSPACE_ID` 和 `KITELINE_SESSION_ID`，显式选项优先。`new` 默认使用所在终端的工作区，没有默认时必须给 `--workspace`。`snapshot` 和 `wait` 默认使用两项 ID。`send` 始终要求显式 `--session`，只默认工作区。远程 `kiteline` 使用当前目录 `.kiteline.json` 中的默认目标。
 
-`wait` 默认安静窗口 300 ms，quiet/change 默认超时 1,000 ms，contains 默认总超时 10,000 ms；quiet/change 和 send 的 timeout 接受 1–10,000 ms。contains 的总超时可以超过 10,000 ms。用法见[用短命令操作终端](cli.md#用短命令操作终端)，参数规则见 `terminal COMMAND --help`。
+`wait` 默认安静窗口 300 ms，quiet/change 默认超时 1,000 ms，state/contains 默认总超时 10,000 ms；quiet/change 和 send 的 timeout 接受 1–10,000 ms。state/contains 的总超时可以超过 10,000 ms。用法见[用短命令操作终端](cli.md#用短命令操作终端)，参数规则见 `terminal COMMAND --help`。
 
 这些本机命令成功时退出 0，用法错误退出 2，结果未确认（`unknown`）时退出 3，其他失败退出 1。
 
@@ -217,13 +217,15 @@ agent 数据目录中的 `agent.json`、`connection.json`、`temporary-files.jso
 
 ### 终端
 
-| 项目                                  | 值                           | 配置                        |
-| ------------------------------------- | ---------------------------- | --------------------------- |
-| 每台设备的终端会话                    | 32                           | `terminalSessionsPerDevice` |
-| Web/短命令单次粘贴和待发送输入        | 256 KiB                      | `terminalInputBytes`        |
-| Web live 待发或 CLI attach 未消费输出 | 每连接 4 MiB                 | 固定                        |
-| 新会话滚屏行数                        | 默认 5,000，可设 0 至 50,000 | 网页“终端设置”              |
-| 运行目录路径                          | 76 字节（UTF-8）             | 固定                        |
+| 项目                                  | 值                                  | 配置                        |
+| ------------------------------------- | ----------------------------------- | --------------------------- |
+| 每台设备的终端会话                    | 32                                  | `terminalSessionsPerDevice` |
+| Web/短命令单次粘贴和待发送输入        | 256 KiB                             | `terminalInputBytes`        |
+| Web live 待发或 CLI attach 未消费输出 | 每连接 4 MiB                        | 固定                        |
+| 新会话滚屏行数                        | 默认 5,000，可设 0 至 50,000        | 网页“终端设置”              |
+| 每终端程序当前记录                    | 256                                 | 固定                        |
+| 状态等待出现历史                      | 每个 recorder epoch 最近 256 次出现 | 固定                        |
+| 运行目录路径                          | 76 字节（UTF-8）                    | 固定                        |
 
 ### 文件
 

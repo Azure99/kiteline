@@ -1,6 +1,6 @@
 import { AppError, integer, record, string } from "./validation.js";
 import { limits } from "./limits.js";
-import type { ProgramStatusRecord } from "./program-status.js";
+import { programStates, type ProgramState, type ProgramStatusRecord } from "./program-status.js";
 
 export const defaultTerminalOperationTimeoutMs = 5_000;
 export const defaultTerminalWaitTimeoutMs = 1_000;
@@ -79,12 +79,21 @@ export type SessionInput =
       type: "key";
       key: (typeof terminalKeys)[number];
     };
-export type ScreenWait = ScreenOptions &
-  ({ mode: "quiet"; quietMs: number } | { mode: "change"; after: TerminalPosition });
-export interface ScreenWaitResult {
-  reason: "quiet" | "changed" | "reset" | "timeout";
-  snapshot: TerminalScreen;
+export interface ObservedProgramStatusRecord extends ProgramStatusRecord {
+  appearanceSeq: number;
 }
+export interface StateWait {
+  mode: "state";
+  states: ProgramState[];
+  recordId?: string;
+  after?: TerminalPosition;
+}
+export type ScreenWait = ScreenOptions &
+  ({ mode: "quiet"; quietMs: number } | { mode: "change"; after: TerminalPosition } | StateWait);
+export type ScreenWaitResult =
+  | { reason: "quiet" | "changed" | "reset" | "timeout"; snapshot: TerminalScreen }
+  | { reason: "matched"; snapshot: TerminalScreen; record: ObservedProgramStatusRecord }
+  | { reason: "gap"; snapshot: TerminalScreen; retainedAfter: TerminalPosition };
 export type TerminalOperation =
   | { type: "session.send"; input: SessionInput; ifInput?: InputPosition; deadline: number }
   | { type: "session.resize"; cols: number; rows: number; deadline: number };
@@ -193,8 +202,32 @@ export function parseTerminalTimeoutMs(value: unknown) {
   );
 }
 
+export function parseProgramStates(value: unknown): ProgramState[] {
+  if (
+    !Array.isArray(value) ||
+    value.length === 0 ||
+    value.some((state) => !programStates.includes(state as ProgramState))
+  )
+    throw new AppError(
+      "invalid_argument",
+      `states must be a nonempty array of: ${programStates.join(", ")}`,
+    );
+  return [...new Set(value as ProgramState[])];
+}
+
 export function parseScreenWait(params: Record<string, unknown>): ScreenWait {
   const options = parseScreenOptions(params);
+  if (params.mode === "state")
+    return {
+      ...options,
+      mode: "state",
+      states: parseProgramStates(params.states),
+      recordId:
+        params.recordId === undefined || params.recordId === ""
+          ? params.recordId
+          : string(params.recordId, "recordId", 128),
+      after: params.after === undefined ? undefined : parseTerminalPosition(params.after),
+    };
   const mode = parseTerminalWaitMode(params.mode === undefined ? "quiet" : params.mode);
   if (mode === "quiet")
     return {
