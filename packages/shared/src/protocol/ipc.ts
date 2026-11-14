@@ -12,6 +12,7 @@ export interface TerminalIdentity {
 }
 export interface CreateTerminal {
   sessionId: string;
+  workspaceId: string;
   socket: string;
   workspacePath: string;
   shell: string;

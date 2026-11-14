@@ -15,6 +15,7 @@ test.each(["C#Sharp", "literal#(printf changed)", "end;", "space ' \" $"])(
       {
         type: "create",
         sessionId: "literal",
+        workspaceId: "workspace",
         socket,
         workspacePath,
         shell: "/bin/bash",
@@ -30,6 +31,9 @@ test.each(["C#Sharp", "literal#(printf changed)", "end;", "space ' \" $"])(
       await control.start();
       const [pid] = await control.command("display-message -p '#{pane_pid}'");
       expect(await readlink(`/proc/${pid}/cwd`)).toBe(workspacePath);
+      const environment = (await readFile(`/proc/${pid}/environ`, "utf8")).split("\0");
+      expect(environment).toContain("KITELINE_WORKSPACE_ID=workspace");
+      expect(environment).toContain("KITELINE_SESSION_ID=literal");
       expect(faults).toEqual([]);
     } finally {
       control.dispose();
@@ -54,6 +58,7 @@ test.each([
     {
       type: "create",
       sessionId: "shortcut",
+      workspaceId: "workspace",
       socket,
       workspacePath,
       shell,

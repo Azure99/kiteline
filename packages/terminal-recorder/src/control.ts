@@ -13,6 +13,7 @@ import {
   sessionFiles,
   shellWords,
   terminalPreset,
+  terminalIdentityEnvironment,
   tmuxBinary,
   tmuxEnvironment,
   tmuxSession,
@@ -197,7 +198,7 @@ export class Control {
       this.child = spawn(tmuxBinary, ["-S", o.socket, "-f", config, "-u", "-C", ...command], {
         // -c expands tmux formats; the new private server inherits this literal cwd.
         cwd: creating ? o.workspacePath : undefined,
-        env: tmuxEnvironment(),
+        env: { ...tmuxEnvironment(), ...(creating ? terminalIdentityEnvironment(o) : {}) },
         stdio: "pipe",
       });
       this.stdin = this.child.stdin;

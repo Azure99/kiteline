@@ -64,6 +64,14 @@ export function internalNodeEnvironment() {
     if (nodeEnvironmentKeys.includes(key.toUpperCase())) delete environment[key];
   return environment;
 }
+export function terminalIdentityEnvironment(
+  options: Pick<CreateTerminal, "workspaceId" | "sessionId">,
+) {
+  return {
+    KITELINE_WORKSPACE_ID: options.workspaceId,
+    KITELINE_SESSION_ID: options.sessionId,
+  };
+}
 export function tmuxEnvironment() {
   if (process.platform === "win32") {
     const environment = internalNodeEnvironment();

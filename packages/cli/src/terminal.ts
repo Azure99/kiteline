@@ -2,7 +2,8 @@ import { ApiError } from "@kiteline/shared/protocol/client";
 import { workspacePath } from "@kiteline/shared/protocol/navigation";
 import { target } from "./config.js";
 import { client, remote } from "./client.js";
-import { result, screenResult, sessionLines } from "./output.js";
+import { result, sessionLines } from "./output.js";
+import { observeTerminalCommand } from "./terminal-observe.js";
 import type { TerminalPlan, WebUrlPlan } from "./options.js";
 
 export async function terminal(plan: TerminalPlan, api: ReturnType<typeof client>) {
@@ -17,24 +18,14 @@ export async function terminal(plan: TerminalPlan, api: ReturnType<typeof client
   }
   const { deviceId, ...params } = await target(plan.target);
   switch (plan.command) {
-    case "terminal snapshot": {
-      const reply = await remote(
-        api.rpc(deviceId, "sessions.snapshot", { ...params, ...plan.params }),
-      );
-      return screenResult(reply, plan.json);
-    }
-    case "terminal send": {
-      const reply = await remote(api.rpc(deviceId, "sessions.send", { ...params, ...plan.params }));
-      return result(
-        reply,
-        `Input handled.\nbefore=${reply.before.epoch}:${reply.before.seq}\ninput=${reply.input.epoch}:${reply.input.inputSeq}`,
-        plan.json,
-      );
-    }
-    case "terminal wait": {
-      const reply = await remote(api.rpc(deviceId, "sessions.wait", { ...params, ...plan.params }));
-      return screenResult(reply, plan.json);
-    }
+    case "terminal snapshot":
+    case "terminal send":
+    case "terminal wait":
+      return observeTerminalCommand(plan, params, {
+        snapshot: (values) => remote(api.rpc(deviceId, "sessions.snapshot", values)),
+        send: (values) => remote(api.rpc(deviceId, "sessions.send", values)),
+        wait: (values) => remote(api.rpc(deviceId, "sessions.wait", values)),
+      });
     case "terminal resize": {
       const reply = await remote(
         api.rpc(deviceId, "sessions.resize", { ...params, ...plan.params }),

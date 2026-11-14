@@ -52,6 +52,9 @@ import { isScheduleMethod, scheduleRpc } from "./tasks/rpc.js";
 const localSessionMethods = new Set<string>([
   "sessions.list",
   "sessions.create",
+  "sessions.snapshot",
+  "sessions.send",
+  "sessions.wait",
 ] satisfies readonly RpcMethod[]);
 const reconnectBaseDelayMs = 1000;
 const reconnectMaxDelayMs = 30000;

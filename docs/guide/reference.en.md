@@ -41,22 +41,25 @@ On Linux and macOS, the public launcher is `/usr/local/bin/kiteline-agent`; use 
 
 Use the full invocation above for capture, pipelines or redirection.
 
-Running `kiteline-agent` with no arguments, or with `--help` or `-h` alone, prints a subcommand summary; `--version` alone prints its version. Unknown top-level commands or extra arguments to root help/version, `check`, `run`, or `doctor` report an error and exit with a nonzero status. Only `schedule` and its subcommands provide `--help`. Other subcommands have no `--help`; their arguments are listed below.
+Running `kiteline-agent` with no arguments, or with `--help` or `-h` alone, prints a subcommand summary; `--version` alone prints its version. Unknown top-level commands or extra arguments to root help/version, `check`, `run`, or `doctor` report an error and exit with a nonzero status. `schedule`, `terminal` and their subcommands, plus `workspace` and `workspace list`, provide offline `--help`. Arguments for the other subcommands are listed below.
 
-| Command                   | Options                                                                         | Run as                | Agent process           |
-| ------------------------- | ------------------------------------------------------------------------------- | --------------------- | ----------------------- |
-| `install`                 | `--user PROJECT_USER`; Windows also accepts `--data-dir PATH`, `--run-dir PATH` | root or administrator | Irrelevant              |
-| `upgrade`                 | `--archive FILE` (required), `--yes`                                            | root or administrator | All must be stopped     |
-| `uninstall`               | `--purge`, `--yes`                                                              | root or administrator | All must be stopped     |
-| `check`                   | None                                                                            | Project user          | Irrelevant              |
-| `bind`                    | `--server URL` (required), `--if-unbound`                                       | Project user          | Must be stopped         |
-| `run`                     | None                                                                            | Project user          | Started by this command |
-| `doctor`                  | None                                                                            | Project user          | Optional                |
-| `workspace list`          | None                                                                            | Project user          | Must be running         |
-| `terminal list`           | `--workspace WORKSPACE_ID`                                                      | Project user          | Must be running         |
-| `terminal new`            | `--workspace WORKSPACE_ID` (required), `--shortcut SHORTCUT_ID`                 | Project user          | Must be running         |
-| `terminal end SESSION_ID` | None                                                                            | Project user          | Must be running         |
-| `schedule …`              | See [Scheduled tasks: command line](scheduled-tasks.en.md#command-line)         | Project user          | Must be running         |
+| Command                   | Options                                                                                                                                                | Run as                | Agent process           |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------- | ----------------------- |
+| `install`                 | `--user PROJECT_USER`; Windows also accepts `--data-dir PATH`, `--run-dir PATH`                                                                        | root or administrator | Irrelevant              |
+| `upgrade`                 | `--archive FILE` (required), `--yes`                                                                                                                   | root or administrator | All must be stopped     |
+| `uninstall`               | `--purge`, `--yes`                                                                                                                                     | root or administrator | All must be stopped     |
+| `check`                   | None                                                                                                                                                   | Project user          | Irrelevant              |
+| `bind`                    | `--server URL` (required), `--if-unbound`                                                                                                              | Project user          | Must be stopped         |
+| `run`                     | None                                                                                                                                                   | Project user          | Started by this command |
+| `doctor`                  | None                                                                                                                                                   | Project user          | Optional                |
+| `workspace list`          | None                                                                                                                                                   | Project user          | Must be running         |
+| `terminal list`           | `--workspace WORKSPACE_ID`                                                                                                                             | Project user          | Must be running         |
+| `terminal new`            | `--workspace WORKSPACE_ID`, `--shortcut SHORTCUT_ID`                                                                                                   | Project user          | Must be running         |
+| `terminal end SESSION_ID` | None                                                                                                                                                   | Project user          | Must be running         |
+| `terminal snapshot`       | `--workspace`, `--session`, `--tail N`, `--attrs`, `--if-changed JSON`, `--json`                                                                       | Project user          | Must be running         |
+| `terminal send`           | `--workspace`, explicit `--session`, one of `--text`/`--paste`/`--key`, `--enter`, `--if-input EPOCH:INPUTSEQ`, `--timeout-ms N`, `--json`             | Project user          | Must be running         |
+| `terminal wait`           | `--workspace`, `--session`, `--mode MODE` or `--contains TEXT`, `--after EPOCH:SEQ`, `--quiet-ms N`, `--timeout-ms N`, `--tail N`, `--attrs`, `--json` | Project user          | Must be running         |
+| `schedule …`              | See [Scheduled tasks: command line](scheduled-tasks.en.md#command-line)                                                                                | Project user          | Must be running         |
 
 The project user is the account recorded at installation. Other accounts receive `Use project user PROJECT_USER to run this command` after installation.
 
@@ -78,7 +81,15 @@ For procedures, prerequisites and data effects, see [Manual installation](device
 - `terminal new` creates a session, prints its `SESSION_ID`, and exits. It does not require an interactive terminal. `--shortcut` starts a shortcut: new devices have IDs `claude`, `codex` and `opencode`. Shortcuts added in "Terminal settings" have random IDs, available under `shortcuts` in the data directory's `agent.json`.
 - `terminal end SESSION_ID` ends the session and its programs without confirmation.
 
-These local commands exit 0 on success, 3 when the result is unconfirmed (`unknown`), and 1 for other failures. Failure diagnostics go to stderr as `code: message`, with ` (sessionId=...)` appended when the reply includes a `sessionId`. After exit 3, check state with `terminal list` before deciding what to do next; do not resend immediately. Exit 3 does not always include a session ID, and exit 1 does not guarantee that the operation did not execute.
+Terminals created by Kiteline have the environment variables `KITELINE_WORKSPACE_ID` and `KITELINE_SESSION_ID`. Explicit options override these IDs. `new` defaults to the current terminal's workspace and requires `--workspace` without it. `snapshot` and `wait` default both IDs. `send` always requires an explicit `--session`; it only defaults the workspace. Remote `kiteline` uses default targets from `.kiteline.json` in the current directory.
+
+`wait` defaults to a 300 ms quiet interval, a 1,000 ms quiet/change timeout, and a 10,000 ms contains total timeout. Quiet/change and send accept 1–10,000 ms timeouts. Contains total timeouts can exceed 10,000 ms. See [Operate terminals with short commands](cli.en.md#operate-terminals-with-short-commands) for usage and `terminal COMMAND --help` for parameter rules.
+
+These local commands exit 0 on success, 2 for usage errors, 3 when the result is unconfirmed (`unknown`), and 1 for other failures.
+
+With `--json`, snapshot/send/wait also return failures in stdout as `{outcome, error}`, including `result` when the reply provides one. Other failure diagnostics go to stderr as `code: message`, with ` (sessionId=...)` appended when the reply includes a `sessionId`.
+
+After an unconfirmed `new`/`end`, check with `terminal list`; after an unconfirmed `send`, check input positions and the screen with `terminal snapshot` before deciding whether to resend. Exit 1 does not guarantee that the operation did not execute. For `recording_unavailable`, see [When recording is unavailable](cli.en.md#when-recording-is-unavailable).
 
 ## Server environment variables
 

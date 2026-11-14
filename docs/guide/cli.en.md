@@ -149,9 +149,21 @@ Each call is a separate short command; terminal and shell state remain on the de
 
 For conditional input (`--if-input`), incremental observation (`--if-changed`), style intervals (`--attrs`) and deadlines, see `kiteline terminal <command> --help`. The mechanisms are described in [Remote observation (Chinese)](../design/terminal.md#远程观察).
 
+### Local terminal commands
+
+Use the running local agent on the device without remote credentials. This example sends a command to a target at a POSIX shell prompt, then waits for the marker it prints:
+
+```sh
+kiteline-agent terminal snapshot --workspace WORKSPACE_ID --session SESSION_ID --json
+kiteline-agent terminal send --workspace WORKSPACE_ID --session SESSION_ID --text 'printf "%s%s\n" kiteline- ready' --enter
+kiteline-agent terminal wait --workspace WORKSPACE_ID --session SESSION_ID --contains 'kiteline-ready' --timeout-ms 30000 --json
+```
+
+All three commands select the same workspace and session. `kiteline-agent terminal --help` does not need a running agent. Target defaults, output and timeout limits are listed in [the reference](reference.en.md#terminals-and-workspaces). To start a shortcut, use remote `terminal create --shortcut ID` or local `terminal new --shortcut ID`.
+
 ### When recording is unavailable
 
-When a command returns `recording_unavailable`, the terminal program is usually still running and attach remains available. To use short-command or workbench observation, check `terminal list`, then run `terminal recover`. Recovery does not restart the program, but discards the old web history and may briefly resize the terminal for a redraw. A `recovering` reply means only that the request was accepted.
+When a command returns `recording_unavailable`, the terminal program is usually still running and attach remains available. To use short-command or workbench observation, check the status with the remote `kiteline terminal list` command, then run `kiteline terminal recover`. Recovery does not restart the program, but discards the old web history and may briefly resize the terminal for a redraw. A `recovering` reply means only that the request was accepted; use `kiteline terminal snapshot` to check availability afterward. There is no local `recover` command.
 
 Observations over 1 MiB return `limit_exceeded` while the terminal keeps running. Retry with less `--tail`, without `--attrs`, or with a smaller terminal size.
 

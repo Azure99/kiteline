@@ -30,6 +30,7 @@ test.each([
       type: "create",
       sessionId: "capture",
       socket,
+      workspaceId: "workspace",
       workspacePath: directory,
       shell: "/bin/bash",
       command: shellWords(["printf", "%s", output]) + "; exec sleep 60",

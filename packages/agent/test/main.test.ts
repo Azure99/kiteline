@@ -31,6 +31,7 @@ test("root help and version work without creating agent directories", async () =
   const root = await directory();
   const help = await cli(root, []);
   expect(help.stdout).toContain("Usage: kiteline-agent");
+  expect(help.stdout).toContain("Terminals: kiteline-agent terminal --help");
   expect(help.stdout).toContain("Scheduled Tasks: kiteline-agent schedule --help");
   expect(help.stderr).toBe("");
   for (const option of ["--help", "-h"]) {

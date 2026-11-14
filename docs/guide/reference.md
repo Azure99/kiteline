@@ -41,22 +41,25 @@ Linux 和 macOS 的命令入口是 `/usr/local/bin/kiteline-agent`；用 `sudo` 
 
 需要捕获、管道或重定向时用上面的完整调用。
 
-不带参数执行 `kiteline-agent`，或单独使用 `--help`、`-h`，会打印子命令概要；单独使用 `--version` 打印版本号。未知根命令，以及根帮助/版本选项或 `check`、`run`、`doctor` 的多余参数，都会报错并以非零状态退出。只有 `schedule` 及其子命令提供 `--help`；其他子命令没有 `--help`，参数以下表为准。
+不带参数执行 `kiteline-agent`，或单独使用 `--help`、`-h`，会打印子命令概要；单独使用 `--version` 打印版本号。未知根命令，以及根帮助/版本选项或 `check`、`run`、`doctor` 的多余参数，都会报错并以非零状态退出。`schedule`、`terminal` 及其子命令，以及 `workspace` 和 `workspace list`，提供离线 `--help`；其他子命令的参数以下表为准。
 
-| 命令                      | 选项                                                                    | 执行者        | agent 进程   |
-| ------------------------- | ----------------------------------------------------------------------- | ------------- | ------------ |
-| `install`                 | `--user PROJECT_USER`；Windows 另有 `--data-dir PATH`、`--run-dir PATH` | root 或管理员 | 无关         |
-| `upgrade`                 | `--archive FILE`（必填）、`--yes`                                       | root 或管理员 | 必须全部停止 |
-| `uninstall`               | `--purge`、`--yes`                                                      | root 或管理员 | 必须全部停止 |
-| `check`                   | 无                                                                      | 项目用户      | 无关         |
-| `bind`                    | `--server URL`（必填）、`--if-unbound`                                  | 项目用户      | 必须停止     |
-| `run`                     | 无                                                                      | 项目用户      | 由它启动     |
-| `doctor`                  | 无                                                                      | 项目用户      | 可选         |
-| `workspace list`          | 无                                                                      | 项目用户      | 必须运行     |
-| `terminal list`           | `--workspace WORKSPACE_ID`                                              | 项目用户      | 必须运行     |
-| `terminal new`            | `--workspace WORKSPACE_ID`（必填）、`--shortcut SHORTCUT_ID`            | 项目用户      | 必须运行     |
-| `terminal end SESSION_ID` | 无                                                                      | 项目用户      | 必须运行     |
-| `schedule …`              | 见[定时任务的命令行](scheduled-tasks.md#命令行)                         | 项目用户      | 必须运行     |
+| 命令                      | 选项                                                                                                                                                   | 执行者        | agent 进程   |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------- | ------------ |
+| `install`                 | `--user PROJECT_USER`；Windows 另有 `--data-dir PATH`、`--run-dir PATH`                                                                                | root 或管理员 | 无关         |
+| `upgrade`                 | `--archive FILE`（必填）、`--yes`                                                                                                                      | root 或管理员 | 必须全部停止 |
+| `uninstall`               | `--purge`、`--yes`                                                                                                                                     | root 或管理员 | 必须全部停止 |
+| `check`                   | 无                                                                                                                                                     | 项目用户      | 无关         |
+| `bind`                    | `--server URL`（必填）、`--if-unbound`                                                                                                                 | 项目用户      | 必须停止     |
+| `run`                     | 无                                                                                                                                                     | 项目用户      | 由它启动     |
+| `doctor`                  | 无                                                                                                                                                     | 项目用户      | 可选         |
+| `workspace list`          | 无                                                                                                                                                     | 项目用户      | 必须运行     |
+| `terminal list`           | `--workspace WORKSPACE_ID`                                                                                                                             | 项目用户      | 必须运行     |
+| `terminal new`            | `--workspace WORKSPACE_ID`、`--shortcut SHORTCUT_ID`                                                                                                   | 项目用户      | 必须运行     |
+| `terminal end SESSION_ID` | 无                                                                                                                                                     | 项目用户      | 必须运行     |
+| `terminal snapshot`       | `--workspace`、`--session`、`--tail N`、`--attrs`、`--if-changed JSON`、`--json`                                                                       | 项目用户      | 必须运行     |
+| `terminal send`           | `--workspace`、显式 `--session`、`--text`/`--paste`/`--key` 三选一、`--enter`、`--if-input EPOCH:INPUTSEQ`、`--timeout-ms N`、`--json`                 | 项目用户      | 必须运行     |
+| `terminal wait`           | `--workspace`、`--session`、`--mode MODE` 或 `--contains TEXT`、`--after EPOCH:SEQ`、`--quiet-ms N`、`--timeout-ms N`、`--tail N`、`--attrs`、`--json` | 项目用户      | 必须运行     |
+| `schedule …`              | 见[定时任务的命令行](scheduled-tasks.md#命令行)                                                                                                        | 项目用户      | 必须运行     |
 
 表中的项目用户指安装时记录的账户。安装后以其他账户执行会报错 `Use project user PROJECT_USER to run this command`。
 
@@ -78,7 +81,15 @@ Linux 和 macOS 的命令入口是 `/usr/local/bin/kiteline-agent`；用 `sudo` 
 - `terminal new` 创建会话，打印 `SESSION_ID` 后退出，不要求交互终端。`--shortcut` 用快捷方式启动：新设备预置的快捷方式 ID 是 `claude`、`codex` 和 `opencode`；在“终端设置”中新增的快捷方式使用随机 ID，可在 agent 数据目录的 `agent.json` 的 `shortcuts` 中查到。
 - `terminal end SESSION_ID` 不经确认直接结束会话及其中的程序。
 
-这些本机命令成功时退出 0，结果未确认（`unknown`）时退出 3，其他失败退出 1。失败诊断写入 stderr，格式为 `code: message`；回复已有 `sessionId` 时追加 ` (sessionId=...)`。遇到退出 3，先用 `terminal list` 核查状态再决定后续操作，不要直接重发；并非每次退出 3 都有会话 ID，退出 1 也不保证操作没有执行。
+Kiteline 新建的终端带有环境变量 `KITELINE_WORKSPACE_ID` 和 `KITELINE_SESSION_ID`，显式选项优先。`new` 默认使用所在终端的工作区，没有默认时必须给 `--workspace`。`snapshot` 和 `wait` 默认使用两项 ID。`send` 始终要求显式 `--session`，只默认工作区。远程 `kiteline` 使用当前目录 `.kiteline.json` 中的默认目标。
+
+`wait` 默认安静窗口 300 ms，quiet/change 默认超时 1,000 ms，contains 默认总超时 10,000 ms；quiet/change 和 send 的 timeout 接受 1–10,000 ms。contains 的总超时可以超过 10,000 ms。用法见[用短命令操作终端](cli.md#用短命令操作终端)，参数规则见 `terminal COMMAND --help`。
+
+这些本机命令成功时退出 0，用法错误退出 2，结果未确认（`unknown`）时退出 3，其他失败退出 1。
+
+snapshot/send/wait 使用 `--json` 时，失败也在 stdout 返回 `{outcome, error}`，回复有结果时包含 `result`。其余失败诊断写入 stderr，格式为 `code: message`；回复已有 `sessionId` 时追加 ` (sessionId=...)`。
+
+`new`/`end` 结果未确认时，用 `terminal list` 核查；`send` 结果未确认时，用 `terminal snapshot` 查看输入位置和画面，再决定是否重发。退出 1 也不保证操作没有执行。`recording_unavailable` 的处理见[记录不可用时](cli.md#记录不可用时)。
 
 ## server 环境变量
 

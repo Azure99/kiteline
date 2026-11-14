@@ -31,7 +31,7 @@ export async function terminalRpc(
         {
           workspaceId: string(params.workspaceId),
           name: optionalString(params.name, "name", limits.nameLength),
-          shortcutId: optionalString(params.shortcutId),
+          shortcutId: optionalString(params.shortcutId, "shortcut"),
         },
         signal,
       ) satisfies Promise<RpcResult<typeof method>>;

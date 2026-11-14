@@ -37,6 +37,8 @@ const options = {
   output: { type: "string" },
   "replace-version": { type: "string" },
   name: { type: "string" },
+  shortcut: { type: "string" },
+  contains: { type: "string" },
   tail: { type: "string" },
   attrs: { type: "boolean" },
   "if-changed": { type: "string" },
@@ -64,7 +66,7 @@ const commands = {
   targets: { target: "none", options: [] },
   inspect: { target: "workspace", options: workspace },
   "terminal list": { target: "workspace", options: workspace },
-  "terminal create": { target: "workspace", options: [...workspace, "name"] },
+  "terminal create": { target: "workspace", options: [...workspace, "name", "shortcut"] },
   "terminal attach": { target: "session", options: session },
   "terminal snapshot": { target: "session", options: [...session, ...screen, "if-changed"] },
   "terminal send": {
@@ -73,7 +75,7 @@ const commands = {
   },
   "terminal wait": {
     target: "session",
-    options: [...session, ...screen, "mode", "after", "quiet-ms", "timeout-ms"],
+    options: [...session, ...screen, "mode", "after", "quiet-ms", "timeout-ms", "contains"],
   },
   "terminal resize": { target: "session", options: [...session, "cols", "rows", "timeout-ms"] },
   "terminal recover": { target: "session", options: session },
@@ -236,7 +238,28 @@ type WaitObservation =
   | Omit<Extract<RpcParams<"sessions.wait">, { mode: "change" }>, "workspaceId" | "sessionId">
   | Omit<Extract<RpcParams<"sessions.wait">, { mode?: "quiet" }>, "workspaceId" | "sessionId">;
 
+function observationTimeout(value: unknown) {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1)
+    throw new AppError(
+      "invalid_argument",
+      "Observation timeout must be a positive safe integer in ms",
+    );
+  return value;
+}
+
 function parseWait(raw: RawOptions) {
+  if (raw.contains !== undefined) {
+    if (raw.mode !== undefined || raw["quiet-ms"] !== undefined || raw.after !== undefined)
+      throw new AppError("invalid_argument", "--contains cannot use --mode, --quiet-ms or --after");
+    return {
+      mode: "contains" as const,
+      contains: string(raw.contains, "--contains"),
+      tail: numberOption(raw.tail, "tail", parseTerminalTail),
+      attrs: raw.attrs,
+      timeoutMs:
+        numberOption(raw["timeout-ms"], "timeout-ms", observationTimeout) ?? maxTerminalTimeoutMs,
+    };
+  }
   const mode =
     raw.mode === undefined ? undefined : optionValue("mode", () => parseTerminalWaitMode(raw.mode));
   if (mode === "change") {
@@ -357,7 +380,7 @@ export function parse(argv: string[]) {
         command,
         json,
         target: selectTarget(commands[command].target, raw),
-        params: { name: values.name },
+        params: { name: values.name, shortcutId: values.shortcut },
       };
     case "terminal snapshot":
       return {
@@ -417,7 +440,7 @@ const observationHelp = `Text stdout contains only physical terminal lines, tail
 wrapped 0-based line indices and requested named attrs go to stderr. --json keeps
 all lines and metadata in one structured stdout result. Attributes use cell columns.
 --tail N includes up to N normal-history lines; --attrs includes non-default styles.
-recording_unavailable requires explicit terminal recover, then list/snapshot.
+recording_unavailable requires remote kiteline terminal recover, then list/snapshot.
 `;
 const fileTargetHelp = `Use --device D --workspace W, or defaults in cwd .kiteline.json.
 Ignores a cwd default session; rejects explicit --session.
@@ -430,11 +453,11 @@ const commandHelp: Record<string, string> = {
   targets: `targets\nList authorized devices and workspace metadata snapshots, including offline devices.\n`,
   inspect: `inspect --device D --workspace W\nShow a workspace from the device metadata snapshot and its terminals.\nIgnores a cwd default session; rejects explicit --session.\n`,
   "terminal list": `terminal list --device D --workspace W\nList terminals with actual state and recorder webStatus.\nIgnores a cwd default session; rejects explicit --session.\n`,
-  "terminal create": `terminal create --device D --workspace W [--name NAME]\nCreate a persistent terminal in the workspace, shared with Web.\nIgnores a cwd default session; rejects explicit --session.\n`,
+  "terminal create": `terminal create --device D --workspace W [--name NAME] [--shortcut ID]\nCreate a persistent terminal in the workspace, shared with Web.\nIgnores a cwd default session; rejects explicit --session.\n`,
   "terminal attach": `terminal attach\n${targetHelp}Interact with an existing running terminal. Requires stdin and stdout TTYs.\nCtrl+B d detaches; Ctrl+B [ opens tmux history; Ctrl+B Ctrl+B sends the prefix.\nInput and size are shared with Web. --if-input does not count attach input.\nSlow output can end this connection; run attach again to reconnect.\nExit 0 means detached and local output drained, not the last remote command status.\n`,
   "terminal snapshot": `terminal snapshot [--tail N] [--attrs] [--if-changed JSON]\n${targetHelp}${observationHelp}Copy the entire position JSON into --if-changed, using the same target and options.\nunchanged has empty stdout but current input metadata; a new epoch returns reset\nwith a full screen. Changing tail/attrs returns full data. There is no position cache.\n`,
-  "terminal send": `terminal send (--text TEXT | --paste TEXT) [--enter] [--if-input EPOCH:INPUTSEQ] [--timeout-ms N]\nterminal send --key KEY [--if-input EPOCH:INPUTSEQ] [--timeout-ms N]\n${targetHelp}Keys: ${terminalKeys.join(", ")}. --key cannot use --enter.\n--text sends literal text; the word Enter is not a key. --paste uses terminal paste\nmode. --enter appends Enter after the text or paste. No stdin is read.\n--if-input compares input accepted by this recorder, including Web input; conflict\nmeans no input accepted. Reobserve before choosing a new condition. Acceptance\ndoes not mean echo, exclusivity or command completion. Local tmux and remote attach input is uncounted.\nTimeout: 1..${maxTerminalTimeoutMs}ms, default ${defaultTerminalOperationTimeoutMs}ms. unknown may have sent input; observe before\ndeciding to repeat. No automatic resend or waiting. before is EPOCH:SEQ for wait,\nnot a conditional snapshot position. recording_unavailable requires explicit recover.\n`,
-  "terminal wait": `terminal wait [--mode quiet] [--quiet-ms N] [--timeout-ms N] [--tail N] [--attrs]\nterminal wait --mode change --after EPOCH:SEQ [--timeout-ms N] [--tail N] [--attrs]\n${targetHelp}${observationHelp}quiet defaults to ${defaultTerminalQuietMs}ms within a total ${defaultTerminalWaitTimeoutMs}ms; quiet: 1..${maxTerminalQuietMs}ms,\ntimeout: 1..${maxTerminalTimeoutMs}ms. Timeout may be shorter than quiet.\nOutput/resize activity resets quiet, even for identical text. change requires\n--after from snapshot.position or send.before; it rejects --quiet-ms.\nquiet rejects --after. quiet/changed/timeout/reset return full screens.\nA quiet terminal does not confirm program or command completion.\n`,
+  "terminal send": `terminal send (--text TEXT | --paste TEXT) [--enter] [--if-input EPOCH:INPUTSEQ] [--timeout-ms N]\nterminal send --key KEY [--if-input EPOCH:INPUTSEQ] [--timeout-ms N]\n${targetHelp}Keys: ${terminalKeys.join(", ")}. --key cannot use --enter.\n--text sends literal text; the word Enter is not a key. --paste uses terminal paste\nmode. --enter appends Enter after the text or paste. No stdin is read.\n--if-input compares input accepted by this recorder, including Web input; conflict\nmeans no input accepted. Reobserve before choosing a new condition. Acceptance\ndoes not mean echo, exclusivity or command completion. Local tmux and remote attach input is uncounted.\nTimeout: 1..${maxTerminalTimeoutMs}ms, default ${defaultTerminalOperationTimeoutMs}ms. unknown may have sent input; observe before\ndeciding to repeat. No automatic resend or waiting. before is EPOCH:SEQ for wait,\nnot a conditional snapshot position. recording_unavailable requires remote kiteline terminal recover.\n`,
+  "terminal wait": `terminal wait [--mode quiet] [--quiet-ms N] [--timeout-ms N] [--tail N] [--attrs]\nterminal wait --mode change --after EPOCH:SEQ [--timeout-ms N] [--tail N] [--attrs]\nterminal wait --contains TEXT [--timeout-ms N] [--tail N] [--attrs]\n${targetHelp}${observationHelp}quiet defaults to ${defaultTerminalQuietMs}ms within a total ${defaultTerminalWaitTimeoutMs}ms; quiet: 1..${maxTerminalQuietMs}ms,\ntimeout: 1..${maxTerminalTimeoutMs}ms. Timeout may be shorter than quiet.\nOutput/resize activity resets quiet, even for identical text. change requires\n--after from snapshot.position or send.before; it rejects --quiet-ms.\nquiet rejects --after. quiet/changed/timeout/reset return full screens.\nA quiet terminal does not confirm program or command completion.\n--contains checks the current screen using snapshot plus change waits. Soft-wrapped\nrows are joined; real newlines remain. Overwritten text can be missed.\nContains accepts a positive safe-integer total timeout, default ${maxTerminalTimeoutMs}ms;\nunderlying waits are at most ${maxTerminalTimeoutMs}ms. It rejects --mode, --quiet-ms and --after.\n`,
   "terminal resize": `terminal resize --cols N --rows N [--timeout-ms N]\n${targetHelp}Explicitly resize the same shared terminal.\ncols: 1..${limits.terminalMaxCols}; rows: 1..${limits.terminalMaxRows}. Timeout: 1..${maxTerminalTimeoutMs}ms, default ${defaultTerminalOperationTimeoutMs}ms.\nunknown requires observing the terminal before deciding to repeat.\n`,
   "terminal recover": `terminal recover\n${targetHelp}Request recorder recovery and show actual Session/webStatus. Acceptance does not\nconfirm availability; use terminal list/snapshot afterward. Recovery can reset\nepoch and report a history gap. Input is not resent; there is no automatic polling.\n`,
   "files download": `files download PATH --output LOCAL\n${fileTargetHelp}Stream the remote file into a new local file; an existing LOCAL is never overwritten.\nFailure may leave an empty or partial LOCAL. Download follows a leaf symlink.\nSuccess returns path, output and size; file bytes are not JSON output.\n`,
@@ -442,7 +465,48 @@ const commandHelp: Record<string, string> = {
   "web url": `web url [--path PATH]\n${targetHelp}Without --path, validate this workspace/session and print its Web terminal URL.\nOpen it to use the same terminal. Focus terminal changes layout; click the actual\nterminal display to focus input. With --path, validate the workspace and print\nits Web file URL, without checking file existence or version. PATH is workspace-\nrelative with / separators and no .. segments. --path ignores a default session\nand cannot use explicit --session. This command does not open a browser or change focus.\n`,
 };
 
-export function help(command = "") {
+export function help(command = "", transport: "remote" | "local" = "remote") {
+  if (transport === "local") {
+    const localCommands: Record<string, string> = {
+      "terminal list":
+        "terminal list [--workspace W]\nList local terminals as ID, workspace, state and name separated by tabs.\nAn empty list has no text output. Without --workspace, list includes all local terminals.\n",
+      "terminal new":
+        "terminal new [--workspace W] [--shortcut ID]\nCreate a persistent terminal and print only its ID.\nWorkspace defaults to KITELINE_WORKSPACE_ID; one of the two is required.\n",
+      "terminal end":
+        "terminal end SESSION_ID\nEnd the selected terminal. Successful text output is empty.\n",
+    };
+    if (Object.hasOwn(localCommands, command))
+      return localCommands[command] + "\nHelp works offline.\n";
+    if (["terminal snapshot", "terminal send", "terminal wait"].includes(command)) {
+      const localTarget = `Use --workspace W --session S. Workspace defaults to KITELINE_WORKSPACE_ID.
+${command === "terminal send" ? "send requires explicit --session; KITELINE_SESSION_ID is never a send target." : "Session defaults to KITELINE_SESSION_ID."}
+Environment IDs identify a pane; they are not credentials. No --device is accepted.
+`;
+      return (
+        commandHelp[command]!.replace(targetHelp, localTarget) +
+        "\nUse --json for structured results. Help works offline.\n"
+      );
+    }
+    return `Kiteline — local terminal access through the running agent's IPC
+
+Commands:
+  workspace list                           List workspace IDs, names and paths (TSV)
+  terminal list [--workspace W]              List local terminals (TSV)
+  terminal new [--workspace W] [--shortcut ID] Create a terminal; print its ID
+  terminal end SESSION_ID                   End a terminal; no success text
+  terminal snapshot [--tail N] [--attrs]     Observe screen and current positions
+  terminal send --session S --text TEXT     Send explicitly targeted input
+  terminal wait [--mode quiet|change]       Wait for activity conditions
+  terminal wait --contains TEXT             Observe screen text; join soft wraps
+
+Use terminal COMMAND --help for parameters and behavior; snapshot/send/wait accept --json.
+New defaults workspace to KITELINE_WORKSPACE_ID; without it, new requires --workspace.
+List includes all local terminals unless --workspace is given.
+Snapshot/wait default workspace/session to KITELINE_WORKSPACE_ID/KITELINE_SESSION_ID.
+Send defaults only workspace and always requires --session. No command starts the agent.
+Exit: 0 succeeded; 1 failed/partial; 2 usage error; 3 unknown. Observe unknown before repeating.
+`;
+  }
   if (Object.hasOwn(commandHelp, command))
     return (
       commandHelp[command] +
@@ -463,6 +527,7 @@ Commands:
   terminal snapshot [--tail N] [--attrs]     Observe screen and current positions
   terminal send --text TEXT [--enter]        Send input; also --paste or --key
   terminal wait [--mode quiet|change]        Wait for terminal activity conditions
+  terminal wait --contains TEXT              Observe screen text; join soft wraps
   terminal resize --cols N --rows N          Resize the shared terminal
   terminal recover                          Explicitly request recorder recovery
   files download PATH --output LOCAL        Download into a new local file

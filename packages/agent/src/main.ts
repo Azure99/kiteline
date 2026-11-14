@@ -2,7 +2,7 @@ import { AppError, appVersion, asError, OperationError } from "@kiteline/shared/
 import { agentConfig, privateDirectory, readIdentity } from "./config.js";
 import { Agent } from "./agent.js";
 import { bindCli } from "./cli/bind.js";
-import { terminalCli } from "./cli/terminal.js";
+import { terminalCli, TerminalUsageError } from "./cli/terminal.js";
 import { scheduleCli } from "./cli/tasks.js";
 import { doctorCli } from "./cli/doctor.js";
 import { installCli } from "./install/commands.js";
@@ -91,17 +91,39 @@ async function main() {
   }
   if (command === "workspace" || command === "terminal") {
     try {
-      await terminalCli(await agentConfig(), args);
+      await terminalCli(agentConfig, args);
     } catch (error) {
       const detail = asError(error);
+      const optionEnd = args.indexOf("--");
+      const optionArgs = args.slice(0, optionEnd === -1 ? undefined : optionEnd);
       const result =
         error instanceof OperationError
           ? (error.result as { sessionId?: string } | undefined)
           : undefined;
-      console.error(
-        `${detail.code}: ${detail.message}${result?.sessionId ? ` (sessionId=${result.sessionId})` : ""}`,
-      );
-      process.exitCode = error instanceof OperationError && error.outcome === "unknown" ? 3 : 1;
+      if (
+        command === "terminal" &&
+        ["snapshot", "send", "wait"].includes(args[1] ?? "") &&
+        optionArgs.includes("--json")
+      )
+        process.stdout.write(
+          JSON.stringify({
+            outcome: error instanceof OperationError ? error.outcome : "failed",
+            error: detail,
+            ...(error instanceof OperationError && error.result !== undefined
+              ? { result: error.result }
+              : {}),
+          }) + "\n",
+        );
+      else
+        console.error(
+          `${detail.code}: ${detail.message}${result?.sessionId ? ` (sessionId=${result.sessionId})` : ""}`,
+        );
+      process.exitCode =
+        error instanceof OperationError && error.outcome === "unknown"
+          ? 3
+          : error instanceof TerminalUsageError
+            ? 2
+            : 1;
     }
     return;
   }
@@ -114,7 +136,9 @@ async function main() {
     return;
   }
   if (args.length === 0 || (args.length === 1 && (command === "--help" || command === "-h"))) {
-    console.log(`${usage}\nScheduled Tasks: kiteline-agent schedule --help`);
+    console.log(
+      `${usage}\nTerminals: kiteline-agent terminal --help\nScheduled Tasks: kiteline-agent schedule --help`,
+    );
     return;
   }
   if (command === "install" || command === "upgrade" || command === "uninstall") {

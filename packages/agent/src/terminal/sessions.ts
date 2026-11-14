@@ -262,6 +262,7 @@ export class Sessions {
           item,
           terminal: {
             sessionId: id,
+            workspaceId,
             socket,
             workspacePath: workspace.path,
             shell: this.config.shell,

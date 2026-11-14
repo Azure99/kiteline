@@ -9,6 +9,7 @@ import {
   msysPath,
   sessionFiles,
   terminalPreset,
+  terminalIdentityEnvironment,
   tmux,
   tmuxBinary,
   tmuxEnvironment,
@@ -34,7 +35,7 @@ export async function startTerminalServer(options: CreateTerminal, timeout: numb
   const launch: PaneLaunch = {
     shell: options.shell,
     args: options.command === undefined ? ["-NoLogo"] : ["-NoLogo", "-Command", options.command],
-    environment: { ...process.env },
+    environment: { ...process.env, ...terminalIdentityEnvironment(options) },
   };
   await writeFile(config, terminalPreset(options), { mode: 0o600 });
   await writeFile(paneLaunch, JSON.stringify(launch), { mode: 0o600 });

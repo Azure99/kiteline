@@ -564,13 +564,21 @@ test("create ignores a saved session but rejects an explicit session before requ
     json(response, { outcome: "succeeded", result: session }),
   );
   await save(root, server.url);
-  const created = await cli(root, ["terminal", "create", "--name", "Build", "--json"]);
+  const created = await cli(root, [
+    "terminal",
+    "create",
+    "--name",
+    "Build",
+    "--shortcut",
+    "codex",
+    "--json",
+  ]);
   expect(created.code, created.stdout + created.stderr).toBe(0);
   expect(JSON.parse(created.stdout)).toEqual({ outcome: "succeeded", result: session });
   const { method, params } = JSON.parse(server.requests[0]!.body);
   expect({ method, params }).toEqual({
     method: "sessions.create",
-    params: { workspaceId: "w", name: "Build" },
+    params: { workspaceId: "w", name: "Build", shortcutId: "codex" },
   });
   const rejected = await cli(root, ["terminal", "create", "--session", "explicit", "--json"]);
   expect(rejected.code).toBe(2);

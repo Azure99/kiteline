@@ -149,9 +149,21 @@ kiteline web url
 
 条件输入（`--if-input`）、增量观察（`--if-changed`）、样式区间（`--attrs`）和各项期限见 `kiteline terminal <命令> --help`，机制见[远程观察](../design/terminal.md#远程观察)。
 
+### 本机终端命令
+
+在设备上可通过正在运行的本机 agent 操作终端，无需远程凭据。以下示例要求目标终端位于 POSIX Shell 提示符，先输出一行标记，再等待该标记：
+
+```sh
+kiteline-agent terminal snapshot --workspace WORKSPACE_ID --session SESSION_ID --json
+kiteline-agent terminal send --workspace WORKSPACE_ID --session SESSION_ID --text 'printf "%s%s\n" kiteline- ready' --enter
+kiteline-agent terminal wait --workspace WORKSPACE_ID --session SESSION_ID --contains 'kiteline-ready' --timeout-ms 30000 --json
+```
+
+三条命令均选择同一工作区和会话。`kiteline-agent terminal --help` 不需要 agent 运行。目标默认值、输出与期限见[参考](reference.md#终端与工作区)。用快捷方式新建终端时，远程命令是 `terminal create --shortcut ID`，本机命令是 `terminal new --shortcut ID`。
+
 ### 记录不可用时
 
-命令返回 `recording_unavailable` 时，终端程序通常仍在运行，attach 照常可用。需要短命令或工作台观察时，先用 `terminal list` 确认状态，再执行 `terminal recover`。恢复不重启程序，但会丢弃之前的网页历史，并可能短暂改变尺寸让程序重绘；返回 `recovering` 只表示已受理。
+命令返回 `recording_unavailable` 时，终端程序通常仍在运行，attach 照常可用。需要短命令或工作台观察时，先用远程 `kiteline terminal list` 确认状态，再执行 `kiteline terminal recover`。恢复不重启程序，但会丢弃之前的网页历史，并可能短暂改变尺寸让程序重绘；返回 `recovering` 只表示已受理，之后用 `kiteline terminal snapshot` 确认记录可用。本机 CLI 没有 `recover` 子命令。
 
 超过 1 MiB 的观察返回 `limit_exceeded`，终端继续运行；减少 `--tail`、去掉 `--attrs` 或缩小终端后再试。
 

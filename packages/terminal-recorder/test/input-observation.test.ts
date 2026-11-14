@@ -19,6 +19,7 @@ test("Web admission, detach, competing conditions and queued expiry share one in
       type: "create",
       sessionId: "admission",
       socket: "/unused",
+      workspaceId: "workspace",
       workspacePath: "/unused",
       shell: "/bin/bash",
       cols: 10,

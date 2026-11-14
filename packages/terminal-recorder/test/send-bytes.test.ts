@@ -22,6 +22,7 @@ async function receiver({
       type: "create",
       sessionId: "bytes",
       socket: directory + "/tmux.sock",
+      workspaceId: "workspace",
       workspacePath: directory,
       shell: "/bin/bash",
       command:

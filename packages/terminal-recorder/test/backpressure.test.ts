@@ -33,6 +33,7 @@ test("slow displays recover within their budget or fail without blocking the pro
       type: "create",
       sessionId: "backpressure",
       socket,
+      workspaceId: "workspace",
       workspacePath: directory,
       shell: "/bin/bash",
       command:
