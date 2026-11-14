@@ -61,6 +61,7 @@ export function useRoute() {
   return useMemo(() => parseRoute(new URL(window.location.origin + path)), [path]);
 }
 export function parseRoute(url: URL) {
+  // Keep workbench routes in sync with isWorkbench in public/notification-worker/sw.js.
   const params = url.searchParams;
   const line = Number(params.get("line"));
   const tasks: TasksRoute | undefined =

@@ -1,7 +1,7 @@
-import { type BrowserEvent } from "@kiteline/shared/protocol";
+import { type BrowserEvent, type TerminalNotice } from "@kiteline/shared/protocol";
 import { once } from "node:events";
 import { request } from "node:http";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { WebSocket } from "ws";
 import { apiFixture, webPath } from "./fixture.js";
 
@@ -27,14 +27,14 @@ const reports = (events: BrowserEvent[]) =>
   events.filter((event) => event.type === "terminal.notice");
 const cleared = (events: BrowserEvent[]) =>
   events.filter((event) => event.type === "notice.cleared");
-function report(socket: WebSocket, body: string, sessionId = "x") {
+function report(socket: WebSocket, body: string, sessionId = "x", state?: TerminalNotice["state"]) {
   socket.send(
     JSON.stringify({
       type: "terminal.notice",
       workspaceId: "work",
       sessionId,
       name: sessionId,
-      notice: { title: "", body, blocked: false },
+      notice: { title: "", body, state },
     }),
   );
 }
@@ -64,6 +64,55 @@ test("new connections and explicit sync receive only the latest permitted report
   restricted.socket.send(JSON.stringify({ type: "notices.sync" }));
   await expect.poll(() => reports(restricted.events)).toEqual(permitted);
   expect(restricted.events[0]).toEqual({ type: "notices.reset" });
+});
+
+test("all notice states stream with ordered receipt times while only ordinary and blocked reports replay", async () => {
+  const f = await fixture();
+  const peer = await f.device();
+  const live = await browser(f.origin, { cookie: f.cookie });
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  try {
+    report(peer.socket, "ordinary", "ordinary");
+    report(peer.socket, "blocked", "blocked", "blocked");
+    report(peer.socket, "done", "blocked", "done");
+    await expect.poll(() => reports(live.events)).toHaveLength(3);
+    clock.mockReturnValue(now - 1);
+    report(peer.socket, "error", "ordinary", "error");
+    await expect.poll(() => reports(live.events)).toHaveLength(4);
+    const received = reports(live.events);
+    expect(received.map((event) => event.notice.state)).toEqual([
+      undefined,
+      "blocked",
+      "done",
+      "error",
+    ]);
+    expect(new Set(received.map((event) => event.noticeId)).size).toBe(4);
+    expect(received.map((event) => event.receivedAt)).toEqual([now, now + 1, now + 2, now + 3]);
+    const restored = await browser(f.origin, { cookie: f.cookie });
+    await expect.poll(() => reports(restored.events)).toEqual(received.slice(0, 2));
+    restored.events.length = 0;
+    restored.socket.send(JSON.stringify({ type: "notices.sync" }));
+    await expect.poll(() => reports(restored.events)).toEqual(received.slice(0, 2));
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test("a program state outside the notice states closes the agent connection", async () => {
+  const f = await fixture();
+  const peer = await f.device();
+  const closed = once(peer.socket, "close");
+  peer.socket.send(
+    JSON.stringify({
+      type: "terminal.notice",
+      workspaceId: "work",
+      sessionId: "x",
+      name: "Shell",
+      notice: { title: "", body: "", state: "working" },
+    }),
+  );
+  expect((await closed)[0]).toBe(1008);
 });
 
 test("activation clears the report present when the server processes the request across all permitted clients", async () => {

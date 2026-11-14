@@ -37,7 +37,7 @@ const report: ReceivedReport = {
   name: "Terminal",
   noticeId: "notice",
   receivedAt: 1,
-  notice: { title: "Earlier question", body: "Approve?", blocked: true },
+  notice: { title: "Earlier question", body: "Approve?", state: "blocked" },
 };
 function session(programStatus: ProgramStatusSummary, overrides: Partial<Session> = {}): Session {
   return {

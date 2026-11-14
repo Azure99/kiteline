@@ -256,6 +256,9 @@ export const zhCN = {
 
     home: "工作台",
     settings: "设置",
+    systemNotifications: "系统通知",
+    notificationsUnavailable: "系统通知需要 HTTPS 或 localhost，以及浏览器支持。",
+    notificationsPermissionRequired: "请在浏览器的站点设置中允许通知。",
     returnToContent: "返回正文",
     skipToContent: "跳到正文",
     mainContent: "正文",
@@ -329,7 +332,9 @@ export const zhCN = {
     kind_auth: "待登录",
   },
   reports: {
-    blocked: "等待输入的报告",
+    blocked: "程序已报告等待输入",
+    done: "程序已报告完成",
+    error: "程序已报告出错",
     notification: "终端通知",
     pending: "有待处理报告",
   },

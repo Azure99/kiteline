@@ -1251,7 +1251,7 @@ test("a recorder-sized OSC report can exceed Agent control budget without losing
     { workspaceId: workspace.id, name: "Budget source" },
     signal,
   );
-  const notice = { title: "", body: "", blocked: false };
+  const notice = { title: "", body: "" };
   const ipc = { type: "notice", sessionId: session.id, notice };
   notice.body = "x".repeat(
     limits.controlMessageBytes - Buffer.byteLength(JSON.stringify(ipc) + "\n"),
@@ -1297,7 +1297,7 @@ test("a recorder-sized OSC report can exceed Agent control budget without losing
           workspaceId: workspace.id,
           sessionId: session.id,
           name: "Budget source",
-          notice: { title: "", body: "after budget", blocked: false },
+          notice: { title: "", body: "after budget" },
         },
       ]);
     const closed = once(peer, "close");
@@ -1350,14 +1350,14 @@ test("unattached terminal reports retain real source identity and survive an ove
         workspaceId: workspace.id,
         sessionId: session.id,
         name: "Actual source",
-        notice: { title: "", body: "first", blocked: false },
+        notice: { title: "", body: "first" },
       },
       {
         type: "terminal.notice",
         workspaceId: workspace.id,
         sessionId: session.id,
         name: "Actual source",
-        notice: { title: "", body: "Confirm?", blocked: true },
+        notice: { title: "", body: "Confirm?", state: "blocked" },
       },
     ]);
   const snapshot = await agent.dispatch(

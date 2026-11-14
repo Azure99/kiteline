@@ -85,10 +85,10 @@ test("blocked notices follow new appearances and survive later record changes", 
   try {
     const blocked = osc(`state=blocked:title=${base64("Question")}:msg=${base64("Continue?")}`);
     await write(target, blocked + blocked);
-    expect(notices).toEqual([{ title: "Question", body: "Continue?", blocked: true }]);
+    expect(notices).toEqual([{ title: "Question", body: "Continue?", state: "blocked" }]);
     await write(target, osc(`state=blocked:msg=${base64("Another question?")}`));
     expect(notices).toHaveLength(2);
-    expect(notices[1]).toEqual({ title: "", body: "Another question?", blocked: true });
+    expect(notices[1]).toEqual({ title: "", body: "Another question?", state: "blocked" });
     await write(target, osc("state=working") + blocked);
     expect(notices).toHaveLength(3);
     await write(target, osc("state=clear"));

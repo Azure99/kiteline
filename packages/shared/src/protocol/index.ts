@@ -302,7 +302,10 @@ export type WorkspaceEvent =
 export interface TerminalNotice {
   title: string;
   body: string;
-  blocked: boolean;
+  state?: "blocked" | "done" | "error";
+}
+export function retainsNotice(notice: TerminalNotice) {
+  return notice.state !== "done" && notice.state !== "error";
 }
 export type AgentEvent =
   | WorkspaceEvent

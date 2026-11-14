@@ -119,11 +119,15 @@ export class Model {
             this.discardedProgramEventSeq = this.programEvents.shift()!.appearanceSeq;
         }
         this.events.programStatus?.(this.programStatus.summary());
-        if (appeared && report.state === "blocked") {
+        if (
+          appeared &&
+          (report.state === "blocked" ||
+            (report.id === "" && (report.state === "done" || report.state === "error")))
+        ) {
           this.events.notice?.({
             title: report.title ?? "",
             body: report.msg ?? "",
-            blocked: true,
+            state: report.state,
           });
         }
       }

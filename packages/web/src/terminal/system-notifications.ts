@@ -1,0 +1,146 @@
+import { useEffect, useEffectEvent, useRef } from "react";
+import { reportKey, retainsNotice, type Device } from "@kiteline/shared/protocol";
+import { i18n } from "../i18n";
+import { emit } from "../lib/events";
+import { navigate, workspaceDestination } from "../lib/navigation";
+import type { ReceivedReport } from "./reports";
+
+type TerminalTarget = WindowEventMap["kiteline:notification-target"]["detail"];
+
+// Preserve server show/clear order across preference changes and authentication remounts.
+let serverEventDelivery = Promise.resolve();
+
+export function useNotificationClick(requestView: (target: TerminalTarget) => void) {
+  useEffect(() => {
+    const receive = ({ data }: MessageEvent) => {
+      if (data?.type !== "open-terminal") return;
+      const target: TerminalTarget = data.report;
+      navigate(workspaceDestination(target, "terminal", { session: target.sessionId }));
+      // App receives clicks even before login or the lazy Workbench has finished loading.
+      requestView(target);
+      emit("kiteline:notification-target", target);
+    };
+    navigator.serviceWorker?.addEventListener("message", receive);
+    return () => navigator.serviceWorker?.removeEventListener("message", receive);
+  }, [requestView]);
+}
+
+export function useNotificationTarget(opened: () => void) {
+  const openTarget = useEffectEvent(opened);
+  useEffect(() => {
+    const receive = () => openTarget();
+    window.addEventListener("kiteline:notification-target", receive);
+    return () => window.removeEventListener("kiteline:notification-target", receive);
+  }, []);
+}
+
+async function registration() {
+  const current = await navigator.serviceWorker.register("/notification-worker/sw.js");
+  if (!current.active) {
+    const worker = current.installing || current.waiting!;
+    await new Promise<void>((resolve, reject) => {
+      worker.addEventListener("statechange", () => {
+        if (worker.state === "activated") resolve();
+        if (worker.state === "redundant")
+          reject(new Error("Notification worker failed to install"));
+      });
+    });
+  }
+  return current;
+}
+
+export async function enableSystemNotifications() {
+  if (!navigator.serviceWorker || !window.Notification)
+    throw new Error(i18n.t(($) => $.shell.notificationsUnavailable));
+  const permission = await Notification.requestPermission();
+  if (permission !== "granted")
+    throw new Error(i18n.t(($) => $.shell.notificationsPermissionRequired));
+  await registration();
+}
+
+async function clearNotifications(
+  message: { type: "clear-all" } | { type: "clear"; report: TerminalTarget },
+) {
+  const current = await navigator.serviceWorker?.getRegistration("/notification-worker/");
+  current?.active?.postMessage(message);
+}
+
+export async function closeActivatedNotification(target: TerminalTarget) {
+  await clearNotifications({ type: "clear", report: target });
+}
+
+export async function closeSystemNotifications() {
+  await clearNotifications({ type: "clear-all" });
+}
+
+export function useSystemNotifications(
+  enabled: boolean,
+  devices: readonly Device[],
+  onError: (cause: unknown) => void,
+) {
+  const reportError = useEffectEvent(onError);
+  const seen = useRef(new Map<string, string>());
+  const content = useEffectEvent((report: ReceivedReport) => {
+    const workspace = devices
+      .find((device) => device.id === report.deviceId)
+      ?.snapshot?.workspaces.find((workspace) => workspace.id === report.workspaceId);
+    const body = [report.notice.title, report.notice.body].filter(Boolean).join("\n");
+    return {
+      title: workspace ? `${workspace.name} · ${report.name}` : report.name,
+      body:
+        body ||
+        i18n.t(($) =>
+          report.notice.state === "blocked"
+            ? $.reports.blocked
+            : report.notice.state === "done"
+              ? $.reports.done
+              : report.notice.state === "error"
+                ? $.reports.error
+                : $.reports.notification,
+        ),
+    };
+  });
+  useEffect(() => {
+    let subscribed = true;
+    const failed = (error: unknown) => {
+      if (subscribed) reportError(error);
+    };
+    if (!enabled) void closeSystemNotifications().catch(failed);
+    // Workbench pages are outside the worker scope, so check for updates when they load.
+    else
+      void navigator.serviceWorker
+        ?.getRegistration("/notification-worker/")
+        .then((current) => current?.update())
+        .catch(failed);
+    const receive = async ({ detail: message }: WindowEventMap["kiteline:event"]) => {
+      if (message.type === "notice.cleared") {
+        await clearNotifications({ type: "clear", report: message });
+      } else if (message.type === "terminal.notice") {
+        // Only retained reports replay; live done/error must not replace their seen identity.
+        if (retainsNotice(message.notice)) {
+          const key = reportKey(message);
+          if (seen.current.get(key) === message.noticeId) return;
+          seen.current.set(key, message.noticeId);
+        }
+        if (enabled) {
+          const current = await registration();
+          if (subscribed)
+            current.active!.postMessage({ type: "notice", report: message, ...content(message) });
+        }
+      }
+    };
+    const receiveEvent = (event: WindowEventMap["kiteline:event"]) => {
+      serverEventDelivery = serverEventDelivery.then(() => receive(event)).catch(failed);
+    };
+    const workerError = ({ data }: MessageEvent) => {
+      if (data?.type === "notification-error") failed(new Error(data.error));
+    };
+    window.addEventListener("kiteline:event", receiveEvent);
+    navigator.serviceWorker?.addEventListener("message", workerError);
+    return () => {
+      subscribed = false;
+      window.removeEventListener("kiteline:event", receiveEvent);
+      navigator.serviceWorker?.removeEventListener("message", workerError);
+    };
+  }, [enabled]);
+}

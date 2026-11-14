@@ -9,6 +9,7 @@ import {
   string,
   type FileProgress,
   type Reply,
+  type TerminalNotice,
   type WorkspaceEvent,
 } from "@kiteline/shared/protocol";
 
@@ -52,14 +53,21 @@ export function parseTerminalNotice(message: Record<string, unknown>) {
   if (
     typeof notice.title !== "string" ||
     typeof notice.body !== "string" ||
-    typeof notice.blocked !== "boolean"
+    (notice.state !== undefined &&
+      notice.state !== "blocked" &&
+      notice.state !== "done" &&
+      notice.state !== "error")
   )
     throw new AppError("invalid_argument", "Invalid terminal report");
   return {
     workspaceId: string(message.workspaceId),
     sessionId: string(message.sessionId),
     name: string(message.name, "session name", limits.nameLength),
-    notice: { title: notice.title, body: notice.body, blocked: notice.blocked },
+    notice: {
+      title: notice.title,
+      body: notice.body,
+      state: notice.state,
+    } satisfies TerminalNotice,
   };
 }
 

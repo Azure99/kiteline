@@ -651,7 +651,7 @@ test("session changes and reports reach permitted devices without subscribing to
         workspaceId: "work",
         sessionId: "source",
         name: peer.deviceId,
-        notice: { title: "", body: "A report; with text", blocked: false },
+        notice: { title: "", body: "A report; with text" },
         diagnostic: "not forwarded",
       }),
     );
@@ -671,7 +671,7 @@ test("session changes and reports reach permitted devices without subscribing to
           workspaceId: "work",
           sessionId: "source",
           name: peers[i]!.deviceId,
-          notice: { title: "", body: "A report; with text", blocked: false },
+          notice: { title: "", body: "A report; with text" },
         },
       ]);
     expect(received[i]!.filter((event) => event.type === "sessions.changed")).toEqual([
@@ -716,14 +716,14 @@ test("oversized browser report is dropped without disconnecting the device; malf
     workspaceId: "work",
     sessionId: "source",
     name: "Shell",
-    notice: { title: "", body: "", blocked: false },
+    notice: { title: "", body: "" },
   };
   event.notice.body = "x".repeat(
     limits.controlMessageBytes - Buffer.byteLength(JSON.stringify(event)),
   );
   peer.socket.send(JSON.stringify(event));
   peer.socket.send(
-    JSON.stringify({ ...event, notice: { title: "", body: "after oversized", blocked: true } }),
+    JSON.stringify({ ...event, notice: { title: "", body: "after oversized", state: "blocked" } }),
   );
   await expect
     .poll(() => received.filter((message) => message.type === "terminal.notice"))
@@ -733,11 +733,11 @@ test("oversized browser report is dropped without disconnecting the device; malf
         noticeId: expect.any(String),
         receivedAt: expect.any(Number),
         deviceId: peer.deviceId,
-        notice: { title: "", body: "after oversized", blocked: true },
+        notice: { title: "", body: "after oversized", state: "blocked" },
       },
     ]);
   expect(f.app.connections.devices()[0]!.status).toBe("online");
   const closed = once(peer.socket, "close");
-  peer.socket.send(JSON.stringify({ ...event, notice: { title: "", body: 1, blocked: true } }));
+  peer.socket.send(JSON.stringify({ ...event, notice: { title: "", body: 1, state: "blocked" } }));
   expect((await closed)[0]).toBe(1008);
 });

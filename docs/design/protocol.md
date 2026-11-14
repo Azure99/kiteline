@@ -178,15 +178,17 @@ Web owner 在 `POST /api/credentials` 提交 `{name, deviceIds, expiresAt}`，�
 
 ### 在线终端报告
 
-recorder 接收 OSC 9 通知、`OSC 777;notify;title;body`，并将新出现的合法 OSC 7501 `state=blocked` 记录投影为一次历史报告。当前记录的替换、清除和其他状态不会撤销已经收到的历史报告。
+recorder 接收 OSC 9 通知、`OSC 777;notify;title;body`，并将合法 OSC 7501 中新出现的 blocked、根记录 done/error 并入同一 notice 通路。`TerminalNotice.state` 只携带 blocked/done/error，普通通知不带 state；不解析文案推断状态。当前记录的替换、清除和其他状态不会撤销已经收到的历史报告。
 
-报告独立于终端显示和工作区 watch。recorder 只发送解码后的展示内容与真实 session ID；agent 从会话记录补工作区和会话名称；server 从已认证的连接补设备 ID，并生成 `noticeId` 和接收时间 `receivedAt`，检查补齐字段后的完整 `terminal.notice` 事件不超过 `controlMessageBytes`，再按设备权限分发。不信任程序提供的 app、id 或路径作为来源。恢复 capture 不产生新报告。报告超限时丢弃并记录原因，不中断终端记录；未到达 server 的消息不补发。
+报告独立于终端显示和工作区 watch。recorder 只发送解码后的展示内容与真实 session ID；agent 从会话记录补工作区和会话名称；server 从已认证的连接补设备 ID，并生成 `noticeId` 和接收时间 `receivedAt`。接收时间为同一进程内严格递增的整数毫秒，突发时可能领先墙钟，不提供跨重启总序。server 检查补齐字段后的完整 `terminal.notice` 事件不超过 `controlMessageBytes`，再按设备权限分发。不信任程序提供的 app、id 或路径作为来源。恢复 capture 不产生新报告。报告超限时丢弃并记录原因，不中断终端记录；未到达 server 的消息不补发。
 
-server 在内存中保留每个设备/工作区/session 的最新待处理报告，重启后丢失。会话结束或设备断线保留历史，删除设备时移除其报告。浏览器初接或请求 `notices.sync` 时先收到 `notices.reset`，再收到有权限查看的当前报告。同步不会恢复已清除的旧报告，期间实时新增和清除仍正常生效。`notice.cleared` 只移除 ID 匹配的报告。
+server 在内存中保留每个设备/工作区/session 的最新普通或 blocked 待处理报告，重启后丢失；done/error 只实时分发，不替换历史报告。会话结束或设备断线保留历史，删除设备时移除其报告。浏览器初接或请求 `notices.sync` 时先收到 `notices.reset`，再收到有权限查看的当前报告。同步不会恢复已清除的旧报告，期间实时新增和清除仍正常生效。`notice.cleared` 只移除 ID 匹配的报告。
 
 终端激活使用 `POST /api/devices/:deviceId/notices/activate`，正文为 `{workspaceId, sessionId}`，网页端发送规则见[工作区程序状态](interaction.md#工作区程序状态)。server 在处理请求时清除该终端当前的报告，并向有权限的浏览器发送 `notice.cleared`；请求发出后、处理前到达的报告也在此边界内，处理后新增的报告保留。成功响应为 `{}`，没有待处理项时不产生清除事件。
 
-激活失败或结果未确认时显示错误，通知以 server 事件或后续同步为准。退出或登录失效只清本页显示，不清除 server 上的报告。报告表示历史消息，不表示程序当前仍在等待。
+激活失败或结果未确认时显示错误，通知以 server 事件或后续同步为准。主动退出成功后清本页显示和本浏览器的全部系统通知卡；登录失效只清本页显示。两者都不清除 server 上的报告。报告表示历史消息，不表示程序当前仍在等待。
+
+浏览器系统通知复用该 notice 通路和终端激活请求。系统通知开关的保存位置见[状态归属](architecture.md#状态归属)，实际开启值结合实时权限派生；worker 负责可见工作台抑制、当前卡片的接收时间比较和按终端清卡。工作台加载且系统通知开启时检查 worker 更新；页面与 worker 的消息须容忍相差一个版本，更新期间新页面可能仍与旧 worker 通信。
 
 ### 程序当前记录
 

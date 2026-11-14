@@ -26,15 +26,15 @@ Device names, workspaces, files and folders, Git changes and work page tabs supp
 
 ### Where settings are stored
 
-| Content                                                                     | Storage                               |
-| --------------------------------------------------------------------------- | ------------------------------------- |
-| Language, appearance, recent workspaces, terminal font size, file font size | Current browser                       |
-| Terminal groups and splits                                                  | Current browser tab                   |
-| Work-page tabs, content mode and Together layout                            | Current page, per workspace           |
-| Unsaved changes, commit messages                                            | Current page; lost on reload or close |
-| New-session scrollback lines, terminal shortcuts                            | Device; shared across origins         |
-| Device name                                                                 | Server                                |
-| Workspace names and paths                                                   | Device                                |
+| Content                                                                                           | Storage                               |
+| ------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| Language, appearance, recent workspaces, terminal font size, file font size, system notifications | Current browser                       |
+| Terminal groups and splits                                                                        | Current browser tab                   |
+| Work-page tabs, content mode and Together layout                                                  | Current page, per workspace           |
+| Unsaved changes, commit messages                                                                  | Current page; lost on reload or close |
+| New-session scrollback lines, terminal shortcuts                                                  | Device; shared across origins         |
+| Device name                                                                                       | Server                                |
+| Workspace names and paths                                                                         | Device                                |
 
 ## Devices and workspaces
 
@@ -71,6 +71,10 @@ Each terminal counts once, in the state its list row shows: error, waiting, done
 Opening, selecting or interacting with a terminal clears its existing historical reports across clients. Reports remain when you only read their details or return to the page; the next interaction clears any new reports. The program still controls its current state: for example, a terminal still counts as done while the program reports done.
 
 Pending reports live in server memory and synchronize when a page returns or reconnects. A server restart loses them. Ended sessions retain historical reports; deleting a device removes them.
+
+System notifications are off by default. Enabling them requires a browser that supports notifications, HTTPS or localhost, and browser notification permission. The setting applies to all workspaces at this origin and synchronizes across tabs.
+
+When no workbench page is visible, program notices and reported waiting-for-input, done and error states appear as system notifications. Delivery depends on a signed-in workbench page that is still running: closing all pages stops delivery, and a page frozen by the browser may also stop receiving notifications.
 
 ### Create sessions and shortcuts
 

@@ -353,7 +353,7 @@ function ReportLine({ report }: { report: ReceivedReport }) {
   const { t } = useTranslation();
   return (
     <p className="text-xs text-muted-foreground">
-      {t(($) => (report.notice.blocked ? $.status.noticeBlocked : $.status.notice))}{" "}
+      {t(($) => (report.notice.state === "blocked" ? $.status.noticeBlocked : $.status.notice))}{" "}
       <time dateTime={new Date(report.receivedAt).toISOString()}>{clock(report.receivedAt)}</time>
     </p>
   );

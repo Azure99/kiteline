@@ -7,6 +7,7 @@ import { ErrorNotice } from "./components/error-notice";
 import { deferredView } from "./components/deferred-view";
 import { ApiError, api } from "./lib/api";
 import { returnToService } from "./lib/login-return";
+import { useNotificationClick } from "./terminal/system-notifications";
 import { useTerminalView } from "./terminal/use-terminal-view";
 
 const Workbench = deferredView(async () => ({ default: (await import("./workbench")).Workbench }), {
@@ -16,6 +17,7 @@ const Workbench = deferredView(async () => ({ default: (await import("./workbenc
 export function App() {
   const { t } = useTranslation();
   const terminalView = useTerminalView();
+  useNotificationClick(terminalView.requestView);
   const [session, updateSession] = useState<LoginSession>();
   // Keep Workbench's in-memory drafts while the user reauthenticates.
   const [entered, setEntered] = useState(false);

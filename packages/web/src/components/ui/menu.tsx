@@ -5,6 +5,21 @@ export const Menu = Primitive.Root;
 export const createMenuHandle = Primitive.createHandle;
 export const MenuTrigger = Primitive.Trigger;
 export const MenuRadioGroup = Primitive.RadioGroup;
+export function MenuCheckboxItem({ children, ...props }: Primitive.CheckboxItem.Props) {
+  return (
+    <Primitive.CheckboxItem
+      className="flex min-h-8 cursor-default items-center gap-2 rounded px-2 py-1.5 text-sm outline-none data-highlighted:bg-muted data-disabled:opacity-40 max-desk:min-h-11"
+      {...props}
+    >
+      <span className="size-4 shrink-0">
+        <Primitive.CheckboxItemIndicator>
+          <Check size={16} />
+        </Primitive.CheckboxItemIndicator>
+      </span>
+      {children}
+    </Primitive.CheckboxItem>
+  );
+}
 export function MenuRadioItem({ children, ...props }: Primitive.RadioItem.Props) {
   return (
     <Primitive.RadioItem

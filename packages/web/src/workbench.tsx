@@ -20,7 +20,12 @@ import {
   LayoutDashboard,
   Settings,
 } from "lucide-react";
-import type { BrowserEvent, Device, Workspace as WorkspaceInfo } from "@kiteline/shared/protocol";
+import {
+  retainsNotice,
+  type BrowserEvent,
+  type Device,
+  type Workspace as WorkspaceInfo,
+} from "@kiteline/shared/protocol";
 import type { LoginSession } from "./auth";
 import { apiError, errorMessage, post } from "./lib/api";
 import { emit } from "./lib/events";
@@ -39,7 +44,7 @@ import {
 import { useBrowserControlConnection } from "./devices/use-browser-control-connection";
 import { Button } from "./components/ui/button";
 import { Dialog } from "./components/ui/dialog";
-import { Menu, MenuContent, MenuItem, MenuTrigger } from "./components/ui/menu";
+import { Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuTrigger } from "./components/ui/menu";
 import { IconButton } from "./components/icon-button";
 import { BindingDialog } from "./devices/binding-dialog";
 import { DirectoryDialog } from "./devices/directory-dialog";
@@ -71,6 +76,16 @@ import { ReleaseNotice } from "./components/release-notice";
 import { AgentReleaseNotice } from "./devices/agent-release-notice";
 import { CliDialog, type CliAttachTarget } from "./cli/cli-dialog";
 import { useTerminalFocus } from "./terminal/use-terminal-focus";
+import {
+  closeActivatedNotification,
+  closeSystemNotifications,
+  useNotificationTarget,
+  useSystemNotifications,
+} from "./terminal/system-notifications";
+import {
+  setBrowserNotificationsEnabled,
+  useBrowserNotificationPreference,
+} from "./terminal/browser-notification-preference";
 import { deferredView, ViewBoundary } from "./components/deferred-view";
 
 const TasksPage = deferredView(async () => ({
@@ -156,6 +171,7 @@ export function Workbench({
       composeDrafts.clear();
       gitActions.clear();
       setSession(undefined);
+      await closeSystemNotifications();
     } catch (error) {
       setError({ cause: error });
     }
@@ -316,6 +332,7 @@ function SignedInWorkbench({
   const [directoryDevice, setDirectoryDevice] = useState<{ device: Device; origin: string }>();
   const [action, setAction] = useState<DeviceAction>();
   const [portDevice, setPortDevice] = useState<string>();
+  const [notificationsChanging, setNotificationsChanging] = useState(false);
   const [uploads, setUploads] = useState<
     {
       id: string;
@@ -341,7 +358,7 @@ function SignedInWorkbench({
     const receiveTerminalReports = (event: WindowEventMap["kiteline:event"]) => {
       const message = event.detail;
       if (message.type === "notices.reset") setReports(new Map());
-      if (message.type === "terminal.notice")
+      if (message.type === "terminal.notice" && retainsNotice(message.notice))
         setReports((previous) => new Map(previous).set(reportKey(message), message));
       if (message.type === "notice.cleared")
         setReports((previous) => {
@@ -364,6 +381,18 @@ function SignedInWorkbench({
       ),
     )
     .sort((a, b) => b.receivedAt - a.receivedAt);
+  const notificationPreference = useBrowserNotificationPreference();
+  useSystemNotifications(notificationPreference.enabled, devices, (cause) => setError({ cause }));
+  async function toggleNotifications(enabled: boolean) {
+    setNotificationsChanging(true);
+    try {
+      await setBrowserNotificationsEnabled(enabled);
+    } catch (cause) {
+      setError({ cause });
+    } finally {
+      setNotificationsChanging(false);
+    }
+  }
   const activateTerminal = useCallback(
     (deviceId: string, workspaceId: string, sessionId: string, operation = false) => {
       if (document.hidden) return;
@@ -373,7 +402,9 @@ function SignedInWorkbench({
       void post(`/api/devices/${encodeURIComponent(deviceId)}/notices/activate`, {
         workspaceId,
         sessionId,
-      }).catch((cause: unknown) => setError({ cause }));
+      })
+        .then(() => closeActivatedNotification(target))
+        .catch((cause: unknown) => setError({ cause }));
     },
     [terminalView.activations, reports, setError],
   );
@@ -382,6 +413,7 @@ function SignedInWorkbench({
   function openTerminal(terminal: { deviceId: string; workspaceId: string; sessionId: string }) {
     choose(workspaceDestination(terminal, "terminal", { session: terminal.sessionId }));
   }
+  useNotificationTarget(() => showContent({ keyboard: true }));
 
   const routePath = currentPath();
   useEffect(
@@ -419,7 +451,6 @@ function SignedInWorkbench({
       keyboard = false,
     }: { restoreWorkspace?: boolean; keyboard?: boolean } = {},
   ) {
-    if (keyboard && mobile && mobileNavigation) focusContentAfterClose.current = true;
     const destination = parseRoute(new URL(path, window.location.origin));
     const saved =
       restoreWorkspace &&
@@ -438,6 +469,10 @@ function SignedInWorkbench({
         workspaceId: next.workspaceId!,
         sessionId: next.query.session,
       });
+    showContent({ keyboard });
+  }
+  function showContent({ keyboard }: { keyboard: boolean }) {
+    if (keyboard && mobile && mobileNavigation) focusContentAfterClose.current = true;
     setMobileNavigation(false);
     setError(undefined);
     if (keyboard && !(mobile && mobileNavigation))
@@ -747,6 +782,19 @@ function SignedInWorkbench({
                   <FilesIcon />
                   {t(($) => $.files.openFiles)}
                 </MenuItem>
+                <div className="my-1 border-t border-border" />
+                <MenuCheckboxItem
+                  checked={notificationPreference.enabled}
+                  disabled={notificationsChanging || !notificationPreference.available}
+                  onCheckedChange={(enabled) => void toggleNotifications(enabled)}
+                >
+                  {t(($) => $.shell.systemNotifications)}
+                </MenuCheckboxItem>
+                {!notificationPreference.available && (
+                  <p className="max-w-64 px-2 py-1.5 text-xs text-muted-foreground">
+                    {t(($) => $.shell.notificationsUnavailable)}
+                  </p>
+                )}
                 <div className="my-1 border-t border-border" />
                 <LanguageOptions />
                 <div className="my-1 border-t border-border" />

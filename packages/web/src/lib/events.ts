@@ -10,6 +10,11 @@ declare global {
     "kiteline:connected": Event;
     "kiteline:unauthenticated": Event;
     "kiteline:viewport": Event;
+    "kiteline:notification-target": CustomEvent<{
+      deviceId: string;
+      workspaceId: string;
+      sessionId: string;
+    }>;
   }
 }
 

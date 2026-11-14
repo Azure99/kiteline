@@ -20,7 +20,7 @@ function notice(body: string, blocked = false): ReceivedReport {
     name: "Session",
     noticeId: "notice",
     receivedAt: 1,
-    notice: { title: "Earlier report", body, blocked },
+    notice: { title: "Earlier report", body, state: blocked ? "blocked" : undefined },
   };
 }
 

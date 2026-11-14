@@ -261,6 +261,10 @@ export const en = {
 
     home: "Workbench",
     settings: "Settings",
+    systemNotifications: "System notifications",
+    notificationsUnavailable:
+      "System notifications require HTTPS or localhost and browser support.",
+    notificationsPermissionRequired: "Allow notifications in this browser's site settings.",
     returnToContent: "Back to workspace content",
     skipToContent: "Skip to main content",
     mainContent: "Main content",
@@ -334,7 +338,9 @@ export const en = {
     kind_auth: "Sign-in",
   },
   reports: {
-    blocked: "Report about waiting for input",
+    blocked: "Program reported waiting for input",
+    done: "Program reported completion",
+    error: "Program reported an error",
     notification: "Terminal notification",
     pending: "Pending report",
   },

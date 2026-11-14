@@ -9,6 +9,7 @@ import {
   limits,
   record,
   reportKey,
+  retainsNotice,
   string,
   type AgentControlMessage,
   type ServerControlMessage,
@@ -67,6 +68,7 @@ type Report = Extract<BrowserEvent, { type: "terminal.notice" }>;
 export class Connections {
   readonly channels: Channels;
   private readonly reports = new Map<string, Report>();
+  private reportTime = 0;
   private readonly agents = new Map<string, OnlineAgentConnection>();
   private readonly handshakes = new Set<AgentConnection>();
   private readonly releases = new Map<string, NonNullable<Device["release"]>>();
@@ -237,10 +239,11 @@ export class Connections {
           }
           case "terminal.notice": {
             const notice = parseTerminalNotice(message);
+            this.reportTime = Math.max(Date.now(), this.reportTime + 1);
             const event: BrowserEvent = {
               type: "terminal.notice",
               noticeId: randomUUID(),
-              receivedAt: Date.now(),
+              receivedAt: this.reportTime,
               deviceId: id,
               ...notice,
             };
@@ -249,7 +252,7 @@ export class Connections {
               console.error(`Terminal report dropped for ${id}: control message exceeds limit`);
               break;
             }
-            this.reports.set(reportKey(event), event);
+            if (retainsNotice(event.notice)) this.reports.set(reportKey(event), event);
             for (const browser of this.browsers) {
               if (!permitsDevice(browser.login, id)) continue;
               if (controlWritable(browser.socket)) browser.socket.send(text);

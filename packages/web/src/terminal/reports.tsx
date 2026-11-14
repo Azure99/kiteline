@@ -21,7 +21,7 @@ export function ReportSummary({ report }: { report: ReceivedReport }) {
   const text =
     report.notice.title ||
     report.notice.body ||
-    t(($) => (report.notice.blocked ? $.reports.blocked : $.reports.notification));
+    t(($) => (report.notice.state === "blocked" ? $.reports.blocked : $.reports.notification));
   return (
     <span className="max-w-60 truncate text-xs text-muted-foreground" title={text}>
       {text}

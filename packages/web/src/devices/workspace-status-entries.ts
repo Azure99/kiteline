@@ -65,7 +65,7 @@ export function statusEntries(
     lead?.type === "program" &&
     lead.record.state === "done" &&
     report?.notice.body &&
-    !report.notice.blocked
+    report.notice.state !== "blocked"
   ) {
     preview = { text: report.notice.body, notification: report };
   }
