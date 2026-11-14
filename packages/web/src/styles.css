@@ -21,7 +21,8 @@
   --color-attention: #b45f06;
   --color-attention-foreground: #fff;
   --color-success: #276749;
-  --color-success-soft: #eaf3ed;
+  --color-status-done: #215c3b;
+  --color-status-done-soft: #d7eadc;
   --color-search-match: #f7e8b7;
   --color-ring: var(--color-primary);
 }
@@ -100,7 +101,8 @@
   --color-attention: #f2b84b;
   --color-attention-foreground: #2b1d05;
   --color-success: #9be6b1;
-  --color-success-soft: #23392d;
+  --color-status-done: #7ed39b;
+  --color-status-done-soft: #1b3f2b;
   --color-search-match: #443719;
   --code-selection: #2b405a;
   --code-active: #202c3a40;
@@ -803,8 +805,8 @@ body {
   background: var(--color-attention);
 }
 .status-count[data-bucket="done"] {
-  color: var(--color-success);
-  background: var(--color-success-soft);
+  color: var(--color-status-done);
+  background: var(--color-status-done-soft);
 }
 .status-count[data-bucket="working"] {
   color: var(--color-primary);
@@ -817,7 +819,7 @@ body {
   color: var(--color-destructive);
 }
 [data-level-text="done"] {
-  color: var(--color-success);
+  color: var(--color-status-done);
 }
 [data-level-text="notice"] {
   color: var(--color-primary);
