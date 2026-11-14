@@ -60,6 +60,8 @@ import type { ReceivedReport } from "./reports";
 import type { CliAttachTarget } from "../cli/cli-dialog";
 import { fileNavigationView } from "../files/navigation";
 import type { WorkspaceRecord } from "../workspace/memory";
+import type { TerminalViewRequest, useTerminalView } from "./use-terminal-view";
+import type { PaneOperation } from "./terminal-activation";
 
 export function TerminalArea({
   memory,
@@ -69,7 +71,7 @@ export function TerminalArea({
   initialLayout,
   onLayout,
   onActivateTerminal,
-  activationRequest,
+  terminalView,
   focusMode,
   reports,
   onCliAttach,
@@ -81,8 +83,13 @@ export function TerminalArea({
   visible: boolean;
   initialLayout?: TerminalLayout;
   onLayout(layout: TerminalLayout): void;
-  onActivateTerminal(deviceId: string, workspaceId: string, sessionId: string): void;
-  activationRequest: number;
+  onActivateTerminal(
+    deviceId: string,
+    workspaceId: string,
+    sessionId: string,
+    operation?: boolean,
+  ): void;
+  terminalView: ReturnType<typeof useTerminalView>;
   focusMode: ReturnType<typeof useTerminalFocus>;
   reports: readonly ReceivedReport[];
   onCliAttach(target: CliAttachTarget): void;
@@ -101,7 +108,8 @@ export function TerminalArea({
   );
   const routeSession = route.query.session ?? null;
   const lastRouteSession = useRef<string | null | undefined>(undefined);
-  const lastActivationRequest = useRef(activationRequest);
+  const { request: viewRequest, clearRequest } = terminalView;
+  const lastViewRequest = useRef<TerminalViewRequest>(undefined);
   const lastTool = useRef<string | undefined>(undefined);
   // A later selection prevents a pending create from taking over that region.
   const selectionEpoch = useRef(0);
@@ -164,7 +172,7 @@ export function TerminalArea({
       window.removeEventListener("pagehide", hide);
     };
   }, []);
-  const activatedSession =
+  const confirmedTarget =
     pageVisible && visible
       ? routeSession && targetMissing && device.status === "online"
         ? routeSession
@@ -173,8 +181,29 @@ export function TerminalArea({
           : undefined
       : undefined;
   useLayoutEffect(() => {
-    if (activatedSession) onActivateTerminal(device.id, workspace.id, activatedSession);
-  }, [activatedSession, visible, activationRequest, device.id, workspace.id, onActivateTerminal]);
+    if (!viewRequest) return;
+    const id = viewRequest.sessionId ?? selected;
+    if (
+      !id ||
+      viewRequest.deviceId !== device.id ||
+      viewRequest.workspaceId !== workspace.id ||
+      viewRequest.tool !== route.tool ||
+      confirmedTarget !== id
+    )
+      return;
+    clearRequest(viewRequest);
+    onActivateTerminal(device.id, workspace.id, id);
+  }, [
+    viewRequest,
+    selected,
+    routeSession,
+    route.tool,
+    confirmedTarget,
+    device.id,
+    workspace.id,
+    clearRequest,
+    onActivateTerminal,
+  ]);
   const enabled = device.status === "online" && !remote.busy;
   function name(id: string) {
     return find(id)?.name ?? names.current.get(id) ?? t(($) => $.terminal.ended);
@@ -229,9 +258,9 @@ export function TerminalArea({
     selectAndPublish(id, "show", { replace: true });
   }, [mobile, selected, routeSession, targetKnown, selectAndPublish]);
   useEffect(() => {
-    // Report navigation can explicitly select the same route again.
-    const activationChanged = lastActivationRequest.current !== activationRequest;
-    lastActivationRequest.current = activationRequest;
+    // An explicit entry can reveal the same route again; local choices activate without requests.
+    const viewChanged = viewRequest !== undefined && lastViewRequest.current !== viewRequest;
+    lastViewRequest.current = viewRequest;
     if (!remote.loaded && !targetKnown) return;
     // Mobile selection and desktop groups share the URL, not their layout state.
     const returning = route.tool === "terminal" && lastTool.current !== "terminal";
@@ -240,7 +269,7 @@ export function TerminalArea({
       publishSelection(selected, { replace: true });
       return;
     }
-    if (lastRouteSession.current === routeSession && !activationChanged) return;
+    if (lastRouteSession.current === routeSession && !viewChanged) return;
     const previous = lastRouteSession.current;
     if (routeSession) {
       if (!targetKnown) return;
@@ -252,7 +281,7 @@ export function TerminalArea({
     }
   }, [
     routeSession,
-    activationRequest,
+    viewRequest,
     mobile,
     route.tool,
     selected,
@@ -326,11 +355,16 @@ export function TerminalArea({
       document.removeEventListener("keydown", cancel, true);
     };
   }, [pendingFocus]);
-  // Explicit main-layout actions also publish their selected session to the URL.
-  function applyLayout(next: TerminalLayout) {
+  function activateSelection(id: string) {
+    terminalView.discardRequest();
+    onActivateTerminal(device.id, workspace.id, id);
+  }
+  function applyUserLayout(next: TerminalLayout) {
     selectionEpoch.current++;
     setLayout(next);
-    publishSelection(currentGroup(next)?.active);
+    const nextSelected = currentGroup(next)?.active;
+    publishSelection(nextSelected);
+    if (nextSelected && nextSelected !== selected) activateSelection(nextSelected);
   }
   function choose(
     id: string,
@@ -338,8 +372,8 @@ export function TerminalArea({
   ) {
     if (!find(id) && !opened.has(id)) return;
     onSelectTerminal();
-    if (activatedSession === id && visible) onActivateTerminal(device.id, workspace.id, id);
     selectAndPublish(id, "show");
+    activateSelection(id);
     setPendingFocus(
       keyboard && !mobile
         ? { id, epoch: selectionEpoch.current, menuClosed: menu === "closed" }
@@ -350,6 +384,12 @@ export function TerminalArea({
     if (selected !== id) {
       selectAndPublish(id, "clear", { replace: true });
     }
+  }
+  function interact(id: string, operation: PaneOperation) {
+    // Selecting another pane is an explicit selection; other operations are deduplicated.
+    const selecting = operation === "select" && selected !== id;
+    if (operation === "select") focus(id);
+    onActivateTerminal(device.id, workspace.id, id, !selecting);
   }
   function close(id: string) {
     if (!mobile || !groupFor(layout, id)) {
@@ -365,10 +405,10 @@ export function TerminalArea({
       }
       return;
     }
-    applyLayout(closeSession(layout, id));
+    applyUserLayout(closeSession(layout, id));
   }
   function move(id: string, target?: string, position?: MemberPosition) {
-    applyLayout(moveSession(layout, id, target, position));
+    applyUserLayout(moveSession(layout, id, target, position));
   }
   const drag = useTerminalDrag(move);
   async function create({
@@ -390,6 +430,7 @@ export function TerminalArea({
       if (activate) {
         onSelectTerminal();
         selectAndPublish(session.id);
+        activateSelection(session.id);
       }
       return;
     }
@@ -397,6 +438,7 @@ export function TerminalArea({
     if (activate) {
       onSelectTerminal();
       publishSelection(session.id);
+      activateSelection(session.id);
     }
   }
   function createSplit(id: string | undefined, direction: SplitDirection) {
@@ -446,7 +488,9 @@ export function TerminalArea({
         retained={[...opened]}
         reports={sessionReports}
         name={name}
-        onShowGroup={mobile ? undefined : (id, shown) => applyLayout(showGroup(layout, id, shown))}
+        onShowGroup={
+          mobile ? undefined : (id, shown) => applyUserLayout(showGroup(layout, id, shown))
+        }
         refreshDisabled={device.status !== "online"}
         onRefresh={() => void remote.refresh()}
         onSelect={(id, keyboard) => choose(id, { keyboard, menu: "closing" })}
@@ -561,7 +605,7 @@ export function TerminalArea({
                   if (!group || !selected) return;
                   const next = selectSession(layout, selected);
                   currentGroup(next)!.maximized = !group.maximized;
-                  applyLayout(next);
+                  applyUserLayout(next);
                 }}
                 onDirection={(direction) => {
                   if (group) {
@@ -624,6 +668,7 @@ export function TerminalArea({
               actions: register,
               capabilities: reportCapabilities,
               focus,
+              interact,
               close,
             }}
           />

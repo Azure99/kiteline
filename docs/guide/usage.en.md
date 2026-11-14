@@ -66,11 +66,11 @@ Press Ctrl+Shift+F6 in terminal input to move to the toolbar, then use Tab to na
 
 When a program sends OSC 7501 status records or OSC 9 or OSC 777 notifications, a badge appears beside its workspace in the sidebar. Hover over or tap the badge to see sources, and select a source to open its terminal. Sessions can report without an open display.
 
-Each terminal counts once, in the state its list row shows: error, waiting, done or running. A retained historical report counts as “done or notified” only when there is no such current state. Counts are terminals, rather than agents or completed tasks; missing current reports do not imply that a program is idle. A historical report does not mean the program is still waiting.
+Each terminal counts once, in the state its list row shows: error, waiting, done or running. A retained historical report counts as “done or notified” only when there is no such current state. Programs report their current state; historical reports keep earlier messages. Check terminal output to determine the task result.
 
-Opening the list or reading details does not clear reports. Entering the terminal (selecting a source or “Open terminal” in details, or switching or reselecting to that terminal) activates it, clearing that terminal's existing report across clients; reports arriving afterward remain. Activation clears reports only, not the program's current status: while the program still reports done, the badge still counts it as done. Staying in the terminal does not automatically clear new reports.
+Opening, selecting or interacting with a terminal clears its existing historical reports across clients. Reports remain when you only read their details or return to the page; the next interaction clears any new reports. The program still controls its current state: for example, a terminal still counts as done while the program reports done.
 
-Pending reports live in server memory and synchronize when a page returns or reconnects. A server restart loses them. Ended sessions retain historical reports; deleting a device removes its reports. Failed or unconfirmed activation requests show an error; synchronized reports reflect the current state.
+Pending reports live in server memory and synchronize when a page returns or reconnects. A server restart loses them. Ended sessions retain historical reports; deleting a device removes them.
 
 ### Create sessions and shortcuts
 

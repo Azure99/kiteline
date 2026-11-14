@@ -23,6 +23,7 @@ import { deferredView } from "../components/deferred-view";
 import { currentPath, navigateWorkspace, useRoute } from "../lib/navigation";
 import { useMobile } from "../lib/use-mobile";
 import { TerminalArea } from "../terminal/terminal-area";
+import type { useTerminalView } from "../terminal/use-terminal-view";
 import type { useTerminalFocus } from "../terminal/use-terminal-focus";
 import type { ReceivedReport } from "../terminal/reports";
 import type { CliAttachTarget } from "../cli/cli-dialog";
@@ -62,7 +63,7 @@ export function Workspace({
   memory,
   onLayout,
   onActivateTerminal,
-  activationRequest,
+  terminalView,
   focusMode,
   reports,
   onCliAttach,
@@ -76,8 +77,13 @@ export function Workspace({
 }: {
   device: Device;
   workspace: WorkspaceInfo;
-  onActivateTerminal(deviceId: string, workspaceId: string, sessionId: string): void;
-  activationRequest: number;
+  onActivateTerminal(
+    deviceId: string,
+    workspaceId: string,
+    sessionId: string,
+    operation?: boolean,
+  ): void;
+  terminalView: ReturnType<typeof useTerminalView>;
   focusMode: ReturnType<typeof useTerminalFocus>;
   reports: readonly ReceivedReport[];
   onCliAttach(target: CliAttachTarget): void;
@@ -163,7 +169,8 @@ export function Workspace({
   }
 
   const previousRoute = useRef<typeof route>(undefined);
-  const previousActivationRequest = useRef(activationRequest);
+  const viewRequest = terminalView.request;
+  const previousViewRequest = useRef(viewRequest);
   const previousMobile = useRef(mobile);
   const followRouteIntent = useEffectEvent(() => {
     const before = previousRoute.current;
@@ -177,9 +184,13 @@ export function Workspace({
     const terminalSelectionChanged =
       route.tool === "terminal" &&
       (route.tool !== before?.tool || route.query.session !== before?.query.session);
-    const terminalActivationRequested = activationRequest !== previousActivationRequest.current;
+    const terminalActivationRequested =
+      viewRequest !== undefined &&
+      viewRequest !== previousViewRequest.current &&
+      viewRequest.deviceId === device.id &&
+      viewRequest.workspaceId === workspace.id;
     previousRoute.current = route;
-    previousActivationRequest.current = activationRequest;
+    previousViewRequest.current = viewRequest;
 
     if (route.query.search !== before?.query.search || route.query.reveal !== before?.query.reveal)
       setMobileTools(!!(route.query.search || route.query.reveal));
@@ -233,11 +244,11 @@ export function Workspace({
   useLayoutEffect(() => {
     let contentSelected = false;
     // A width change alone must not replay the last route intent.
-    if (previousRoute.current !== route || previousActivationRequest.current !== activationRequest)
+    if (previousRoute.current !== route || previousViewRequest.current !== viewRequest)
       contentSelected = followRouteIntent();
     // The functional handoff consumes any route update queued above.
     if (previousMobile.current !== mobile) handoffAtBreakpoint({ contentSelected });
-  }, [route, activationRequest, mobile]);
+  }, [route, viewRequest, mobile]);
 
   let visibleMode = presentation.mode;
   if (mobile) visibleMode = presentation.mobileMode;
@@ -272,7 +283,11 @@ export function Workspace({
       else navigateWorkspace(target, "files", {}, fileNavigationView(memory));
     } else {
       navigateWorkspace(target, "terminal", {}, fileNavigationView(memory));
+      requestTerminalView();
     }
+  }
+  function requestTerminalView() {
+    terminalView.requestView({ ...target, sessionId: route.query.session });
   }
   function selectDesktopMode(next: ContentMode) {
     if (next !== "both") {
@@ -281,6 +296,7 @@ export function Workspace({
     }
     if (focusMode.active) focusMode.exit();
     setPresentation((previous) => ({ ...previous, mode: "both" }));
+    requestTerminalView();
   }
   const vertical = presentation.position === "top" || presentation.position === "bottom";
   const terminalFirst = presentation.position === "top" || presentation.position === "left";
@@ -448,7 +464,7 @@ export function Workspace({
           device,
           workspace,
           onActivateTerminal,
-          activationRequest,
+          terminalView,
           focusMode,
           reports,
           onCliAttach,

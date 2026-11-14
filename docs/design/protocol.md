@@ -184,7 +184,7 @@ recorder 接收 OSC 9 通知、`OSC 777;notify;title;body`，并将新出现的�
 
 server 在内存中保留每个设备/工作区/session 的最新待处理报告，重启后丢失。会话结束或设备断线保留历史，删除设备时移除其报告。浏览器初接或请求 `notices.sync` 时先收到 `notices.reset`，再收到有权限查看的当前报告。同步不会恢复已清除的旧报告，期间实时新增和清除仍正常生效。`notice.cleared` 只移除 ID 匹配的报告。
 
-主区确认目标后发送 `POST /api/devices/:deviceId/notices/activate`，正文为 `{workspaceId, sessionId}`，不等待终端附着；目标未确认且加载取消或失败时不发送。server 在处理请求时清除该终端当前的报告，并向有权限的浏览器发送 `notice.cleared`；请求发出后、处理前到达的报告也在此边界内，处理后新增的报告保留。成功响应为 `{}`，没有待处理项时不产生清除事件。
+终端激活使用 `POST /api/devices/:deviceId/notices/activate`，正文为 `{workspaceId, sessionId}`，网页端发送规则见[工作区程序状态](interaction.md#工作区程序状态)。server 在处理请求时清除该终端当前的报告，并向有权限的浏览器发送 `notice.cleared`；请求发出后、处理前到达的报告也在此边界内，处理后新增的报告保留。成功响应为 `{}`，没有待处理项时不产生清除事件。
 
 激活失败或结果未确认时显示错误，通知以 server 事件或后续同步为准。退出或登录失效只清本页显示，不清除 server 上的报告。报告表示历史消息，不表示程序当前仍在等待。
 

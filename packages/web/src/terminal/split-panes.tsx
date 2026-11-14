@@ -4,6 +4,7 @@ import { Group, Panel, Separator } from "react-resizable-panels";
 import type { TerminalActions, TerminalCapabilities } from "./terminal-view";
 import { TerminalView } from "./lazy-terminal-view";
 import { members, type TerminalGroup, type TerminalNode } from "./groups";
+import { paneOperation, type PaneOperation } from "./terminal-activation";
 
 const dividerSize = 4;
 
@@ -11,6 +12,7 @@ interface PaneEvents {
   actions(id: string, value: TerminalActions | null): void;
   capabilities(id: string, value: TerminalCapabilities | undefined): void;
   focus(id: string): void;
+  interact(id: string, operation: PaneOperation): void;
   close(id: string): void;
 }
 export function SplitPanes({
@@ -263,11 +265,17 @@ function TerminalPane({
     },
     [id, register],
   );
+  function interact(event: { type: string; isTrusted: boolean }) {
+    const operation = paneOperation(event);
+    if (operation) events.interact(id, operation);
+  }
   return (
     <div
       className={hidden ? "hidden" : "terminal-pane flex min-h-0 min-w-0 flex-1 flex-col"}
       data-session-id={id}
-      onPointerDown={() => events.focus(id)}
+      onPointerDown={interact}
+      onKeyDownCapture={interact}
+      onWheelCapture={interact}
       onFocusCapture={() => events.focus(id)}
     >
       <TerminalView

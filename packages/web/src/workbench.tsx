@@ -27,6 +27,7 @@ import { emit } from "./lib/events";
 import { ErrorDetails } from "./components/error-notice";
 import {
   currentPath,
+  currentRoute,
   devicePath,
   navigate,
   parseRoute,
@@ -54,6 +55,7 @@ import { useRecentWorkspaces, type RecentWorkspace } from "./devices/recent-work
 import { Workspace } from "./workspace/workspace";
 import { WorkspaceMemories, workspaceKey } from "./workspace/memory";
 import { reportKey, type ReceivedReport } from "./terminal/reports";
+import type { useTerminalView } from "./terminal/use-terminal-view";
 import { reminderCount, useDeviceSessions, workspaceStatuses } from "./devices/workspace-status";
 import { GitActions } from "./git/actions";
 import { DraftStore, isDirty } from "./files/drafts";
@@ -79,10 +81,12 @@ export function Workbench({
   session,
   setSession,
   authentication,
+  terminalView,
 }: {
   session?: LoginSession;
   setSession(session?: LoginSession): void;
   authentication: ReactNode;
+  terminalView: ReturnType<typeof useTerminalView>;
 }) {
   const { t } = useTranslation();
   const route = useRoute();
@@ -237,6 +241,7 @@ export function Workbench({
       error={error}
       setError={setError}
       terminalFocus={terminalFocus}
+      terminalView={terminalView}
       onSignOut={signOut}
     />
   ) : (
@@ -268,6 +273,7 @@ interface SignedInWorkbenchProps {
   error?: WorkbenchError;
   setError(error?: WorkbenchError): void;
   terminalFocus: ReturnType<typeof useTerminalFocus>;
+  terminalView: ReturnType<typeof useTerminalView>;
   onSignOut(): Promise<void>;
 }
 
@@ -291,6 +297,7 @@ function SignedInWorkbench({
   error,
   setError,
   terminalFocus,
+  terminalView,
   onSignOut,
 }: SignedInWorkbenchProps) {
   const { t, i18n } = useTranslation();
@@ -330,7 +337,6 @@ function SignedInWorkbench({
     action: FileAction;
   }>();
   const [reports, setReports] = useState(new Map<string, ReceivedReport>());
-  const [activationRequest, setActivationRequest] = useState(0);
   useEffect(function watchTerminalReports() {
     const receiveTerminalReports = (event: WindowEventMap["kiteline:event"]) => {
       const message = event.detail;
@@ -359,20 +365,22 @@ function SignedInWorkbench({
     )
     .sort((a, b) => b.receivedAt - a.receivedAt);
   const activateTerminal = useCallback(
-    (deviceId: string, workspaceId: string, sessionId: string) => {
+    (deviceId: string, workspaceId: string, sessionId: string, operation = false) => {
+      if (document.hidden) return;
+      const target = { deviceId, workspaceId, sessionId };
+      const noticeId = reports.get(reportKey(target))?.noticeId;
+      if (!terminalView.activations.claim(target, noticeId, operation)) return;
       void post(`/api/devices/${encodeURIComponent(deviceId)}/notices/activate`, {
         workspaceId,
         sessionId,
       }).catch((cause: unknown) => setError({ cause }));
     },
-    [setError],
+    [terminalView.activations, reports, setError],
   );
   const deviceSessions = useDeviceSessions(devices, connected);
   const statuses = workspaceStatuses(devices, deviceSessions, navigationReports);
   function openTerminal(terminal: { deviceId: string; workspaceId: string; sessionId: string }) {
     choose(workspaceDestination(terminal, "terminal", { session: terminal.sessionId }));
-    // Repeated activation must still reveal a terminal when the URL is unchanged.
-    setActivationRequest((value) => value + 1);
   }
 
   const routePath = currentPath();
@@ -423,6 +431,13 @@ function SignedInWorkbench({
         : undefined;
     const target = saved ?? path;
     navigate(target);
+    const next = currentRoute();
+    if (next.tool === "terminal")
+      terminalView.requestView({
+        deviceId: next.deviceId!,
+        workspaceId: next.workspaceId!,
+        sessionId: next.query.session,
+      });
     setMobileNavigation(false);
     setError(undefined);
     if (keyboard && !(mobile && mobileNavigation))
@@ -552,7 +567,7 @@ function SignedInWorkbench({
             memory={memories.forTarget({ deviceId: device.id, workspaceId: workspace.id })}
             onLayout={memories.saveTerminalLayout}
             onActivateTerminal={activateTerminal}
-            activationRequest={activationRequest}
+            terminalView={terminalView}
             focusMode={terminalFocus}
             reports={navigationReports}
             onCliAttach={(target) => setCliDialog({ target })}

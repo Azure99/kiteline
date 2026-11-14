@@ -111,6 +111,7 @@ test("activation clears the report present when the server processes the request
   const [reply] = await response;
   reply.resume();
   expect(reply.statusCode).toBe(200);
+  report(peer.socket, "after activation");
   const expected = {
     type: "notice.cleared",
     deviceId: peer.deviceId,
@@ -123,7 +124,6 @@ test("activation clears the report present when the server processes the request
   expect(reports(restricted.events)).toEqual([]);
   expect(cleared(restricted.events)).toEqual([]);
 
-  report(peer.socket, "after activation");
   await expect.poll(() => reports(a.events)).toHaveLength(3);
   const newest = reports(a.events)[2]!;
   expect(newest.noticeId).not.toBe(current.noticeId);
