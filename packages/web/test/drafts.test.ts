@@ -39,6 +39,14 @@ async function opened() {
   await vi.waitFor(() => expect(draft.state).toBeDefined());
   return { store, draft };
 }
+async function lostSave() {
+  const { store, draft } = await opened();
+  store.update(draft, draft.state!.update({ changes: { from: 4, insert: " A" } }).state);
+  transport.write.mockRejectedValueOnce(new ApiError("io_error", "lost response", "unknown"));
+  expect(await store.save(draft)).toMatchObject({ kind: "failed", error: { outcome: "unknown" } });
+  transport.read.mockClear();
+  return { store, draft };
+}
 function untitled(os?: AgentEnvironment["os"]) {
   const store = new DraftStore();
   store.observeDevices([{ id: "device", editorBytes: 1024, environment: { os } } as Device]);
@@ -240,6 +248,7 @@ test("an unknown first save checks its submitted path and keeps subsequent edits
   expect(isDirty(draft)).toBe(true);
   expect(draft.format.bom).toBe(true);
   expect(draft.bytes).toBe(Buffer.byteLength("\uFEFFsent later"));
+  expect(transport.write).toHaveBeenCalledTimes(1);
   expect(written).toEqual([{ ...target, path: "dir/new.ps1" }]);
   transport.read.mockResolvedValueOnce(saved);
   expect(await store.check(draft)).toEqual({ kind: "read", disk: saved, unconfirmedSave: false });
@@ -247,6 +256,187 @@ test("an unknown first save checks its submitted path and keeps subsequent edits
   transport.write.mockResolvedValueOnce({ path: draft.path, revision: "second" });
   expect(await store.save(draft)).toEqual({ kind: "saved" });
   expect(Buffer.from(transport.write.mock.lastCall![1])).toEqual(Buffer.from("\uFEFFsent later"));
+});
+
+test.each(["edited", "external", "noedit"])(
+  "a repeated save after a lost reply handles %s disk content",
+  async (mode) => {
+    const directory = await mkdtemp(join(tmpdir(), "kiteline-repeated-save-"));
+    const file = join(directory, "a.txt");
+    const revision = (raw: string) => createHash("sha256").update(raw).digest("hex");
+    try {
+      await writeFile(file, "base");
+      const { store, draft } = await opened();
+      store.replaceSource(
+        draft,
+        diskText({ path: "a.txt", text: "base", revision: revision("base") }),
+      );
+      transport.read.mockClear();
+      transport.read.mockImplementation(async () => {
+        const text = await readFile(file, "utf8");
+        return diskText({ path: "a.txt", text, revision: revision(text) });
+      });
+      let loseReply = true;
+      let published = 0;
+      transport.write.mockImplementation(async (_target, bytes: Uint8Array, expected: string) => {
+        if (expected !== revision(await readFile(file, "utf8")))
+          throw new ApiError("conflict", "Disk content changed", "failed");
+        await writeFile(file, bytes);
+        published++;
+        if (loseReply) {
+          loseReply = false;
+          throw new ApiError("io_error", "lost response", "unknown");
+        }
+        return { path: "a.txt", revision: revision(Buffer.from(bytes).toString()) };
+      });
+      store.update(draft, draft.state!.update({ changes: { from: 4, insert: " A" } }).state);
+      expect(await store.save(draft)).toMatchObject({
+        kind: "failed",
+        error: { outcome: "unknown" },
+      });
+      if (mode !== "noedit")
+        store.update(draft, draft.state!.update({ changes: { from: 6, insert: " B" } }).state);
+      if (mode === "external") await writeFile(file, "third party");
+      expect(await store.save(draft)).toMatchObject({
+        kind: mode === "external" ? "conflict" : "saved",
+      });
+      expect(await readFile(file, "utf8")).toBe(
+        mode === "edited" ? "base A B" : mode === "external" ? "third party" : "base A",
+      );
+      expect(draft.state!.doc.toString()).toBe(mode === "noedit" ? "base A" : "base A B");
+      expect(isDirty(draft)).toBe(mode === "external");
+      expect(published).toBe(mode === "edited" ? 2 : 1);
+      expect(transport.write).toHaveBeenCalledTimes(mode === "noedit" ? 1 : 2);
+      expect(transport.read).toHaveBeenCalledTimes(1);
+      if (mode === "edited") expect(transport.write.mock.lastCall![2]).toBe(revision("base A"));
+      if (mode === "external") expect(draft.error).toMatchObject({ code: "conflict" });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);
+
+test("a lost save-as reply does not make a repeated save check the other target", async () => {
+  const { store, draft } = await opened();
+  transport.write.mockRejectedValueOnce(new ApiError("io_error", "lost response", "unknown"));
+  await store.save(draft, { kind: "create", path: "copy.txt" });
+  store.update(draft, draft.state!.update({ changes: { from: 4, insert: " later" } }).state);
+  transport.read.mockClear();
+  transport.read.mockResolvedValueOnce(
+    diskText({ path: "copy.txt", text: "base", revision: "copy" }),
+  );
+  transport.write.mockResolvedValueOnce({ path: "a.txt", revision: "saved" });
+  expect(await store.save(draft)).toEqual({ kind: "saved" });
+  expect(transport.read).not.toHaveBeenCalled();
+  expect(transport.write).toHaveBeenCalledTimes(2);
+  expect(transport.write.mock.lastCall![0]).toMatchObject(target);
+  expect(transport.write.mock.lastCall![2]).toBe("a-base");
+  expect(draft.path).toBe("a.txt");
+});
+
+test.each(["conflict", "unknown"])(
+  "a repeated save reports a later %s after adopting its own write",
+  async (failure) => {
+    const { store, draft } = await lostSave();
+    store.update(draft, draft.state!.update({ changes: { from: 6, insert: " B" } }).state);
+    transport.read.mockResolvedValueOnce(
+      diskText({ path: "a.txt", text: "base A", revision: "own" }),
+    );
+    const error = new ApiError(
+      failure === "conflict" ? "conflict" : "io_error",
+      failure === "conflict" ? "Third party changed the file" : "Another reply was lost",
+      failure === "conflict" ? "failed" : "unknown",
+    );
+    transport.write.mockRejectedValueOnce(error);
+    expect(await store.save(draft)).toEqual({
+      kind: failure === "conflict" ? "conflict" : "failed",
+      error,
+    });
+    expect(draft.error).toBe(error);
+    expect(isDirty(draft)).toBe(true);
+    expect(transport.write.mock.lastCall![2]).toBe("own");
+    expect(transport.write).toHaveBeenCalledTimes(2);
+    expect(transport.read).toHaveBeenCalledTimes(1);
+    if (failure === "unknown") expect(draft.unknownSave).toMatchObject({ target, raw: "base A B" });
+  },
+);
+
+test.each(["io_error", "not_found"] as const)(
+  "a repeated save whose check reports %s preserves the draft without writing",
+  async (code) => {
+    const { store, draft } = await lostSave();
+    const unknown = draft.unknownSave;
+    const error = new ApiError(code, "The saved target could not be read");
+    transport.read.mockRejectedValueOnce(error);
+    transport.write.mockResolvedValueOnce({ path: "a.txt", revision: "unexpected" });
+    const result = await store.save(draft);
+    expect(transport.write).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({ kind: "failed", error });
+    expect(draft.error).toBe(error);
+    expect(draft.unknownSave).toBe(unknown);
+    expect(draft.state!.doc.toString()).toBe("base A");
+    expect(isDirty(draft)).toBe(true);
+  },
+);
+
+test.each([
+  { kind: "create", path: "copy.txt" },
+  { kind: "overwrite", path: "a.txt", revision: "chosen" },
+] as const)("an explicit $kind target skips an unconfirmed source's check", async (saveTarget) => {
+  const { store, draft } = await lostSave();
+  transport.read.mockRejectedValueOnce(new ApiError("not_found", "The source was deleted"));
+  transport.write.mockResolvedValueOnce({ path: saveTarget.path, revision: "saved" });
+  expect(await store.save(draft, saveTarget)).toEqual({ kind: "saved" });
+  expect(transport.read).not.toHaveBeenCalled();
+  expect(transport.write.mock.lastCall![0]).toMatchObject({ ...target, path: saveTarget.path });
+  expect(transport.write.mock.lastCall![2]).toBe(
+    "revision" in saveTarget ? saveTarget.revision : undefined,
+  );
+});
+
+test("a repeated save whose first request never reached disk keeps the original revision", async () => {
+  const { store, draft } = await lostSave();
+  store.update(draft, draft.state!.update({ changes: { from: 6, insert: " B" } }).state);
+  transport.read.mockResolvedValueOnce(
+    diskText({ path: "a.txt", text: "base", revision: "a-base" }),
+  );
+  transport.write.mockResolvedValueOnce({ path: "a.txt", revision: "saved" });
+  expect(await store.save(draft)).toEqual({ kind: "saved" });
+  expect(transport.write.mock.lastCall![2]).toBe("a-base");
+  expect(Buffer.from(transport.write.mock.lastCall![1]).toString()).toBe("base A B");
+  expect(isDirty(draft)).toBe(false);
+});
+
+test("closing a draft during a repeated save's check prevents another write", async () => {
+  const { store, draft } = await lostSave();
+  const read = deferred<DiskText>();
+  transport.read.mockReturnValueOnce(read.promise);
+  const saving = store.save(draft);
+  store.close(draft);
+  read.resolve(diskText({ path: "a.txt", text: "base A", revision: "own" }));
+  expect(await saving).toEqual({ kind: "ignored" });
+  expect(transport.write).toHaveBeenCalledTimes(1);
+});
+
+test("a repeated save includes typing during its check and keeps typing during its write", async () => {
+  const { store, draft } = await lostSave();
+  store.update(draft, draft.state!.update({ changes: { from: 6, insert: " B" } }).state);
+  const read = deferred<DiskText>();
+  transport.read.mockReturnValueOnce(read.promise);
+  const reply = deferred<{ path: string; revision: string }>();
+  transport.write.mockReturnValueOnce(reply.promise);
+  const saving = store.save(draft);
+  store.update(draft, draft.state!.update({ changes: { from: 8, insert: " C" } }).state);
+  read.resolve(diskText({ path: "a.txt", text: "base A", revision: "own" }));
+  await vi.waitFor(() => expect(transport.write).toHaveBeenCalledTimes(2));
+  expect(Buffer.from(transport.write.mock.lastCall![1]).toString()).toBe("base A B C");
+  expect(transport.write.mock.lastCall![2]).toBe("own");
+  store.update(draft, draft.state!.update({ changes: { from: 10, insert: " D" } }).state);
+  reply.resolve({ path: "a.txt", revision: "saved" });
+  expect(await saving).toEqual({ kind: "saved" });
+  expect(draft.baseText).toBe("base A B C");
+  expect(draft.state!.doc.toString()).toBe("base A B C D");
+  expect(isDirty(draft)).toBe(true);
 });
 
 test.each([6, 7])("a new Windows script counts its BOM against a %i-byte limit", async (limit) => {

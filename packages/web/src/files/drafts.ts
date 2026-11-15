@@ -370,6 +370,12 @@ export class DraftStore {
   }
   async save(draft: Draft, target?: SaveTarget): Promise<SaveResult> {
     if (!this.canSave(draft) || !this.has(draft)) return { kind: "ignored" };
+    if (!target && draft.unknownSave?.target.path === draft.path) {
+      const checked = await this.check(draft);
+      if (checked.kind === "ignored" || checked.kind === "failed") return checked;
+      if (checked.kind === "confirmed-save" && !isDirty(draft)) return { kind: "saved" };
+      if (!this.canSave(draft) || !this.has(draft)) return { kind: "ignored" };
+    }
     target ??=
       draft.path && draft.revision !== undefined
         ? { kind: "overwrite", path: draft.path, revision: draft.revision }
