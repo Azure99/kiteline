@@ -10,6 +10,7 @@ overrides:
 patchedDependencies:
   '@xterm/addon-serialize@0.15.0-beta.301': 23680a63b76564826b0b99f74a183261dcbb006a73140a806abc1e93d5703b81
   '@xterm/xterm@6.1.0-beta.304': 81d017d833e7664f1b777659d90338fa6384a105d3b703951cf9a2abe434e08a
+  chokidar@6.0.0: c95683dfe381c3a750236582a30a1f8109a7b4bfebee5f97b1dd40bba8d96644
   https-proxy-agent@9.1.0: fdfac9eda01004a9695c7008fdf63694acaf498dda4b1ff93cdd421faf637afd
 
 importers:
@@ -60,7 +61,7 @@ importers:
         version: link:../shared
       chokidar:
         specifier: 6.0.0
-        version: 6.0.0
+        version: 6.0.0(patch_hash=c95683dfe381c3a750236582a30a1f8109a7b4bfebee5f97b1dd40bba8d96644)
       croner:
         specifier: 11.0.0
         version: 11.0.0
@@ -3707,7 +3708,7 @@ snapshots:
       '@chevrotain/types': 13.2.0
       '@chevrotain/utils': 13.2.0
 
-  chokidar@6.0.0:
+  chokidar@6.0.0(patch_hash=c95683dfe381c3a750236582a30a1f8109a7b4bfebee5f97b1dd40bba8d96644):
     dependencies:
       readdirp: 5.1.1
 

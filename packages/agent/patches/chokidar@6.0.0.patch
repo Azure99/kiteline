@@ -1,0 +1,12 @@
+diff --git a/runtime.js b/runtime.js
+--- a/runtime.js
++++ b/runtime.js
+@@ -76,7 +76,7 @@
+ export function logicalPathKey(path) {
+     const resolved = sp.resolve(path);
+     return (isWindows || !resolved.includes('\\')
+-        ? resolved.replace(BACK_SLASH_RE, '/')
++        ? resolved.split('\\').join('/')
+         : normalizePath(resolved));
+ }
+ function isInsideRelativePath(relative) {
