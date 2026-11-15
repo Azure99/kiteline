@@ -45,6 +45,7 @@ const inputSourceFiles = [
   ...tmuxPatchFiles(root),
   "native/tmux/cygwin-outfd.patch",
   "native/msys/ctrl-c.patch",
+  "native/msys/conpty.patch",
   "native/tmux/tmux.terminfo",
   "native/terminal/pty-bridge.c",
   // This scan records input identity; build-windows-addon.sh lists the compilation units.
@@ -59,23 +60,27 @@ const downloads = {
   "rg.zip": ripgrep.download,
   "msys2-base.tar.xz": recipe.bootstrap,
   "tmux.tar.gz": tmux,
+  "conpty.nupkg": recipe.conpty.archive,
+  ...Object.fromEntries(
+    Object.entries(recipe.conpty.licenses).map(([name, input]) => [`conpty/${name}`, input]),
+  ),
   ...Object.fromEntries(recipe.packages.map((pkg) => [`packages/${pkg.name}.tar.zst`, pkg])),
   ...Object.fromEntries(
     Object.entries(recipe.sources).map(([name, input]) => [`sources/${name}`, input]),
   ),
 };
-function inputs() {
+export function windowsInputs() {
   return {
     downloads,
     files: Object.fromEntries(inputSourceFiles.map((file) => [file, digest(join(root, file))])),
   };
 }
 function verifyInputs(directory) {
-  return verifyPreparedInputs(directory, inputs(), "Windows");
+  return verifyPreparedInputs(directory, windowsInputs(), "Windows");
 }
 
 function prepareWindowsInputs(directory) {
-  prepareInputs(directory, root, inputSourceFiles, inputs());
+  prepareInputs(directory, root, inputSourceFiles, windowsInputs());
 }
 
 function buildWindowsMsys(directory, destination) {
@@ -219,7 +224,7 @@ function verifiedBuild(directory, expected) {
 
 export function verifyWindowsComponents(directory) {
   const identity = json(join(directory, "native/identity.json"));
-  if (hash(identity.inputs) !== hash(inputs()))
+  if (hash(identity.inputs) !== hash(windowsInputs()))
     throw new Error("Windows components do not match this source; rebuild them");
   verifyComponentFiles(directory, identity, windowsRuntimeFiles, "Windows");
   return identity;
@@ -248,6 +253,23 @@ function assembleWindowsComponents(directory, msysDirectory, addonDirectory, des
     copy(join(rg, "rg.exe"), join(native, "bin/rg.exe"));
     for (const file of ripgrepLicenseFiles)
       copy(join(rg, file), join(native, "licenses/ripgrep", file));
+    const conpty = join(temporary, "conpty");
+    run("unzip", [
+      "-q",
+      join(directory, "conpty.nupkg"),
+      "runtimes/win-x64/native/conpty.dll",
+      "build/native/runtimes/x64/OpenConsole.exe",
+      "-d",
+      conpty,
+    ]);
+    copy(
+      join(conpty, "runtimes/win-x64/native/conpty.dll"),
+      join(native, "msys/usr/bin/conpty.dll"),
+    );
+    copy(
+      join(conpty, "build/native/runtimes/x64/OpenConsole.exe"),
+      join(native, "msys/usr/bin/OpenConsole.exe"),
+    );
     for (const [pkg, paths] of Object.entries(recipe.runtimeFiles)) {
       const extracted = join(temporary, pkg);
       mkdirSync(extracted);
@@ -278,7 +300,7 @@ function assembleWindowsComponents(directory, msysDirectory, addonDirectory, des
       Object.keys(componentFiles).map((name) => basename(name).toLowerCase()),
     );
     const systemDll =
-      /^(?:advapi32|api-ms-win-core-synch-l1-2-0|bcryptprimitives|crypt32|dbghelp|iphlpapi|kernel32|msvcrt|ntdll|ole32|shell32|user32|userenv|winmm|ws2_32)\.dll$/i;
+      /^(?:api-ms-win-[a-z0-9-]+|ext-ms-win-uiacore-l1-1-[01]|advapi32|bcryptprimitives|crypt32|d2d1|d3d11|d3dcompiler_47|dbghelp|dwrite|dxgi|gdi32|imm32|iphlpapi|kernel32|msvcrt|ntdll|ole32|oleaut32|propsys|shell32|user32|userenv|usp10|winmm|ws2_32)\.dll$/i;
     for (const file of Object.keys(componentFiles).filter((file) =>
       /\.(exe|dll|node)$/.test(file),
     )) {

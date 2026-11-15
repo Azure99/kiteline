@@ -60,7 +60,11 @@ agent 启动 tmux 时设置 `TERMINFO_DIRS`，依次为随包现代目录、随�
 
 agent、recorder 和 pane 的启动脚本运行在随包的原生 Windows Node 中。私有 MSYS2 运行时供 tmux 与同源 PTY 桥使用，不修改用户的 `PATH`，也不使用用户 Git 自带的 MSYS；文件与进程等系统能力由 `native/windows/` 的原生 addon 提供。ripgrep 使用随包的原生 Windows 版本。
 
-私有 MSYS2 运行时中的 tmux 应用 [`native/tmux/series`](../../native/tmux/series) 的共用补丁和 Windows 专用的 [`cygwin-outfd.patch`](../../native/tmux/cygwin-outfd.patch)，后者让 Cygwin 构建重新打开客户端终端后同时更新输出描述符，控制模式的输出依赖它。runtime DLL 从固定源码重建并应用 [`ctrl-c.patch`](../../native/msys/ctrl-c.patch)，避免 ConPTY 的 Ctrl+C 在输出背压时阻塞于不必要的 console 附着，维护要求见 [MSYS2](../development/release.md#msys2)。文件清单见 [`scripts/windows-components.ts`](../../scripts/windows-components.ts)，所属软件包的来源、版本、校验值和源码归档固定在 [`release/agent-windows.json`](../../release/agent-windows.json)；包内不带 pacman 或编译器。
+私有 MSYS2 运行时中的 tmux 应用 [`native/tmux/series`](../../native/tmux/series) 的共用补丁和 Windows 专用的 [`cygwin-outfd.patch`](../../native/tmux/cygwin-outfd.patch)，后者让 Cygwin 构建重新打开客户端终端后同时更新输出描述符，控制模式的输出依赖它。runtime DLL 从固定源码重建并应用本地补丁，维护要求见 [MSYS2](../development/release.md#msys2)。文件清单见 [`scripts/windows-components.ts`](../../scripts/windows-components.ts)，组件的来源、版本、校验值和源码归档固定在 [`release/agent-windows.json`](../../release/agent-windows.json)；包内不带 pacman 或编译器。
+
+[`conpty.patch`](../../native/msys/conpty.patch) 将程序状态能力查询交给 tmux，并从 MSYS runtime 所在目录加载固定 ConPTY DLL，由该 DLL 启动同目录匹配的 OpenConsole。
+
+MSYS 的 `HPCON_INTERNAL` 与固定 ConPTY 的 `PseudoConsole` 结构体都依次存放 signal、reference、process 三个句柄。登记 tty 后，三个句柄由 `tty::nat_pipe_owner_pid` 所指进程持有，只释放 HPCON 指向的堆结构体。进程间移交先复制句柄到新进程，再关闭旧副本；resize 只临时复制首个句柄。最终关闭时，MSYS 重建该堆结构体，交给 `ConptyClosePseudoConsole` 关闭三个句柄并释放结构体，不能再额外关闭 process 句柄。该调用不等待 OpenConsole 退出，进程是否结束仍按下文的进程集合判断。
 
 ### 进程集合
 

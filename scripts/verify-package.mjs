@@ -19,8 +19,10 @@ import {
   staticNodeInput,
 } from "./release-inputs.mjs";
 import { linuxInputs } from "./build-linux-components.mjs";
+import { windowsInputs } from "./build-windows-components.mjs";
 import { windowsCliLauncher } from "./agent-launcher.ts";
 import { terminalReset } from "../packages/cli/src/terminal-reset.ts";
+import { windowsRuntimeFiles } from "./windows-components.ts";
 
 const [kind, target, archivePath, directoryPath, extra] = process.argv.slice(2);
 if (!archivePath || !directoryPath || extra || !["agent", "server", "cli"].includes(kind))
@@ -185,6 +187,8 @@ if (kind === "agent") {
   if (platform === "linux") {
     assert.equal(identity.linkage, "static-musl");
     assert.deepEqual(identity.inputs, linuxInputs(arch), "Linux component inputs differ");
+  } else if (platform === "windows") {
+    assert.deepEqual(identity.inputs, windowsInputs(), "Windows component inputs differ");
   }
   for (const [file, hash] of Object.entries(identity.files))
     assert.equal(actual.get(componentPackagePath(file)), hash, file);
@@ -193,6 +197,8 @@ if (kind === "agent") {
     assert.ok(actual.has(`dist/native/licenses/ripgrep/${file}`), `Missing rg material: ${file}`);
   if (platform === "windows") {
     const recipe = json(join(source, "release/agent-windows.json"));
+    for (const file of windowsRuntimeFiles)
+      assert.ok(actual.has(componentPackagePath(file)), `Missing Windows component: ${file}`);
     for (const [file, input] of Object.entries(recipe.sources))
       assert.equal(actual.get(`dist/native/sources/${file}`), input.sha256, file);
   }

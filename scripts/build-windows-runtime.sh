@@ -17,6 +17,7 @@ for file in "${_patches[@]}"; do
   patch -p1 -i "$upstream/$file"
 done
 patch -p1 -i "$inputs/native/msys/ctrl-c.patch"
+patch -p1 -i "$inputs/native/msys/conpty.patch"
 (cd winsup && ./autogen.sh)
 export CFLAGS="-O2 -pipe -ggdb -DCYGPORT_RELEASE_INFO=$pkgver"
 export CXXFLAGS='-O2 -pipe -ggdb'

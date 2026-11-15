@@ -11,7 +11,7 @@
 | [`agent-linux.json`](agent-linux.json)                   | 固定 Linux 原生依赖的源码、补丁、许可来源和 Alpine 镜像。           |
 | [`agent-linux-packages.txt`](agent-linux-packages.txt)   | 列出 Linux 原生组件构建时安装的直接依赖。                           |
 | [`agent-macos.json`](agent-macos.json)                   | 固定 macOS 原生组件与最低系统版本。                                 |
-| [`agent-windows.json`](agent-windows.json)               | 固定 Windows agent 的 MSYS2、源码、运行文件和许可。                 |
+| [`agent-windows.json`](agent-windows.json)               | 固定 Windows agent 的 MSYS2、ConPTY、源码、运行文件和许可。         |
 | [`Dockerfile.agent-linux`](Dockerfile.agent-linux)       | 构建 Linux 静态原生组件。                                           |
 | [`Dockerfile.server`](Dockerfile.server)                 | 从 server 发布包构建镜像。                                          |
 | [`Dockerfile.windows-native`](Dockerfile.windows-native) | 提供 Windows addon 的交叉编译环境。                                 |

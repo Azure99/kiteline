@@ -224,7 +224,9 @@ Linux agent 还需先在 [Azure99/node-static-builds](https://github.com/Azure99
 
 更新 `release/agent-windows.json` 的输入。源码包变化时，连同 `sources` 条目的地址、摘要和 `notice` 中的上游归档名、目录及许可路径一起修改；[`prepare-windows-notices.mjs`](../../scripts/prepare-windows-notices.mjs) 据此提取许可和复制源码。libevent、ncurses 和 msys2-runtime 的许可从对应安装包提取。
 
-runtime DLL 从固定源码包的 Cygwin tag 及有序 MSYS2 补丁重建，再应用 [`ctrl-c.patch`](../../native/msys/ctrl-c.patch)。该补丁避免 ConPTY 已负责发送 Ctrl+C 时仍临时附着 console，后者会在输出背压中阻塞 tmux；原始输入字节和需要额外 console event 的分支保持原样。包内 `sources/kiteline/` 保留本地补丁与 DLL 构建脚本。
+runtime DLL 从固定源码包的 Cygwin tag 及有序 MSYS2 补丁重建，再依次应用 [`ctrl-c.patch`](../../native/msys/ctrl-c.patch) 和 [`conpty.patch`](../../native/msys/conpty.patch)。ctrl-c 补丁避免在 ConPTY 已负责发送 Ctrl+C 时仍临时附着 console，防止这次附着在输出背压中阻塞 tmux；原始输入字节和需要额外 console event 的分支保持原样。包内 `sources/kiteline/` 保留本地补丁与 DLL 构建脚本。
+
+`agent-windows.json` 的 `conpty` 固定 NuGet 包及对应源码的 LICENSE、NOTICE。升级 MSYS2 或 ConPTY 时，核对[平台实现中的句柄契约](../design/platforms.md#组成)，使用新包验证原生输入、resize、退出和程序状态，再更新配套许可摘要。
 
 ### macOS 组件
 

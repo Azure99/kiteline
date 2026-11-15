@@ -1,0 +1,124 @@
+--- a/winsup/cygwin/fhandler/pty.cc
++++ b/winsup/cygwin/fhandler/pty.cc
+@@ -86,6 +86,27 @@
+ 			 is a cygwin process. */
+ static HANDLE h_gdb_inferior; /* Handle of GDB inferior process. */
+ 
++static FARPROC
++conpty_proc (const char *name)
++{
++  tmp_pathbuf tp;
++  PWCHAR path = tp.w_get ();
++  DWORD length = GetModuleFileNameW (cygwin_hmodule, path, NT_MAX_PATH);
++  if (!length || length == NT_MAX_PATH)
++    api_fatal ("unable to get MSYS runtime path, %E");
++  wcpcpy (wcsrchr (path, L'\\') + 1, L"conpty.dll");
++  /* Resolve in this process rather than retaining addresses across fork. */
++  HMODULE module = GetModuleHandleW (path);
++  if (!module)
++    module = LoadLibraryW (path);
++  if (!module)
++    api_fatal ("unable to load %W, %E", path);
++  FARPROC proc = GetProcAddress (module, name);
++  if (!proc)
++    api_fatal ("unable to resolve %s in %W, %E", name, path);
++  return proc;
++}
++
+ static void
+ set_switch_to_nat_pipe (HANDLE *in, HANDLE *out, HANDLE *err)
+ {
+@@ -2089,7 +2110,9 @@
+   if (hpcon_local.hWritePipe == NULL)
+     return;
+   acquire_attach_mutex (mutex_timeout);
+-  ResizePseudoConsole ((HPCON) &hpcon_local, size);
++  auto resize_pseudo_console = reinterpret_cast<decltype (&ResizePseudoConsole)>
++    (conpty_proc ("ConptyResizePseudoConsole"));
++  resize_pseudo_console ((HPCON) &hpcon_local, size);
+   release_attach_mutex ();
+   CloseHandle (hpcon_local.hWritePipe);
+ }
+@@ -3017,6 +3040,13 @@
+ 	    else if ((state == 4 && outbuf[i] == '\a')
+ 		     || (state == 5 && outbuf[i] == '\\'))
+ 	      {
++		/* Program status capability queries are answered by tmux. */
++		if (i + 1 - start_at >= 9
++		    && !memcmp (&outbuf[start_at + 2], "7501;", 5))
++		  {
++		    state = 0;
++		    continue;
++		  }
+ 		memmove (&outbuf[start_at], &outbuf[i+1], rlen-i-1);
+ 		rlen = wlen = start_at + rlen - i - 1;
+ 		state = 0;
+@@ -3586,15 +3616,15 @@
+       };
+       const DWORD inherit_cursor = 1;
+       hpcon = NULL;
+-      SetLastError (ERROR_SUCCESS);
+-      HRESULT res = CreatePseudoConsole (size, get_handle_nat (),
+-					 get_output_handle_nat (),
+-					 inherit_cursor, &hpcon);
+-      if (res != S_OK || GetLastError () == ERROR_PROC_NOT_FOUND)
+-	{
+-	  if (res != S_OK)
+-	    system_printf ("CreatePseudoConsole() failed. %08x %08x\n",
+-			   GetLastError (), res);
++
++      auto create_pseudo_console = reinterpret_cast<decltype (&CreatePseudoConsole)>
++	(conpty_proc ("ConptyCreatePseudoConsole"));
++      HRESULT res = create_pseudo_console (size, get_handle_nat (),
++					  get_output_handle_nat (),
++					  inherit_cursor, &hpcon);
++      if (res != S_OK)
++	{
++	  system_printf ("ConptyCreatePseudoConsole() failed. %08x\n", res);
+ 	  goto fallback;
+ 	}
+ 
+@@ -3794,10 +3824,9 @@
+ cleanup_pseudo_console:
+   if (hpcon)
+     {
+-      HPCON_INTERNAL *hp = (HPCON_INTERNAL *) hpcon;
+-      HANDLE tmp = hp->hConHostProcess;
+-      ClosePseudoConsole (hpcon);
+-      CloseHandle (tmp);
++      auto close_pseudo_console = reinterpret_cast<decltype (&ClosePseudoConsole)>
++	(conpty_proc ("ConptyClosePseudoConsole"));
++      close_pseudo_console (hpcon);
+     }
+ fallback:
+   get_ttyp ()->switch_to_nat_pipe = switch_to_nat_pipe_orig;
+@@ -3928,9 +3957,10 @@
+ 	  hp->hWritePipe = ttyp->h_pcon_write_pipe;
+ 	  hp->hConDrvReference = ttyp->h_pcon_condrv_reference;
+ 	  hp->hConHostProcess = ttyp->h_pcon_conhost_process;
+-	  /* HeapFree() will be called in ClosePseudoConsole() */
+-	  ClosePseudoConsole ((HPCON) hp);
+-	  CloseHandle (ttyp->h_pcon_conhost_process);
++	  /* HeapFree() will be called in ConptyClosePseudoConsole(). */
++	  auto close_pseudo_console = reinterpret_cast<decltype (&ClosePseudoConsole)>
++	    (conpty_proc ("ConptyClosePseudoConsole"));
++	  close_pseudo_console ((HPCON) hp);
+ 	  ttyp->pcon_activated = false;
+ 	  ttyp->switch_to_nat_pipe = false;
+ 	  ttyp->nat_pipe_owner_pid = 0;
+--- a/winsup/cygwin/local_includes/ntdll.h
++++ b/winsup/cygwin/local_includes/ntdll.h
+@@ -1801,12 +1801,7 @@
+   }
+ }
+ 
+-/* This is for pseudo console workaround. ClosePseudoConsole()
+-   seems to have a bug that one internal handle remains opend.
+-   This causes handle leak. To close this handle, it is needed
+-   to access internal of HPCON. HPCON_INTERNAL is defined for
+-   this purpose. The structure of internal of HPCON is not
+-   documented. Refer to: https://github.com/Biswa96/XConPty */
++/* Matches the pinned ConPTY runtime's internal three-handle layout. */
+ typedef struct _HPCON_INTERNAL
+ {
+   HANDLE hWritePipe;

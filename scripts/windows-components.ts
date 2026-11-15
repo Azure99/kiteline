@@ -11,6 +11,8 @@ export const windowsRuntimeFiles = [
   "native/bin/rg.exe",
   "native/msys/usr/bin/tmux.exe",
   "native/msys/usr/bin/pty-bridge.exe",
+  "native/msys/usr/bin/conpty.dll",
+  "native/msys/usr/bin/OpenConsole.exe",
   "native/msys/usr/share/terminfo/74/tmux-256color",
   ...Object.values(recipe.runtimeFiles)
     .flat()
