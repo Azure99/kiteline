@@ -58,15 +58,22 @@ export function terminalFileLinks(
       }
       const links: ILink[] = [];
       for (const match of text.matchAll(/\S+/g)) {
-        if (!/^(?:file:\/\/)?\/?[A-Za-z.][\w./:-]+$/.test(match[0])) continue;
-        const target = terminalFileTarget(match[0], root);
-        if (!target) continue;
+        let value = match[0];
+        let target = terminalFileTarget(value, root);
+        if (!target) {
+          // Check the separator after consuming numeric suffixes, without backtracking into them.
+          const location = /^.+?:\d+(?::\d+)?/.exec(value)?.[0];
+          if (!location || value[location.length] !== ":") continue;
+          value = location;
+          target = terminalFileTarget(value, root);
+        }
+        if (!target || !/^(?:file:\/\/)?\/?[A-Za-z.][\w./:-]+$/.test(value)) continue;
         const start = cells[match.index]!.start;
-        const end = cells[match.index + match[0].length - 1]!.end;
+        const end = cells[match.index + value.length - 1]!.end;
         if (y < start.y || y > end.y) continue;
         links.push({
           range: { start, end },
-          text: match[0],
+          text: value,
           activate: (event) => {
             if ((event.ctrlKey || event.metaKey) && !terminal.hasSelection()) open(target);
           },
