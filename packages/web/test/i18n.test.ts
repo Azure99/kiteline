@@ -72,6 +72,58 @@ test("interpolation preserves user text and plural selection uses the active lan
   expect(i18n.t(($) => $.status.reminders, { count: 2 })).toBe("2 个会话有提醒");
 });
 
+test("error summaries distinguish unconfirmed results from failures", async () => {
+  const cases = [
+    {
+      code: "io_error",
+      outcome: "unknown",
+      message: "No operation result was received",
+      en: "Result unconfirmed. [io_error] No operation result was received",
+      "zh-CN": "结果未确认。 [io_error] No operation result was received",
+    },
+    {
+      code: "io_error",
+      outcome: "failed",
+      message: "Original diagnostic",
+      en: "The operation could not be completed. [io_error] Original diagnostic",
+      "zh-CN": "操作未能完成。 [io_error] Original diagnostic",
+    },
+    {
+      code: "future_error",
+      outcome: "unknown",
+      message: "Original diagnostic",
+      en: "Result unconfirmed. [future_error] Original diagnostic",
+      "zh-CN": "结果未确认。 [future_error] Original diagnostic",
+    },
+    {
+      code: "future_error",
+      outcome: "failed",
+      message: "Original diagnostic",
+      en: "The operation could not be completed. [future_error] Original diagnostic",
+      "zh-CN": "操作未能完成。 [future_error] Original diagnostic",
+    },
+    {
+      code: "offline",
+      outcome: "unknown",
+      message: "Device connection lost",
+      en: "Result unconfirmed. The connection is unavailable. [offline] Device connection lost",
+      "zh-CN": "结果未确认。 连接不可用。 [offline] Device connection lost",
+    },
+  ] as const;
+  for (const language of ["en", "zh-CN"] as const) {
+    await setLanguagePreference(language);
+    for (const example of cases)
+      expect(errorMessage(new ApiError(example.code, example.message, example.outcome))).toBe(
+        example[language],
+      );
+    expect(errorMessage(new Error("Original diagnostic"))).toBe(
+      language === "en"
+        ? "The operation could not be completed. Original diagnostic"
+        : "操作未能完成。 Original diagnostic",
+    );
+  }
+});
+
 test("existing errors are translated at display time without changing diagnostics or metadata", async () => {
   const details = { path: "原路径" },
     result = { completed: ["one"] };

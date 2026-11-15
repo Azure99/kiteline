@@ -4,7 +4,7 @@ import { ArrowRight, Terminal } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { AppearanceMenu } from "./components/appearance-menu";
 import { LanguageMenu } from "./components/language-menu";
-import { post } from "./lib/api";
+import { submitAuth } from "./lib/auth-request";
 import { useServerVersion } from "./lib/release";
 import { appVersion } from "@kiteline/shared/protocol";
 import { Button } from "./components/ui/button";
@@ -38,10 +38,7 @@ export function Auth({ initialized, onLogin }: { initialized: boolean; onLogin: 
     setBusy(true);
     setError(undefined);
     try {
-      await post(initialized ? "/api/login" : "/api/setup", {
-        password: input.get("password"),
-        setupToken: input.get("setupToken"),
-      });
+      await submitAuth(initialized, input);
       onLogin();
     } catch (error) {
       setError(error);

@@ -305,7 +305,7 @@ export const en = {
     io_error: "The operation could not be completed.",
     command_failed: "The command failed.",
     recording_unavailable: "Terminal recording is unavailable.",
-    unknown: "Result unconfirmed. Refresh and check before trying again.",
+    unknown: "Result unconfirmed.",
     partial: "The operation was only partially completed.",
   },
   status: {
