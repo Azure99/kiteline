@@ -92,7 +92,16 @@ export function GitFeedback({
   // Git process errors copy stderr.trim() into message; display the original stderr once.
   if (error?.message && !parts.includes(error.message) && error.message !== result?.stderr?.trim())
     parts.unshift(error.message);
-  const diagnostic = parts.join("\n");
+  const diagnostic = parts
+    .join("\n")
+    .split(/\r?\n/)
+    .map((line) => {
+      const afterClear = line.split("\r\u001b[K").at(-1)!;
+      return afterClear
+        .split("\r")
+        .reduce((visible, segment) => segment + visible.slice(segment.length), "");
+    })
+    .join("\n");
   let heading: string;
   if (request) {
     heading = t(($) => (request.phase === "queued" ? $.git.actionQueued : $.git.actionRunning), {

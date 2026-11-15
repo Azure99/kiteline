@@ -99,6 +99,68 @@ test("Git feedback merges identical streams while retaining a distinct error mes
   expect(markup.match(/same output/g)).toHaveLength(1);
 });
 
+test.each([
+  ["Previous progress line\r\u001b[KDone.\n", "Done.\n"],
+  [
+    "Rebasing (2/3)\rRebasing (3/3)\r\r\u001b[KSuccessfully rebased and updated refs/heads/topic.\n",
+    "Successfully rebased and updated refs/heads/topic.\n",
+  ],
+  [
+    "Rebasing (2/3)\r" + " ".repeat(80) + "\rSuccessfully rebased.\n",
+    "Successfully rebased." + " ".repeat(59) + "\n",
+  ],
+  ["first diagnostic\r\nsecond diagnostic\r\n", "first diagnostic\nsecond diagnostic\n"],
+  ["abcdef\rXY", "XYcdef"],
+  ["Rebasing (2/3)\r", "Rebasing (2/3)"],
+])(
+  "Git feedback applies line overwrites after merging identical streams: %j",
+  async (stderr, diagnostic) => {
+    await setLanguagePreference("en");
+    const actions = new GitActions();
+    const result = { stdout: stderr, stderr, truncated: false, headOid: null };
+    actions.get(target).completion = { method: "git.continue", outcome: "succeeded", result };
+    const markup = feedback(actions);
+    expect(markup).toContain("Continue · Completed");
+    expect(markup).toContain(`>${diagnostic}</pre>`);
+    expect(markup).not.toContain("\r");
+    expect(markup).not.toContain("\u001b[K");
+    expect(result.stdout).toBe(stderr);
+    expect(result.stderr).toBe(stderr);
+  },
+);
+
+test.each([
+  [
+    "\r\u001b[Kfirst diagnostic\n\r\u001b[Ksecond diagnostic\n",
+    "first diagnostic\nsecond diagnostic\n",
+  ],
+  ["Rebasing (1/3)\rRebasing (2/3)\rerror: could not apply abc\n", "error: could not apply abc\n"],
+  [
+    "remote: hook rejection reason        \rremote: \nremote rejected\n",
+    "remote: hook rejection reason        \nremote rejected\n",
+  ],
+])(
+  "failed Git feedback preserves diagnostics after raw error deduplication: %j",
+  async (stderr, diagnostic) => {
+    await setLanguagePreference("en");
+    const actions = new GitActions();
+    const error = new ApiError("io_error", stderr.trim(), "failed", undefined, {
+      stdout: "standard output\n",
+      stderr,
+    });
+    actions.get(target).completion = { method: "git.continue", outcome: "failed", error };
+    const markup = feedback(actions);
+    expect(error.message).not.toBe(stderr);
+    expect(markup).toContain("Continue · Not completed");
+    expect(markup).toContain("standard output\n\n" + diagnostic);
+    expect(markup.split(diagnostic)).toHaveLength(2);
+    expect(markup).not.toContain("\r");
+    expect(markup).not.toContain("\u001b[K");
+    expect(error.message).toBe(stderr.trim());
+    expect(error.result).toEqual({ stdout: "standard output\n", stderr });
+  },
+);
+
 test("pending feedback offers cancellation without dismissal and successful index changes stay silent", async () => {
   await setLanguagePreference("en");
   const actions = new GitActions();
