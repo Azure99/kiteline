@@ -182,7 +182,7 @@ test("scheduled command admission, pause, immutable parameters, revision and bou
       await f.tasks.start(task.id, id, signal);
       await finished(f.tasks, id);
     }
-    expect(f.tasks.listRuns(task.id).total).toBe(2);
+    await expect.poll(() => f.tasks.listRuns(task.id).total).toBe(2);
     expect(() => f.tasks.getRun("first")).toThrow("does not exist or has been cleaned up");
     expect(f.tasks.get(task.id).state).toBe("paused");
     await f.tasks.update(task.id, f.tasks.get(task.id).revision, { command: "true" }, signal);
@@ -190,7 +190,7 @@ test("scheduled command admission, pause, immutable parameters, revision and bou
       await f.tasks.start(task.id, id, signal);
       await finished(f.tasks, id);
     }
-    expect(f.tasks.listRuns(task.id).total).toBe(2);
+    await expect.poll(() => f.tasks.listRuns(task.id).total).toBe(2);
     expect(() => f.tasks.getRun("empty-first")).toThrow("does not exist or has been cleaned up");
     expect(f.tasks.getRun("empty-second").output.stdoutBytes).toBe(0);
     await f.tasks.delete(task.id, undefined, signal);
