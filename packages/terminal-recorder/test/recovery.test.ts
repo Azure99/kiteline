@@ -29,86 +29,26 @@ vi.mock("node:child_process", async (original) => {
   };
 });
 
-// Keep tmux and its replies real; only control when its stdout reaches the recorder.
-function controlTransport(
-  mode: "metadata" | "tail" | "error" | "hold",
-  inject: () => Promise<void> = async () => {},
-) {
-  transport.wrap = (child) => {
-    const stdout = child.stdout;
-    const stdin = child.stdin;
-    const delivered = new PassThrough();
-    let held: Buffer[] | undefined;
-    let requiredEnds = 0;
-    let injecting = false;
-    const input = new Writable({
-      write(chunk: Buffer, _encoding, callback) {
-        let command = chunk.toString();
-        const metadata = command.includes("#{pane_width}");
-        const screen = command.includes("capture-pane");
-        if (mode === "error" && metadata) {
-          command = command.replace("display-message ", "display-message -d bad ");
-          held = [];
-        }
-        if (
-          (mode === "metadata" && metadata) ||
-          (mode === "tail" && screen) ||
-          (mode === "hold" && metadata)
-        ) {
-          held = [];
-          requiredEnds = mode === "metadata" ? 1 : metadata && screen ? 2 : 1;
-        }
-        stdin.write(command, callback);
-      },
-    });
-    Object.defineProperty(child, "stdout", { value: delivered });
-    Object.defineProperty(child, "stdin", { value: input });
-    stdout.on("data", (chunk: Buffer) => {
-      if (!held) {
-        delivered.write(chunk);
-        return;
-      }
-      held.push(chunk);
-      const text = Buffer.concat(held).toString();
-      if (mode === "error") {
-        if (text.includes("%error ") && /FOLLOW\n%end [^\n]+\n/.test(text)) {
-          const buffered = Buffer.concat(held);
-          held = undefined;
-          delivered.write(buffered);
-        }
-        return;
-      }
-      if (mode !== "hold" && !injecting && (text.match(/^%end /gm)?.length ?? 0) >= requiredEnds) {
-        injecting = true;
-        void (async () => {
-          await inject();
-          await expect
-            .poll(() => Buffer.concat(held!).toString())
-            .toContain(mode === "metadata" ? "AFTER" : "TAIL");
-          const buffered = Buffer.concat(held!);
-          held = undefined;
-          delivered.write(buffered);
-        })().catch((error: Error) => delivered.destroy(error));
-      }
-    });
-    stdout.on("end", () => delivered.end());
-    stdout.on("error", (error) => delivered.destroy(error));
-  };
-}
-
-function holdCaptureReply() {
+// Keep tmux and its replies real; release held replies and injected notifications in one chunk.
+function holdCaptureReply(options: { failMetadata?: boolean } = {}) {
   let held: Buffer[] | undefined;
   let delivered!: PassThrough;
   let captured!: () => void;
   const ready = new Promise<void>((resolve) => (captured = resolve));
+  const text = () => Buffer.concat(held ?? []).toString();
   transport.wrap = (child) => {
     const stdout = child.stdout;
     const stdin = child.stdin;
     delivered = new PassThrough();
     const input = new Writable({
       write(chunk: Buffer, _encoding, callback) {
-        if (chunk.toString().includes("capture-pane")) held = [];
-        stdin.write(chunk, callback);
+        let command = chunk.toString();
+        if (command.includes("capture-pane")) {
+          held = [];
+          if (options.failMetadata)
+            command = command.replace("display-message ", "display-message -d bad ");
+        }
+        stdin.write(command, callback);
       },
     });
     Object.defineProperty(child, "stdout", { value: delivered });
@@ -117,12 +57,8 @@ function holdCaptureReply() {
       if (!held) delivered.write(chunk);
       else {
         held.push(chunk);
-        if (
-          (Buffer.concat(held)
-            .toString()
-            .match(/^%end /gm)?.length ?? 0) >= 2
-        )
-          captured();
+        const replies = text().match(/^%(?:end|error) /gm)?.length ?? 0;
+        if (replies >= 2) captured();
       }
     });
     stdout.on("end", () => delivered.end());
@@ -130,12 +66,14 @@ function holdCaptureReply() {
   };
   return {
     ready,
-    text: () => Buffer.concat(held ?? []).toString(),
+    text,
     deliver(pattern: RegExp) {
-      const text = Buffer.concat(held!).toString();
-      const match = pattern.exec(text);
+      const buffered = text();
+      const match = pattern.exec(buffered);
       if (!match) throw new Error("Expected a held tmux notification");
-      held = [Buffer.from(text.slice(0, match.index) + text.slice(match.index + match[0].length))];
+      held = [
+        Buffer.from(buffered.slice(0, match.index) + buffered.slice(match.index + match[0].length)),
+      ];
       delivered.write(match[0]);
     },
     release() {
@@ -233,13 +171,18 @@ async function fixture(buffer: "normal" | "alternate") {
 }
 
 test.each([
-  { buffer: "normal" as const, mode: "metadata" as const, key: "o", expected: "      AFTERX" },
+  { buffer: "normal" as const, mode: "output" as const, key: "o", expected: "      AFTERX" },
   { buffer: "alternate" as const, mode: "tail" as const, key: "t", expected: "  TAILX" },
-])("$buffer recovery preserves $mode output once and subsequent input", async (sample) => {
+])("$buffer buffer recovery preserves later output once and subsequent input", async (sample) => {
   const target = await fixture(sample.buffer);
-  controlTransport(sample.mode, () => target.send(sample.key).then(() => {}));
+  const delivery = holdCaptureReply();
   const session = target.recover();
-  await session.start();
+  const started = session.start();
+  await delivery.ready;
+  await target.send(sample.key);
+  await expect.poll(delivery.text).toContain(sample.mode === "output" ? "AFTER" : "TAIL");
+  delivery.release();
+  await started;
   await target.compare(session);
   const notices = () =>
     target.messages
@@ -305,6 +248,7 @@ test("recovery applies layout changes following the capture reply in the same ch
   delivery.release();
   await Promise.all([started, resized]);
   detach();
+  // Capture matches the model's initial size, so it emits output without an initial resize.
   expect(events.slice(0, 2)).toMatchObject([
     { type: "output" },
     { type: "resize", cols: 52, rows: 10 },
@@ -314,6 +258,44 @@ test("recovery applies layout changes following the capture reply in the same ch
     rows: 10,
     screen: [{ text: "BEFORE" }, ...Array.from({ length: 9 }, () => ({ text: "" }))],
   });
+});
+
+test("Control delivers restore, resize and output in their stream order", async () => {
+  const target = await fixture("normal");
+  const delivery = holdCaptureReply();
+  const events: Array<{ type: string; cols?: number; rows?: number }> = [];
+  const fault = vi.fn();
+  const control = new Control(
+    { type: "recover", ...target.recovery },
+    {
+      restore: (screen) => events.push({ type: "restore", ...screen }),
+      resize: (cols, rows) => events.push({ type: "resize", cols, rows }),
+      output: () => events.push({ type: "output" }),
+      dead: () => {},
+      fault,
+    },
+    3000,
+  );
+  try {
+    await control.start();
+    const captured = control.capture();
+    await delivery.ready;
+    const resized = control.command("refresh-client -C 52x10");
+    await expect.poll(delivery.text).toContain("52x10");
+    await target.send("t");
+    await expect.poll(delivery.text).toContain("TAIL");
+    delivery.release();
+    await Promise.all([captured, resized]);
+    expect(events).toMatchObject([
+      { type: "restore", cols: 40, rows: 8 },
+      { type: "resize", cols: 52, rows: 10 },
+      { type: "output" },
+    ]);
+    expect(fault).not.toHaveBeenCalled();
+    await target.alive();
+  } finally {
+    await control.close();
+  }
 });
 
 test.each(["after", "before"] as const)(
@@ -362,23 +344,28 @@ test.each(["error", "timeout", "dispose", "restore"] as const)(
   "capture %s failure makes recording unavailable and leaves the program running",
   async (failure) => {
     const target = await fixture("normal");
-    if (failure === "error") controlTransport("error");
-    if (failure === "timeout" || failure === "dispose") controlTransport("hold");
+    // Holding replies keeps capture pending until the timeout or explicit disposal rejects it.
+    const delivery =
+      failure === "restore" ? undefined : holdCaptureReply({ failMetadata: failure === "error" });
+    const restore = vi.fn(() => {
+      if (failure === "restore") throw new AppError("io_error", "Restore interrupted");
+    });
     const control = new Control(
       { type: "recover", ...target.recovery },
-      { output: () => {}, resize: () => {}, dead: () => {}, fault: () => {} },
+      { output: () => {}, resize: () => {}, restore, dead: () => {}, fault: () => {} },
       1000,
     );
     try {
       await control.start();
-      const restore = vi.fn(() => {
-        if (failure === "restore") throw new AppError("io_error", "Restore interrupted");
-      });
-      const captureFailure = control.capture(restore).catch((cause: unknown) => cause);
+      const captureFailure = control.capture().catch((cause: unknown) => cause);
       const followingFailure =
         failure === "error"
           ? control.command("display-message -p FOLLOW").catch((cause: unknown) => cause)
           : undefined;
+      if (failure === "error") {
+        await delivery!.ready;
+        delivery!.release();
+      }
       if (failure === "dispose")
         control.dispose(new AppError("cancelled", "Closed during capture"));
       const cause = await captureFailure;

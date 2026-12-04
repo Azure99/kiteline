@@ -26,7 +26,10 @@ interface Pending {
   resolve: (result: string[]) => void;
   reject: (error: Error) => void;
   cancel: () => void;
-  onCaptureReply?: (lines: string[]) => void;
+  // Marks a capture-group member, whose reply is delivered while its line is handled, before later
+  // pane events. tmux skips the rest of a group after a failure, so a failed member faults Control.
+  // Its block is kept until the fault, so dispose rejects it too.
+  groupReply?: (lines: string[]) => void;
 }
 interface CapturedScreen {
   cols: number;
@@ -36,6 +39,7 @@ interface CapturedScreen {
 interface ControlEvents {
   output: (data: Buffer) => void;
   resize: (cols: number, rows: number) => void;
+  restore: (screen: CapturedScreen) => void;
   dead: (code: number | null) => void;
   fault: (error: Error) => void;
 }
@@ -64,6 +68,9 @@ export class Control {
   private disposed = false;
   private stderr = new BytePrefix(8192);
   private initializing = true;
+  // Pane events before the capture reply are already in the captured screen; later ones must
+  // reach the model.
+  private captured: boolean;
   private initialDeath?: number | null;
   identity?: TerminalIdentity;
   paused = false;
@@ -126,7 +133,9 @@ export class Control {
     private options: TerminalSource,
     private events: ControlEvents,
     private timeout: number,
-  ) {}
+  ) {
+    this.captured = options.type === "create";
+  }
 
   start() {
     return (this.starting ??= this.initialize().catch((error: unknown) => {
@@ -254,7 +263,7 @@ export class Control {
     if (this.initialDeath !== undefined) this.events.dead(this.initialDeath);
     return this.identity;
   }
-  async capture(restore: (screen: CapturedScreen) => void) {
+  async capture(): Promise<void> {
     if (this.disposed) throw new AppError("recording_unavailable", "Recording interrupted");
     const pane = this.identity!.paneId;
     let fields: number[] = [];
@@ -279,7 +288,7 @@ export class Control {
       const restoreCursorVisibility = `\x1b[?25${cursorVisible ? "h" : "l"}`;
       const restoreCursorKeys = `\x1b[?1${applicationCursor ? "h" : "l"}`;
       // Restore before readLines delivers notifications following this reply in the same chunk.
-      restore({
+      this.events.restore({
         cols: cols!,
         rows: rows!,
         data:
@@ -292,6 +301,7 @@ export class Control {
           restoreCursorVisibility +
           restoreCursorKeys,
       });
+      this.captured = true;
     });
     const completed = Promise.all([state, screen]);
     this.stdin!.write(
@@ -300,7 +310,7 @@ export class Control {
     );
     await completed;
   }
-  private expect(onCaptureReply?: (lines: string[]) => void) {
+  private expect(groupReply?: (lines: string[]) => void) {
     return new Promise<string[]>((resolve, reject) => {
       const cancel = this.schedule(() =>
         this.fail(new AppError("timeout", "tmux control command timed out")),
@@ -309,7 +319,7 @@ export class Control {
         resolve,
         reject,
         cancel,
-        onCaptureReply,
+        groupReply,
       });
     });
   }
@@ -356,10 +366,9 @@ export class Control {
         const error = text.startsWith("%error ")
           ? new AppError("command_failed", block.lines.join("\n"))
           : undefined;
-        if (block.pending.onCaptureReply) {
-          // Failed capture commands skip their group; keep the block so dispose rejects it too.
+        if (block.pending.groupReply) {
           if (error) throw error;
-          block.pending.onCaptureReply(block.lines);
+          block.pending.groupReply(block.lines);
         }
         this.block = undefined;
         block.pending.cancel();
@@ -384,7 +393,8 @@ export class Control {
     if (output) {
       if (this.identity && output[1] !== this.identity.paneId)
         throw new Error("An unexpected pane appeared in the managed terminal");
-      this.events.output(decodeOutput(line.subarray(output[0].length)));
+      const data = decodeOutput(line.subarray(output[0].length));
+      if (this.captured) this.events.output(data);
       return;
     }
     if (text.startsWith("%layout-change ")) {
@@ -399,7 +409,7 @@ export class Control {
             `%${layout.paneNumber}` !== this.identity.paneId))
       )
         throw new Error("Managed terminal layout changed");
-      this.events.resize(Number(layout.cols), Number(layout.rows));
+      if (this.captured) this.events.resize(Number(layout.cols), Number(layout.rows));
       return;
     }
     if (text.startsWith("%subscription-changed life ")) {

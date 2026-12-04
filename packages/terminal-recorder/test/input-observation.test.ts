@@ -26,7 +26,7 @@ test("Web admission, detach, competing conditions and queued expiry share one in
       rows: 3,
       historyLines: 100,
     },
-    { output: () => {}, resize: () => {}, dead: () => {}, fault: () => {} },
+    { output: () => {}, resize: () => {}, restore: () => {}, dead: () => {}, fault: () => {} },
     1000,
   );
   // The existing flow-control pause holds execution while admission remains synchronous.

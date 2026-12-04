@@ -23,7 +23,13 @@ test.each(["C#Sharp", "literal#(printf changed)", "end;", "space ' \" $"])(
         rows: 24,
         historyLines: 100,
       },
-      { output: () => {}, resize: () => {}, dead: () => {}, fault: (error) => faults.push(error) },
+      {
+        output: () => {},
+        resize: () => {},
+        restore: () => {},
+        dead: () => {},
+        fault: (error) => faults.push(error),
+      },
       3000,
     );
     try {
@@ -70,6 +76,7 @@ test.each([
     {
       output: () => {},
       resize: () => {},
+      restore: () => {},
       dead: end,
       fault: (error) => faults.push(error),
     },
