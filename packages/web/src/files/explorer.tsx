@@ -30,7 +30,7 @@ export interface FileExplorerActions {
   savingWithin(path: string): boolean;
   openFolder(path: string): void;
   openFile(entry: Entry, focusContent?: boolean): void;
-  select(path: string): void;
+  select(entry: Entry): void;
   rename(entry: Entry): void;
   upload(path: string): void;
   newDirectory(path: string): void;
@@ -56,7 +56,7 @@ export function FileExplorer({
   depth?: number;
   pages: Record<string, DirectoryPage>;
   expanded: Set<string>;
-  selected: Set<string>;
+  selected: ReadonlyMap<string, Entry>;
   currentFile?: string;
   mobile: boolean;
   selecting: boolean;
@@ -150,7 +150,7 @@ export function FileExplorer({
                     aria-label={t(($) => $.files.selectNamed, { name: entry.name })}
                     checked={!!entry.path && selected.has(entry.path)}
                     disabled={!entry.path || disabled}
-                    onChange={() => actions.select(entry.path!)}
+                    onChange={() => actions.select(entry)}
                     className="size-4 accent-primary"
                   />
                 </label>

@@ -715,7 +715,8 @@ export const zhCN = {
     downloadSelected: "下载所选文件",
     copySelected: "复制所选",
     moveSelected: "移动所选",
-    deleteSelected: "永久删除所选内容，不提供恢复。",
+    deleteSelected:
+      "永久删除所选内容，不提供恢复。所选项中的目录会连同内容一起删除，包括挂载在其中的其他文件系统里的数据；挂载点可能保留。",
     list: "文件列表",
     fileContent: "文件内容",
     renamed: "已重命名",
@@ -754,7 +755,6 @@ export const zhCN = {
     uploadTarget: "上传目标 {{name}}",
     completedItems_one: "已处理 {{count, number}} 项（含文件夹）",
     completedItems_other: "已处理 {{count, number}} 项（含文件夹）",
-    deleteSelectedMounted: "永久删除所选内容及目录内挂载的共用数据？挂载点可能保留。",
     imageDecodeFailed: "图片解码失败，可下载原文件",
   },
   git: {

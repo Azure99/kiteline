@@ -733,7 +733,8 @@ export const en = {
     downloadSelected: "Download selected file",
     copySelected: "Copy selected",
     moveSelected: "Move selected",
-    deleteSelected: "Permanently delete the selected items? This cannot be undone.",
+    deleteSelected:
+      "Permanently delete the selected items? This cannot be undone. Directories among them are deleted with their contents, including data on other filesystems mounted inside them; mount points may remain.",
     list: "File list",
     fileContent: "File content",
     renamed: "Renamed",
@@ -772,8 +773,6 @@ export const en = {
     uploadTarget: "Upload destination for {{name}}",
     completedItems_one: "Processed {{count, number}} item (including folders)",
     completedItems_other: "Processed {{count, number}} items (including folders)",
-    deleteSelectedMounted:
-      "Permanently delete the selected items and any shared data mounted inside them? Mount points may remain.",
     imageDecodeFailed: "The image could not be decoded. You can download the original file.",
   },
   git: {

@@ -11,7 +11,12 @@ export interface DirectoryPage {
 }
 export type DirectoryReadMode = "refresh" | "append" | "background";
 
-export function useFileBrowser(deviceId: string, workspaceId: string, active: boolean) {
+export function useFileBrowser(
+  deviceId: string,
+  workspaceId: string,
+  active: boolean,
+  onListed: (listing: FileListing) => void,
+) {
   const [pages, setPages] = useState<Record<string, DirectoryPage>>({});
   const pagesRef = useRef(pages);
   pagesRef.current = pages;
@@ -97,6 +102,7 @@ export function useFileBrowser(deviceId: string, workspaceId: string, active: bo
         delete next[path];
         pagesRef.current = { ...next, [result.path]: { listing, busy: false } };
         setPages(pagesRef.current);
+        onListed(listing);
         return listing;
       } catch (error) {
         if (!controller.signal.aborted) {
@@ -131,7 +137,7 @@ export function useFileBrowser(deviceId: string, workspaceId: string, active: bo
         }
       }
     },
-    [deviceId, workspaceId],
+    [deviceId, workspaceId, onListed],
   );
   useEffect(() => {
     enabled.current = active;

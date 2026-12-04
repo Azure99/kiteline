@@ -1,6 +1,14 @@
 import type { WorkspaceRecord } from "../workspace/memory";
 import { useTranslation } from "react-i18next";
-import { useEffect, useEffectEvent, useRef, useState, type ReactNode, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import {
   ArrowUp,
   FilePlus2,
@@ -15,7 +23,7 @@ import {
   Download,
   Search,
 } from "lucide-react";
-import type { Device, Entry, Workspace } from "@kiteline/shared/protocol";
+import type { Device, Entry, FileListing, Workspace } from "@kiteline/shared/protocol";
 import { IconButton } from "../components/icon-button";
 import { ErrorNotice } from "../components/error-notice";
 import { rpc } from "../lib/api";
@@ -36,6 +44,7 @@ import { FileDetails } from "./file-details";
 import { FileNameDialog, type NameAction } from "./name-dialog";
 import { isWithin, movedPath, parentPath } from "./paths";
 import { useFileBrowser, type DirectoryReadMode } from "./use-browser";
+import { reconcileFileSelection } from "./selection";
 import type { DraftStore } from "./drafts";
 import { renameFile } from "./actions";
 import { fileNavigationView, showDraft } from "./navigation";
@@ -100,7 +109,8 @@ export function FileBrowser({
   const folderLabel = folder === "." ? workspace.name : folder;
   const [revealError, setRevealError] = useState<unknown>();
   const [expanded, setExpanded] = useState(new Set(["."]));
-  const [selected, setSelected] = useState(new Set<string>());
+  // A paged refresh can move selected entries outside the currently loaded window.
+  const [selected, setSelected] = useState(new Map<string, Entry>());
   const [selecting, setSelecting] = useState(false);
   const [action, setAction] = useState<NameAction>();
   const [details, setDetails] = useState<Entry>();
@@ -112,7 +122,15 @@ export function FileBrowser({
   const list = useRef<HTMLElement>(null);
   const previousFolder = useRef(folder);
   const enabled = device.status === "online";
-  const { pages, load, forget } = useFileBrowser(device.id, workspace.id, visible && enabled);
+  const onListed = useCallback((listing: FileListing) => {
+    setSelected((current) => reconcileFileSelection(current, listing));
+  }, []);
+  const { pages, load, forget } = useFileBrowser(
+    device.id,
+    workspace.id,
+    visible && enabled,
+    onListed,
+  );
   useEffect(() => {
     const previous = previousFolder.current;
     if (previous === folder) return;
@@ -204,7 +222,7 @@ export function FileBrowser({
     updateWorkspaceQuery(target, query, { ...fileNavigationView(memory), ...options });
   }
   function enter(path: string) {
-    setSelected(new Set());
+    setSelected(new Map());
     updateQuery({
       folder: path,
     });
@@ -277,30 +295,26 @@ export function FileBrowser({
           if (isWithin(path, item.path)) affected.add(path);
     }
     for (const path of affected) void load(path, "refresh");
-    setSelected(new Set());
+    setSelected(new Map());
   });
   useEffect(() => {
     window.addEventListener("kiteline:files-operated", operated);
     return () => window.removeEventListener("kiteline:files-operated", operated);
   }, []);
-  const entries = new Map(
-    Object.values(pages)
-      .flatMap((page) => page.listing?.entries.items ?? [])
-      .map((entry) => [entry.path, entry]),
+  const selectedEntries = [...selected.values()];
+  const downloadable = selectedEntries.filter(
+    (entry) => entry.kind === "file" || entry.kind === "symlink",
   );
-  const downloadable = [...selected].filter((path) => {
-    const entry = entries.get(path);
-    return entry?.kind === "file" || entry?.kind === "symlink";
-  });
   function selectedAction(kind: FileAction["kind"]) {
-    const paths = [...selected].filter(
-      (path) =>
-        ![...selected].some(
+    const chosen = selectedEntries.filter(
+      (entry) =>
+        !selectedEntries.some(
           (other) =>
-            other !== path && entries.get(other)?.kind === "directory" && isWithin(path, other),
+            other.path !== entry.path &&
+            other.kind === "directory" &&
+            isWithin(entry.path!, other.path!),
         ),
     );
-    const chosen = paths.flatMap((path) => (entries.get(path) ? [entries.get(path)!] : []));
     if (chosen.length) onOperation({ kind, entries: chosen }, folder);
   }
   const savingWithin = (path: string) => store.savingWithin(device.id, workspace.id, path);
@@ -308,11 +322,12 @@ export function FileBrowser({
     savingWithin,
     openFolder: enter,
     openFile: open,
-    select(path) {
+    select(entry) {
+      const path = entry.path!;
       setSelected((old) => {
-        const next = new Set(old);
+        const next = new Map(old);
         if (next.has(path)) next.delete(path);
-        else next.add(path);
+        else next.set(path, entry);
         return next;
       });
     },
@@ -494,7 +509,7 @@ export function FileBrowser({
               <MenuItem
                 onClick={() => {
                   setSelecting((value) => !value);
-                  setSelected(new Set());
+                  setSelected(new Map());
                 }}
               >
                 <ListChecks />
@@ -523,9 +538,9 @@ export function FileBrowser({
               onClick={async () => {
                 // Blink drops excess downloads in its per-frame burst window. Await each gap
                 // so delayed timers cannot release the whole batch together.
-                for (const [index, path] of downloadable.entries()) {
+                for (const [index, entry] of downloadable.entries()) {
                   if (index) await new Promise((resolve) => setTimeout(resolve, downloadSpacingMs));
-                  download(path);
+                  download(entry.path!);
                 }
               }}
             >
@@ -540,14 +555,14 @@ export function FileBrowser({
             </IconButton>
             <IconButton
               label={t(($) => $.files.moveSelected)}
-              disabled={!enabled || [...selected].some(savingWithin)}
+              disabled={!enabled || [...selected.keys()].some(savingWithin)}
               onClick={() => selectedAction("move")}
             >
               <FolderInput />
             </IconButton>
             <IconButton
               label={t(($) => $.common.delete)}
-              disabled={!enabled || [...selected].some(savingWithin)}
+              disabled={!enabled || [...selected.keys()].some(savingWithin)}
               onClick={() => selectedAction("delete")}
             >
               <Trash2 />
@@ -618,7 +633,7 @@ export function FileBrowser({
               moveViewPaths([{ from: result.from, to: result.to }]);
             }
             void load(parentPath(result.to), "refresh");
-            setSelected(new Set());
+            setSelected(new Map());
           }}
         />
       )}

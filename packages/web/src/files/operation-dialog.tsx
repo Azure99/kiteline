@@ -232,11 +232,9 @@ export function FileOperationDialog({
           <div className="scroll-area min-h-0 space-y-3 overflow-auto p-4">
             {action.kind === "delete" ? (
               <p className="text-sm">
-                {t(($) =>
-                  rows.some((row) => row.entry.kind === "directory")
-                    ? $.files.deleteSelectedMounted
-                    : $.files.deleteSelected,
-                )}
+                {/* Selections retained outside the current page may have stale types,
+                so always include the directory warning. */}
+                {t(($) => $.files.deleteSelected)}
               </p>
             ) : (
               <label className="block space-y-1 text-sm">
