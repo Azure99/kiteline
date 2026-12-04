@@ -93,7 +93,7 @@ Shortcuts run one command in the login shell; the session ends when that command
 
 Oversized pastes are not sent and show "Pasted text exceeds the input limit". The web terminal does not display images from programs.
 
-When a program requests a copy through OSC 52, “Program copy” and the line count appear at the top right of the terminal. Click it to write to your local clipboard; dismissing the prompt discards the request.
+When a program requests a copy through OSC 52, the workbench shows a “Program copy” prompt. Nothing is written to your local clipboard until you click it; dismissing it discards the request.
 
 On desktop, Ctrl-click a URL in terminal output to open it, or Cmd-click on macOS; plain clicks operate the terminal. On a phone, select a complete HTTP(S) URL and choose “Open link” from the selection menu.
 
@@ -159,7 +159,7 @@ In the editor, Tab indents; press Escape, then immediately press Tab or Shift+Ta
 
 The file editor and Git diffs highlight syntax by filename. Diffs contain partial context, so multiline comments or strings can be colored incorrectly; use the source text to interpret them.
 
-Choose “Find / replace” from “More file actions” to search the current draft, including unsaved edits. Replacements change the draft; Save writes them to disk. File font size is also set in this menu (10–24px), independent of the terminal font size.
+Choose “Find / replace” from “More file actions” to search the current draft, including unsaved edits. Replacements change the draft; Save writes them to disk.
 
 In the file source toolbar, “Copy code line reference” copies the whole lines touched by the selection (or the cursor line when nothing is selected), with the device, workspace, relative path and line numbers. It includes unsaved edits; paste it manually into the target terminal.
 
@@ -194,7 +194,7 @@ Drafts are kept only in the current page's memory:
 
 ### Save conflicts
 
-Save submits a named file directly. Only when that save encounters a disk version conflict does it read the current disk content and offer to overwrite that version, view the disk content, or cancel. Cancel keeps the draft. When viewing the disk content, you can also load the disk version and discard the draft.
+If saving encounters a disk version conflict, the workbench reads the current disk content and offers to overwrite that version, view the disk content, or cancel. Cancel keeps the draft. When viewing the disk content, you can also load the disk version and discard the draft.
 
 Overwrite applies only to the version read in the dialog. If that version changes again, the overwrite is rejected; check again before deciding. Overwrite is unavailable if the read fails. If the conflict dialog shows that the original file no longer exists, choose “Save as” and enter a new path.
 

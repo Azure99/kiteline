@@ -28,7 +28,7 @@
 
 ## 打开与编辑
 
-文件正文、Markdown 和只读文本预览共用 `packages/web/src/files/font-size.ts` 的字号设置。操作及范围见[使用工作台](../guide/usage.md#打开与编辑)。
+文件正文、Markdown 和只读文本预览共用 `packages/web/src/files/font-size.ts` 的字号设置。
 
 ### 内容识别
 
