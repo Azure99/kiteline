@@ -14,6 +14,7 @@ process.stdin.on("data", (data) => {
     if (key === "t") process.stdout.write("TAIL" + report);
     if (key === "r") process.stdout.write(report);
     if (key === "x") process.stdout.write("X");
+    if (key === "q") process.exit(23);
   }
 });
 writeFileSync(join(directory, "ready"), String(process.pid));

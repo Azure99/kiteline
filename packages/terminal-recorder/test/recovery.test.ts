@@ -5,7 +5,11 @@ import { PassThrough, Writable } from "node:stream";
 import { expect, onTestFinished, test, vi } from "vitest";
 import headless from "@xterm/headless";
 import { AppError, type TerminalNotice } from "@kiteline/shared/protocol";
-import type { RecorderMessage, RecoverTerminal } from "@kiteline/shared/protocol/ipc";
+import type {
+  RecorderMessage,
+  RecoverTerminal,
+  TerminalEvent,
+} from "@kiteline/shared/protocol/ipc";
 import { shellWords, tmux } from "@kiteline/shared/terminal/node";
 import { RecordedSession } from "../src/session.js";
 import { Control } from "../src/control.js";
@@ -92,6 +96,56 @@ function controlTransport(
   };
 }
 
+function holdCaptureReply() {
+  let held: Buffer[] | undefined;
+  let delivered!: PassThrough;
+  let captured!: () => void;
+  const ready = new Promise<void>((resolve) => (captured = resolve));
+  transport.wrap = (child) => {
+    const stdout = child.stdout;
+    const stdin = child.stdin;
+    delivered = new PassThrough();
+    const input = new Writable({
+      write(chunk: Buffer, _encoding, callback) {
+        if (chunk.toString().includes("capture-pane")) held = [];
+        stdin.write(chunk, callback);
+      },
+    });
+    Object.defineProperty(child, "stdout", { value: delivered });
+    Object.defineProperty(child, "stdin", { value: input });
+    stdout.on("data", (chunk: Buffer) => {
+      if (!held) delivered.write(chunk);
+      else {
+        held.push(chunk);
+        if (
+          (Buffer.concat(held)
+            .toString()
+            .match(/^%end /gm)?.length ?? 0) >= 2
+        )
+          captured();
+      }
+    });
+    stdout.on("end", () => delivered.end());
+    stdout.on("error", (error) => delivered.destroy(error));
+  };
+  return {
+    ready,
+    text: () => Buffer.concat(held ?? []).toString(),
+    deliver(pattern: RegExp) {
+      const text = Buffer.concat(held!).toString();
+      const match = pattern.exec(text);
+      if (!match) throw new Error("Expected a held tmux notification");
+      held = [Buffer.from(text.slice(0, match.index) + text.slice(match.index + match[0].length))];
+      delivered.write(match[0]);
+    },
+    release() {
+      const chunk = Buffer.concat(held!);
+      held = undefined;
+      delivered.write(chunk);
+    },
+  };
+}
+
 async function fixture(buffer: "normal" | "alternate") {
   const directory = await mkdtemp("/var/tmp/kiteline-recovery-");
   const socket = join(directory, "tmux.sock");
@@ -150,6 +204,7 @@ async function fixture(buffer: "normal" | "alternate") {
     messages,
     recovery,
     send: (text: string) => tmux(socket, ["send-keys", "-t", identity.paneId, "-l", text]),
+    exit: () => tmux(socket, ["send-keys", "-t", identity.paneId, "-l", "q"]),
     async alive() {
       expect(await tmux(socket, ["display-message", "-p", "#{pane_pid}:#{pane_dead}"])).toBe(
         `${pid}:0\n`,
@@ -230,6 +285,78 @@ test.each([
   if (sample.mode === "tail") expect(notices()).toHaveLength(1);
   await target.alive();
 });
+
+test("recovery applies layout changes following the capture reply in the same chunk", async () => {
+  const target = await fixture("normal");
+  const delivery = holdCaptureReply();
+  const session = target.recover();
+  const events: TerminalEvent[] = [];
+  const detach = await session.model.attach(
+    "retained",
+    1000,
+    () => {},
+    (event) => events.push(event),
+    new AbortController().signal,
+  );
+  const started = session.start();
+  await delivery.ready;
+  const resized = session.control.command("refresh-client -C 52x10");
+  await expect.poll(delivery.text).toContain("52x10");
+  delivery.release();
+  await Promise.all([started, resized]);
+  detach();
+  expect(events.slice(0, 2)).toMatchObject([
+    { type: "output" },
+    { type: "resize", cols: 52, rows: 10 },
+  ]);
+  expect(await session.model.observe({}, true)).toMatchObject({
+    cols: 52,
+    rows: 10,
+    screen: [{ text: "BEFORE" }, ...Array.from({ length: 9 }, () => ({ text: "" }))],
+  });
+});
+
+test.each(["after", "before"] as const)(
+  "pane exit delivered %s the capture reply preserves recovery failure",
+  async (order) => {
+    const target = await fixture("alternate");
+    target.messages.length = 0;
+    const delivery = holdCaptureReply();
+    const session = target.recover();
+    const started = session.start().catch((cause: unknown) => cause);
+    await delivery.ready;
+    await target.exit();
+    const death = /^%subscription-changed life .* : 1(?: \d*)?\n/m;
+    await expect.poll(delivery.text, { timeout: 5000 }).toMatch(death);
+    if (order === "before") {
+      delivery.deliver(death);
+      await expect
+        .poll(() => target.messages.some((message) => message.type === "ended"))
+        .toBe(true);
+    }
+    delivery.release();
+    const cause = await started;
+    if (order === "after") expect(cause).toMatchObject({ code: "recording_unavailable" });
+    else {
+      expect(cause).toBeInstanceOf(Error);
+      expect(cause).toMatchObject({ message: "Control closed" });
+      expect(cause).not.toBeInstanceOf(AppError);
+    }
+    expect(target.messages).toEqual([
+      ...(order === "after"
+        ? [
+            {
+              type: "program.status",
+              sessionId: "recovery",
+              summary: { states: [], records: 0 },
+            },
+          ]
+        : []),
+      { type: "ended", sessionId: "recovery", exitCode: 23 },
+    ]);
+  },
+  10000,
+);
 
 test.each(["error", "timeout", "dispose", "restore"] as const)(
   "capture %s failure makes recording unavailable and leaves the program running",
