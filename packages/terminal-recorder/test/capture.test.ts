@@ -69,9 +69,10 @@ test.each([
       )
       .toEqual({ state: expectedState, lines: [firstLine, "READY", lastLine] });
 
-    const captured = await control.capture();
-    model.resize(captured.cols, captured.rows);
-    model.output(Buffer.from(captured.data));
+    await control.capture((captured) => {
+      model.resize(captured.cols, captured.rows);
+      model.output(Buffer.from(captured.data));
+    });
     expect(await model.observe({ attrs: true }, true)).toMatchObject({
       cols,
       rows,

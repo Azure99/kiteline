@@ -26,6 +26,12 @@ interface Pending {
   resolve: (result: string[]) => void;
   reject: (error: Error) => void;
   cancel: () => void;
+  onCaptureReply?: (lines: string[]) => void;
+}
+interface CapturedScreen {
+  cols: number;
+  rows: number;
+  data: string;
 }
 interface ControlEvents {
   output: (data: Buffer) => void;
@@ -248,48 +254,63 @@ export class Control {
     if (this.initialDeath !== undefined) this.events.dead(this.initialDeath);
     return this.identity;
   }
-  async capture() {
+  async capture(restore: (screen: CapturedScreen) => void) {
+    if (this.disposed) throw new AppError("recording_unavailable", "Recording interrupted");
     const pane = this.identity!.paneId;
-    const format = await this.command(
-      `display-message -p -t ${pane} '#{pane_width} #{pane_height} #{alternate_on} #{cursor_x} #{cursor_y} #{cursor_flag} #{keypad_cursor_flag}'`,
+    let fields: number[] = [];
+    const state = this.expect((format) => {
+      const values = format[0]?.split(" ").map(Number);
+      if (!values || values.length !== 7 || values.some((value) => !Number.isSafeInteger(value)))
+        throw new AppError("io_error", "Could not read the existing terminal screen");
+      fields = values;
+    });
+    const screen = this.expect((lines) => {
+      const [cols, rows, alternate, cursorX, cursorY, cursorVisible, applicationCursor] = fields;
+      const resetTerminal = "\x1bc";
+      const restoreBuffer = alternate ? "\x1b[?1049h" : "";
+      const disableWrapping = "\x1b[?7l";
+      // Position each row directly, including the last row, so recovery cannot scroll it away.
+      const restoreRows = lines
+        .slice(0, rows)
+        .map((line, index) => `\x1b[${index + 1};1H${line}\x1b[0m`)
+        .join("");
+      const enableWrapping = "\x1b[?7h";
+      const restoreCursor = `\x1b[${cursorY! + 1};${cursorX! + 1}H`;
+      const restoreCursorVisibility = `\x1b[?25${cursorVisible ? "h" : "l"}`;
+      const restoreCursorKeys = `\x1b[?1${applicationCursor ? "h" : "l"}`;
+      // Restore before readLines delivers notifications following this reply in the same chunk.
+      restore({
+        cols: cols!,
+        rows: rows!,
+        data:
+          resetTerminal +
+          restoreBuffer +
+          disableWrapping +
+          restoreRows +
+          enableWrapping +
+          restoreCursor +
+          restoreCursorVisibility +
+          restoreCursorKeys,
+      });
+    });
+    const completed = Promise.all([state, screen]);
+    this.stdin!.write(
+      `display-message -p -t ${pane} '#{pane_width} #{pane_height} #{alternate_on} #{cursor_x} #{cursor_y} #{cursor_flag} #{keypad_cursor_flag}' ; ` +
+        `capture-pane -p -e -t ${pane}\n`,
     );
-    const fields = format[0]?.split(" ").map(Number);
-    if (!fields || fields.length !== 7 || fields.some((value) => !Number.isSafeInteger(value)))
-      throw new AppError("io_error", "Could not read the existing terminal screen");
-    const [cols, rows, alternate, cursorX, cursorY, cursorVisible, applicationCursor] = fields;
-    const lines = await this.command(`capture-pane -p -e -t ${pane}`);
-    const resetTerminal = "\x1bc";
-    const restoreBuffer = alternate ? "\x1b[?1049h" : "";
-    const disableWrapping = "\x1b[?7l";
-    // Position each row directly, including the last row, so recovery cannot scroll it away.
-    const restoreRows = lines
-      .slice(0, rows)
-      .map((line, index) => `\x1b[${index + 1};1H${line}\x1b[0m`)
-      .join("");
-    const enableWrapping = "\x1b[?7h";
-    const restoreCursor = `\x1b[${cursorY! + 1};${cursorX! + 1}H`;
-    const restoreCursorVisibility = `\x1b[?25${cursorVisible ? "h" : "l"}`;
-    const restoreCursorKeys = `\x1b[?1${applicationCursor ? "h" : "l"}`;
-    return {
-      cols: cols!,
-      rows: rows!,
-      data:
-        resetTerminal +
-        restoreBuffer +
-        disableWrapping +
-        restoreRows +
-        enableWrapping +
-        restoreCursor +
-        restoreCursorVisibility +
-        restoreCursorKeys,
-    };
+    await completed;
   }
-  private expect() {
+  private expect(onCaptureReply?: (lines: string[]) => void) {
     return new Promise<string[]>((resolve, reject) => {
       const cancel = this.schedule(() =>
         this.fail(new AppError("timeout", "tmux control command timed out")),
       );
-      this.pending.push({ resolve, reject, cancel });
+      this.pending.push({
+        resolve,
+        reject,
+        cancel,
+        onCaptureReply,
+      });
     });
   }
   command(value: string) {
@@ -332,10 +353,17 @@ export class Control {
     if (this.block) {
       const block = this.block;
       if (text === `%end ${block.guard}` || text === `%error ${block.guard}`) {
+        const error = text.startsWith("%error ")
+          ? new AppError("command_failed", block.lines.join("\n"))
+          : undefined;
+        if (block.pending.onCaptureReply) {
+          // Failed capture commands skip their group; keep the block so dispose rejects it too.
+          if (error) throw error;
+          block.pending.onCaptureReply(block.lines);
+        }
         this.block = undefined;
         block.pending.cancel();
-        if (text.startsWith("%error "))
-          block.pending.reject(new AppError("command_failed", block.lines.join("\n")));
+        if (error) block.pending.reject(error);
         else block.pending.resolve(block.lines);
       } else {
         block.bytes += line.length;

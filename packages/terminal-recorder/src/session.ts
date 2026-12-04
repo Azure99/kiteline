@@ -28,6 +28,7 @@ export class RecordedSession {
   private starting?: Promise<TerminalIdentity>;
   private closing?: Promise<void>;
   private initialized: boolean;
+  private receiving: boolean;
   constructor(
     readonly options: TerminalSource,
     readonly config: RecorderConfig,
@@ -35,6 +36,7 @@ export class RecordedSession {
     private release: () => void,
   ) {
     this.initialized = options.type === "create";
+    this.receiving = this.initialized;
     this.model = new Model(
       { cols: options.cols, rows: options.rows, historyLines: options.historyLines },
       {
@@ -53,10 +55,10 @@ export class RecordedSession {
       options,
       {
         output: (data) => {
-          if (this.initialized) this.model.output(data);
+          if (this.receiving) this.model.output(data);
         },
         resize: (cols, rows) => {
-          if (this.initialized) this.model.resize(cols, rows);
+          if (this.receiving) this.model.resize(cols, rows);
         },
         dead: (code) => this.finish(code),
         fault: (error) => this.fault(error),
@@ -91,11 +93,20 @@ export class RecordedSession {
       await this.control.command(`delete-buffer -b ${webInputBuffer}`).catch((error: unknown) => {
         if (!isMissingInputBuffer(error)) throw error;
       });
-      const snapshot = await this.control.capture();
-      this.model.resize(snapshot.cols, snapshot.rows);
-      this.model.output(Buffer.from(snapshot.data));
+      let publication: Promise<void> | undefined;
+      await this.control.capture((snapshot) => {
+        this.model.resize(snapshot.cols, snapshot.rows);
+        this.model.output(Buffer.from(snapshot.data));
+        publication = this.model.ordered(() => {
+          if (this.failed || this.ended)
+            throw new AppError("recording_unavailable", "Terminal ended or recording interrupted");
+          // Synthetic restore stays silent; the first real report must publish its appearance.
+          this.initialized = true;
+        });
+        this.receiving = true;
+      });
+      await publication;
       await this.model.checkpointNow();
-      this.initialized = true;
       this.emit({
         type: "program.status",
         sessionId: this.options.sessionId,
