@@ -51,7 +51,6 @@ export function CommitBox({
   } else if (!status.stagedCount) {
     blockedReason = t(($) => $.git.commitNoStaged);
   }
-  const available = blockedReason === undefined;
   const reason = blockedReason ?? (!message.trim() ? t(($) => $.git.commitNoMessage) : undefined);
   const submit = () => {
     if (!status || reason !== undefined) return;
@@ -62,16 +61,6 @@ export function CommitBox({
     });
     setOpen(false);
   };
-  const input = (
-    <Textarea
-      aria-label={t(($) => $.git.commitMessage)}
-      placeholder={t(($) => $.git.commitMessage)}
-      rows={3}
-      autoFocus={!mobile}
-      value={message}
-      onChange={(event) => actions.message(target, event.target.value)}
-    />
-  );
   const button = (
     <Button disabled={reason !== undefined} focusableWhenDisabled onClick={submit}>
       <Check />
@@ -80,25 +69,8 @@ export function CommitBox({
   );
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      {mobile ? (
-        <div className="shrink-0 border-t border-border p-2">
-          <Button
-            className="w-full"
-            disabled={!available}
-            focusableWhenDisabled
-            onClick={() => setOpen(true)}
-          >
-            <Check />
-            {t(($) => $.git.commit)}
-          </Button>
-          {!available && reason && (
-            <p role="status" className="mt-2 text-xs text-muted-foreground">
-              {reason}
-            </p>
-          )}
-        </div>
-      ) : (
-        <div className="flex min-h-11 shrink-0 items-center gap-1 border-t border-border p-1.5">
+      <div className="shrink-0 border-t border-border p-1.5">
+        <div className="flex items-center gap-1">
           <DialogTrigger
             render={
               <Button
@@ -115,7 +87,12 @@ export function CommitBox({
           </DialogTrigger>
           {button}
         </div>
-      )}
+        {mobile && blockedReason && (
+          <p role="status" className="mt-2 text-xs text-muted-foreground">
+            {blockedReason}
+          </p>
+        )}
+      </div>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>{t(($) => $.git.commit)}</DialogTitle>
@@ -134,7 +111,14 @@ export function CommitBox({
             </p>
             {status && <p>{t(($) => $.git.commitStagedCount, { count: status.stagedCount })}</p>}
           </div>
-          {input}
+          <Textarea
+            aria-label={t(($) => $.git.commitMessage)}
+            placeholder={t(($) => $.git.commitMessage)}
+            rows={3}
+            autoFocus={!mobile}
+            value={message}
+            onChange={(event) => actions.message(target, event.target.value)}
+          />
           {reason && (
             <p role="status" className="text-xs text-muted-foreground">
               {reason}
