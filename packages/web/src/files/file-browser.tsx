@@ -74,7 +74,6 @@ export function FileBrowser({
   onShowNavigationResults,
   onCloseNavigation,
   onOpenFile,
-  observeContent,
   store,
   onUpload,
   onOperation,
@@ -92,7 +91,6 @@ export function FileBrowser({
   onShowNavigationResults(): void;
   onCloseNavigation(): void;
   onOpenFile(request: OpenFileRequest): void;
-  observeContent(signal: AbortSignal): Promise<void>;
   store: DraftStore;
   onUpload(files: File[], folder: string): void;
   onOperation(action: FileAction, folder: string): void;
@@ -100,8 +98,9 @@ export function FileBrowser({
 }) {
   const { t, i18n } = useTranslation();
 
-  const visible = browsing || contentVisible;
   const route = useRoute();
+  const searching = route.query.search === true;
+  const directoryVisible = browsing && !searching;
   const mobile = useMobile();
   const folder = route.query.folder ?? ".";
   const reveal = route.query.reveal;
@@ -122,13 +121,14 @@ export function FileBrowser({
   const list = useRef<HTMLElement>(null);
   const previousFolder = useRef(folder);
   const enabled = device.status === "online";
+  const directoryActive = directoryVisible && enabled;
   const onListed = useCallback((listing: FileListing) => {
     setSelected((current) => reconcileFileSelection(current, listing));
   }, []);
   const { pages, load, forget } = useFileBrowser(
     device.id,
     workspace.id,
-    visible && enabled,
+    directoryActive,
     onListed,
   );
   useEffect(() => {
@@ -145,17 +145,15 @@ export function FileBrowser({
     ).find((element) => element.dataset.entryPath === previous);
     row?.scrollIntoView({ block: "center" });
   }, [folder, mobile, pages]);
-  const initialRoot = browsing && enabled && !mobile && !reveal && pages["."] === undefined;
+  const initialRoot = directoryActive && !mobile && !reveal && pages["."] === undefined;
   useEffect(() => {
     if (initialRoot) void load(".", "refresh");
   }, [initialRoot, load]);
-  const searching = route.query.search === true;
-  useWorkspaceRefresh(device.id, workspace.id, visible && enabled, async (signal) => {
-    await refresh("background", signal);
-    if (!signal.aborted) await observeContent(signal);
-  });
+  useWorkspaceRefresh(device.id, workspace.id, directoryActive, (signal) =>
+    refresh("background", signal),
+  );
   useEffect(() => {
-    if (!visible || !enabled || folder === ".") return;
+    if (!directoryActive || folder === ".") return;
     const deviceTarget = { deviceId: device.id, workspaceId: workspace.id };
     let active = true;
     void load(folder, "refresh").then((listing) => {
@@ -172,10 +170,10 @@ export function FileBrowser({
     return () => {
       active = false;
     };
-  }, [visible, enabled, folder, load, device.id, workspace.id]);
+  }, [directoryActive, folder, load, device.id, workspace.id]);
   useEffect(() => {
     setRevealError(undefined);
-    if (!visible || !enabled || !reveal || device.environment?.os !== "macos") return;
+    if (!directoryActive || !reveal || device.environment?.os !== "macos") return;
     const controller = new AbortController();
     const target = { deviceId: device.id, workspaceId: workspace.id };
     void rpc(
@@ -205,7 +203,7 @@ export function FileBrowser({
         if (!controller.signal.aborted) setRevealError(error);
       });
     return () => controller.abort();
-  }, [visible, enabled, reveal, device.id, device.environment?.os, workspace.id]);
+  }, [directoryActive, reveal, device.id, device.environment?.os, workspace.id]);
   useEffect(() => {
     const written = (event: WindowEventMap["kiteline:file-written"]) => {
       const target = event.detail;

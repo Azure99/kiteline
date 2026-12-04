@@ -261,7 +261,7 @@ export function FileExplorer({
           {t(($) => $.files.emptyDirectory)}
         </p>
       )}
-      {page?.listing?.entries.nextCursor && (
+      {page?.listing?.entries.truncated && (
         <Button
           variant="ghost"
           className="w-full"

@@ -3,7 +3,7 @@ import { childPath } from "./paths";
 
 export function reconcileFileSelection(selected: Map<string, Entry>, listing: FileListing) {
   if (!selected.size) return selected;
-  const complete = !listing.entries.nextCursor && !listing.entries.truncated;
+  const complete = !listing.entries.truncated;
   const children = new Map(listing.entries.items.map((entry) => [entry.path, entry]));
   let next = selected;
   for (const [path, entry] of selected) {

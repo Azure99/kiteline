@@ -37,7 +37,7 @@ test("pagination retains selected source objects outside the refreshed loaded wi
   const beta = entry("notes/beta.txt");
   const listing = directory("notes", [beta]);
   for (const entries of [
-    { ...listing.entries, nextCursor: "next-page" },
+    { ...listing.entries, truncated: true, nextCursor: "next-page" },
     { ...listing.entries, truncated: true },
   ]) {
     const next = reconcileFileSelection(select(alpha, beta), { ...listing, entries });
@@ -51,6 +51,7 @@ test("a partial refresh updates selected source metadata without dropping other 
   const after = entry("notes/alpha.txt", "symlink");
   const beta = entry("notes/beta.txt");
   const listing = directory("notes", [after]);
+  listing.entries.truncated = true;
   listing.entries.nextCursor = "next-page";
   expect([...reconcileFileSelection(select(before, beta), listing).values()]).toEqual([
     after,
@@ -75,4 +76,11 @@ test("a directory replaced by a file no longer retains selected descendants", ()
     directory(".", [replacement]),
   );
   expect([...next.values()]).toEqual([replacement]);
+});
+
+test("an incomplete root keeps selections beneath top-level directories outside its loaded window", () => {
+  const selected = select(entry("unloaded/deep/file.txt"));
+  const listing = directory(".", [entry("loaded", "directory")]);
+  listing.entries.truncated = true;
+  expect(reconcileFileSelection(selected, listing)).toBe(selected);
 });

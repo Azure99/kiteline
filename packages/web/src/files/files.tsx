@@ -11,6 +11,7 @@ import {
   useRoute,
 } from "../lib/navigation";
 import { useMobile } from "../lib/use-mobile";
+import { useWorkspaceRefresh } from "../lib/use-workspace-refresh";
 import type { useTerminalFocus } from "../terminal/use-terminal-focus";
 import type { FilePage } from "../workspace/pages";
 import { DraftView, type DraftViewHandle } from "./draft-view";
@@ -65,6 +66,10 @@ export function Files({
   const target = { deviceId: device.id, workspaceId: workspace.id };
   const draft = page && store.find({ ...target, path: page.path }, page.draftId);
   const enabled = device.status === "online";
+  useWorkspaceRefresh(device.id, workspace.id, contentVisible && enabled, async (signal) => {
+    const draft = page && store.find({ ...target, path: page.path }, page.draftId);
+    if (draft) await store.observe(draft, signal);
+  });
   const search = useRef<FileSearchHandle>(null);
   const draftView = useRef<DraftViewHandle>(null);
   const [navigationHost, setNavigationHost] = useState<HTMLDivElement | null>(null);
@@ -209,10 +214,6 @@ export function Files({
             request.position ? { path: request.path, position: request.position } : undefined,
           );
         }
-      }}
-      observeContent={async (signal) => {
-        const draft = page && store.find({ ...target, path: page.path }, page.draftId);
-        if (draft) await store.observe(draft, signal);
       }}
     >
       <section
