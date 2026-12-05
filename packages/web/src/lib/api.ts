@@ -6,6 +6,7 @@ import { observeServerVersion } from "./release";
 
 export { ApiError, apiError } from "@kiteline/shared/protocol/client";
 export const {
+  responseError,
   request,
   api,
   post,

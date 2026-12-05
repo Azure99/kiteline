@@ -396,6 +396,34 @@ test("explicit replacement maps the version and preserves HTTP 200 failed and un
   expect(server.requests.map((request) => request.method)).toEqual(["POST", "PUT", "POST", "PUT"]);
 });
 
+test.each([
+  ["missing result", { outcome: "succeeded" }],
+  ["missing size", { outcome: "succeeded", result: { path: remotePath } }],
+  ["invalid outcome", { outcome: "unexpected", error: conflict }],
+])("an upload reply with %s exits as unknown", async (_name, body) => {
+  const root = await directory();
+  const input = join(root, "local.bin");
+  await writeFile(input, binary);
+  const server = await fixture((request, response) =>
+    json(response, request.method === "POST" ? { channelId: "upload-channel" } : body),
+  );
+  const reply = await cli(root, server.url, [
+    "files",
+    "upload",
+    remotePath,
+    "--file",
+    input,
+    "--json",
+  ]);
+  expect(reply.code, reply.stdout + reply.stderr).toBe(3);
+  expect(reply.signal).toBeNull();
+  expect(reply.stderr).toBe("");
+  expect(JSON.parse(reply.stdout)).toEqual({
+    outcome: "unknown",
+    error: { code: "io_error", message: "The file write result is incomplete" },
+  });
+});
+
 test("a lost upload result is unknown and an early HTTP rejection exits without a resend", async () => {
   const root = await directory();
   const input = join(root, "local.bin");

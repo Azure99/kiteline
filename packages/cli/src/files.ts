@@ -1,12 +1,6 @@
 import { open, stat } from "node:fs/promises";
-import {
-  AppError,
-  limits,
-  type FileTarget,
-  type Reply,
-  type UploadedFile,
-} from "@kiteline/shared/protocol";
-import { ApiError, apiError, fileDownloadPath } from "@kiteline/shared/protocol/client";
+import { AppError, limits, type FileTarget } from "@kiteline/shared/protocol";
+import { ApiError, fileDownloadPath, fileWriteReply } from "@kiteline/shared/protocol/client";
 import { client, remote } from "./client.js";
 import { target } from "./config.js";
 import { result } from "./output.js";
@@ -106,12 +100,7 @@ async function upload(
           return await api.request(
             `/api/channels/${ready.channelId}/content`,
             options,
-            async (response) => {
-              const reply = (await response.json()) as Reply<UploadedFile>;
-              if (reply.outcome !== "succeeded")
-                throw apiError(reply.error, reply.outcome, reply.result);
-              return reply.result;
-            },
+            async (response) => fileWriteReply(await response.json(), "upload"),
           );
         } finally {
           source.destroy();

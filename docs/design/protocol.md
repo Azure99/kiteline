@@ -36,6 +36,7 @@ RPC、文件写入和本机 IPC 返回 `Reply`，字段定义见 `packages/share
 - 控制连接在 RPC 返回前断开或被替换：server 返回 `unknown` 和 `offline`。
 - 包含 agent 成功结果的完整 `rpc.result` JSON 信封超过 `controlMessageBytes`：agent 返回 `unknown` 和 `limit_exceeded`，不返回结果正文；`sessions.snapshot` 和 `sessions.wait` 是例外，超限时返回 `failed` 和 `limit_exceeded`。包含非成功结果的完整信封超限时，agent 保留该结果的 `outcome`，同样返回 `limit_exceeded`。
 - 文件写入在 server 开始发送 `end` 后、尚未收到 agent 的 `result` 时通道失败；开始发送之前失败为 `failed`。收到 `result` 时保留其中的 `Reply`。
+- 文件写入收到 2xx 但回执不完整时，工作台和远程 CLI 记为 `io_error` 和 `unknown`；校验规则见 [shared client](../../packages/shared/src/protocol/client.ts)。
 - recorder 请求超时；recorder 退出时尚未结束的请求也是结果未确认，但 `snapshot` 和 `wait` 以 `failed` 结束。
 - HTTP RPC 没有收到可解析的响应（网络中断、反向代理返回非 JSON 错误页）时，`rpcTraits.responseLoss` 为 `unknown` 的方法记为 `io_error` 和 `unknown`。其他非 GET、非 HEAD 请求也按此处理；打开数据通道的 POST 仅预约通道，不按此处理。本机命令行还要求请求已经触发 `finish`，发送前失败保留原传输错误。
 

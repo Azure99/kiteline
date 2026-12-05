@@ -1,14 +1,18 @@
-import { fileDownloadPath, versionedPath } from "@kiteline/shared/protocol/client";
+import {
+  fileDownloadPath,
+  fileWriteReply,
+  noOperationResult,
+  versionedPath,
+} from "@kiteline/shared/protocol/client";
 import type {
   FileMeta,
   FileReadPurpose,
   FileTarget,
-  Reply,
   SavedFile,
   UploadedFile,
 } from "@kiteline/shared/protocol";
 import { decodeText } from "@kiteline/shared/protocol/text";
-import { ApiError, apiError, cancelChannel, fileChannel, request } from "../lib/api";
+import { ApiError, apiError, cancelChannel, fileChannel, request, responseError } from "../lib/api";
 import { observeServerVersion, webCompatible } from "../lib/release";
 
 export type { FileTarget } from "@kiteline/shared/protocol";
@@ -22,32 +26,8 @@ export interface DiskImage {
   blob: Blob;
   meta: FileMeta;
 }
-async function release(id: string) {
+async function cancelTransfer(id: string) {
   await cancelChannel(id).catch(() => {});
-}
-function fileWriteResult(value: unknown, status = 200): UploadedFile {
-  const reply = value as Reply<UploadedFile> | null;
-  if (reply && typeof reply === "object") {
-    if (
-      reply.outcome === "succeeded" &&
-      typeof reply.result?.path === "string" &&
-      typeof reply.result.size === "number"
-    )
-      return reply.result;
-    const error = "error" in reply ? reply.error : undefined;
-    if (
-      (status < 200 ||
-        status >= 300 ||
-        reply.outcome === "failed" ||
-        reply.outcome === "partial" ||
-        reply.outcome === "unknown") &&
-      typeof error?.code === "string" &&
-      typeof error.message === "string"
-    ) {
-      throw apiError(error, reply.outcome, reply.result);
-    }
-  }
-  throw new Error("The file write result is incomplete");
 }
 async function readContentBytes(
   target: FileTarget,
@@ -85,7 +65,7 @@ async function readContentBytes(
     if (bytes.length !== ready.meta.size) throw new Error("File transfer is incomplete");
     return { bytes, meta: ready.meta };
   } catch (error) {
-    void release(ready.channelId);
+    void cancelTransfer(ready.channelId);
     throw error;
   } finally {
     window.removeEventListener("kiteline:event", failed);
@@ -142,14 +122,10 @@ export async function writeText(
         headers: { "content-type": "application/octet-stream" },
         signal,
       },
-      async (response) => {
-        const result = fileWriteResult(await response.json()) as SavedFile;
-        if (typeof result.revision !== "string") throw new Error("The save result is incomplete");
-        return result;
-      },
+      async (response) => fileWriteReply(await response.json(), "save"),
     );
   } catch (error) {
-    void release(ready.channelId);
+    void cancelTransfer(ready.channelId);
     throw error;
   }
 }
@@ -189,7 +165,7 @@ export async function uploadFile(
       let cancelled = false;
       const cancel = () => {
         cancelled = true;
-        void release(ready.channelId);
+        void cancelTransfer(ready.channelId);
       };
       signal.addEventListener("abort", cancel, { once: true });
       const cleanup = () => signal.removeEventListener("abort", cancel);
@@ -199,9 +175,10 @@ export async function uploadFile(
       request.onload = () => {
         cleanup();
         observeServerVersion(request.getResponseHeader("x-kiteline-version"));
-        if (request.status === 401) window.dispatchEvent(new Event("kiteline:unauthenticated"));
         try {
-          resolve(fileWriteResult(request.response, request.status));
+          if (request.status < 200 || request.status >= 300)
+            throw responseError(request.status, request.response);
+          resolve(fileWriteReply(request.response, "upload"));
         } catch (error) {
           if (
             cancelled &&
@@ -215,13 +192,13 @@ export async function uploadFile(
           reject(
             error instanceof ApiError
               ? error
-              : new ApiError("io_error", "The upload result is unconfirmed", "unknown"),
+              : new ApiError("io_error", noOperationResult, "unknown"),
           );
         }
       };
       request.onerror = () => {
         cleanup();
-        reject(new ApiError("io_error", "The upload result is unconfirmed", "unknown"));
+        reject(new ApiError("io_error", noOperationResult, "unknown"));
       };
       request.send(file);
       onReady(() => {
@@ -231,7 +208,7 @@ export async function uploadFile(
       if (signal.aborted) cancel();
     });
   } catch (error) {
-    void release(ready.channelId);
+    void cancelTransfer(ready.channelId);
     throw error;
   }
 }

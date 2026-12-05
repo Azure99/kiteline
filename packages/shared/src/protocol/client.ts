@@ -8,10 +8,13 @@ import {
   type FileReadPurpose,
   type FileTarget,
   type Outcome,
+  type Reply,
   type RpcArguments,
   type RpcReply,
   type RpcResult,
+  type SavedFile,
   type TerminalMeta,
+  type UploadedFile,
 } from "./index.js";
 
 export class ApiError extends Error {
@@ -30,6 +33,54 @@ export function apiError(error: KitelineError, outcome?: Outcome, result?: unkno
   return new ApiError(error.code, error.message, outcome, error.details, result);
 }
 const gatewayStatuses = new Set([502, 503, 504]);
+export const noOperationResult = "No operation result was received";
+
+function isKitelineError(value: unknown): value is KitelineError {
+  const error = value as KitelineError | null;
+  return typeof error?.code === "string" && typeof error.message === "string";
+}
+
+function isReply(value: unknown): value is Reply {
+  const reply = value as Reply | null;
+  return (
+    !!reply &&
+    typeof reply === "object" &&
+    (reply.outcome === "succeeded" ||
+      ((reply.outcome === "failed" || reply.outcome === "partial" || reply.outcome === "unknown") &&
+        isKitelineError(reply.error)))
+  );
+}
+
+function httpError(status: number, body: unknown): ApiError {
+  const error = (body as { error?: unknown } | null)?.error;
+  if (!isKitelineError(error)) throw new Error(`Invalid HTTP ${status} error response`);
+  const failure = apiError(error);
+  failure.retryable = gatewayStatuses.has(status);
+  return failure;
+}
+
+export function fileWriteReply(body: unknown, purpose: "upload"): UploadedFile;
+export function fileWriteReply(body: unknown, purpose: "save"): SavedFile;
+export function fileWriteReply(
+  body: unknown,
+  purpose: "save" | "upload",
+): UploadedFile | SavedFile {
+  const reply = body as Reply<SavedFile> | null;
+  if (isReply(reply)) {
+    if (reply.outcome === "succeeded") {
+      const result = reply.result;
+      if (
+        typeof result?.path === "string" &&
+        typeof result.size === "number" &&
+        (purpose === "upload" || typeof result.revision === "string")
+      )
+        return result;
+    } else {
+      throw apiError(reply.error, reply.outcome, reply.result);
+    }
+  }
+  throw new ApiError("io_error", "The file write result is incomplete", "unknown");
+}
 type ResponseLoss = (typeof rpcTraits)[keyof typeof rpcTraits]["responseLoss"];
 type PublicChannelParams = Omit<ChannelParams, "http.proxy" | "file.read"> & {
   "file.read": ChannelParams["file.read"] & {
@@ -60,6 +111,11 @@ interface ClientHost {
 }
 
 export function createApiClient(host: ClientHost) {
+  function responseError(status: number, body: unknown): ApiError {
+    const failure = httpError(status, body);
+    if (status === 401) host.unauthenticated?.();
+    return failure;
+  }
   async function request<T>(
     path: string,
     options: RequestInit,
@@ -73,22 +129,12 @@ export function createApiClient(host: ClientHost) {
       return await host.request(versionedPath(path), options, async (received) => {
         response = received;
         host.observeServerVersion?.(response.headers.get("x-kiteline-version"));
-        if (!response.ok) {
-          const data: unknown = await response.json();
-          const error = (data as { error?: KitelineError } | null)?.error;
-          if (typeof error?.code !== "string" || typeof error.message !== "string")
-            throw new Error(`Invalid HTTP ${response.status} error response`);
-          if (response.status === 401) host.unauthenticated?.();
-          const failure = apiError(error);
-          failure.retryable = gatewayStatuses.has(response.status);
-          throw failure;
-        }
+        if (!response.ok) throw responseError(response.status, await response.json());
         return consume(response);
       });
     } catch (error) {
       if (error instanceof ApiError) throw error;
-      if (responseLoss === "unknown")
-        throw new ApiError("io_error", "No operation result was received", "unknown");
+      if (responseLoss === "unknown") throw new ApiError("io_error", noOperationResult, "unknown");
       if (options.signal?.aborted) throw error;
       if (response ? gatewayStatuses.has(response.status) : error instanceof TypeError) {
         const failure = new ApiError(
@@ -196,6 +242,7 @@ export function createApiClient(host: ClientHost) {
   }
 
   return {
+    responseError,
     request,
     api,
     post,
