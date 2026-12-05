@@ -123,6 +123,8 @@ export function FileSearch({
     },
   ];
   const focusEmpty = useEffectEvent(() => {
+    // A dialog may remain open when browser history reactivates search.
+    if (input.current?.closest('[aria-hidden="true"], [inert]')) return;
     if (view === "manual" && !isMobile() && !query && !busy && !status && !result)
       input.current?.focus({ preventScroll: true });
   });
