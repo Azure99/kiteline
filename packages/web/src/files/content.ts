@@ -61,10 +61,12 @@ async function readContentBytes(
     });
     if (bytes.length !== ready.meta.size) throw new Error("File transfer is incomplete");
     return { bytes, meta: ready.meta };
+  } catch (error) {
+    void release(ready.channelId);
+    throw error;
   } finally {
     window.removeEventListener("kiteline:event", failed);
     signal.removeEventListener("abort", aborted);
-    void release(ready.channelId);
   }
 }
 function diskText(target: FileTarget, bytes: Uint8Array, meta: FileMeta): DiskText {
@@ -117,8 +119,9 @@ export async function writeText(
     });
     if (reply.outcome !== "succeeded") throw apiError(reply.error, reply.outcome, reply.result);
     return reply.result;
-  } finally {
+  } catch (error) {
     void release(ready.channelId);
+    throw error;
   }
 }
 
@@ -199,7 +202,8 @@ export async function uploadFile(
       });
       if (signal.aborted) cancel();
     });
-  } finally {
+  } catch (error) {
     void release(ready.channelId);
+    throw error;
   }
 }

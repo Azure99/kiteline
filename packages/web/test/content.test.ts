@@ -1,7 +1,13 @@
 import { getEventListeners } from "node:events";
 import { afterEach, expect, test, vi } from "vitest";
 import type { Device, FileMeta, FileReadPurpose, KitelineError } from "@kiteline/shared/protocol";
-import { readContent, readText, type DiskText, type FileTarget } from "../src/files/content";
+import {
+  readContent,
+  readText,
+  writeText,
+  type DiskText,
+  type FileTarget,
+} from "../src/files/content";
 import { DraftStore } from "../src/files/drafts";
 import { ApiError } from "../src/lib/api";
 import { emit } from "../src/lib/events";
@@ -88,6 +94,10 @@ function transport(fileMeta = meta) {
       expect(released.filter((value) => value === id)).toHaveLength(1);
       expect(getEventListeners(reads.find((read) => read.id === id)!.signal, "abort")).toEqual([]);
     },
+    expectCompleted(id: string) {
+      expect(released).not.toContain(id);
+      expect(getEventListeners(reads.find((read) => read.id === id)!.signal, "abort")).toEqual([]);
+    },
     expectIdle() {
       expect(getEventListeners(browser, "kiteline:event")).toEqual([]);
     },
@@ -114,10 +124,92 @@ test.each(["text", "open"] as const)(
     const result = await pending;
     const disk = "kind" in result ? result.value : result;
     expect(disk).toMatchObject({ raw, text: "first\n中😀\nthird\n", meta: fileMeta });
-    wire.expectReleased(read.id);
+    wire.expectCompleted(read.id);
     wire.expectIdle();
   },
 );
+
+test.each(["", "base"])("a complete text response %j does not cancel its channel", async (text) => {
+  const wire = transport({ ...meta, size: text.length });
+  const pending = readText(target, new AbortController().signal);
+  const read = await wire.read();
+  read.response.resolve(new Response(text));
+  expect(await pending).toMatchObject({ text, raw: text });
+  wire.expectCompleted(read.id);
+  wire.expectIdle();
+});
+
+test.each(["", "next"])("a successful save %j does not cancel its channel", async (text) => {
+  const wire = transport({ ...meta, size: text.length });
+  let prepared: string | undefined;
+  const pending = writeText(
+    target,
+    new TextEncoder().encode(text),
+    "base",
+    new AbortController().signal,
+    (path) => (prepared = path),
+  );
+  const write = await wire.read();
+  const result = { path: target.path, size: text.length, revision: "saved" };
+  write.response.resolve(Response.json({ id: write.id, outcome: "succeeded", result }));
+  expect(await pending).toEqual(result);
+  expect(prepared).toBe(target.path);
+  wire.expectCompleted(write.id);
+  wire.expectIdle();
+});
+
+test.each(["failed", "unknown"])("a %s save still cancels its channel", async (outcome) => {
+  const wire = transport();
+  const caller = new AbortController();
+  const pending = writeText(
+    target,
+    new TextEncoder().encode("next"),
+    "base",
+    caller.signal,
+    () => {},
+  );
+  const rejected = expect(pending).rejects.toMatchObject({ ...diagnostic, outcome });
+  const write = await wire.read();
+  write.response.resolve(Response.json({ id: write.id, outcome, error: diagnostic }));
+  await rejected;
+  expect(caller.signal.aborted).toBe(false);
+  wire.expectReleased(write.id);
+  wire.expectIdle();
+});
+
+test("a lost save response stays unknown and still cancels its channel", async () => {
+  const wire = transport();
+  const pending = writeText(
+    target,
+    new TextEncoder().encode("next"),
+    "base",
+    new AbortController().signal,
+    () => {},
+  );
+  const rejected = expect(pending).rejects.toMatchObject({ code: "io_error", outcome: "unknown" });
+  const write = await wire.read();
+  write.response.resolve(new Response("incomplete JSON"));
+  await rejected;
+  wire.expectReleased(write.id);
+  wire.expectIdle();
+});
+
+test("a failure after save preparation cancels the ready channel", async () => {
+  const wire = transport();
+  await expect(
+    writeText(
+      target,
+      new TextEncoder().encode("next"),
+      "base",
+      new AbortController().signal,
+      () => {
+        throw new Error("Preparation failed");
+      },
+    ),
+  ).rejects.toThrow("Preparation failed");
+  wire.expectReleased("read-0");
+  wire.expectIdle();
+});
 
 test.each(["GET", "body"])(
   "a channel failure ends a pending %s with its diagnostic and aborts only that HTTP read",
@@ -218,7 +310,7 @@ test("a complete image stays successful and a late event cannot fail the next re
   expect(new Uint8Array(await image.value.blob.arrayBuffer())).toEqual(
     new Uint8Array([1, 2, 3, 4]),
   );
-  wire.expectReleased(first.id);
+  wire.expectCompleted(first.id);
   wire.expectIdle();
 
   const next = readText(target, new AbortController().signal);
@@ -230,7 +322,7 @@ test("a complete image stays successful and a late event cannot fail the next re
   second.response.resolve(new Response("next"));
   expect(await next).toMatchObject({ text: "next", target, meta: { revision: "base" } });
   expect(second.purpose).toBe("text");
-  wire.expectReleased(second.id);
+  wire.expectCompleted(second.id);
   wire.expectIdle();
 });
 
@@ -283,7 +375,7 @@ test("cancelling an old check isolates its late channel failure from the moved-s
   expect(draft.path).toBe("b.txt");
   expect(draft.error).toBeUndefined();
   expect(draft.observationError).toBeUndefined();
-  wire.expectReleased(second.id);
+  wire.expectCompleted(second.id);
   wire.expectIdle();
   store.clear();
 });
