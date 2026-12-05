@@ -74,6 +74,11 @@ export class CursorTable<T> {
     };
   }
 
+  /** Ids of every cursor that holds a budget slot, closing ones included. */
+  ids() {
+    return [...this.entries.keys()];
+  }
+
   async release(id: string) {
     const cursor = this.entries.get(id);
     if (!cursor) return;
