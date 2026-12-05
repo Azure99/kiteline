@@ -1,27 +1,18 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { limits } from "@kiteline/shared/protocol";
-import { useWorkspaceRefresh } from "../src/lib/use-workspace-refresh";
+import { defaultRefreshInterval, startWorkspaceRefresh } from "../src/lib/workspace-refresh";
 
-const hooks = vi.hoisted(() => ({ useEffect: vi.fn() }));
-// These mocked hooks cover scheduling, not React rerenders or effect lifecycles.
-vi.mock("react", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("react")>()),
-  useCallback: (callback: () => void) => callback,
-  useEffect: hooks.useEffect,
-  useRef: (current: unknown) => ({ current }),
-}));
-
-const unmounts: (() => void)[] = [];
+const stops: (() => void)[] = [];
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  vi.restoreAllMocks();
   vi.useFakeTimers({
     toFake: ["Date", "performance", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
   });
 });
 
 afterEach(() => {
-  for (const unmount of unmounts.splice(0)) unmount();
+  for (const stop of stops.splice(0)) stop();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -39,15 +30,14 @@ function fixture() {
   vi.stubGlobal("window", browser);
   vi.stubGlobal("document", Object.assign(new EventTarget(), { hidden: false }));
   return {
-    useRefresh(refresh: (signal: AbortSignal) => unknown, active = true) {
-      const manual = useWorkspaceRefresh("device", "workspace", active, refresh);
-      let cleanup = hooks.useEffect.mock.lastCall![0]() as (() => void) | undefined;
-      const stop = () => {
-        cleanup?.();
-        cleanup = undefined;
-      };
-      unmounts.push(stop);
-      return { manual, stop };
+    start(refresh: (signal: AbortSignal) => unknown) {
+      const scheduler = startWorkspaceRefresh({
+        deviceId: "device",
+        workspaceId: "workspace",
+        run: refresh,
+      });
+      stops.push(scheduler.stop);
+      return scheduler;
     },
     change() {
       browser.dispatchEvent(
@@ -66,7 +56,7 @@ test.each([false, true])(
     const held = deferred();
     const values: string[] = [];
     let value = "old";
-    const { manual } = page.useRefresh(() => {
+    const { manual } = page.start(() => {
       values.push(value);
       if (values.length === 2) return held.promise;
     });
@@ -97,25 +87,18 @@ test.each([false, true])(
   },
 );
 
-test("an earlier change still refreshes after manual continuation completes an old scan", async () => {
+test("manual execution does not consume an already scheduled event timer", async () => {
   const page = fixture();
-  const results: string[][] = [];
-  let continuation = false;
-  let repositoryCreated = false;
-  const { manual } = page.useRefresh(() => {
-    const repos = continuation || !repositoryCreated ? [] : ["new-repo"];
-    results.push(repos);
-    continuation = !continuation && !repositoryCreated;
-  });
+  const refresh = vi.fn();
+  const { manual } = page.start(refresh);
   await vi.advanceTimersByTimeAsync(0);
-  repositoryCreated = true;
   page.change();
   await vi.advanceTimersByTimeAsync(limits.watchDebounce - 1);
   manual();
   await Promise.resolve();
-  expect(results).toEqual([[], []]);
+  expect(refresh).toHaveBeenCalledTimes(2);
   await vi.advanceTimersByTimeAsync(1);
-  expect(results).toEqual([[], [], ["new-repo"]]);
+  expect(refresh).toHaveBeenCalledTimes(3);
 });
 
 test("an earlier change that expires during a manual read remains pending", async () => {
@@ -124,7 +107,7 @@ test("an earlier change that expires during a manual read remains pending", asyn
   const refresh = vi.fn((): void | Promise<void> => {
     if (refresh.mock.calls.length === 2) return held.promise;
   });
-  const { manual } = page.useRefresh(refresh);
+  const { manual } = page.start(refresh);
   await vi.advanceTimersByTimeAsync(0);
   page.change();
   await vi.advanceTimersByTimeAsync(limits.watchDebounce - 1);
@@ -148,7 +131,7 @@ test("manual requests while busy do not add another read", async () => {
   const page = fixture();
   const held = deferred();
   const refresh = vi.fn(() => held.promise);
-  const { manual } = page.useRefresh(refresh);
+  const { manual } = page.start(refresh);
   manual();
   await vi.advanceTimersByTimeAsync(limits.watchDebounce - 1);
   manual();
@@ -158,11 +141,11 @@ test("manual requests while busy do not add another read", async () => {
   expect(refresh).toHaveBeenCalledOnce();
 });
 
-test("cleanup aborts a manual read and discards its pending event and manual entry", async () => {
+test("stop aborts a manual read and discards its pending event and manual entry", async () => {
   const page = fixture();
   const held = deferred();
   const signals: AbortSignal[] = [];
-  const { manual, stop } = page.useRefresh((signal) => {
+  const { manual, stop } = page.start((signal) => {
     signals.push(signal);
     if (signals.length === 2) return held.promise;
   });
@@ -175,28 +158,99 @@ test("cleanup aborts a manual read and discards its pending event and manual ent
   manual();
   held.resolve();
   await Promise.resolve();
-  await vi.advanceTimersByTimeAsync(15_000 + limits.watchDebounce);
+  await vi.advanceTimersByTimeAsync(defaultRefreshInterval + limits.watchDebounce);
   expect(signals).toHaveLength(2);
 });
 
-test("an inactive lifecycle ignores manual requests", async () => {
+test("stop disables manual requests and all event sources", async () => {
   const page = fixture();
   const refresh = vi.fn();
-  const { manual } = page.useRefresh(refresh, false);
+  const { manual, stop } = page.start(refresh);
+  await vi.advanceTimersByTimeAsync(0);
+  stop();
   manual();
   page.change();
-  await vi.advanceTimersByTimeAsync(15_000 + limits.watchDebounce);
-  expect(refresh).not.toHaveBeenCalled();
+  window.dispatchEvent(new Event("kiteline:connected"));
+  document.dispatchEvent(new Event("visibilitychange"));
+  await vi.advanceTimersByTimeAsync(defaultRefreshInterval + limits.watchDebounce);
+  expect(refresh).toHaveBeenCalledOnce();
 });
 
 test("consumers that ignore the manual entry retain the original event delay", async () => {
   const page = fixture();
   const refresh = vi.fn();
-  page.useRefresh(refresh);
+  page.start(refresh);
   await vi.advanceTimersByTimeAsync(0);
   page.change();
   await vi.advanceTimersByTimeAsync(limits.watchDebounce - 1);
   expect(refresh).toHaveBeenCalledOnce();
   await vi.advanceTimersByTimeAsync(1);
   expect(refresh).toHaveBeenCalledTimes(2);
+});
+
+test("hidden pages discard changes and reconnects, then refresh once after becoming visible", async () => {
+  const page = fixture();
+  const refresh = vi.fn();
+  const { manual } = page.start(refresh);
+  await vi.advanceTimersByTimeAsync(0);
+  Object.assign(document, { hidden: true });
+  document.dispatchEvent(new Event("visibilitychange"));
+  page.change();
+  window.dispatchEvent(new Event("kiteline:connected"));
+  manual();
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(refresh).toHaveBeenCalledOnce();
+  Object.assign(document, { hidden: false });
+  document.dispatchEvent(new Event("visibilitychange"));
+  await vi.advanceTimersByTimeAsync(limits.watchDebounce - 1);
+  expect(refresh).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(refresh).toHaveBeenCalledTimes(2);
+});
+
+test.each([false, true])(
+  "a refresh error is logged and permits another run (asynchronous: %s)",
+  async (asynchronous) => {
+    const page = fixture();
+    const error = new Error("Refresh failed");
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const refresh = vi.fn((): void | Promise<void> => {
+      if (refresh.mock.calls.length > 1) return;
+      if (asynchronous) return Promise.reject(error);
+      throw error;
+    });
+    const { manual } = page.start(refresh);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(logged).toHaveBeenCalledExactlyOnceWith("Workspace refresh failed", error);
+    manual();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(refresh).toHaveBeenCalledTimes(2);
+  },
+);
+
+test("only matching workspace events refresh, while reconnect and interval refresh independently", async () => {
+  fixture();
+  const refresh = vi.fn();
+  const scheduler = startWorkspaceRefresh({
+    deviceId: "device",
+    workspaceId: "workspace",
+    run: refresh,
+    debounce: 10,
+    interval: 100,
+  });
+  stops.push(scheduler.stop);
+  await vi.advanceTimersByTimeAsync(0);
+  for (const detail of [
+    { type: "workspace.changed", deviceId: "other-device", workspaceId: "workspace" },
+    { type: "workspace.changed", deviceId: "device", workspaceId: "other-workspace" },
+    { type: "watch.status", deviceId: "device", workspaceId: "workspace", status: "degraded" },
+  ])
+    window.dispatchEvent(new CustomEvent("kiteline:event", { detail }));
+  await vi.advanceTimersByTimeAsync(10);
+  expect(refresh).toHaveBeenCalledOnce();
+  window.dispatchEvent(new Event("kiteline:connected"));
+  await vi.advanceTimersByTimeAsync(10);
+  expect(refresh).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(90);
+  expect(refresh).toHaveBeenCalledTimes(3);
 });
