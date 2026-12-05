@@ -43,15 +43,20 @@ interface ControlEvents {
   dead: (code: number | null) => void;
   fault: (error: Error) => void;
 }
-function decodeOutput(value: Buffer) {
+export function decodeOutput(value: Buffer) {
   const backslashByte = 0x5c;
   const result = Buffer.allocUnsafe(value.length);
   let length = 0;
   for (let index = 0; index < value.length; index++) {
     if (value[index] === backslashByte) {
-      const digits = value.subarray(index + 1, index + 4).toString("ascii");
-      if (!/^[0-7]{3}$/.test(digits)) throw new Error("Invalid tmux output escape");
-      result[length++] = Number.parseInt(digits, 8);
+      if (index + 3 >= value.length) throw new Error("Invalid tmux output escape");
+      // Buffer's ASCII decoder masked the high bit; preserve that accepted byte range.
+      const first = value[index + 1]! & 0x7f;
+      const second = value[index + 2]! & 0x7f;
+      const third = value[index + 3]! & 0x7f;
+      if (first < 48 || first > 55 || second < 48 || second > 55 || third < 48 || third > 55)
+        throw new Error("Invalid tmux output escape");
+      result[length++] = ((first - 48) << 6) | ((second - 48) << 3) | (third - 48);
       index += 3;
     } else result[length++] = value[index]!;
   }
