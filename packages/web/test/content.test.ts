@@ -4,11 +4,12 @@ import type { Device, FileMeta, FileReadPurpose, KitelineError } from "@kiteline
 import {
   readContent,
   readText,
+  uploadFile,
   writeText,
   type DiskText,
   type FileTarget,
 } from "../src/files/content";
-import { DraftStore } from "../src/files/drafts";
+import { DraftStore, isDirty } from "../src/files/drafts";
 import { ApiError } from "../src/lib/api";
 import { emit } from "../src/lib/events";
 
@@ -104,6 +105,33 @@ function transport(fileMeta = meta) {
   };
 }
 
+function uploadResponse(file: File, responseBody: unknown, status = 200) {
+  const loaded = deferred<() => void>();
+  vi.stubGlobal(
+    "XMLHttpRequest",
+    class {
+      response = responseBody;
+      responseType = "";
+      status = status;
+      upload = {};
+      onload?: () => void;
+      open(method: string, path: string) {
+        expect(method).toBe("PUT");
+        expect(path).toContain("/api/channels/read-0/content");
+      }
+      getResponseHeader() {
+        return null;
+      }
+      send(value: File) {
+        expect(value).toBe(file);
+        expect(this.responseType).toBe("json");
+        loaded.resolve(() => this.onload!());
+      }
+    },
+  );
+  return loaded.promise;
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -158,24 +186,68 @@ test.each(["", "next"])("a successful save %j does not cancel its channel", asyn
   wire.expectIdle();
 });
 
-test.each(["failed", "unknown"])("a %s save still cancels its channel", async (outcome) => {
-  const wire = transport();
-  const caller = new AbortController();
-  const pending = writeText(
-    target,
-    new TextEncoder().encode("next"),
-    "base",
-    caller.signal,
-    () => {},
-  );
-  const rejected = expect(pending).rejects.toMatchObject({ ...diagnostic, outcome });
+test.each([
+  ["without its revision", { outcome: "succeeded", result: { path: target.path, size: 4 } }],
+  ["with an incomplete error", { outcome: "failed", error: {} }],
+  ["without its outcome", { error: diagnostic }],
+])("a save response %s stays unknown until Check and retains later edits", async (_name, reply) => {
+  const wire = transport({ ...meta, revision: "saved" });
+  const store = new DraftStore();
+  store.observeDevices([{ id: "device", editorBytes: 1024 } as Device]);
+  const disk: DiskText = { target, meta, text: "base", raw: "base" };
+  const draft = store.open({ ...target, deviceName: "Device", workspaceName: "Workspace" }, disk);
+  store.update(draft, draft.state!.update({ changes: { from: 0, to: 4, insert: "next" } }).state);
+  const saving = store.save(draft);
   const write = await wire.read();
-  write.response.resolve(Response.json({ id: write.id, outcome, error: diagnostic }));
-  await rejected;
-  expect(caller.signal.aborted).toBe(false);
+  store.update(draft, draft.state!.update({ changes: { from: 4, insert: " later" } }).state);
+  write.response.resolve(Response.json({ id: write.id, ...reply }));
+
+  expect(await saving).toMatchObject({
+    kind: "failed",
+    error: { code: "io_error", outcome: "unknown" },
+  });
+  expect(draft.unknownSave).toMatchObject({ target, raw: "next" });
+  expect(draft.baseText).toBe("base");
+  expect(draft.revision).toBe("base");
+  expect(draft.state!.doc.toString()).toBe("next later");
   wire.expectReleased(write.id);
+
+  const checking = store.check(draft);
+  const read = await wire.read(1);
+  read.response.resolve(new Response("next"));
+  expect(await checking).toMatchObject({ kind: "confirmed-save", disk: { raw: "next" } });
+  expect(draft.unknownSave).toBeUndefined();
+  expect(draft.baseText).toBe("next");
+  expect(draft.revision).toBe("saved");
+  expect(draft.state!.doc.toString()).toBe("next later");
+  expect(isDirty(draft)).toBe(true);
+  wire.expectCompleted(read.id);
   wire.expectIdle();
+  store.clear();
 });
+
+test.each(["failed", "partial", "unknown"])(
+  "a %s save retains its diagnostic and result",
+  async (outcome) => {
+    const wire = transport();
+    const caller = new AbortController();
+    const pending = writeText(
+      target,
+      new TextEncoder().encode("next"),
+      "base",
+      caller.signal,
+      () => {},
+    );
+    const result = { path: target.path, size: 2 };
+    const rejected = expect(pending).rejects.toMatchObject({ ...diagnostic, outcome, result });
+    const write = await wire.read();
+    write.response.resolve(Response.json({ id: write.id, outcome, error: diagnostic, result }));
+    await rejected;
+    expect(caller.signal.aborted).toBe(false);
+    wire.expectReleased(write.id);
+    wire.expectIdle();
+  },
+);
 
 test("a lost save response stays unknown and still cancels its channel", async () => {
   const wire = transport();
@@ -210,6 +282,194 @@ test("a failure after save preparation cancels the ready channel", async () => {
   wire.expectReleased("read-0");
   wire.expectIdle();
 });
+
+test.each([
+  ["a non-object response", "controlled-native-response-string"],
+  ["a null error", { error: null }],
+  ["a missing success result", { outcome: "succeeded" }],
+  ["a missing result path", { outcome: "succeeded", result: { size: 4 } }],
+  ["a missing result size", { outcome: "succeeded", result: { path: target.path } }],
+  [
+    "a malformed succeeded result with an error",
+    { outcome: "succeeded", result: { size: 4 }, error: diagnostic },
+  ],
+  ["an incomplete error", { outcome: "failed", error: {} }],
+  ["a missing outcome", { error: diagnostic }],
+  ["an unrecognized outcome", { outcome: "unexpected", error: diagnostic }],
+])(
+  "an upload with %s rejects as unconfirmed and releases the channel",
+  async (_name, responseBody) => {
+    const wire = transport();
+    const caller = new AbortController();
+    const file = new File(["payload"], "a.txt");
+    const loaded = uploadResponse(file, responseBody);
+    const pending = uploadFile(target, file, undefined, caller.signal, vi.fn(), vi.fn());
+    const rejected = expect(pending).rejects.toMatchObject({
+      code: "io_error",
+      outcome: "unknown",
+      message: "The upload result is unconfirmed",
+    });
+
+    expect(await loaded).not.toThrow();
+    await rejected;
+
+    wire.expectReleased("read-0");
+    expect(caller.signal.aborted).toBe(false);
+  },
+);
+
+test.each([200, 409])(
+  "a complete HTTP %s upload succeeds without a save revision or channel cancellation",
+  async (status) => {
+    const wire = transport();
+    const file = new File(["payload"], "a.txt");
+    const result = { path: target.path, size: file.size };
+    const loaded = uploadResponse(file, { outcome: "succeeded", result }, status);
+    const pending = uploadFile(
+      target,
+      file,
+      undefined,
+      new AbortController().signal,
+      vi.fn(),
+      vi.fn(),
+    );
+    (await loaded)();
+    expect(await pending).toEqual(result);
+    wire.expectCompleted("read-0");
+    wire.expectIdle();
+  },
+);
+
+test.each(["failed", "partial", "unknown"])(
+  "a %s upload retains its diagnostic, empty message and result",
+  async (outcome) => {
+    const wire = transport();
+    const file = new File(["payload"], "a.txt");
+    const error = { code: "peer_storage_error", message: "", details: { path: target.path } };
+    const result = { path: target.path, size: 2 };
+    const loaded = uploadResponse(file, { outcome, error, result });
+    const pending = uploadFile(
+      target,
+      file,
+      undefined,
+      new AbortController().signal,
+      vi.fn(),
+      vi.fn(),
+    );
+    const rejected = expect(pending).rejects.toMatchObject({ ...error, outcome, result });
+    (await loaded)();
+    await rejected;
+    wire.expectReleased("read-0");
+    wire.expectIdle();
+  },
+);
+
+test.each(["save", "upload"])(
+  "a non-2xx %s rejection remains an HTTP error without a PUT outcome",
+  async (purpose) => {
+    const wire = transport();
+    const caller = new AbortController();
+    const error = { ...diagnostic, code: "conflict" };
+    let pending: Promise<unknown>;
+    let respond: () => void;
+    if (purpose === "save") {
+      pending = writeText(target, new TextEncoder().encode("next"), "base", caller.signal, vi.fn());
+      const write = await wire.read();
+      respond = () => write.response.resolve(Response.json({ error }, { status: 409 }));
+    } else {
+      const file = new File(["payload"], "a.txt");
+      const loaded = uploadResponse(file, { error }, 409);
+      pending = uploadFile(target, file, undefined, caller.signal, vi.fn(), vi.fn());
+      respond = await loaded;
+    }
+    const rejected = expect(pending).rejects.toMatchObject({
+      ...error,
+      outcome: undefined,
+      result: undefined,
+    });
+    respond();
+    await rejected;
+    wire.expectReleased("read-0");
+    wire.expectIdle();
+  },
+);
+
+test("a non-2xx upload retains an explicit partial outcome and result", async () => {
+  const wire = transport();
+  const file = new File(["payload"], "a.txt");
+  const result = { path: target.path, size: 2 };
+  const loaded = uploadResponse(file, { outcome: "partial", error: diagnostic, result }, 409);
+  const pending = uploadFile(
+    target,
+    file,
+    undefined,
+    new AbortController().signal,
+    vi.fn(),
+    vi.fn(),
+  );
+  const rejected = expect(pending).rejects.toMatchObject({
+    ...diagnostic,
+    outcome: "partial",
+    result,
+  });
+  (await loaded)();
+  await rejected;
+  wire.expectReleased("read-0");
+  wire.expectIdle();
+});
+
+test("a non-2xx malformed succeeded upload retains its error and result", async () => {
+  const wire = transport();
+  const file = new File(["payload"], "a.txt");
+  const result = { size: 2 };
+  const loaded = uploadResponse(file, { outcome: "succeeded", error: diagnostic, result }, 409);
+  const pending = uploadFile(
+    target,
+    file,
+    undefined,
+    new AbortController().signal,
+    vi.fn(),
+    vi.fn(),
+  );
+  const rejected = expect(pending).rejects.toMatchObject({
+    ...diagnostic,
+    outcome: "succeeded",
+    result,
+  });
+  (await loaded)();
+  await rejected;
+  wire.expectReleased("read-0");
+  wire.expectIdle();
+});
+
+test.each([false, true])(
+  "an upload 404 after cancellation=%s keeps its classification",
+  async (cancelled) => {
+    const wire = transport();
+    const file = new File(["payload"], "a.txt");
+    const error = { code: "not_found", message: "Channel not found" };
+    const loaded = uploadResponse(file, { error }, 404);
+    let cancel!: () => Promise<unknown>;
+    const pending = uploadFile(
+      target,
+      file,
+      undefined,
+      new AbortController().signal,
+      vi.fn(),
+      (ready) => (cancel = ready),
+    );
+    const rejected = expect(pending).rejects.toMatchObject({
+      code: cancelled ? "cancelled" : "not_found",
+      message: cancelled ? "Upload cancelled" : error.message,
+      outcome: cancelled ? "failed" : undefined,
+    });
+    const respond = await loaded;
+    if (cancelled) await cancel();
+    respond();
+    await rejected;
+    wire.expectIdle();
+  },
+);
 
 test.each(["GET", "body"])(
   "a channel failure ends a pending %s with its diagnostic and aborts only that HTTP read",

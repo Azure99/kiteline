@@ -1,6 +1,5 @@
 import { fileDownloadPath, versionedPath } from "@kiteline/shared/protocol/client";
 import type {
-  KitelineError,
   FileMeta,
   FileReadPurpose,
   FileTarget,
@@ -9,7 +8,7 @@ import type {
   UploadedFile,
 } from "@kiteline/shared/protocol";
 import { decodeText } from "@kiteline/shared/protocol/text";
-import { ApiError, api, apiError, cancelChannel, fileChannel, request } from "../lib/api";
+import { ApiError, apiError, cancelChannel, fileChannel, request } from "../lib/api";
 import { observeServerVersion, webCompatible } from "../lib/release";
 
 export type { FileTarget } from "@kiteline/shared/protocol";
@@ -25,6 +24,30 @@ export interface DiskImage {
 }
 async function release(id: string) {
   await cancelChannel(id).catch(() => {});
+}
+function fileWriteResult(value: unknown, status = 200): UploadedFile {
+  const reply = value as Reply<UploadedFile> | null;
+  if (reply && typeof reply === "object") {
+    if (
+      reply.outcome === "succeeded" &&
+      typeof reply.result?.path === "string" &&
+      typeof reply.result.size === "number"
+    )
+      return reply.result;
+    const error = "error" in reply ? reply.error : undefined;
+    if (
+      (status < 200 ||
+        status >= 300 ||
+        reply.outcome === "failed" ||
+        reply.outcome === "partial" ||
+        reply.outcome === "unknown") &&
+      typeof error?.code === "string" &&
+      typeof error.message === "string"
+    ) {
+      throw apiError(error, reply.outcome, reply.result);
+    }
+  }
+  throw new Error("The file write result is incomplete");
 }
 async function readContentBytes(
   target: FileTarget,
@@ -111,14 +134,20 @@ export async function writeText(
   );
   try {
     prepared(ready.meta.targetPath!);
-    const reply = await api<Reply<SavedFile>>(`/api/channels/${ready.channelId}/content`, {
-      method: "PUT",
-      body: new Blob([bytes as Uint8Array<ArrayBuffer>]),
-      headers: { "content-type": "application/octet-stream" },
-      signal,
-    });
-    if (reply.outcome !== "succeeded") throw apiError(reply.error, reply.outcome, reply.result);
-    return reply.result;
+    return await request(
+      `/api/channels/${ready.channelId}/content`,
+      {
+        method: "PUT",
+        body: new Blob([bytes as Uint8Array<ArrayBuffer>]),
+        headers: { "content-type": "application/octet-stream" },
+        signal,
+      },
+      async (response) => {
+        const result = fileWriteResult(await response.json()) as SavedFile;
+        if (typeof result.revision !== "string") throw new Error("The save result is incomplete");
+        return result;
+      },
+    );
   } catch (error) {
     void release(ready.channelId);
     throw error;
@@ -171,25 +200,24 @@ export async function uploadFile(
         cleanup();
         observeServerVersion(request.getResponseHeader("x-kiteline-version"));
         if (request.status === 401) window.dispatchEvent(new Event("kiteline:unauthenticated"));
-        const reply = request.response as Reply<UploadedFile> | { error: KitelineError } | null;
-        if (reply && "outcome" in reply && reply.outcome === "succeeded") resolve(reply.result);
-        else if (
-          cancelled &&
-          request.status === 404 &&
-          reply &&
-          "error" in reply &&
-          reply.error.code === "not_found"
-        )
-          reject(new ApiError("cancelled", "Upload cancelled", "failed"));
-        else if (reply && "error" in reply)
+        try {
+          resolve(fileWriteResult(request.response, request.status));
+        } catch (error) {
+          if (
+            cancelled &&
+            request.status === 404 &&
+            error instanceof ApiError &&
+            error.code === "not_found"
+          ) {
+            reject(new ApiError("cancelled", "Upload cancelled", "failed"));
+            return;
+          }
           reject(
-            apiError(
-              reply.error,
-              "outcome" in reply ? reply.outcome : undefined,
-              "result" in reply ? reply.result : undefined,
-            ),
+            error instanceof ApiError
+              ? error
+              : new ApiError("io_error", "The upload result is unconfirmed", "unknown"),
           );
-        else reject(new ApiError("io_error", "The upload result is unconfirmed", "unknown"));
+        }
       };
       request.onerror = () => {
         cleanup();
