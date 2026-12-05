@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { useRef, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Check, ChevronDown, Plus, RefreshCw, SquareTerminal } from "lucide-react";
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
 import type { Session, Shortcut } from "@kiteline/shared/protocol";
@@ -44,7 +44,7 @@ export function SessionPicker({
   onShowGroup?(id: string, shown: boolean): void;
 }) {
   const { t } = useTranslation();
-  const keyboardSelection = useRef(false);
+  const [keyboardSelection, setKeyboardSelection] = useState(false);
   const available = new Set([...sessions.map((session) => session.id), ...retained]);
   const grouped = new Set(groups.flatMap(members));
   const other = [...available].filter((id) => !grouped.has(id));
@@ -59,8 +59,9 @@ export function SessionPicker({
         <MenuItem
           aria-current={id === selected ? "true" : undefined}
           onClick={(event) => {
-            keyboardSelection.current = focusOnKeyboard && event.detail === 0;
-            onSelect(id, keyboardSelection.current);
+            const keyboard = focusOnKeyboard && event.detail === 0;
+            setKeyboardSelection(keyboard);
+            onSelect(id, keyboard);
           }}
         >
           <SquareTerminal />
@@ -89,10 +90,10 @@ export function SessionPicker({
   return (
     <Menu
       onOpenChange={(open) => {
-        if (open) keyboardSelection.current = false;
+        if (open) setKeyboardSelection(false);
       }}
       onOpenChangeComplete={(open) => {
-        if (!open && keyboardSelection.current) onSelectionComplete();
+        if (!open && keyboardSelection) onSelectionComplete();
       }}
     >
       <MenuTrigger
@@ -123,7 +124,8 @@ export function SessionPicker({
           </>
         )}
       </MenuTrigger>
-      <MenuContent finalFocus={() => !keyboardSelection.current}>
+      {/* A boolean lets Base UI preserve focus that has moved outside the menu. */}
+      <MenuContent finalFocus={!keyboardSelection}>
         {groups.map((group, index) => (
           <div
             key={group.id}

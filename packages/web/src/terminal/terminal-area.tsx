@@ -478,7 +478,7 @@ export function TerminalArea({
   function objectMenu(id: string, trigger: ReactElement) {
     return <SessionObjectMenu {...menuProps(id)}>{trigger}</SessionObjectMenu>;
   }
-  function picker(variant: SessionPickerVariant) {
+  function picker(variant: SessionPickerVariant, menu: "closed" | "closing") {
     return (
       <SessionPicker
         variant={variant}
@@ -493,7 +493,7 @@ export function TerminalArea({
         }
         refreshDisabled={device.status !== "online"}
         onRefresh={() => void remote.refresh()}
-        onSelect={(id, keyboard) => choose(id, { keyboard, menu: "closing" })}
+        onSelect={(id, keyboard) => choose(id, { keyboard, menu })}
         focusOnKeyboard={!mobile}
         onSelectionComplete={() =>
           setPendingFocus((pending) => (pending ? { ...pending, menuClosed: true } : undefined))
@@ -558,7 +558,7 @@ export function TerminalArea({
               hidden={searchOpen}
               className="terminal-toolbar flex min-h-10 shrink-0 items-center gap-1 border-b border-border bg-muted px-2 max-desk:gap-0 max-desk:px-1"
             >
-              {picker(mobile ? "current" : "icon")}
+              {picker(mobile ? "current" : "icon", "closing")}
               {watchDismissed && <WatchStatus reason={watchReason} compact />}
               {!mobile && !targetPending && (
                 <GroupTabs
@@ -675,7 +675,8 @@ export function TerminalArea({
         )}
         {!(mobile ? selected : members.length) && !targetPending && (
           <div className="flex min-h-0 flex-1 items-center justify-center">
-            {sessions.length > 0 || opened.size > 0 ? picker("label") : newButtons(true)}
+            {/* Selection unmounts this picker, so no close completion callback can run. */}
+            {sessions.length > 0 || opened.size > 0 ? picker("label", "closed") : newButtons(true)}
           </div>
         )}
       </div>
