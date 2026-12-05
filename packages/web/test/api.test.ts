@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { setImmediate } from "node:timers/promises";
 import { appVersion } from "@kiteline/shared/protocol";
 import { createApiClient } from "@kiteline/shared/protocol/client";
-import { api, cancelChannel, openChannel, rpc } from "../src/lib/api";
+import { api, cancelChannel, openChannel, rpc, rpcReply } from "../src/lib/api";
 import { cursorRpc } from "../src/lib/cursors";
 import { uploadFile } from "../src/files/content";
 import { observeServerVersion, webCompatible } from "../src/lib/release";
@@ -434,3 +434,58 @@ test.each(["request", "upload"] as const)(
     }
   },
 );
+
+test.each([
+  ["a missing envelope", null],
+  ["a non-object envelope", "unexpected"],
+  ["a missing outcome", {}],
+  ["an invalid outcome", { outcome: "unexpected", error: { code: "io_error", message: "" } }],
+  ["a missing failure error", { outcome: "failed" }],
+  ["an incomplete partial error", { outcome: "partial", error: { code: "io_error" } }],
+  ["an invalid unknown error", { outcome: "unknown", error: { code: 1, message: "" } }],
+])("RPC calls classify %s by the method's response-loss policy", async (_name, body) => {
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json(body));
+  try {
+    for (const call of [
+      () => rpc("d", "sessions.list", { workspaceId: "w" }),
+      () => rpcReply("d", "read", ["sessions.list", { workspaceId: "w" }]),
+    ])
+      await expect(call()).rejects.toMatchObject({
+        code: "io_error",
+        outcome: "failed",
+        message: "The RPC reply is incomplete",
+        retryable: false,
+      });
+    for (const call of [
+      () => rpc("d", "sessions.resize", { workspaceId: "w", sessionId: "s", cols: 80, rows: 24 }),
+      () =>
+        rpcReply("d", "write", [
+          "sessions.resize",
+          { workspaceId: "w", sessionId: "s", cols: 80, rows: 24 },
+        ]),
+    ])
+      await expect(call()).rejects.toMatchObject({
+        code: "io_error",
+        outcome: "unknown",
+        message: "The RPC reply is incomplete",
+        retryable: false,
+      });
+  } finally {
+    fetch.mockRestore();
+  }
+});
+
+test("RPC envelope validation leaves a succeeded result to the caller", async () => {
+  const reply = { outcome: "succeeded" };
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json(reply));
+  try {
+    await expect(
+      rpcReply("d", "write", [
+        "sessions.resize",
+        { workspaceId: "w", sessionId: "s", cols: 80, rows: 24 },
+      ]),
+    ).resolves.toEqual(reply);
+  } finally {
+    fetch.mockRestore();
+  }
+});

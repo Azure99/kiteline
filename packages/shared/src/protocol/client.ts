@@ -220,17 +220,25 @@ export function createApiClient(host: ClientHost) {
     }
     return ready;
   }
-  function rpcReply<A extends RpcArguments>(
+  async function rpcReply<A extends RpcArguments>(
     deviceId: string,
     id: string,
     [method, params, signal]: A,
   ): Promise<RpcReply<A[0]>> {
-    return post<RpcReply<A[0]>>(
+    const responseLoss = rpcTraits[method].responseLoss;
+    const reply = await post<RpcReply<A[0]>>(
       `/api/devices/${encodeURIComponent(deviceId)}/rpc`,
       { id, method, params },
       signal,
-      rpcTraits[method].responseLoss,
+      responseLoss,
     );
+    if (!isReply(reply))
+      throw new ApiError(
+        "io_error",
+        "The RPC reply is incomplete",
+        responseLoss === "unknown" ? "unknown" : "failed",
+      );
+    return reply;
   }
   async function rpc<A extends RpcArguments>(
     deviceId: string,

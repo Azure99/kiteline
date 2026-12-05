@@ -722,6 +722,31 @@ test("RPC failed, partial, and unknown results preserve their outcome, error, an
   }
 });
 
+test.each([
+  ["read", ["list"], 1, "failed"],
+  ["write", ["resize", "--cols", "80", "--rows", "24"], 3, "unknown"],
+] as const)(
+  "an incomplete %s RPC envelope reports its response-loss outcome",
+  async (_name, args, code, outcome) => {
+    const root = await directory();
+    await writeFile(
+      join(root, ".kiteline.json"),
+      JSON.stringify({ device: "d", workspace: "w", session: "s" }),
+    );
+    const server = await fixture((_request, response) => json(response, {}));
+    await save(root, server.url);
+    const reply = await cli(root, ["terminal", ...args, "--json"]);
+    expect(reply.code, reply.stdout + reply.stderr).toBe(code);
+    expect(reply.signal).toBeNull();
+    expect(reply.stderr).toBe("");
+    expect(JSON.parse(reply.stdout)).toEqual({
+      outcome,
+      error: { code: "io_error", message: "The RPC reply is incomplete" },
+    });
+    expect(server.requests).toHaveLength(1);
+  },
+);
+
 test("malformed and disconnected remote reads exit as remote failures", async () => {
   const root = await directory();
   let disconnect = false;
