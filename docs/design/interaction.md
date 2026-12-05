@@ -109,7 +109,7 @@
 
 ## 输入与焦点
 
-- **键盘。** 只有图标的按钮使用 `IconButton`（`packages/web/src/components/icon-button.tsx`），同时提供 `aria-label` 和 tooltip。对话框、菜单和 tooltip 基于 `@base-ui/react`：对话框打开时焦点进入对话框（需要时用 `initialFocus`），关闭后回到触发元素或打开前的焦点；该位置会失效时用 `finalFocus` 指定返回位置。
+- **键盘。** 只有图标的按钮使用 `IconButton`（`packages/web/src/components/icon-button.tsx`），同时提供 `aria-label` 和 tooltip。对话框、菜单和 tooltip 基于 `@base-ui/react`：对话框打开时焦点进入对话框（需要时用 `initialFocus`），关闭后回到触发元素或打开前的焦点；该位置会失效时用 `finalFocus` 指定返回位置。弹层关闭时焦点若已移到弹层外，保持焦点不动，不回到触发元素或 `finalFocus` 指定的位置。`finalFocus` 传布尔值时 Base UI 自动遵守这条规则；传函数或 ref 时不检查，需要遵守时用函数形式自行判断并返回 `false`，见 [ui/README](../../packages/web/src/components/ui/README.md)。
 - **进入正文。** 页首 skip 入口和侧栏导航的明确键盘选择将焦点交给 main 正文，不自动交给终端输入；已登录且工作台已加载时，系统通知点击也遵守此规则。在文件树、搜索结果或 Git 文件行按 Enter 打开后焦点移到工作页区域，不自动进入编辑器。路由同步和报告到达不移焦正文，终端会话的明确键盘接手由[终端约定](terminal.md)处理。
 - **操作按钮焦点。** Git 提交、远程操作和草稿保存按钮禁用时仍留在 Tab 顺序中（`focusableWhenDisabled`），以保留操作后的焦点。
 - **保持编辑焦点。** 需要保持输入的终端或编辑器按钮在 `pointerdown` 时调用 `preventDefault()`，点击不会夺走终端或编辑器的焦点，手机软键盘也不会因此收起。
