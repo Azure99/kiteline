@@ -184,12 +184,7 @@ export function Workbench({
     [expireSession],
   );
 
-  const control = useBrowserControlConnection(
-    authenticated,
-    route.deviceId,
-    route.workspaceId,
-    setSession,
-  );
+  const control = useBrowserControlConnection(authenticated, route.deviceId, route.workspaceId);
   const { devices, loaded: devicesLoaded, error: connectionError } = control;
   const recents = useRecentWorkspaces(route, devices, devicesLoaded, authenticated);
   const device = devices.find((d) => d.id === route.deviceId);
