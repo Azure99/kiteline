@@ -10,12 +10,8 @@ import {
 } from "@kiteline/shared/protocol";
 import { ApiError } from "@kiteline/shared/protocol/client";
 import { credentials, removeCredentials, saveCredentials, serverOrigin, target } from "./config.js";
-import { client, remote } from "./client.js";
 import { help, parse } from "./options.js";
 import { result, sessionLines } from "./output.js";
-import { terminal, webUrl } from "./terminal.js";
-import { files } from "./files.js";
-import { attach } from "./attach.js";
 
 for (const stream of [process.stdout, process.stderr]) {
   stream.on("error", (error: NodeJS.ErrnoException) => {
@@ -23,13 +19,7 @@ for (const stream of [process.stdout, process.stderr]) {
   });
 }
 
-async function session(api: ReturnType<typeof client>) {
-  const value = await remote(api.api<CliCredential & { kind: string }>("/api/session"));
-  if (value.kind !== "cli")
-    throw new ApiError("permission_denied", "A Web-issued CLI credential is required");
-  return value;
-}
-
+// Load command modules on demand so help and version checks skip network dependencies.
 async function run() {
   const plan = parse(process.argv.slice(2));
   if (plan.command === "help") return process.stdout.write(help(plan.requestedCommand));
@@ -42,6 +32,13 @@ async function run() {
         "invalid_argument",
         "Windows terminal attach requires the kiteline.ps1 entry",
       );
+  }
+  const { client, remote } = await import("./client.js");
+  async function session(api: ReturnType<typeof client>) {
+    const value = await remote(api.api<CliCredential & { kind: string }>("/api/session"));
+    if (value.kind !== "cli")
+      throw new ApiError("permission_denied", "A Web-issued CLI credential is required");
+    return value;
   }
   if (plan.command === "auth login") {
     const server = serverOrigin(plan.server);
@@ -80,8 +77,14 @@ async function run() {
   }
   const auth = await credentials();
   const api = client(auth);
-  if (plan.command === "terminal attach") return attach(plan, api, auth);
-  if (plan.command === "files download" || plan.command === "files upload") return files(plan, api);
+  if (plan.command === "terminal attach") {
+    const { attach } = await import("./attach.js");
+    return attach(plan, api, auth);
+  }
+  if (plan.command === "files download" || plan.command === "files upload") {
+    const { files } = await import("./files.js");
+    return files(plan, api);
+  }
   if (plan.command === "auth status") {
     const access = await session(api);
     return result(
@@ -127,8 +130,14 @@ async function run() {
       plan.json,
     );
   }
-  if (plan.command === "web url") return webUrl(plan, api, auth.server);
-  if (plan.command !== "inspect") return terminal(plan, api);
+  if (plan.command === "web url") {
+    const { webUrl } = await import("./terminal.js");
+    return webUrl(plan, api, auth.server);
+  }
+  if (plan.command !== "inspect") {
+    const { terminal } = await import("./terminal.js");
+    return terminal(plan, api);
+  }
   const { deviceId, workspaceId } = await target(plan.target);
   const reply = await remote(api.api<{ devices: Device[] }>("/api/devices"));
   const device = reply.devices.find((d) => d.id === deviceId);

@@ -3,7 +3,6 @@ import { Agent as HttpsAgent } from "node:https";
 import type { ConnectionOptions } from "node:tls";
 import { getProxyForUrl } from "proxy-from-env";
 import { HttpsProxyAgent } from "https-proxy-agent";
-import { Agent, Pool, ProxyAgent } from "undici";
 import { WebSocket, type ClientOptions } from "ws";
 
 function proxyFor(target: string | URL) {
@@ -21,6 +20,8 @@ export async function withServerResponse<T>(
   options: RequestInit,
   consume: (response: Response) => Promise<T>,
 ): Promise<T> {
+  // Load undici only for HTTP requests so local commands do not pay its startup cost.
+  const { Agent, Pool, ProxyAgent } = await import("undici");
   const controller = new AbortController();
   const signal = options.signal
     ? AbortSignal.any([options.signal, controller.signal])

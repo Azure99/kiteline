@@ -1,11 +1,6 @@
 import { AppError, appVersion, asError, OperationError } from "@kiteline/shared/protocol";
 import { agentConfig, privateDirectory, readIdentity } from "./config.js";
-import { Agent } from "./agent.js";
-import { bindCli } from "./cli/bind.js";
-import { terminalCli, TerminalUsageError } from "./cli/terminal.js";
-import { scheduleCli } from "./cli/tasks.js";
-import { doctorCli } from "./cli/doctor.js";
-import { installCli } from "./install/commands.js";
+import type { Agent } from "./agent.js";
 import { checkPrerequisites, checkWindowsShell } from "./prerequisites.js";
 import { lockAgentRuntime, lockAgentState } from "./state-lock.js";
 
@@ -19,6 +14,7 @@ Windows maintenance (PowerShell):
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'kiteline-agent/kiteline-agent.ps1') uninstall`
     : `Usage: kiteline-agent install --user USER | upgrade --archive RELEASE.tar.gz | uninstall | ${commands}`;
 
+// Load command modules on demand so frequent local commands skip the agent runtime.
 async function runAgent() {
   let stopping = false;
   let agent: Agent | undefined;
@@ -48,6 +44,7 @@ async function runAgent() {
   };
   for (const signal of signals) process.on(signal, stop);
   const initialization = (async () => {
+    const { Agent } = await import("./agent.js");
     const config = await agentConfig();
     if (stopping) return;
     if (process.platform === "win32") {
@@ -86,10 +83,12 @@ async function main() {
   const args = process.argv.slice(2);
   const command = args[0];
   if (command === "bind") {
+    const { bindCli } = await import("./cli/bind.js");
     await bindCli(args.slice(1));
     return;
   }
   if (command === "workspace" || command === "terminal") {
+    const { terminalCli, TerminalUsageError } = await import("./cli/terminal.js");
     try {
       await terminalCli(agentConfig, args);
     } catch (error) {
@@ -132,6 +131,7 @@ async function main() {
     return;
   }
   if (command === "schedule") {
+    const { scheduleCli } = await import("./cli/tasks.js");
     await scheduleCli(args.slice(1));
     return;
   }
@@ -142,6 +142,7 @@ async function main() {
     return;
   }
   if (command === "install" || command === "upgrade" || command === "uninstall") {
+    const { installCli } = await import("./install/commands.js");
     await installCli(command, args.slice(1));
     return;
   }
@@ -155,6 +156,7 @@ async function main() {
       return;
     }
     if (command === "doctor") {
+      const { doctorCli } = await import("./cli/doctor.js");
       await doctorCli();
       return;
     }
