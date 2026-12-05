@@ -430,7 +430,7 @@ export class DraftStore {
         path: savedPath,
         text,
         raw,
-        format,
+        format: { ...format, mixedLineEndings: false },
         revision: saved.revision,
         replacesSource: pending.replacesSource,
       });

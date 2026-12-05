@@ -7,6 +7,7 @@ import { isolateHistory, redo, undo } from "@codemirror/commands";
 import { StateEffect, type Transaction } from "@codemirror/state";
 import { getSearchQuery, search, SearchQuery, setSearchQuery } from "@codemirror/search";
 import type { AgentEnvironment, Device } from "@kiteline/shared/protocol";
+import { decodeText } from "@kiteline/shared/protocol/text";
 import { DraftStore, draftProblem, isDirty } from "../src/files/drafts";
 import { renameFile } from "../src/files/actions";
 import { ApiError } from "../src/lib/api";
@@ -195,6 +196,74 @@ test("a failed save and check each return their own error and preserve the trans
   expect(saved).toEqual({ kind: "failed", error: failure });
   expect(failure.outcome).toBeUndefined();
 });
+
+test.each([
+  { raw: "\uFEFFfirst\r\nsecond\n", lineEnding: "lf", saved: "\uFEFFfirst\nsecond\n" },
+  {
+    raw: "first\r\nsecond\r\nthird\n",
+    lineEnding: "crlf",
+    saved: "first\r\nsecond\r\nthird\r\n",
+  },
+] as const)(
+  "a confirmed save clears mixed line endings while retaining $lineEnding",
+  async (input) => {
+    const { store, draft } = await opened();
+    const decoded = decodeText(Buffer.from(input.raw));
+    const disk = diskText({ path: "a.txt", text: decoded.text, revision: "mixed" });
+    disk.raw = input.raw;
+    Object.assign(disk.meta, decoded.format, { size: Buffer.byteLength(input.raw) });
+    store.replaceSource(draft, disk);
+    expect(draft.format.mixedLineEndings).toBe(true);
+    expect(draft.format.lineEnding).toBe(input.lineEnding);
+    transport.write.mockResolvedValueOnce({ path: "a.txt", revision: "saved" });
+
+    expect(await store.save(draft)).toEqual({ kind: "saved" });
+
+    expect(Buffer.from(transport.write.mock.lastCall![1])).toEqual(Buffer.from(input.saved));
+    expect(draft.format).toMatchObject({ ...decoded.format, mixedLineEndings: false });
+    expect(draft.baseRaw).toBe(input.saved);
+    expect(draft.bytes).toBe(Buffer.byteLength(input.saved));
+    expect(isDirty(draft)).toBe(false);
+  },
+);
+
+test.each(["failed", "unknown"] as const)(
+  "a save with outcome %s retains the mixed line ending notice until disk confirmation",
+  async (outcome) => {
+    const { store, draft } = await opened();
+    const raw = "\uFEFFfirst\r\nsecond\n";
+    const decoded = decodeText(Buffer.from(raw));
+    const disk = diskText({ path: "a.txt", text: decoded.text, revision: "mixed" });
+    disk.raw = raw;
+    Object.assign(disk.meta, decoded.format, { size: Buffer.byteLength(raw) });
+    store.replaceSource(draft, disk);
+    const error = new ApiError("io_error", "The save did not return success", outcome);
+    transport.write.mockRejectedValueOnce(error);
+
+    expect(await store.save(draft)).toEqual({ kind: "failed", error });
+
+    expect(Buffer.from(transport.write.mock.lastCall![1])).toEqual(
+      Buffer.from("\uFEFFfirst\nsecond\n"),
+    );
+    expect(draft.format).toMatchObject(decoded.format);
+    expect(draft.baseRaw).toBe(raw);
+    expect(draft.revision).toBe("mixed");
+    if (outcome === "unknown") {
+      const saved = diskText({ path: "a.txt", text: decoded.text, revision: "saved" });
+      saved.raw = "\uFEFFfirst\nsecond\n";
+      saved.meta.bom = true;
+      saved.meta.size = Buffer.byteLength(saved.raw);
+      transport.read.mockResolvedValueOnce(saved);
+
+      expect(await store.check(draft)).toEqual({ kind: "confirmed-save", disk: saved });
+
+      expect(draft.format).toMatchObject({ bom: true, lineEnding: "lf" });
+      expect(draft.format.mixedLineEndings).toBeFalsy();
+      expect(draft.unknownSave).toBeUndefined();
+      expect(isDirty(draft)).toBe(false);
+    }
+  },
+);
 
 test("device observations retain known capacity and select first-save encoding by the draft's device", async () => {
   const { store, draft } = untitled("windows");
