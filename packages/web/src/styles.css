@@ -372,18 +372,12 @@ body {
   overflow-wrap: normal;
   padding-right: 16px;
 }
-.kiteline-diff.diff-split {
-  width: 100%;
-  table-layout: fixed;
-}
-.kiteline-diff.diff-split .diff-code {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
+.kiteline-diff.diff-split,
 .kiteline-diff.diff-unified {
   width: 100%;
   table-layout: fixed;
 }
+.kiteline-diff.diff-split .diff-code,
 .kiteline-diff.diff-unified .diff-code {
   white-space: pre-wrap;
   overflow-wrap: anywhere;

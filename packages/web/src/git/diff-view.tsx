@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import {
+  Component,
   Fragment,
   useCallback,
   useEffect,
@@ -8,6 +9,8 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type ReactNode,
+  type RefObject,
 } from "react";
 import {
   Decoration,
@@ -35,6 +38,85 @@ export type DiffTarget = {
 export interface DiffLineSelection {
   patch: string;
   line: number;
+}
+
+type ReadingLine = { block: HTMLElement; changeKey: string; offset: number };
+
+// Depends on react-diff-view's data-change-key, tr.diff-line and tbody.diff-decoration; recheck on
+// upgrade.
+function captureReadingLine(container: HTMLDivElement | null): ReadingLine | null {
+  if (!container || container.clientHeight <= 0) return null;
+  // At the top, keep the file header visible instead of anchoring a line halfway down the viewport.
+  if (container.scrollTop === 0) return null;
+  const viewport = container.getBoundingClientRect();
+  const middle = container.clientHeight / 2;
+  const element = document.elementFromPoint(
+    viewport.left + container.clientWidth / 2,
+    viewport.top + middle,
+  );
+  const table = element?.closest("table.kiteline-diff");
+  if (!element || !table || !container.contains(table)) return null;
+  let row = element.closest<HTMLTableRowElement>("tr");
+  if (!row) return null;
+  let bounds = row.getBoundingClientRect();
+  if (bounds.top - viewport.top > middle || bounds.bottom - viewport.top <= middle) return null;
+  if (!row.matches(".diff-line")) {
+    const decoration = row.closest("tbody.diff-decoration");
+    row =
+      decoration?.nextElementSibling?.querySelector<HTMLTableRowElement>("tr.diff-line") ?? null;
+    if (!row) return null;
+    bounds = row.getBoundingClientRect();
+    if (bounds.top >= viewport.bottom || bounds.bottom <= viewport.top) return null;
+  }
+  if (row.closest("table") !== table) return null;
+  const cells = row.querySelectorAll<HTMLElement>(".diff-code[data-change-key]");
+  // Prefer the new side of a paired row so the edited line stays in view across layouts.
+  const changeKey = cells[cells.length - 1]?.dataset.changeKey;
+  const block = table.parentElement;
+  if (!changeKey || !block) return null;
+  return { block, changeKey, offset: bounds.top - viewport.top };
+}
+
+function restoreReadingLine(container: HTMLDivElement | null, line: ReadingLine) {
+  if (!container || container.clientHeight <= 0) return;
+  const { block, changeKey } = line;
+  if (!container.contains(block)) return;
+  const row = block
+    .querySelector(`.diff-code[data-change-key="${changeKey}"]`)
+    ?.closest("tr.diff-line");
+  if (!row) return;
+  const bounds = row.getBoundingClientRect();
+  const viewport = container.getBoundingClientRect();
+  const middle = container.clientHeight / 2;
+  // If a wrapped row shrinks past the reading point, align its top with that point.
+  const offset = line.offset + bounds.height <= middle ? middle : line.offset;
+  container.scrollTop += bounds.top - viewport.top - offset;
+}
+
+interface KeepReadingLineProps {
+  scroll: RefObject<HTMLDivElement | null>;
+  viewType: ViewType;
+  files?: FileData[];
+  ready: boolean;
+  children: ReactNode;
+}
+
+// Only getSnapshotBeforeUpdate reads the old layout before React mutates the DOM.
+class KeepReadingLine extends Component<KeepReadingLineProps> {
+  // Only the layout button is guaranteed to keep the line: a width change may reflow or hide the
+  // old layout before this runs.
+  getSnapshotBeforeUpdate(previous: KeepReadingLineProps): ReadingLine | null {
+    const { viewType, files, ready, scroll } = this.props;
+    return previous.viewType !== viewType && previous.files === files && previous.ready && ready
+      ? captureReadingLine(scroll.current)
+      : null;
+  }
+  componentDidUpdate(_previous: KeepReadingLineProps, _state: unknown, line: ReadingLine | null) {
+    if (line) restoreReadingLine(this.props.scroll.current, line);
+  }
+  render() {
+    return this.props.children;
+  }
 }
 
 function comparisonUnavailable(error: unknown) {
@@ -221,6 +303,7 @@ export function DiffView({
         )}
         {value && (
           <Patch
+            scroll={scroll}
             value={value}
             viewType={viewType}
             onOpenLine={onOpenLine ? chooseLine : undefined}
@@ -234,6 +317,7 @@ export function DiffView({
   );
 }
 function Patch({
+  scroll,
   value,
   viewType,
   onOpenLine,
@@ -241,6 +325,7 @@ function Patch({
   selectedLine,
   onReady,
 }: {
+  scroll: RefObject<HTMLDivElement | null>;
   value: GitDiff;
   viewType: ViewType;
   onOpenLine?: (line: number, focusContent?: boolean) => void;
@@ -368,20 +453,29 @@ function Patch({
           <pre className="w-max min-w-full px-4 py-3 font-mono text-xs">{fallback?.text}</pre>
         </>
       ) : (
-        parsed.files?.map((file, index) => (
-          <DiffBlock
-            key={index}
-            file={file}
-            viewType={viewType}
-            patch={value.patch}
-            inline={matching?.result?.[index]}
-            onOpenLine={
-              summary.newMode === "100644" || summary.newMode === "100755" ? onOpenLine : undefined
-            }
-            openLineLabel={openLineLabel}
-            selectedLine={selectedLine}
-          />
-        ))
+        <KeepReadingLine
+          scroll={scroll}
+          viewType={viewType}
+          files={files}
+          ready={!needsInline || !!matching}
+        >
+          {files?.map((file, index) => (
+            <DiffBlock
+              key={index}
+              file={file}
+              viewType={viewType}
+              patch={value.patch}
+              inline={matching?.result?.[index]}
+              onOpenLine={
+                summary.newMode === "100644" || summary.newMode === "100755"
+                  ? onOpenLine
+                  : undefined
+              }
+              openLineLabel={openLineLabel}
+              selectedLine={selectedLine}
+            />
+          ))}
+        </KeepReadingLine>
       )}
     </>
   );
