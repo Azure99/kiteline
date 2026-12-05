@@ -136,12 +136,12 @@ export class Channels {
   }
   create(deviceId: string, login: Login, kind: string, params: Record<string, unknown>) {
     const request = parsePublicRequest(kind, params);
-    const { entry, message, ready } = this.prepare(deviceId, login, request);
+    const { entry, text, ready } = this.prepare(deviceId, login, request);
     const item: TerminalChannel | FileChannel =
       request.kind === "terminal.attach"
         ? { ...entry, kind: request.kind }
         : { ...entry, ...request };
-    this.register(item, message);
+    this.register(item, text);
     return {
       id: item.id,
       ready: ready.then(
@@ -162,9 +162,9 @@ export class Channels {
       kind: "file.read",
       params: { ...target, purpose: "download" },
     };
-    const { entry, message, ready } = this.prepare(deviceId, login, request);
+    const { entry, text, ready } = this.prepare(deviceId, login, request);
     const item: FileChannel = { ...entry, ...request, download };
-    this.register(item, message);
+    this.register(item, text);
     download.response.on("close", () => {
       if (!download.response.writableFinished)
         this.cancel(item.id, new AppError("cancelled", "Download cancelled"));
@@ -186,7 +186,8 @@ export class Channels {
       connectionId: connection.connectionId,
       ...request,
     } satisfies ServerControlMessage;
-    if (Buffer.byteLength(JSON.stringify(message)) > limits.controlMessageBytes)
+    const text = JSON.stringify(message);
+    if (Buffer.byteLength(text) > limits.controlMessageBytes)
       return unavailable(new AppError("limit_exceeded", "Channel request exceeds the size limit"));
     if (
       [...this.entries.values()].filter((item) => item.connection === connection).length >=
@@ -210,11 +211,11 @@ export class Channels {
       resolve,
       reject,
     };
-    return { entry, message, ready };
+    return { entry, text, ready };
   }
-  private register(item: Channel, message: ServerControlMessage) {
+  private register(item: Channel, text: string) {
     this.entries.set(item.id, item);
-    this.connections.send(item.connection.socket, message);
+    this.connections.sendSerialized(item.connection.socket, text);
   }
   checkAgent(id: string, deviceId: string, connectionId: string) {
     const item = this.entries.get(id);
@@ -427,12 +428,12 @@ export class Channels {
   }
 
   createHttp(deviceId: string, login: Login, port: number, failed: (error: unknown) => void) {
-    const { entry, message, ready } = this.prepare(deviceId, login, {
+    const { entry, text, ready } = this.prepare(deviceId, login, {
       kind: "http.proxy",
       params: { port },
     });
     const item: HttpChannel = { ...entry, kind: "http.proxy", failed };
-    this.register(item, message);
+    this.register(item, text);
     return { id: item.id, ready: ready.then(() => item.stream!) };
   }
   private acceptHttpAgent(item: HttpChannel, socket: WebSocket) {

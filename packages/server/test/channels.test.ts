@@ -115,6 +115,44 @@ test("channel envelope budget is checked before reserving a channel", async () =
   expect(f.app.connections.devices()[0]!.status).toBe("online");
 });
 
+test("channel envelopes preserve multibyte parameters at the UTF-8 size limit", async () => {
+  const f = await fixture({ channelsPerDevice: 1 });
+  const peer = await f.device();
+  const login = f.store.createLogin(60_000);
+  const connection = f.app.connections.online(peer.deviceId)!;
+  const params = { workspaceId: "工作区", sessionId: "session", padding: "" };
+  const envelope = {
+    type: "channel.open",
+    channelId: "0".repeat(36),
+    connectionId: connection.connectionId,
+    kind: "terminal.attach",
+    params,
+  };
+  const remaining = limits.controlMessageBytes - Buffer.byteLength(JSON.stringify(envelope));
+  params.padding = "界".repeat(Math.floor(remaining / 3)) + "x".repeat(remaining % 3);
+  expect(() =>
+    f.app.channels.create(peer.deviceId, login, "terminal.attach", {
+      ...params,
+      padding: params.padding + "x",
+    }),
+  ).toThrow("Channel request exceeds the size limit");
+  const pending = f.app.channels.create(peer.deviceId, login, "terminal.attach", params);
+  await expect.poll(() => peer.messages.some((item) => item.channelId === pending.id)).toBe(true);
+  expect(peer.messages.find((item) => item.channelId === pending.id)).toEqual({
+    ...envelope,
+    channelId: pending.id,
+  });
+  const rejected = expect(pending.ready).rejects.toMatchObject({ code: "cancelled" });
+  const response = await f.call(
+    `/api/channels/${pending.id}`,
+    "DELETE",
+    undefined,
+    `kiteline_session_http=${login.token}`,
+  );
+  expect(await response.json()).toEqual({ found: true });
+  await rejected;
+});
+
 test("public channel purposes are strings and cannot open internal download or proxy channels", async () => {
   const f = await fixture({ channelsPerDevice: 1 });
   const login = f.store.createLogin(60_000);

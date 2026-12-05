@@ -96,6 +96,9 @@ export class Connections {
   send(socket: WebSocket, value: ServerControlMessage | BrowserEvent) {
     if (controlWritable(socket)) socket.send(JSON.stringify(value));
   }
+  sendSerialized(socket: WebSocket, text: string) {
+    if (controlWritable(socket)) socket.send(text);
+  }
   online(deviceId: string) {
     return this.agents.get(deviceId);
   }
@@ -447,11 +450,12 @@ export class Connections {
       method,
       params,
     } satisfies ServerControlMessage;
-    if (Buffer.byteLength(JSON.stringify(message)) > limits.controlMessageBytes)
+    const text = JSON.stringify(message);
+    if (Buffer.byteLength(text) > limits.controlMessageBytes)
       throw new AppError("limit_exceeded", "Request exceeds the size limit");
     return new Promise<Reply>((resolve) => {
       this.pending.set(requestId, { loginId: login.id, connection, resolve });
-      this.send(connection.socket, message);
+      this.sendSerialized(connection.socket, text);
     });
   }
   cancel(deviceId: string, requestId: string, loginId: string) {
