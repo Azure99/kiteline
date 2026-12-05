@@ -36,6 +36,7 @@ import {
 } from "./agent-messages.js";
 import { projectTaskSnapshot } from "./task-summary.js";
 import { Channels, type ChannelPolicy } from "./channels.js";
+import { encodeControl, type EncodedControl } from "./control-message.js";
 
 const helloDeadlineMs = 30_000;
 const watchTargetLimit = 128;
@@ -94,10 +95,14 @@ export class Connections {
     this.expiry.unref();
   }
   send(socket: WebSocket, value: ServerControlMessage | BrowserEvent) {
+    // Unbudgeted on purpose: a budget would drop these instead of sending them, including large
+    // devices.changed lists.
     if (controlWritable(socket)) socket.send(JSON.stringify(value));
   }
-  sendSerialized(socket: WebSocket, text: string) {
-    if (controlWritable(socket)) socket.send(text);
+  sendEncoded(socket: WebSocket, text: EncodedControl): boolean {
+    if (!controlWritable(socket)) return false;
+    socket.send(text);
+    return true;
   }
   online(deviceId: string) {
     return this.agents.get(deviceId);
@@ -250,16 +255,16 @@ export class Connections {
               deviceId: id,
               ...notice,
             };
-            const text = JSON.stringify(event);
-            if (Buffer.byteLength(text) > limits.controlMessageBytes) {
+            const text = encodeControl(event);
+            if (text === undefined) {
               console.error(`Terminal report dropped for ${id}: control message exceeds limit`);
               break;
             }
             if (retainsNotice(event.notice)) this.reports.set(reportKey(event), event);
             for (const browser of this.browsers) {
               if (!permitsDevice(browser.login, id)) continue;
-              if (controlWritable(browser.socket)) browser.socket.send(text);
-              else console.error(`Terminal report dropped for ${id}: browser unavailable`);
+              if (!this.sendEncoded(browser.socket, text))
+                console.error(`Terminal report dropped for ${id}: browser unavailable`);
             }
             break;
           }
@@ -360,6 +365,7 @@ export class Connections {
           browser.syncing = false;
           return;
         }
+        // Reports were size-checked before entering the table; this callback paces the replay.
         browser.socket.send(JSON.stringify(report), (error) => {
           if (error) {
             browser.syncing = false;
@@ -450,12 +456,11 @@ export class Connections {
       method,
       params,
     } satisfies ServerControlMessage;
-    const text = JSON.stringify(message);
-    if (Buffer.byteLength(text) > limits.controlMessageBytes)
-      throw new AppError("limit_exceeded", "Request exceeds the size limit");
+    const text = encodeControl(message);
+    if (text === undefined) throw new AppError("limit_exceeded", "Request exceeds the size limit");
     return new Promise<Reply>((resolve) => {
       this.pending.set(requestId, { loginId: login.id, connection, resolve });
-      this.sendSerialized(connection.socket, text);
+      this.sendEncoded(connection.socket, text);
     });
   }
   cancel(deviceId: string, requestId: string, loginId: string) {

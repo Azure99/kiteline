@@ -754,7 +754,18 @@ test("oversized browser report is dropped without disconnecting the device; malf
   event.notice.body = "x".repeat(
     limits.controlMessageBytes - Buffer.byteLength(JSON.stringify(event)),
   );
+  expect(Buffer.byteLength(JSON.stringify(event))).toBe(limits.controlMessageBytes);
+  await expect.poll(() => received.some((message) => message.type === "notices.reset")).toBe(true);
   peer.socket.send(JSON.stringify(event));
+  const processed = once(peer.socket, "pong");
+  peer.socket.ping();
+  await processed;
+  const synced = once(socket, "pong");
+  socket.send(JSON.stringify({ type: "notices.sync" }));
+  socket.ping();
+  await synced;
+  expect(received.filter((message) => message.type === "notices.reset")).toHaveLength(2);
+  expect(received.filter((message) => message.type === "terminal.notice")).toEqual([]);
   peer.socket.send(
     JSON.stringify({ ...event, notice: { title: "", body: "after oversized", state: "blocked" } }),
   );

@@ -23,6 +23,7 @@ import type { Login } from "./store.js";
 import type { AgentConnection, Connections } from "./connections.js";
 import { FileTransfer } from "./file-transfer.js";
 import { parseReplyError } from "./agent-messages.js";
+import { encodeControl, type EncodedControl } from "./control-message.js";
 
 type TerminalRequest = {
   kind: "terminal.attach";
@@ -186,8 +187,8 @@ export class Channels {
       connectionId: connection.connectionId,
       ...request,
     } satisfies ServerControlMessage;
-    const text = JSON.stringify(message);
-    if (Buffer.byteLength(text) > limits.controlMessageBytes)
+    const text = encodeControl(message);
+    if (text === undefined)
       return unavailable(new AppError("limit_exceeded", "Channel request exceeds the size limit"));
     if (
       [...this.entries.values()].filter((item) => item.connection === connection).length >=
@@ -213,9 +214,9 @@ export class Channels {
     };
     return { entry, text, ready };
   }
-  private register(item: Channel, text: string) {
+  private register(item: Channel, text: EncodedControl) {
     this.entries.set(item.id, item);
-    this.connections.sendSerialized(item.connection.socket, text);
+    this.connections.sendEncoded(item.connection.socket, text);
   }
   checkAgent(id: string, deviceId: string, connectionId: string) {
     const item = this.entries.get(id);
