@@ -257,7 +257,8 @@ export class Channels {
             const frame = record(JSON.parse(raw.toString()));
             if (frame.type === "ended" || frame.type === "error") item.terminalFinished = true;
           }
-          sendFrame(item.browser, binary ? Buffer.from(raw as Buffer) : raw.toString(), binary);
+          // ws 8.21.0 gives each message a Buffer it never reuses; recheck ownership on upgrades.
+          sendFrame(item.browser, binary ? (raw as Buffer) : raw.toString(), binary);
           return;
         }
         if (binary || item.meta)
@@ -299,7 +300,7 @@ export class Channels {
     socket.on("message", (raw, binary) => {
       try {
         if (this.entries.get(id) === item)
-          sendFrame(agent, binary ? Buffer.from(raw as Buffer) : raw.toString(), binary);
+          sendFrame(agent, binary ? (raw as Buffer) : raw.toString(), binary);
       } catch (error) {
         this.cancel(id, error);
       }

@@ -874,8 +874,17 @@ test.each([
     const input = once(agent, "message");
     browser.send(JSON.stringify({ type: "input", data: "typed" }));
     expect(JSON.parse((await input)[0].toString())).toEqual({ type: "input", data: "typed" });
+    for (const size of [0, 1, limits.dataChunkBytes]) {
+      const binaryInput = once(agent, "message");
+      const key = Buffer.alloc(size, 0xa5);
+      browser.send(key);
+      const [received, binary] = await binaryInput;
+      expect(binary).toBe(true);
+      expect(received).toEqual(key);
+    }
     const output = once(browser, "message");
-    agent.send(Buffer.from("screen"));
+    agent.send(Buffer.from("scr"), { fin: false });
+    agent.send(Buffer.from("een"), { fin: true });
     const [bytes, binary] = await output;
     expect(binary).toBe(true);
     expect(bytes).toEqual(Buffer.from("screen"));
