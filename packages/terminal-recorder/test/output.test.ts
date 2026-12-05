@@ -11,14 +11,20 @@ test("tmux output restores every octal byte and preserves unescaped UTF-8", () =
   expect(decodeOutput(Buffer.alloc(0))).toEqual(Buffer.alloc(0));
 });
 
-test.each(["\\", "\\1", "\\12", "\\008", "\\x00", "\\ 00", "\\0\n0"])(
-  "invalid tmux escape %j keeps its recording error",
-  (escaped) => {
-    expect(() => decodeOutput(Buffer.from(escaped))).toThrow("Invalid tmux output escape");
-  },
-);
-
-test("octal input keeps the prior ASCII masking and byte truncation", () => {
-  expect(decodeOutput(Buffer.from([92, 0xb1, 0xb2, 0xb3]))).toEqual(Buffer.from([0o123]));
-  expect(decodeOutput(Buffer.from("\\400\\777"))).toEqual(Buffer.from([0, 255]));
+test.each([
+  "\\",
+  "\\1",
+  "\\12",
+  "\\008",
+  "\\009",
+  "\\800",
+  "\\900",
+  "\\400",
+  "\\777",
+  "\\x00",
+  "\\ 00",
+  "\\0\n0",
+  Buffer.from([0x5c, 0xb1, 0xb2, 0xb3]),
+])("invalid tmux escape %j keeps its recording error", (escaped) => {
+  expect(() => decodeOutput(Buffer.from(escaped))).toThrow("Invalid tmux output escape");
 });

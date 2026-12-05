@@ -50,11 +50,11 @@ export function decodeOutput(value: Buffer) {
   for (let index = 0; index < value.length; index++) {
     if (value[index] === backslashByte) {
       if (index + 3 >= value.length) throw new Error("Invalid tmux output escape");
-      // Buffer's ASCII decoder masked the high bit; preserve that accepted byte range.
-      const first = value[index + 1]! & 0x7f;
-      const second = value[index + 2]! & 0x7f;
-      const third = value[index + 3]! & 0x7f;
-      if (first < 48 || first > 55 || second < 48 || second > 55 || third < 48 || third > 55)
+      // tmux writes a single byte as three octal digits, from 000 through 377.
+      const first = value[index + 1]!;
+      const second = value[index + 2]!;
+      const third = value[index + 3]!;
+      if (first < 48 || first > 51 || second < 48 || second > 55 || third < 48 || third > 55)
         throw new Error("Invalid tmux output escape");
       result[length++] = ((first - 48) << 6) | ((second - 48) << 3) | (third - 48);
       index += 3;
