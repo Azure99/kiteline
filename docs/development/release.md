@@ -167,7 +167,9 @@ Linux arm64 主机可将上述 `amd64` 改为 `arm64`。完整多平台产物请
 
 [`verify-package.mjs`](../../scripts/verify-package.mjs) 校验归档、解包内容、来源、权限和链接，不运行包中的程序。完整 server 包还要求 `dist/releases/` 中有与包内相同的五个 agent 包，CI 的 [`build.yml`](../../.github/workflows/build.yml) 包含该验证。
 
-[`verify-server.mjs`](../../scripts/verify-server.mjs) 启动包或镜像并检查健康响应和正常退出；`--agent` 另检查绑定和终端输出。日志保存在验证目录内，直接运行包时主机架构须与包一致。校验和运行命令见 [`build.yml`](../../.github/workflows/build.yml)。
+[`verify-modules.mjs`](../../scripts/verify-modules.mjs) 用包内 runtime 加载 agent/CLI 入口中每个字面量动态导入目标，并检查 shared 使用的 undici 提供 `Agent`、`Pool`、`ProxyAgent`。
+
+[`verify-server.mjs`](../../scripts/verify-server.mjs) 启动包或镜像并检查健康响应和正常退出；`--agent` 另检查绑定和终端输出。日志保存在验证目录内。直接检查包时（`verify-server.mjs` 或 `verify-modules.mjs`），主机架构须与包一致。校验和运行命令见 [`build.yml`](../../.github/workflows/build.yml)。
 
 ## 产物结构
 

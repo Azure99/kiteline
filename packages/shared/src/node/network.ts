@@ -21,6 +21,8 @@ export async function withServerResponse<T>(
   consume: (response: Response) => Promise<T>,
 ): Promise<T> {
   // Load undici only for HTTP requests so local commands do not pay its startup cost.
+  // Keep the undici target a string literal; scripts/verify-modules.mjs checks Agent, Pool
+  // and ProxyAgent.
   const { Agent, Pool, ProxyAgent } = await import("undici");
   const controller = new AbortController();
   const signal = options.signal

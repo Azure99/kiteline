@@ -15,6 +15,7 @@ Windows maintenance (PowerShell):
     : `Usage: kiteline-agent install --user USER | upgrade --archive RELEASE.tar.gz | uninstall | ${commands}`;
 
 // Load command modules on demand so frequent local commands skip the agent runtime.
+// Write each dynamic import target as a string literal; scripts/verify-modules.mjs loads them all.
 async function runAgent() {
   let stopping = false;
   let agent: Agent | undefined;

@@ -20,6 +20,7 @@ for (const stream of [process.stdout, process.stderr]) {
 }
 
 // Load command modules on demand so help and version checks skip network dependencies.
+// Write each dynamic import target as a string literal; scripts/verify-modules.mjs loads them all.
 async function run() {
   const plan = parse(process.argv.slice(2));
   if (plan.command === "help") return process.stdout.write(help(plan.requestedCommand));
