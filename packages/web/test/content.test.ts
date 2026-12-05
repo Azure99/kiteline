@@ -99,6 +99,26 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+test.each(["text", "open"] as const)(
+  "%s reads retain the original BOM and mixed line endings beside normalized editor text",
+  async (purpose) => {
+    const raw = "\uFEFFfirst\r\n中😀\rthird\n";
+    const bytes = new TextEncoder().encode(raw);
+    const fileMeta = { ...meta, size: bytes.length, bom: true, mixedLineEndings: true };
+    const wire = transport(fileMeta);
+    const signal = new AbortController().signal;
+    const pending = purpose === "text" ? readText(target, signal) : readContent(target, signal);
+    const read = await wire.read();
+    expect(read.purpose).toBe(purpose);
+    read.response.resolve(new Response(bytes));
+    const result = await pending;
+    const disk = "kind" in result ? result.value : result;
+    expect(disk).toMatchObject({ raw, text: "first\n中😀\nthird\n", meta: fileMeta });
+    wire.expectReleased(read.id);
+    wire.expectIdle();
+  },
+);
+
 test.each(["GET", "body"])(
   "a channel failure ends a pending %s with its diagnostic and aborts only that HTTP read",
   async (stage) => {

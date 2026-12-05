@@ -123,7 +123,15 @@ test("buffered text survives later disk changes, rejects non-text and enforces e
   await writeFile(join(root, "invalid"), Buffer.from([0xff]));
   await expect(
     readWorkspaceFile(root, "invalid", "text", config.limits, signal),
-  ).rejects.toMatchObject({ code: "unsupported" });
+  ).rejects.toMatchObject({ code: "unsupported", message: "File is not valid UTF-8 text" });
+  await writeFile(join(root, "invalid-with-nul"), Buffer.from([0xff, 0]));
+  await expect(
+    readWorkspaceFile(root, "invalid-with-nul", "text", config.limits, signal),
+  ).rejects.toMatchObject({
+    code: "unsupported",
+    message:
+      "Only UTF-8 text without NUL characters can be edited. Download the original file to use it locally.",
+  });
   await writeFile(join(root, "mixed"), "a\r\nb\r\nc\n");
   config.limits.editorBytes = 8;
   await expect(
@@ -133,6 +141,108 @@ test("buffered text survives later disk changes, rejects non-text and enforces e
   const empty = await readWorkspaceFile(root, "empty", "text", config.limits, signal);
   await empty.finish();
   expect(empty.meta.size).toBe(0);
+});
+
+test.each([
+  { name: "empty", raw: "", text: "", saved: "", bom: false, lineEnding: "lf", mixed: false },
+  {
+    name: "BOM only",
+    raw: "\uFEFF",
+    text: "",
+    saved: "\uFEFF",
+    bom: true,
+    lineEnding: "lf",
+    mixed: false,
+  },
+  {
+    name: "Unicode without line endings",
+    raw: "中😀",
+    text: "中😀",
+    saved: "中😀",
+    bom: false,
+    lineEnding: "lf",
+    mixed: false,
+  },
+  {
+    name: "BOM with CRLF",
+    raw: "\uFEFFa\r\n中😀\r\n",
+    text: "a\n中😀\n",
+    saved: "\uFEFFa\r\n中😀\r\n",
+    bom: true,
+    lineEnding: "crlf",
+    mixed: false,
+  },
+  {
+    name: "mixed LF with BOM",
+    raw: "\uFEFFa\r\nb\n",
+    text: "a\nb\n",
+    saved: "\uFEFFa\nb\n",
+    bom: true,
+    lineEnding: "lf",
+    mixed: true,
+  },
+  {
+    name: "CR only",
+    raw: "a\rb\r",
+    text: "a\nb\n",
+    saved: "a\nb\n",
+    bom: false,
+    lineEnding: "lf",
+    mixed: true,
+  },
+  {
+    name: "mixed CRLF with a lone LF",
+    raw: "a\r\nb\r\nc\n",
+    text: "a\nb\nc\n",
+    saved: "a\r\nb\r\nc\r\n",
+    bom: false,
+    lineEnding: "crlf",
+    mixed: true,
+  },
+  {
+    name: "mixed CRLF with a lone CR",
+    raw: "a\r\nb\r\nc\r",
+    text: "a\nb\nc\n",
+    saved: "a\r\nb\r\nc\r\n",
+    bom: false,
+    lineEnding: "crlf",
+    mixed: true,
+  },
+  {
+    name: "a second BOM remains content",
+    raw: "\uFEFF\uFEFFa",
+    text: "\uFEFFa",
+    saved: "\uFEFF\uFEFFa",
+    bom: true,
+    lineEnding: "lf",
+    mixed: false,
+  },
+])("text reads preserve $name and enforce both original and saved byte capacity", async (item) => {
+  const { root, signal, config } = await setup();
+  const original = Buffer.from(item.raw);
+  const saved = Buffer.from(item.saved);
+  await writeFile(join(root, "text"), original);
+  config.limits.editorBytes = Math.max(original.length, saved.length);
+  const read = await readWorkspaceFile(root, "text", "text", config.limits, signal);
+  expect(read.meta).toMatchObject({
+    size: original.length,
+    bom: item.bom,
+    lineEnding: item.lineEnding,
+    mixedLineEndings: item.mixed,
+  });
+  const bytes = await read.read(0, read.meta.size);
+  expect(bytes).toEqual(original);
+  const decoded = decodeText(bytes);
+  expect(decoded.raw).toBe(item.raw);
+  expect(decoded.text).toBe(item.text);
+  expect(Buffer.from(encodeText(decoded.text, decoded.format))).toEqual(saved);
+  await read.finish();
+  if (original.length !== saved.length) {
+    config.limits.editorBytes = Math.min(original.length, saved.length);
+    await expect(
+      readWorkspaceFile(root, "text", "text", config.limits, signal),
+    ).rejects.toMatchObject({ code: "limit_exceeded" });
+  }
 });
 
 test("automatic open uses content and independent limits while preserving text semantics", async () => {

@@ -68,11 +68,12 @@ async function readContentBytes(
   }
 }
 function diskText(target: FileTarget, bytes: Uint8Array, meta: FileMeta): DiskText {
+  const { text, raw } = decodeText(bytes);
   return {
     target: { ...target, path: meta.targetPath! },
     meta,
-    text: decodeText(bytes).text,
-    raw: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes),
+    text,
+    raw,
   };
 }
 export async function readText(target: FileTarget, signal: AbortSignal) {

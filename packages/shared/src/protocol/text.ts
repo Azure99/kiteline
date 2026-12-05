@@ -1,19 +1,23 @@
 import { AppError, type TextFormat } from "./index.js";
 
-export function decodeText(bytes: Uint8Array): { text: string; format: TextFormat } {
+export function decodeText(bytes: Uint8Array): {
+  raw: string;
+  text: string;
+  format: TextFormat;
+} {
   if (bytes.includes(0))
     throw new AppError(
       "unsupported",
       "Only UTF-8 text without NUL characters can be edited. Download the original file to use it locally.",
     );
   const bom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
-  let text: string;
+  let raw: string;
   try {
-    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
   } catch {
     throw new AppError("unsupported", "File is not valid UTF-8 text");
   }
-  if (bom) text = text.slice(1);
+  const text = bom ? raw.slice(1) : raw;
   let crlf = 0,
     lf = 0,
     cr = 0;
@@ -23,6 +27,7 @@ export function decodeText(bytes: Uint8Array): { text: string; format: TextForma
     else lf++;
   }
   return {
+    raw,
     text: text.replace(/\r\n?/g, "\n"),
     format: {
       bom,

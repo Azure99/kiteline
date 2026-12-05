@@ -77,7 +77,12 @@ async function readFile(
     if (resolvedPurpose === "text") {
       bytes = await readExact(handle, size, signal);
       const { text, format } = decodeText(bytes);
-      if (encodeText(text, format).length > capacity.editorBytes)
+      // text.ts normalizes CRLF/CR to LF; only mixed text saved as CRLF can grow in bytes.
+      if (
+        format.mixedLineEndings &&
+        format.lineEnding === "crlf" &&
+        encodeText(text, format).length > capacity.editorBytes
+      )
         throw new AppError(
           "limit_exceeded",
           "Content encoded with the saved line ending format exceeds the editing size limit",
