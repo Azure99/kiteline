@@ -118,6 +118,7 @@ export function FileBrowser({
   const fileInput = useRef<HTMLInputElement>(null);
   const uploadFolder = useRef(folder);
   const searchRegion = useRef<HTMLElement>(null);
+  const moreMenu = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLElement>(null);
   const previousFolder = useRef(folder);
   const enabled = device.status === "online";
@@ -480,7 +481,27 @@ export function FileBrowser({
             >
               <MoreHorizontal />
             </MenuTrigger>
-            <MenuContent finalFocus={searching ? searchRegion : undefined}>
+            <MenuContent
+              ref={moreMenu}
+              finalFocus={
+                searching
+                  ? () => {
+                      // Base UI refocuses a function target even after focus left the menu,
+                      // so return false then to keep the user's new focus.
+                      const region = searchRegion.current;
+                      if (!region) return false;
+                      const activeElement = region.ownerDocument.activeElement;
+                      if (
+                        activeElement !== region.ownerDocument.body &&
+                        !moreMenu.current?.contains(activeElement)
+                      ) {
+                        return false;
+                      }
+                      return region;
+                    }
+                  : undefined
+              }
+            >
               {mobile && (
                 <MenuItem
                   disabled={!enabled}
