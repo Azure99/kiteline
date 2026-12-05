@@ -9,6 +9,11 @@ import {
 } from "../src/i18n";
 import { ApiError, errorMessage } from "../src/lib/api";
 
+const unknownResultMessage = {
+  en: "Result unconfirmed. The operation may have taken effect. Check the current state before deciding whether to retry.",
+  "zh-CN": "结果未确认，操作可能已生效。请先检查当前状态，再决定是否重试。",
+};
+
 afterEach(async () => {
   await setLanguagePreference("auto");
   vi.unstubAllGlobals();
@@ -78,8 +83,8 @@ test("error summaries distinguish unconfirmed results from failures", async () =
       code: "io_error",
       outcome: "unknown",
       message: "No operation result was received",
-      en: "Result unconfirmed. [io_error] No operation result was received",
-      "zh-CN": "结果未确认。 [io_error] No operation result was received",
+      en: `${unknownResultMessage.en} [io_error] No operation result was received`,
+      "zh-CN": `${unknownResultMessage["zh-CN"]} [io_error] No operation result was received`,
     },
     {
       code: "io_error",
@@ -92,8 +97,8 @@ test("error summaries distinguish unconfirmed results from failures", async () =
       code: "future_error",
       outcome: "unknown",
       message: "Original diagnostic",
-      en: "Result unconfirmed. [future_error] Original diagnostic",
-      "zh-CN": "结果未确认。 [future_error] Original diagnostic",
+      en: `${unknownResultMessage.en} [future_error] Original diagnostic`,
+      "zh-CN": `${unknownResultMessage["zh-CN"]} [future_error] Original diagnostic`,
     },
     {
       code: "future_error",
@@ -106,8 +111,8 @@ test("error summaries distinguish unconfirmed results from failures", async () =
       code: "offline",
       outcome: "unknown",
       message: "Device connection lost",
-      en: "Result unconfirmed. The connection is unavailable. [offline] Device connection lost",
-      "zh-CN": "结果未确认。 连接不可用。 [offline] Device connection lost",
+      en: `${unknownResultMessage.en} The connection is unavailable. [offline] Device connection lost`,
+      "zh-CN": `${unknownResultMessage["zh-CN"]} 连接不可用。 [offline] Device connection lost`,
     },
   ] as const;
   for (const language of ["en", "zh-CN"] as const) {
@@ -131,13 +136,17 @@ test("existing errors are translated at display time without changing diagnostic
   const commandError = new ApiError("command_failed", "git exited 1", "failed");
   const partialError = new ApiError("command_failed", "checkout rejected", "partial");
   await setLanguagePreference("en");
-  expect(errorMessage(error)).toMatch(/^Result unconfirmed\./);
+  expect(errorMessage(error).slice(0, unknownResultMessage.en.length)).toBe(
+    unknownResultMessage.en,
+  );
   expect(errorMessage(partialError)).toBe(
     "The operation was only partially completed. The command failed. [command_failed] checkout rejected",
   );
   expect(errorMessage(commandError)).toBe("The command failed. [command_failed] git exited 1");
   await setLanguagePreference("zh-CN");
-  expect(errorMessage(error)).toMatch(/^结果未确认。/);
+  expect(errorMessage(error).slice(0, unknownResultMessage["zh-CN"].length)).toBe(
+    unknownResultMessage["zh-CN"],
+  );
   expect(errorMessage(partialError)).toBe(
     "操作部分完成。 命令执行失败。 [command_failed] checkout rejected",
   );

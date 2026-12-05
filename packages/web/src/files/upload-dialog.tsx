@@ -231,9 +231,6 @@ export function UploadDialog({
                     <ErrorNotice error={row.error} />
                   </div>
                 )}
-                {row.status === "unknown" && (
-                  <p className="text-xs text-muted-foreground">{t(($) => $.files.checkTarget)}</p>
-                )}
                 {editable(row) && (
                   <FileTargetActions
                     busy={busy}

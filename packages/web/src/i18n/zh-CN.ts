@@ -299,7 +299,7 @@ export const zhCN = {
     io_error: "操作未能完成。",
     command_failed: "命令执行失败。",
     recording_unavailable: "终端记录器不可用。",
-    unknown: "结果未确认。",
+    unknown: "结果未确认，操作可能已生效。请先检查当前状态，再决定是否重试。",
     partial: "操作部分完成。",
   },
   status: {
@@ -700,7 +700,6 @@ export const zhCN = {
     saveClose: "保存并关闭",
     awaitingUpload: "等待设备完成",
     uploaded: "已上传",
-    checkTarget: "先核对目标文件，再决定后续操作。",
     cancelUpload: "取消上传",
     openContainingDirectory: "打开所在目录",
     directoryFile: "文件：{{path}}",

@@ -305,7 +305,8 @@ export const en = {
     io_error: "The operation could not be completed.",
     command_failed: "The command failed.",
     recording_unavailable: "Terminal recording is unavailable.",
-    unknown: "Result unconfirmed.",
+    unknown:
+      "Result unconfirmed. The operation may have taken effect. Check the current state before deciding whether to retry.",
     partial: "The operation was only partially completed.",
   },
   status: {
@@ -718,7 +719,6 @@ export const en = {
     saveClose: "Save and close",
     awaitingUpload: "Waiting for device to finish",
     uploaded: "Uploaded",
-    checkTarget: "Check the target file before deciding what to do next.",
     cancelUpload: "Cancel upload",
     openContainingDirectory: "Open containing directory",
     directoryFile: "File: {{path}}",
