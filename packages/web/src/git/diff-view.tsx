@@ -506,9 +506,11 @@ function DiffBlock({
     error?: unknown;
   }>();
   const { oldPath, newPath } = file;
+  const oldLanguage = codeLanguage(oldPath);
+  const newLanguage = codeLanguage(newPath);
   useEffect(() => {
     let active = true;
-    void Promise.all([codeLanguage(oldPath)?.load(), codeLanguage(newPath)?.load()]).then(
+    void Promise.all([oldLanguage?.load(), newLanguage?.load()]).then(
       ([old, next]) => {
         if (active) setSupport({ oldPath, newPath, old, new: next });
       },
@@ -519,12 +521,18 @@ function DiffBlock({
     return () => {
       active = false;
     };
-  }, [oldPath, newPath]);
+  }, [oldPath, newPath, oldLanguage, newLanguage]);
   const matching =
     support?.oldPath === file.oldPath && support?.newPath === file.newPath ? support : undefined;
+  // Reuse loaded support so warm diffs do not rebuild a plain-text table before highlighting.
+  const languagesLoaded =
+    (!oldLanguage || oldLanguage.support !== undefined) &&
+    (!newLanguage || newLanguage.support !== undefined);
+  const oldSupport = matching ? matching.old : languagesLoaded ? oldLanguage?.support : undefined;
+  const newSupport = matching ? matching.new : languagesLoaded ? newLanguage?.support : undefined;
   const tokens = useMemo(
-    () => diffTokens(file, matching?.old, matching?.new, inline),
-    [file, matching, inline],
+    () => diffTokens(file, oldSupport, newSupport, inline),
+    [file, oldSupport, newSupport, inline],
   );
   const largestLineNumber = file.hunks.reduce(
     (largest, hunk) =>
@@ -555,7 +563,7 @@ function DiffBlock({
       )}
       <Diff
         // Replacing the token subtree avoids React's quadratic sibling insertion on long lines.
-        key={`${matching?.old || matching?.new ? patch : "plain"}:${!!inline}`}
+        key={`${oldSupport || newSupport ? patch : "plain"}:${!!inline}`}
         viewType={viewType}
         optimizeSelection
         diffType={file.type}
