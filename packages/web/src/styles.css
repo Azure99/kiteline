@@ -338,9 +338,15 @@ body {
 .workbench-tools {
   width: var(--edge-width, 320px);
 }
-/* Panel IDs identify the sizing element even when older Chromium adds an inner wrapper. */
+/* react-resizable-panels sorts by element position, so keep sizing elements in flow.
+   IDs target them even when older Chromium adds an inner wrapper.
+   After upgrading the library, check panel order and proportions in all three modes. */
 .workspace-panes[data-mode="work"] > #terminal,
-.workspace-panes[data-mode="terminal"] > #work,
+.workspace-panes[data-mode="terminal"] > #work {
+  flex: 0 0 0 !important;
+}
+.workspace-panes[data-mode="work"] > #terminal > *,
+.workspace-panes[data-mode="terminal"] > #work > *,
 .workspace-panes:not([data-mode="both"]) > .split-divider {
   display: none !important;
 }

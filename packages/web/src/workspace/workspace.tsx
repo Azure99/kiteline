@@ -494,6 +494,8 @@ export function Workspace({
           className="workspace-panes min-h-0 min-w-0 flex-1"
           data-mode={visibleMode}
           orientation={vertical ? "vertical" : "horizontal"}
+          // Keep hidden panels from retaining a resize hit region at the edge.
+          disabled={visibleMode !== "both"}
           onLayoutChanged={(sizes, meta) => {
             if (meta.isUserInteraction)
               setPresentation((previous) => ({ ...previous, ratio: sizes.work! }));
