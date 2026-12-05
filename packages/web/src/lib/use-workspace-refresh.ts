@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { limits } from "@kiteline/shared/protocol";
 export function useWorkspaceRefresh(
   deviceId: string,
@@ -8,6 +8,7 @@ export function useWorkspaceRefresh(
 ) {
   const callback = useRef(refresh);
   callback.current = refresh;
+  const manual = useRef<() => void>(undefined);
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
@@ -15,7 +16,6 @@ export function useWorkspaceRefresh(
       pending = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const run = async () => {
-      timer = undefined;
       if (controller.signal.aborted || document.hidden) return;
       if (running) {
         pending = true;
@@ -33,7 +33,10 @@ export function useWorkspaceRefresh(
       }
     };
     const schedule = () => {
-      timer ??= setTimeout(() => void run(), limits.watchDebounce);
+      timer ??= setTimeout(() => {
+        timer = undefined;
+        void run();
+      }, limits.watchDebounce);
     };
     const event = (event: WindowEventMap["kiteline:event"]) => {
       const value = event.detail;
@@ -47,6 +50,10 @@ export function useWorkspaceRefresh(
     const visible = () => {
       if (!document.hidden) schedule();
     };
+    manual.current = () => {
+      if (running) return;
+      void run();
+    };
     window.addEventListener("kiteline:event", event);
     window.addEventListener("kiteline:connected", schedule);
     document.addEventListener("visibilitychange", visible);
@@ -54,6 +61,7 @@ export function useWorkspaceRefresh(
     void run();
     return () => {
       controller.abort();
+      manual.current = undefined;
       clearTimeout(timer);
       clearInterval(interval);
       window.removeEventListener("kiteline:event", event);
@@ -61,6 +69,7 @@ export function useWorkspaceRefresh(
       document.removeEventListener("visibilitychange", visible);
     };
   }, [deviceId, workspaceId, active]);
+  return useCallback(() => manual.current?.(), []);
 }
 
 export function useWatchStatus(deviceId: string, workspaceId: string) {
