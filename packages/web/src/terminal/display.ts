@@ -90,6 +90,9 @@ export class TerminalDisplay {
     this.state = state;
     if (!this.disposed) this.options.events.state(state);
   }
+  get acceptsInput() {
+    return this.ready && !this.receiveStopped;
+  }
   private async connect(history: "retained" | "screen") {
     try {
       const channel = await openChannel(
@@ -122,24 +125,25 @@ export class TerminalDisplay {
           if (event.data instanceof ArrayBuffer) {
             const data = new Uint8Array(event.data);
             this.queue = this.queue
-              .then(() => {
-                if (!this.ready) return this.output(data);
-                this.parsed = this.output(data).catch((error: unknown) => this.fail(error));
-              })
-              .catch((error: unknown) => this.fail(error));
+              .then(() => this.output(data))
+              .catch(async (error: unknown) => {
+                // A failed submission still waits for earlier writes and their acknowledgements.
+                await this.parsed;
+                this.fail(error);
+              });
           } else {
             const frame = record(JSON.parse(event.data));
             const credit = terminalOutputCost(encoder.encode(event.data).length);
-            const ordered = frame.type !== "input.error" && frame.type !== "error";
+            const countsTowardCredit = frame.type !== "input.error" && frame.type !== "error";
             if (frame.type === "ended" || frame.type === "error") {
-              this.receiveStopped = true;
-              if (this.terminal) this.terminal.options.disableStdin = true;
+              this.stopReceiving();
             }
             this.queue = this.queue
               .then(async () => {
                 await this.parsed;
+                if (this.disposed || this.state.status === "error") return;
                 await this.frame(frame);
-                if (ordered) this.acknowledge(credit);
+                if (countsTowardCredit) this.acknowledge(credit);
               })
               .catch((error: unknown) => this.fail(error));
           }
@@ -147,31 +151,36 @@ export class TerminalDisplay {
           this.fail(error);
         }
       };
-      socket.onerror = () => {
-        if (!this.receiveStopped) this.fail(new Error("Terminal connection failed"));
-      };
-      socket.onclose = () => {
-        if (!this.receiveStopped && !this.disposed) {
-          this.receiveStopped = true;
-          this.ready = false;
-          if (this.terminal) this.terminal.options.disableStdin = true;
-          this.queue = this.queue.then(async () => {
-            await this.parsed;
-            this.change({
-              ...this.state,
-              status: "error",
-              notice: "connectionLost",
-              error: undefined,
-            });
-          });
-        }
-      };
+      socket.onerror = () => this.disconnected(new Error("Terminal connection failed"));
+      socket.onclose = () => this.disconnected();
     } catch (error) {
       if (!this.disposed) this.fail(error);
     }
   }
+  private stopReceiving() {
+    const wasAcceptingInput = this.acceptsInput;
+    this.receiveStopped = true;
+    if (this.terminal) this.terminal.options.disableStdin = true;
+    if (wasAcceptingInput) this.options.events.state(this.state);
+  }
+  private disconnected(error?: Error) {
+    if (this.receiveStopped || this.disposed) return;
+    this.stopReceiving();
+    this.queue = this.queue.then(async () => {
+      await this.parsed;
+      if (this.disposed || this.state.status === "error") return;
+      this.ready = false;
+      if (error) this.fail(error);
+      else
+        this.change({
+          ...this.state,
+          status: "error",
+          notice: "connectionLost",
+          error: undefined,
+        });
+    });
+  }
   private frame(frame: Record<string, unknown>) {
-    if (this.disposed) return;
     switch (frame.type) {
       case "restore.begin": {
         if (this.terminal) throw new Error("Invalid terminal restoration boundary");
@@ -346,17 +355,24 @@ export class TerminalDisplay {
     if (this.disposed || this.state.status !== "error") return;
     this.end({ exitCode: null, missing: true });
   }
-  private async output(bytes: Uint8Array) {
+  private output(bytes: Uint8Array) {
     const terminal = this.terminal;
-    if (this.disposed) return;
+    if (this.disposed || this.state.status === "error") return;
     if (!terminal) throw new Error("Missing terminal restoration boundary");
     if (this.snapshotRemaining) {
       if (bytes.length > this.snapshotRemaining)
         throw new Error("Terminal snapshot length mismatch");
       this.snapshotRemaining -= bytes.length;
     }
-    await new Promise<void>((resolve) => terminal.write(bytes, resolve));
-    this.acknowledge(terminalOutputCost(bytes.length));
+    // Keep write's synchronous throw in the queue catch, which waits for earlier parsed writes.
+    let written!: () => void;
+    const parsed = new Promise<void>((resolve) => {
+      written = resolve;
+    });
+    terminal.write(bytes, written);
+    this.parsed = parsed
+      .then(() => this.acknowledge(terminalOutputCost(bytes.length)))
+      .catch((error: unknown) => this.fail(error));
   }
   private acknowledge(credit: number) {
     this.consumed += credit;
@@ -406,7 +422,7 @@ export class TerminalDisplay {
     this.syncViewportAndInput();
   }
   paste(text: string) {
-    if (!this.ready || this.terminal?.options.disableStdin || !this.meta) return;
+    if (!this.acceptsInput || this.terminal?.options.disableStdin || !this.meta) return;
     this.releaseModifiers();
     const encoder = new TextEncoder();
     if (
@@ -455,8 +471,7 @@ export class TerminalDisplay {
     this.reportReading();
     const socket = this.socket;
     if (
-      !this.ready ||
-      this.receiveStopped ||
+      !this.acceptsInput ||
       !this.terminal ||
       this.disposed ||
       socket?.readyState !== WebSocket.OPEN

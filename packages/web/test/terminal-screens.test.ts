@@ -8,6 +8,7 @@ interface ControlledDisplay {
   options: DisplayOptions;
   state: DisplayState;
   terminal?: Terminal;
+  acceptsInput: boolean;
   change(state: DisplayState): void;
 }
 const { displays } = vi.hoisted(() => ({ displays: [] as ControlledDisplay[] }));
@@ -16,11 +17,13 @@ vi.mock("../src/terminal/display", () => ({
   TerminalDisplay: class implements ControlledDisplay {
     state: DisplayState = { status: "connecting" };
     terminal = {} as Terminal;
+    acceptsInput = false;
     constructor(public options: DisplayOptions) {
       displays.push(this);
     }
     change(state: DisplayState) {
       this.state = state;
+      this.acceptsInput = state.status === "ready";
       this.options.events.state(state);
     }
     retainScreen() {}
@@ -56,6 +59,21 @@ function request(display: ControlledDisplay, text = "program text"): ProgramCopy
   return value;
 }
 
+test("a current screen publishes unavailable input before its ready status ends", () => {
+  const { screens, snapshot, current } = createScreens();
+  const ready = snapshot();
+  expect(ready.inputAvailable).toBe(true);
+  expect(screens.inputDisplay).toBe(current);
+
+  current.acceptsInput = false;
+  current.options.events.state(current.state);
+  expect(snapshot()).not.toBe(ready);
+  expect(snapshot().state.status).toBe("ready");
+  expect(snapshot().inputAvailable).toBe(false);
+  expect(screens.inputDisplay).toBeUndefined();
+  expect(screens.display).toBe(current);
+});
+
 for (const status of ["ended", "error"] as const) {
   test(`a copy received before ${status} remains usable and never writes automatically`, async () => {
     const clipboard = vi.fn().mockResolvedValue(undefined);
@@ -77,11 +95,16 @@ for (const closeDuringRecovery of [false, true]) {
     const old = request(current, "retained");
     screens.restore("retained");
     const candidate = displays[1]!;
+    expect(snapshot().inputAvailable).toBe(false);
+    expect(screens.inputDisplay).toBeUndefined();
+    expect(current.acceptsInput).toBe(true);
+    expect(candidate.acceptsInput).toBe(false);
     request(current, "suspended output");
     request(candidate, "hidden output");
     expect(snapshot().programCopy?.request).toBe(old);
     if (closeDuringRecovery) screens.clearProgramCopy(old);
     candidate.change({ status: "error", error: new Error("Restore failed") });
+    expect(snapshot().inputAvailable).toBe(false);
     expect(snapshot().programCopy?.request).toBe(closeDuringRecovery ? undefined : old);
     if (!closeDuringRecovery) screens.clearProgramCopy(old);
     expect(snapshot().programCopy).toBeUndefined();
@@ -92,7 +115,13 @@ test("a promoted screen starts without the previous screen's request", () => {
   const { screens, snapshot, current } = createScreens();
   request(current);
   screens.restore("screen");
-  displays[1]!.change({ status: "ready" });
+  const candidate = displays[1]!;
+  candidate.acceptsInput = true;
+  expect(screens.inputDisplay).toBeUndefined();
+  expect(snapshot().inputAvailable).toBe(false);
+  candidate.change({ status: "ready" });
+  expect(snapshot().inputAvailable).toBe(true);
+  expect(screens.inputDisplay).toBe(candidate);
   expect(snapshot().programCopy).toBeUndefined();
   const next = request(displays[1]!, "new source");
   expect(snapshot().programCopy?.request).toBe(next);

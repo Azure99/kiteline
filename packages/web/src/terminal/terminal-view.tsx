@@ -91,8 +91,9 @@ export function TerminalView({
     reading: false,
     modifiers: releasedModifiers,
     state: { status: "connecting" },
+    inputAvailable: false,
   });
-  const { terminal, title, reading, modifiers, state, programCopy } = snapshot;
+  const { terminal, title, reading, modifiers, state, inputAvailable, programCopy } = snapshot;
   const programCopyFailure =
     programCopy?.failure ??
     (programCopy && "error" in programCopy.request ? programCopy.request : undefined);
@@ -125,7 +126,7 @@ export function TerminalView({
   const contextMenu = useRef<ContextMenuPrimitive.Root.Actions>(null);
   const [composeOpen, setComposeOpen] = useState(false);
   const composeEditor = useRef<HTMLTextAreaElement>(null);
-  const { text: composeDraft } = useComposeDraft(deviceId, workspaceId, sessionId);
+  const { draft, text: composeDraft } = useComposeDraft(deviceId, workspaceId, sessionId);
   function openCompose() {
     flushSync(() => setComposeOpen(true));
     composeEditor.current?.focus();
@@ -141,7 +142,7 @@ export function TerminalView({
   }
   const searchInput = useRef<HTMLInputElement>(null);
   const mobile = useMobile();
-  const canPaste = state.status === "ready" && typeof navigator.clipboard?.readText === "function";
+  const canPaste = inputAvailable && typeof navigator.clipboard?.readText === "function";
   const input = useRef<() => void>(() => {});
   useEffect(() => {
     if (mobile) contextMenu.current?.close();
@@ -152,12 +153,12 @@ export function TerminalView({
   useEffect(
     () =>
       onCapabilities(sessionId, {
-        ready: state.status === "ready",
+        ready: inputAvailable,
         hasTerminal: !!terminal,
         title,
         searchOpen,
       }),
-    [onCapabilities, sessionId, state.status, terminal, title, searchOpen],
+    [onCapabilities, sessionId, inputAvailable, terminal, title, searchOpen],
   );
   useEffect(() => () => onCapabilities(sessionId, undefined), [onCapabilities, sessionId]);
   const [recovering, setRecovering] = useState(false);
@@ -272,10 +273,12 @@ export function TerminalView({
     };
   }, [terminal, mobile]);
   async function paste() {
-    const current = screens.current?.display;
+    const current = screens.current?.inputDisplay;
+    if (!current || current.terminal !== terminal) return;
     try {
-      if (!mobile) current?.focus();
-      current?.paste(await navigator.clipboard.readText());
+      if (!mobile) current.focus();
+      const text = await navigator.clipboard.readText();
+      if (screens.current?.inputDisplay === current) current.paste(text);
     } catch (error) {
       setNotice(error);
     }
@@ -290,7 +293,7 @@ export function TerminalView({
   }
   const auxiliary = useCallback(
     (value: string, modifiers?: Modifiers) => {
-      const display = screens.current?.display;
+      const display = screens.current?.inputDisplay;
       if (!display || display.terminal !== terminal) return;
       display.key(value, modifiers);
       if (!mobile) display.focus();
@@ -461,12 +464,15 @@ export function TerminalView({
       </div>
       <TerminalAuxKeys
         hidden={searchOpen && paneActive}
-        available={state.status === "ready"}
+        available={inputAvailable}
         active={paneActive && !searchOpen && !(mobile && composeOpen)}
         mobile={mobile}
         modifiers={modifiers}
         onKey={auxiliary}
-        onToggleModifier={(key) => screens.current?.display?.toggleModifier(key)}
+        onToggleModifier={(key) => {
+          const display = screens.current?.inputDisplay;
+          if (display && display.terminal === terminal) display.toggleModifier(key);
+        }}
         hasDraft={!!composeDraft}
         onCompose={openCompose}
       />
@@ -479,7 +485,15 @@ export function TerminalView({
           sessionName={sessionName}
           label={`${deviceName} / ${sessionName} / ${workspacePath}`}
           mobile={mobile}
-          available={state.status === "ready"}
+          onSend={
+            inputAvailable
+              ? (enter) => {
+                  const display = screens.current?.inputDisplay;
+                  if (!display || display.terminal !== terminal) return Promise.resolve(false);
+                  return draft.send(enter);
+                }
+              : undefined
+          }
           editor={composeEditor}
           onClose={() => {
             setComposeOpen(false);

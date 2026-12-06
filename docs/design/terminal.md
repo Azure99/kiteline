@@ -59,7 +59,8 @@ agent 正常停止（包括停止或重启服务）时，`Agent.close()` 在每�
 
 - 会话表只在 agent 进程内存中，只有 `starting` 和 `running` 两种状态。只有确认 tmux 会话已不存在时才删除登记；记录故障和网页断线都不算会话结束。
 - 有会话的工作区不能移除（`workspaces.remove` 返回 `busy`）。
-- 网页收到结束帧后立即停止发送输入和尺寸；已收到的输出写完后关闭程序的鼠标模式，显示变为只读（`freezeMouse`、`retainReadonlyViewport`），仍可滚动、选择和复制，直到用户关闭它。
+- 网页收到 `ended` 或 `error` 帧，或显示通道断开时，立即停止该显示的新输入和尺寸上报，包括从这个终端视图发送的[多行撰写](#本地多行撰写)。只有当前显示在恢复就绪后接受输入；重连期间保留为只读的旧画面和尚未就绪的候选附着（见[恢复动作](#恢复动作)中的“重新连接”）都不接受。粘贴、辅助键和撰写在实际发送前再次确认目标仍是同一个可输入显示。
+- 已收到的输出按顺序写完后，显示才转为结束或出错状态；正常结束时关闭程序的鼠标模式，显示变为只读（`freezeMouse`、`retainReadonlyViewport`），仍可滚动、选择和复制，直到用户关闭它。
 
 ## 输出记录与历史
 
@@ -97,7 +98,7 @@ recorder 为每个会话保存一个检查点和其后的完整尾段：
 
 agent 发往该显示的帧依次为：`restore.begin`（尺寸、`historyLines`、副本字节数、`historyLimited`、`historyGap`）、副本的二进制分块、尾段（二进制输出和 `resize`）、恢复完成帧 `ready`，然后是实时的二进制输出和 `resize`，最后是 `ended` 或 `error`（帧名列表见[数据通道](protocol.md#数据通道)）。恢复期间的新输出进入该显示自己的有界队列，超出显示预算则只结束该显示。网页在 `restore.begin` 时新建 xterm.js 实例，副本字节数对不上就放弃该实例；收到恢复完成帧 `ready` 并发出第一次尺寸后才允许输入。
 
-流量控制：二进制输出和有序 JSON 帧共用一份累计信用（计量见 `packages/shared/src/protocol/ipc.ts` 的 `terminalOutputCost()`）。网页恢复完成后将连续输出按顺序提交给 xterm 自带写队列，JSON 控制帧和连接关闭状态等待此前输出解析完成；恢复阶段仍逐块等待。每个二进制输出在其 xterm 写入回调完成后、有序 JSON 帧在处理完成后，才回报 `consumed.bytes`，不能先确认尚未处理的输出来腾出窗口；未确认量达到 `terminalOutstandingBytes` 后暂停发送。带外的 `error`、`input.error` 不占信用。
+流量控制：二进制输出和有序 JSON 帧共用一份累计信用（计量见 `packages/shared/src/protocol/ipc.ts` 的 `terminalOutputCost()`）。网页将连续输出按顺序提交给 xterm 自带写队列，JSON 控制帧和连接关闭状态等待此前输出解析完成。每个二进制输出在其 xterm 写入回调完成后、有序 JSON 帧在处理完成后，才回报 `consumed.bytes`，不能先确认尚未处理的输出来腾出窗口；未确认量达到 `terminalOutstandingBytes` 后暂停发送。带外的 `error`、`input.error` 不占信用。
 
 每个显示的实时待发量受 `terminalDisplayBytes` 限制，恢复期间也计入。显示停止消费不会暂停会话：待发超限时只结束该显示，由用户重连；不会跳过部分输出后继续显示。
 

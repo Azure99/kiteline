@@ -5,6 +5,7 @@ vi.hoisted(() => {
   globalThis.matchMedia = () => ({ matches: true }) as MediaQueryList;
 });
 import { Terminal } from "@xterm/xterm";
+import { terminalOutputCost } from "@kiteline/shared/protocol/ipc";
 import {
   TerminalDisplay,
   type DisplayState,
@@ -129,7 +130,7 @@ test("a disposed display cancels a ready channel returned after response consump
   }
 });
 
-async function copyDisplay() {
+async function connectedDisplay() {
   vi.stubGlobal("window", new EventTarget());
   vi.stubGlobal(
     "ResizeObserver",
@@ -155,6 +156,8 @@ async function copyDisplay() {
     readyState = 1;
     bufferedAmount = 0;
     onmessage?: (event: MessageEvent) => void;
+    onclose?: () => void;
+    onerror?: () => void;
     sent: (string | Uint8Array)[] = [];
     constructor() {
       sockets.push(this);
@@ -162,7 +165,9 @@ async function copyDisplay() {
     send(value: string | Uint8Array) {
       this.sent.push(value);
     }
-    close() {}
+    close() {
+      this.readyState = 3;
+    }
     frame(value: object) {
       this.onmessage?.({ data: JSON.stringify(value) } as MessageEvent);
     }
@@ -174,9 +179,11 @@ async function copyDisplay() {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, options) =>
     options?.method === "DELETE"
       ? new Response(null, { status: 204 })
-      : Response.json({ channelId: "copy", meta: { terminalInputBytes: 4096 } }),
+      : Response.json({ channelId: "display", meta: { terminalInputBytes: 4096 } }),
   );
   const requests: ProgramCopyRequest[] = [];
+  const states: DisplayState[] = [];
+  const inputAvailability: boolean[] = [];
   const host = Object.assign(new EventTarget(), {
     replaceChildren() {},
     classList: { contains: () => false },
@@ -184,29 +191,337 @@ async function copyDisplay() {
   const display = new TerminalDisplay({
     host: host as unknown as HTMLElement,
     target: { deviceId: "d", workspaceId: "w", sessionId: "s" },
-    events: { state() {}, copyRequest: (request) => requests.push(request) },
+    events: {
+      state: (state) => {
+        states.push(state);
+        inputAvailability.push(display.acceptsInput);
+      },
+      copyRequest: (request) => requests.push(request),
+    },
   });
   await vi.waitFor(() => expect(sockets).toHaveLength(1));
   const socket = sockets[0]!;
-  function begin(snapshot: string) {
+  function begin(snapshot: string, snapshotBytes = new TextEncoder().encode(snapshot).length) {
     socket.frame({
       type: "restore.begin",
       cols: 20,
       rows: 4,
       historyLines: 100,
-      snapshotBytes: new TextEncoder().encode(snapshot).length,
+      snapshotBytes,
     });
     if (snapshot) socket.output(snapshot);
   }
-  return { display, socket, requests, clipboard, begin };
+  return { display, socket, requests, clipboard, states, inputAvailability, begin };
 }
 
 function oscCopy(text: string) {
   return `\x1b]52;c;${Buffer.from(text).toString("base64")}\x07`;
 }
 
+test("a transport error preserves valid resize and text already received", async () => {
+  const { display, socket, states, inputAvailability, begin } = await connectedDisplay();
+  let resume!: (handled: boolean) => void;
+  const paused = new Promise<boolean>((resolve) => {
+    resume = resolve;
+  });
+  try {
+    begin("");
+    socket.frame({ type: "ready" });
+    await vi.waitFor(() => expect(display.state.status).toBe("ready"));
+    const terminal = display.terminal!;
+    expect(terminal.options.disableStdin).toBe(true);
+    expect(display.acceptsInput).toBe(true);
+    const pause = vi.fn(() => paused);
+    terminal.parser.registerOscHandler(7502, pause);
+    terminal.options.disableStdin = false;
+    socket.output("\x1b]7502;pause\x07A");
+    await vi.waitFor(() => expect(pause).toHaveBeenCalledOnce());
+    socket.frame({ type: "resize", cols: 10, rows: 3 });
+    socket.output("\r\nB");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect([terminal.cols, terminal.rows]).toEqual([20, 4]);
+    const sentBeforeFailure = socket.sent.slice();
+    const statesBeforeFailure = states.length;
+    socket.close();
+    socket.onerror!();
+    socket.onclose!();
+    expect(terminal.options.disableStdin).toBe(true);
+    expect(display.acceptsInput).toBe(false);
+    expect(display.state.status).toBe("ready");
+    expect(states).toHaveLength(statesBeforeFailure + 1);
+    expect(inputAvailability.at(-1)).toBe(false);
+    socket.frame({ type: "resize", cols: 30, rows: 5 });
+    socket.output("late");
+    resume(true);
+
+    await vi.waitFor(() => {
+      expect({
+        size: [terminal.cols, terminal.rows],
+        first: terminal.buffer.active.getLine(0)?.translateToString(true),
+        second: terminal.buffer.active.getLine(1)?.translateToString(true),
+        error: display.state.error,
+        status: display.state.status,
+      }).toEqual({
+        size: [10, 3],
+        first: "A",
+        second: "B",
+        error: new Error("Terminal connection failed"),
+        status: "error",
+      });
+    });
+    expect(socket.sent).toEqual(sentBeforeFailure);
+  } finally {
+    resume(true);
+    display.dispose();
+  }
+});
+
+for (const failure of ["snapshot length mismatch", "write exception"] as const) {
+  for (const following of [
+    "ready",
+    "ended",
+    "socket close",
+    "socket error",
+    "binary output",
+  ] as const) {
+    test(`a restore ${failure} survives queued ${following} without granting invalid credit`, async () => {
+      const { display, socket, states, begin } = await connectedDisplay();
+      let resume!: (handled: boolean) => void;
+      const paused = new Promise<boolean>((resolve) => {
+        resume = resolve;
+      });
+      try {
+        const first = "\x1b]7502;pause\x07parsed";
+        begin("", first.length + 1);
+        await vi.waitFor(() => expect(display.terminal).toBeDefined());
+        const terminal = display.terminal!;
+        const pause = vi.fn(() => paused);
+        terminal.parser.registerOscHandler(7502, pause);
+        socket.output(first);
+        await vi.waitFor(() => expect(pause).toHaveBeenCalledOnce());
+        expect(socket.sent).toHaveLength(1);
+        const beginAck = socket.sent[0] as string;
+        const initialConsumed = JSON.parse(beginAck).bytes as number;
+        const writeFailure = new Error("write failed");
+        if (failure === "write exception")
+          vi.spyOn(terminal, "write").mockImplementationOnce(() => {
+            throw writeFailure;
+          });
+
+        socket.output(failure === "snapshot length mismatch" ? "xx" : "x");
+        if (following === "socket error") {
+          socket.output("x");
+          socket.frame({ type: "resize", cols: 10, rows: 3 });
+          socket.close();
+          socket.onerror!();
+          socket.onclose!();
+        } else if (following === "socket close") {
+          socket.close();
+          socket.onclose?.();
+        } else if (following === "binary output") socket.output("x");
+        else socket.frame({ type: following, exitCode: 0 });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(display.state.status).toBe("connecting");
+        expect(socket.sent).toEqual([beginAck]);
+
+        resume(true);
+        await vi.waitFor(() => expect(states.some((state) => state.status === "error")).toBe(true));
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        // Drain any later block submitted to the real parser after the failed submission.
+        await new Promise<void>((resolve) => terminal.write("", resolve));
+        expect(display.state.status).toBe("error");
+        expect(display.state.error).toEqual(
+          failure === "snapshot length mismatch"
+            ? new Error("Terminal snapshot length mismatch")
+            : writeFailure,
+        );
+        expect(terminal.buffer.active.getLine(0)?.translateToString(true)).toBe("parsed");
+        expect([terminal.cols, terminal.rows]).toEqual([20, 4]);
+        expect(socket.sent.map((value) => JSON.parse(value as string))).toEqual([
+          { type: "consumed", bytes: initialConsumed },
+          ...(following === "socket close" || following === "socket error"
+            ? []
+            : [{ type: "consumed", bytes: initialConsumed + terminalOutputCost(first.length) }]),
+        ]);
+        expect(states.some((state) => state.status === "ready")).toBe(false);
+        expect(states.some((state) => state.status === "ended")).toBe(false);
+        expect(terminal.options.disableStdin).toBe(true);
+      } finally {
+        resume(true);
+        display.dispose();
+      }
+    });
+  }
+}
+
+for (const terminalFrame of ["ended", "error"] as const) {
+  test(`a received ${terminalFrame} keeps its result after transport error and close`, async () => {
+    const { display, socket, begin } = await connectedDisplay();
+    try {
+      begin("");
+      socket.frame({ type: "ready" });
+      await vi.waitFor(() => expect(display.state.status).toBe("ready"));
+      socket.frame({
+        type: terminalFrame,
+        exitCode: 7,
+        code: "recording_unavailable",
+        message: "Remote recorder failed",
+      });
+      expect(display.acceptsInput).toBe(false);
+      expect(display.state.status).toBe("ready");
+      socket.close();
+      socket.onerror!();
+      socket.onclose!();
+      await vi.waitFor(() => expect(display.state.status).toBe(terminalFrame));
+      expect(display.state.notice).toBeUndefined();
+      if (terminalFrame === "ended") expect(display.state.exitCode).toBe(7);
+      else expect(display.state.error).toMatchObject({ message: "Remote recorder failed" });
+    } finally {
+      display.dispose();
+    }
+  });
+}
+
+for (const boundary of ["resize", "ended", "socket close"] as const) {
+  test(`restore ${boundary} waits for all earlier binary blocks`, async () => {
+    const { display, socket, states, begin } = await connectedDisplay();
+    let resume!: (handled: boolean) => void;
+    const paused = new Promise<boolean>((resolve) => {
+      resume = resolve;
+    });
+    try {
+      begin("snapshot");
+      await vi.waitFor(() => expect(socket.sent).toHaveLength(2));
+      const terminal = display.terminal!;
+      const pause = vi.fn(() => paused);
+      terminal.parser.registerOscHandler(7502, pause);
+      const resized = vi.fn(() => terminal.buffer.active.getLine(1)?.translateToString(true));
+      terminal.onResize(resized);
+      const tail = "\x1b]7502;pause\x07\r\ntail";
+      const final = "\r\nfinal";
+      const initialConsumed = JSON.parse(socket.sent[1] as string).bytes as number;
+      socket.output(tail);
+      await vi.waitFor(() => expect(pause).toHaveBeenCalledOnce());
+      socket.output(final);
+      if (boundary === "resize") {
+        socket.frame({ type: "resize", cols: 10, rows: 3 });
+        socket.frame({ type: "ready" });
+      } else if (boundary === "ended") {
+        socket.frame({ type: "ended", exitCode: 0 });
+      } else {
+        socket.close();
+        socket.onclose?.();
+      }
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(display.state.status).toBe("connecting");
+      expect(terminal.cols).toBe(20);
+      expect(terminal.rows).toBe(4);
+      expect(resized).not.toHaveBeenCalled();
+      expect(socket.sent).toHaveLength(2);
+
+      resume(true);
+      if (boundary === "resize") {
+        await vi.waitFor(() => expect(display.state.status).toBe("ready"));
+        expect(terminal.cols).toBe(10);
+        expect(terminal.rows).toBe(3);
+        expect(resized.mock.results.map((result) => result.value)).toEqual(["tail"]);
+      } else if (boundary === "ended") {
+        await vi.waitFor(() => expect(display.state.status).toBe("ended"));
+        expect(display.state.exitCode).toBe(0);
+        expect(terminal.options.disableStdin).toBe(true);
+        const tailConsumed = initialConsumed + terminalOutputCost(tail.length);
+        const finalConsumed = tailConsumed + terminalOutputCost(final.length);
+        expect(socket.sent.slice(2).map((value) => JSON.parse(value as string))).toEqual([
+          { type: "consumed", bytes: tailConsumed },
+          { type: "consumed", bytes: finalConsumed },
+          {
+            type: "consumed",
+            bytes:
+              finalConsumed +
+              terminalOutputCost(JSON.stringify({ type: "ended", exitCode: 0 }).length),
+          },
+        ]);
+      } else {
+        await vi.waitFor(() => expect(display.state.status).toBe("error"));
+        expect(display.state.notice).toBe("connectionLost");
+        expect(states.some((state) => state.status === "ready")).toBe(false);
+        expect(terminal.options.disableStdin).toBe(true);
+      }
+      expect(terminal.buffer.active.getLine(0)?.translateToString(true)).toBe("snapshot");
+      expect(terminal.buffer.active.getLine(1)?.translateToString(true)).toBe("tail");
+      expect(terminal.buffer.active.getLine(2)?.translateToString(true)).toBe("final");
+    } finally {
+      resume(true);
+      display.dispose();
+    }
+  });
+}
+
+for (const transport of ["error", "close"] as const) {
+  test(`transport ${transport} drains an already received live copy request`, async () => {
+    const { display, socket, requests, clipboard, begin } = await connectedDisplay();
+    let resume!: (handled: boolean) => void;
+    const paused = new Promise<boolean>((resolve) => {
+      resume = resolve;
+    });
+    try {
+      begin(oscCopy("historical"));
+      socket.frame({ type: "ready" });
+      await vi.waitFor(() => expect(display.state.status).toBe("ready"));
+      expect(requests).toEqual([]);
+      const terminal = display.terminal!;
+      const pause = vi.fn(() => paused);
+      terminal.parser.registerOscHandler(7502, pause);
+      terminal.options.disableStdin = false;
+      socket.output("\x1b]7502;pause\x07" + oscCopy("live") + "Z");
+      await vi.waitFor(() => expect(pause).toHaveBeenCalledOnce());
+      socket.close();
+      if (transport === "error") socket.onerror!();
+      socket.onclose!();
+      expect(terminal.options.disableStdin).toBe(true);
+      expect(display.state.status).toBe("ready");
+      socket.output(oscCopy("late"));
+      resume(true);
+
+      await vi.waitFor(() => expect(display.state.status).toBe("error"));
+      expect(display.state.notice).toBe(transport === "close" ? "connectionLost" : undefined);
+      expect(display.state.error).toEqual(
+        transport === "error" ? new Error("Terminal connection failed") : undefined,
+      );
+      expect(terminal.buffer.active.getLine(0)?.translateToString(true)).toBe("Z");
+      expect(requests).toEqual([{ text: "live" }]);
+      expect(clipboard).not.toHaveBeenCalled();
+    } finally {
+      resume(true);
+      display.dispose();
+    }
+  });
+
+  test(`transport ${transport} before ready suppresses restored and unpublished copy requests`, async () => {
+    const { display, socket, requests, clipboard, states, begin } = await connectedDisplay();
+    try {
+      begin(oscCopy("snapshot"));
+      socket.output(oscCopy("tail"));
+      socket.frame({ type: "ready" });
+      socket.output(oscCopy("unpublished live") + "Z");
+      socket.close();
+      if (transport === "error") socket.onerror!();
+      socket.onclose!();
+
+      await vi.waitFor(() => expect(display.state.status).toBe("error"));
+      expect(display.terminal!.options.disableStdin).toBe(true);
+      expect(display.terminal!.buffer.active.getLine(0)?.translateToString(true)).toBe("Z");
+      expect(states.some((state) => state.status === "ready")).toBe(false);
+      expect(requests).toEqual([]);
+      expect(clipboard).not.toHaveBeenCalled();
+    } finally {
+      display.dispose();
+    }
+  });
+}
+
 test("only live OSC 52 after parsed snapshot and tail creates a local copy request", async () => {
-  const { display, socket, requests, clipboard, begin } = await copyDisplay();
+  const { display, socket, requests, clipboard, begin } = await connectedDisplay();
   try {
     const snapshot = oscCopy("saved");
     begin(snapshot);
@@ -225,7 +540,7 @@ test("only live OSC 52 after parsed snapshot and tail creates a local copy reque
 });
 
 test("live OSC 52 queries do not reply and invalid base64 or UTF-8 stays local", async () => {
-  const { display, socket, requests, clipboard, begin } = await copyDisplay();
+  const { display, socket, requests, clipboard, begin } = await connectedDisplay();
   try {
     begin("");
     socket.frame({ type: "ready" });
@@ -253,7 +568,7 @@ test("live OSC 52 queries do not reply and invalid base64 or UTF-8 stays local",
 });
 
 test("terminal links require Ctrl or Meta and leave local selections alone", async () => {
-  const { display, socket, begin } = await copyDisplay();
+  const { display, socket, begin } = await connectedDisplay();
   const open = vi.fn();
   Object.assign(window, { open });
   try {

@@ -62,7 +62,7 @@ export function ComposePanel({
   sessionName,
   label,
   mobile,
-  available,
+  onSend,
   editor,
   onClose,
 }: {
@@ -73,7 +73,7 @@ export function ComposePanel({
   sessionName: string;
   label: string;
   mobile: boolean;
-  available: boolean;
+  onSend?(enter: boolean): Promise<boolean>;
   editor: RefObject<HTMLTextAreaElement | null>;
   onClose(): void;
 }) {
@@ -101,8 +101,8 @@ export function ComposePanel({
   }, [draft, editor, text]);
 
   async function send(enter: boolean) {
-    if (!available) return;
-    const delivered = await draft.send(enter);
+    if (!onSend) return;
+    const delivered = await onSend(enter);
     // Keep later edits open; a closed panel must not close a later instance either.
     if (delivered && panel.current && !draft.snapshot().text) onClose();
   }
@@ -213,7 +213,7 @@ export function ComposePanel({
           variant="ghost"
           className="min-h-7 px-2.5 py-1"
           title={t(($) => $.terminal.composeInsertHint)}
-          disabled={!text || sending || !available}
+          disabled={!text || sending || !onSend}
           onClick={() => void send(false)}
         >
           {t(($) => $.terminal.composeInsert)}
@@ -221,7 +221,7 @@ export function ComposePanel({
         <Button
           className="min-h-7 px-2.5 py-1"
           title={t(($) => $.terminal.composeSendHint, { key: `${appModifier}+Enter` })}
-          disabled={!text || sending || !available}
+          disabled={!text || sending || !onSend}
           onClick={() => void send(true)}
         >
           {t(($) => $.terminal.composeSend)}

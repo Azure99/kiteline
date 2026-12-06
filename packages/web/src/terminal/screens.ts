@@ -20,6 +20,7 @@ export interface TerminalScreenSnapshot {
   reading: boolean;
   modifiers: Modifiers;
   state: DisplayState;
+  inputAvailable: boolean;
   programCopy?: ProgramCopy;
 }
 
@@ -50,6 +51,11 @@ export class TerminalScreens {
 
   get display() {
     return this.current?.display;
+  }
+
+  get inputDisplay() {
+    const screen = this.current;
+    return screen && !screen.suspended && screen.display.acceptsInput ? screen.display : undefined;
   }
 
   get connecting() {
@@ -99,6 +105,7 @@ export class TerminalScreens {
       reading: this.current?.reading ?? false,
       modifiers: this.current?.modifiers ?? releasedModifiers,
       state: this.feedback,
+      inputAvailable: !!this.inputDisplay,
       programCopy: this.current?.programCopy,
     });
   }

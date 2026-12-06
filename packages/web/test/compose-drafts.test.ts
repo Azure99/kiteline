@@ -96,6 +96,22 @@ test("a pending send survives resubscription, prevents duplicate sends and prese
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
+test("a send already started finishes after its last view unsubscribes", async () => {
+  const { fetch, succeed } = heldResponse();
+  const draft = new ComposeDrafts().get(target);
+  draft.setText("already submitted", [3, 7]);
+  const unsubscribe = draft.subscribe(vi.fn());
+  const sent = draft.send(true);
+  unsubscribe();
+  expect(draft.snapshot().sending).toBe(true);
+
+  succeed();
+  expect(await sent).toBe(true);
+  expect(draft.snapshot()).toEqual({ text: "", sending: false });
+  expect(draft.selection).toEqual([0, 0]);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
 test.each(["failed", "unknown"])(
   "a %s reply retains the draft and diagnostics without replay",
   async (outcome) => {
