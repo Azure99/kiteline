@@ -58,6 +58,11 @@ export class TerminalScreens {
     return screen && !screen.suspended && screen.display.acceptsInput ? screen.display : undefined;
   }
 
+  inputDisplayFor(terminal: Terminal | undefined) {
+    const display = this.inputDisplay;
+    return display?.terminal === terminal ? display : undefined;
+  }
+
   get connecting() {
     return !!this.candidate || this.current?.display.state.status === "connecting";
   }
@@ -149,6 +154,9 @@ export class TerminalScreens {
       host.style.visibility = "hidden";
     }
     this.host.append(host);
+    const publishIfCurrent = () => {
+      if (screen === this.current) this.publish();
+    };
     const screen: Screen = {
       host,
       title: "",
@@ -161,9 +169,8 @@ export class TerminalScreens {
         history,
         events: {
           state: (state) => this.stateChanged(screen, state),
-          opened: () => {
-            if (screen === this.current) this.publish();
-          },
+          inputChanged: publishIfCurrent,
+          opened: publishIfCurrent,
           title: (title) => {
             if (screen.title === title) return;
             screen.title = title;

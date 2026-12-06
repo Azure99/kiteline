@@ -300,7 +300,7 @@ export function TerminalArea({
     setCapabilities((old) => {
       const previous = old[id];
       if (
-        previous?.ready === value?.ready &&
+        previous?.inputAvailable === value?.inputAvailable &&
         previous?.hasTerminal === value?.hasTerminal &&
         previous?.title === value?.title &&
         previous?.searchOpen === value?.searchOpen
@@ -328,7 +328,7 @@ export function TerminalArea({
       !pendingFocus.menuClosed ||
       targetPending ||
       selected !== pendingFocus.id ||
-      !capabilities[pendingFocus.id]?.ready
+      !capabilities[pendingFocus.id]?.inputAvailable
     )
       return;
     const display = displays.current.get(pendingFocus.id);

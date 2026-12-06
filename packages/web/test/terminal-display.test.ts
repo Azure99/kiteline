@@ -5,6 +5,7 @@ vi.hoisted(() => {
   globalThis.matchMedia = () => ({ matches: true }) as MediaQueryList;
 });
 import { Terminal } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
 import { terminalOutputCost } from "@kiteline/shared/protocol/ipc";
 import {
   TerminalDisplay,
@@ -15,6 +16,10 @@ import {
 // Keep the real xterm parser and output queue; these collaborators only render or track DOM input.
 vi.mock("../src/terminal/auxiliary-input", () => ({
   AuxiliaryInput: class {
+    forward(text: string) {
+      return text;
+    }
+    release() {}
     dispose() {}
   },
 }));
@@ -23,6 +28,8 @@ vi.mock("../src/terminal/keyboard-viewport", () => ({
     isReading() {
       return false;
     }
+    followInput() {}
+    update() {}
     dispose() {}
   },
 }));
@@ -187,6 +194,7 @@ async function connectedDisplay() {
   const host = Object.assign(new EventTarget(), {
     replaceChildren() {},
     classList: { contains: () => false },
+    getBoundingClientRect: () => ({ width: 200, height: 80 }),
   });
   const display = new TerminalDisplay({
     host: host as unknown as HTMLElement,
@@ -194,8 +202,8 @@ async function connectedDisplay() {
     events: {
       state: (state) => {
         states.push(state);
-        inputAvailability.push(display.acceptsInput);
       },
+      inputChanged: () => inputAvailability.push(display.acceptsInput),
       copyRequest: (request) => requests.push(request),
     },
   });
@@ -219,7 +227,7 @@ function oscCopy(text: string) {
 }
 
 test("a transport error preserves valid resize and text already received", async () => {
-  const { display, socket, states, inputAvailability, begin } = await connectedDisplay();
+  const { display, socket, inputAvailability, begin } = await connectedDisplay();
   let resume!: (handled: boolean) => void;
   const paused = new Promise<boolean>((resolve) => {
     resume = resolve;
@@ -241,14 +249,12 @@ test("a transport error preserves valid resize and text already received", async
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect([terminal.cols, terminal.rows]).toEqual([20, 4]);
     const sentBeforeFailure = socket.sent.slice();
-    const statesBeforeFailure = states.length;
     socket.close();
     socket.onerror!();
     socket.onclose!();
     expect(terminal.options.disableStdin).toBe(true);
     expect(display.acceptsInput).toBe(false);
     expect(display.state.status).toBe("ready");
-    expect(states).toHaveLength(statesBeforeFailure + 1);
     expect(inputAvailability.at(-1)).toBe(false);
     socket.frame({ type: "resize", cols: 30, rows: 5 });
     socket.output("late");
@@ -355,6 +361,68 @@ for (const failure of ["snapshot length mismatch", "write exception"] as const) 
 }
 
 for (const terminalFrame of ["ended", "error"] as const) {
+  test(`an OPEN socket stops keyboard and paste on ${terminalFrame} while accepted output drains`, async () => {
+    const { display, socket, requests, inputAvailability, begin } = await connectedDisplay();
+    let resume!: (handled: boolean) => void;
+    const paused = new Promise<boolean>((resolve) => {
+      resume = resolve;
+    });
+    try {
+      begin("");
+      socket.frame({ type: "ready" });
+      await vi.waitFor(() => expect(display.state.status).toBe("ready"));
+      const terminal = display.terminal!;
+      vi.spyOn(FitAddon.prototype, "proposeDimensions").mockReturnValue({ cols: 20, rows: 4 });
+      display.syncViewportAndInput();
+      const beforeInput = socket.sent.length;
+      terminal.input("keyboard before", true);
+      display.paste("paste before");
+      expect(socket.sent.slice(beforeInput)).toEqual([
+        new TextEncoder().encode("keyboard before"),
+        JSON.stringify({ type: "paste", text: "paste before" }),
+      ]);
+
+      const pause = vi.fn(() => paused);
+      terminal.parser.registerOscHandler(7502, pause);
+      socket.output("\x1b]7502;pause\x07" + oscCopy("accepted live copy") + "A");
+      await vi.waitFor(() => expect(pause).toHaveBeenCalledOnce());
+      socket.frame({ type: "resize", cols: 10, rows: 3 });
+      socket.output("\r\nB");
+      const beforeStop = socket.sent.slice();
+      socket.frame({
+        type: terminalFrame,
+        exitCode: 7,
+        code: "recording_unavailable",
+        message: "Remote recorder failed",
+      });
+      expect(socket.readyState).toBe(WebSocket.OPEN);
+      expect(display.acceptsInput).toBe(false);
+      expect(inputAvailability.at(-1)).toBe(false);
+      expect(display.state.status).toBe("ready");
+      display.syncViewportAndInput();
+      expect(terminal.options.disableStdin).toBe(true);
+      terminal.input("keyboard after", true);
+      display.paste("paste after");
+      expect(socket.sent).toEqual(beforeStop);
+      socket.output("late");
+
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(display.state.status).toBe("ready");
+      expect([terminal.cols, terminal.rows]).toEqual([20, 4]);
+      resume(true);
+      await vi.waitFor(() => expect(display.state.status).toBe(terminalFrame));
+      expect([terminal.cols, terminal.rows]).toEqual([10, 3]);
+      expect(terminal.buffer.active.getLine(0)?.translateToString(true)).toBe("A");
+      expect(terminal.buffer.active.getLine(1)?.translateToString(true)).toBe("B");
+      expect(requests).toEqual([{ text: "accepted live copy" }]);
+      if (terminalFrame === "ended") expect(display.state.exitCode).toBe(7);
+      else expect(display.state.error).toMatchObject({ message: "Remote recorder failed" });
+    } finally {
+      resume(true);
+      display.dispose();
+    }
+  });
+
   test(`a received ${terminalFrame} keeps its result after transport error and close`, async () => {
     const { display, socket, begin } = await connectedDisplay();
     try {

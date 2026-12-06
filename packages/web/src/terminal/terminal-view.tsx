@@ -49,7 +49,7 @@ export interface TerminalActions {
 }
 export interface TerminalCapabilities {
   title?: string;
-  ready: boolean;
+  inputAvailable: boolean;
   hasTerminal: boolean;
   searchOpen: boolean;
 }
@@ -153,7 +153,7 @@ export function TerminalView({
   useEffect(
     () =>
       onCapabilities(sessionId, {
-        ready: inputAvailable,
+        inputAvailable,
         hasTerminal: !!terminal,
         title,
         searchOpen,
@@ -273,12 +273,12 @@ export function TerminalView({
     };
   }, [terminal, mobile]);
   async function paste() {
-    const current = screens.current?.inputDisplay;
-    if (!current || current.terminal !== terminal) return;
+    const current = screens.current?.inputDisplayFor(terminal);
+    if (!current) return;
     try {
       if (!mobile) current.focus();
       const text = await navigator.clipboard.readText();
-      if (screens.current?.inputDisplay === current) current.paste(text);
+      if (screens.current?.inputDisplayFor(terminal) === current) current.paste(text);
     } catch (error) {
       setNotice(error);
     }
@@ -293,8 +293,8 @@ export function TerminalView({
   }
   const auxiliary = useCallback(
     (value: string, modifiers?: Modifiers) => {
-      const display = screens.current?.inputDisplay;
-      if (!display || display.terminal !== terminal) return;
+      const display = screens.current?.inputDisplayFor(terminal);
+      if (!display) return;
       display.key(value, modifiers);
       if (!mobile) display.focus();
     },
@@ -470,8 +470,7 @@ export function TerminalView({
         modifiers={modifiers}
         onKey={auxiliary}
         onToggleModifier={(key) => {
-          const display = screens.current?.inputDisplay;
-          if (display && display.terminal === terminal) display.toggleModifier(key);
+          screens.current?.inputDisplayFor(terminal)?.toggleModifier(key);
         }}
         hasDraft={!!composeDraft}
         onCompose={openCompose}
@@ -488,8 +487,8 @@ export function TerminalView({
           onSend={
             inputAvailable
               ? (enter) => {
-                  const display = screens.current?.inputDisplay;
-                  if (!display || display.terminal !== terminal) return Promise.resolve(false);
+                  // Compose sends through RPC, so it must check Display's input gate here.
+                  if (!screens.current?.inputDisplayFor(terminal)) return Promise.resolve(false);
                   return draft.send(enter);
                 }
               : undefined

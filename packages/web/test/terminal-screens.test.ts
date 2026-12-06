@@ -66,12 +66,28 @@ test("a current screen publishes unavailable input before its ready status ends"
   expect(screens.inputDisplay).toBe(current);
 
   current.acceptsInput = false;
-  current.options.events.state(current.state);
+  current.options.events.inputChanged!();
   expect(snapshot()).not.toBe(ready);
   expect(snapshot().state.status).toBe("ready");
   expect(snapshot().inputAvailable).toBe(false);
   expect(screens.inputDisplay).toBeUndefined();
   expect(screens.display).toBe(current);
+  expect(screens.inputDisplayFor(current.terminal)).toBeUndefined();
+});
+
+test("input must belong to the terminal from the rendered snapshot", () => {
+  const { screens, current } = createScreens();
+  expect(screens.inputDisplayFor(current.terminal)).toBe(current);
+  expect(screens.inputDisplayFor(undefined)).toBeUndefined();
+  expect(screens.inputDisplayFor({} as Terminal)).toBeUndefined();
+
+  screens.restore("retained");
+  const candidate = displays[1]!;
+  expect(screens.inputDisplayFor(current.terminal)).toBeUndefined();
+  expect(screens.inputDisplayFor(candidate.terminal)).toBeUndefined();
+  candidate.change({ status: "ready" });
+  expect(screens.inputDisplayFor(current.terminal)).toBeUndefined();
+  expect(screens.inputDisplayFor(candidate.terminal)).toBe(candidate);
 });
 
 for (const status of ["ended", "error"] as const) {
