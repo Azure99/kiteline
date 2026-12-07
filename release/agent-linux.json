@@ -13,11 +13,5 @@
       "url": "https://snapshot.ubuntu.com/ubuntu/20260918T000000Z/pool/main/n/ncurses/ncurses_6.4+20240113-1ubuntu2.2.debian.tar.xz",
       "sha256": "c7bbb8483d7ec358fb925a370575d8ebef63d6e455edce140de2ca7b86cf98d1"
     }
-  },
-  "licenses": {
-    "musl-COPYRIGHT": {
-      "url": "https://git.musl-libc.org/cgit/musl/plain/COPYRIGHT?h=v1.2.5",
-      "sha256": "f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af"
-    }
   }
 }

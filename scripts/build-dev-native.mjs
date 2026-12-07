@@ -17,7 +17,8 @@ try {
   fetchPinned(tmux, tarball);
   run("tar", ["-xzf", tarball]);
   const source = resolve(directory, `tmux-${tmux.version}`);
-  for (const file of tmuxPatchFiles(root)) run("patch", ["-p1", "-i", resolve(root, file)], source);
+  for (const file of tmuxPatchFiles(root))
+    run("patch", ["--fuzz=0", "-p1", "-i", resolve(root, file)], source);
   run("./configure", ["--quiet", "--disable-sixel", `--prefix=${destination}`], source);
   run("make", ["-s", "-j2"], source);
   mkdirSync(resolve(destination, "bin"), { recursive: true });

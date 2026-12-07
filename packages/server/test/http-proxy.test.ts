@@ -1,3 +1,5 @@
+import type { Store } from "../src/store.js";
+import { testConfig } from "../../agent/test/support/config.js";
 import { afterEach, expect, test } from "vitest";
 import {
   createServer,
@@ -6,12 +8,14 @@ import {
   type RequestListener,
   type Server,
   type ServerResponse,
+  type ClientRequest,
+  type IncomingHttpHeaders,
 } from "node:http";
 import { createServer as secureServer } from "node:https";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import { once } from "node:events";
 import { createHash } from "node:crypto";
-import { mkdir, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { join } from "node:path";
@@ -32,7 +36,36 @@ async function listen(server: Server, host = "127.0.0.1", port = 0) {
   await once(server, "listening");
   return (server.address() as AddressInfo).port;
 }
-async function fixture(handler: RequestListener, channels = 128) {
+async function fixture(
+  handler: RequestListener,
+  channels = 128,
+): Promise<{
+  root: string;
+  kiteline: Awaited<ReturnType<typeof serverFixture>>["app"];
+  store: Store;
+  config: Awaited<ReturnType<typeof serverFixture>>["config"];
+  agent: Agent;
+  upstream: Server;
+  upstreamPort: number;
+  port: number;
+  identity: { deviceId: string; deviceToken: string };
+  login: ReturnType<Store["createLogin"]>;
+  cookie: string;
+  entryOrigin: string;
+  browserHeaders: { cookie: string; origin: string; host: string; "x-forwarded-proto": string };
+  prefix: string;
+  open: (
+    path?: string,
+    method?: string,
+    headers?: Record<string, string>,
+  ) => { req: ClientRequest; result: Promise<IncomingMessage> };
+  call: (
+    path?: string,
+    method?: string,
+    headers?: Record<string, string>,
+    body?: string,
+  ) => Promise<{ status: number | undefined; headers: IncomingHttpHeaders; text: string }>;
+}> {
   const {
     dataDir: root,
     app: kiteline,
@@ -83,12 +116,11 @@ async function fixture(handler: RequestListener, channels = 128) {
   const identity = store.bind(store.newBinding().code, "Proxy Device");
   const home = join(root, "agent"),
     run = join(home, "run");
-  await mkdir(run, { recursive: true });
   const agent = new Agent(
     {
       dataDir: home,
       runDir: run,
-      shell: "/bin/sh",
+      shell: testConfig(home).shell,
       limits: {
         ...defaultAgentLimits,
       },

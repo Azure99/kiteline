@@ -46,7 +46,15 @@ jobs:
           pnpm typecheck
           pnpm --filter @kiteline/web build
           pnpm native:build
-          pnpm test
+          pnpm test --reporter=default --reporter=json --outputFile=dist/linux-tests.json
+      - name: Retain Linux test results
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: linux-test-results
+          path: dist/linux-tests.json
+          retention-days: 1
+          if-no-files-found: warn
       - name: Check privileged installation and file operations
         run: |
           sudo env "PATH=$PATH" "TMPDIR=$TMPDIR" node node_modules/vitest/vitest.mjs run --maxWorkers=2 \
@@ -218,9 +226,10 @@ jobs:
           if-no-files-found: error
 
   windows-accept:
+    name: Windows tests and package checks
     needs: windows-package
     runs-on: windows-2022
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -270,6 +279,31 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Agent module verification failed' }
           & "$package/runtime/bin/node.exe" scripts/verify-modules.mjs cli $package
           if ($LASTEXITCODE -ne 0) { throw 'CLI module verification failed' }
+      - name: Build source and run all Windows tests
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = (Get-Content -Raw packages/shared/src/version.json | ConvertFrom-Json).version
+          $agentPackage = Join-Path $env:RUNNER_TEMP "kiteline-ci/kiteline-agent-$version-windows-amd64"
+          Copy-Item -LiteralPath "$agentPackage/dist/native" -Destination dist/native -Recurse
+          # tmux socket paths must fit within the Unix socket path limit.
+          $drive = [System.IO.Path]::GetPathRoot($env:RUNNER_TEMP)
+          $temporary = Join-Path $drive 'kiteline-test-tmp'
+          New-Item -ItemType Directory -Path $temporary | Out-Null
+          $env:TEMP = $temporary
+          $env:TMP = $temporary
+          git --version
+          corepack enable pnpm
+          pnpm install --frozen-lockfile
+          pnpm build
+          pnpm test --reporter=default --reporter=json --outputFile.json="$env:RUNNER_TEMP/windows-tests.json"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: windows-test-results
+          path: ${{ runner.temp }}/windows-tests.json
+          retention-days: 1
+          if-no-files-found: warn
 
   server:
     needs: [agent, windows-package, windows-accept]

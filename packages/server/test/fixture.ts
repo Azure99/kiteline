@@ -1,3 +1,5 @@
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { BlockList, type AddressInfo } from "node:net";
@@ -41,9 +43,17 @@ export async function serverFixture(
     hostname?: string;
     channelPolicy?: Partial<ChannelPolicy>;
   } = {},
-) {
+): Promise<{
+  dataDir: string;
+  store: Store;
+  config: ServerConfig;
+  app: ReturnType<typeof createKitelineServer>;
+  origin: string;
+  port: number;
+  close: () => Promise<void>;
+}> {
   const { trustProxyProto = false, hostname = "127.0.0.1", channelPolicy } = options;
-  const dataDir = await mkdtemp("/var/tmp/kiteline-server-test-");
+  const dataDir = await mkdtemp(join(tmpdir(), "kiteline-server-test-"));
   const store = new Store(dataDir);
   const config: ServerConfig = {
     dataDir,

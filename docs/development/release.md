@@ -51,13 +51,13 @@
 
 ### 触发与模式
 
-| 触发                              | 模式        | 执行内容                                                                 |
-| --------------------------------- | ----------- | ------------------------------------------------------------------------ |
-| PR、推送到 main、手动 `checks`    | `checks`    | 格式、lint、类型、Web 构建与完整 Linux 测试（含原生组件）。              |
-| 手动 `full`，可选择任意分支       | `full`      | 构建并验证五个共同 agent 包、五个独立 CLI 包、两个 server 包和两个镜像。 |
-| main 上手动 `dev-image`           | `dev-image` | 完整构建后推送开发镜像。                                                 |
-| 推送 `v*` tag                     | `candidate` | 完整构建后建立 Release 草稿并推送候选镜像。                              |
-| main 上手动 `publish`，填写 `tag` | `publish`   | 发布已有候选。                                                           |
+| 触发                              | 模式        | 执行内容                                                                                                                               |
+| --------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| PR、推送到 main、手动 `checks`    | `checks`    | 格式、lint、类型、Web 构建与完整 Linux 测试（含原生组件）。                                                                            |
+| 手动 `full`，可选择任意分支       | `full`      | 先完成 Linux 检查，再运行 Windows 测试（未移植用例显式跳过），构建并验证五个共同 agent 包、五个独立 CLI 包、两个 server 包和两个镜像。 |
+| main 上手动 `dev-image`           | `dev-image` | 完整构建后推送开发镜像。                                                                                                               |
+| 推送 `v*` tag                     | `candidate` | 完整构建后建立 Release 草稿并推送候选镜像。                                                                                            |
+| main 上手动 `publish`，填写 `tag` | `publish`   | 发布已有候选。                                                                                                                         |
 
 完整构建不覆盖安装、升级、卸载、Windows 11 或最低支持系统版本。
 
@@ -167,7 +167,7 @@ Linux arm64 主机可将上述 `amd64` 改为 `arm64`。完整多平台产物请
 
 [`verify-package.mjs`](../../scripts/verify-package.mjs) 校验归档、解包内容、来源、权限和链接，不运行包中的程序。完整 server 包还要求 `dist/releases/` 中有与包内相同的五个 agent 包，CI 的 [`build.yml`](../../.github/workflows/build.yml) 包含该验证。
 
-[`verify-modules.mjs`](../../scripts/verify-modules.mjs) 用包内 runtime 加载 agent/CLI 入口中每个字面量动态导入目标，并检查 shared 使用的 undici 提供 `Agent`、`Pool`、`ProxyAgent`。
+[`verify-modules.mjs`](../../scripts/verify-modules.mjs) 用包内 runtime 加载 agent/CLI 入口中每个字面量动态导入目标，并检查 shared 使用的 undici 提供 `Agent`、`Pool`、`ProxyAgent`。agent 分支还通过包内 Agent 创建并结束一个本地终端，检查启动核对、程序状态查询应答和真实输出。
 
 [`verify-server.mjs`](../../scripts/verify-server.mjs) 启动包或镜像并检查健康响应和正常退出；`--agent` 另检查绑定和终端输出。日志保存在验证目录内。直接检查包时（`verify-server.mjs` 或 `verify-modules.mjs`），主机架构须与包一致。校验和运行命令见 [`build.yml`](../../.github/workflows/build.yml)。
 

@@ -1,3 +1,4 @@
+import { tmpdir } from "node:os";
 import { afterEach, expect, test } from "vitest";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -11,8 +12,8 @@ const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
-async function directory() {
-  const root = await mkdtemp("/var/tmp/kiteline-server-cli-");
+async function directory(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "kiteline-server-cli-"));
   cleanups.push(() => rm(root, { recursive: true, force: true }));
   return root;
 }
@@ -58,9 +59,9 @@ test("server CLI preserves a listen failure and releases state for the next star
   await closeHolder();
   const serving = cli(root, [], "", address);
   await expect.poll(serving.stdout).toContain(`Kiteline listening on http://${address}`);
-  serving.child.kill("SIGTERM");
-  expect((await serving.closed)[0]).toBe(0);
-  expect(await readdir(root)).not.toContain("process.lock");
+  // Windows terminates the process without invoking POSIX signal handlers.
+  serving.child.kill();
+  await serving.closed;
 });
 
 test("server CLI validates arguments before accessing state and prints its version independently", async () => {
@@ -100,12 +101,14 @@ test("server recovery uses the selected state and retains devices through passwo
   } finally {
     store.close();
   }
-  await chmod(data, 0o755);
+  if (process.platform !== "win32") await chmod(data, 0o755);
   const reset = cli(data, ["reset-password"], " replacement password \n");
   expect((await reset.closed)[0]).toBe(0);
   expect(reset.stdout()).toContain("Password updated");
   expect(reset.stdout()).not.toContain("replacement password");
-  expect((await stat(data)).mode & 0o777).toBe(0o700);
+  if (process.platform !== "win32") {
+    expect((await stat(data)).mode & 0o777).toBe(0o700);
+  }
   const restored = new Store(data);
   try {
     expect(await restored.verifyPassword(" replacement password ")).toBe(true);
@@ -121,6 +124,21 @@ test("server recovery uses the selected state and retains devices through passwo
   expect(empty.stdout()).not.toContain("Password updated");
   const serving = cli(data, []);
   await expect.poll(serving.stdout).toContain("Kiteline listening");
-  serving.child.kill("SIGTERM");
-  expect((await serving.closed)[0]).toBe(0);
+  serving.child.kill();
+  await serving.closed;
 });
+
+// POSIX mode bits and graceful SIGTERM delivery do not describe Windows ACLs or termination.
+test.skipIf(process.platform === "win32")(
+  "server restricts state permissions and gracefully releases its lock on SIGTERM",
+  async () => {
+    const root = await directory();
+    await chmod(root, 0o755);
+    const serving = cli(root, []);
+    await expect.poll(serving.stdout).toContain("Kiteline listening");
+    expect((await stat(root)).mode & 0o777).toBe(0o700);
+    serving.child.kill("SIGTERM");
+    expect((await serving.closed)[0]).toBe(0);
+    expect(await readdir(root)).not.toContain("process.lock");
+  },
+);

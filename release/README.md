@@ -8,7 +8,7 @@
 | -------------------------------------------------------- | ------------------------------------------------------------------- |
 | [`inputs.json`](inputs.json)                             | 固定 Node 官方五目标及 headers、rg 五目标、共用源码和 Ubuntu 输入。 |
 | [`node-static.json`](node-static.json)                   | 固定 Linux agent 和独立 CLI 的静态 Node 组件。                      |
-| [`agent-linux.json`](agent-linux.json)                   | 固定 Linux 原生依赖的源码、补丁、许可来源和 Alpine 镜像。           |
+| [`agent-linux.json`](agent-linux.json)                   | 固定 Linux 原生依赖的源码、补丁和 Alpine 镜像。                     |
 | [`agent-linux-packages.txt`](agent-linux-packages.txt)   | 列出 Linux 原生组件构建时安装的直接依赖。                           |
 | [`agent-macos.json`](agent-macos.json)                   | 固定 macOS 原生组件与最低系统版本。                                 |
 | [`agent-windows.json`](agent-windows.json)               | 固定 Windows agent 的 MSYS2、ConPTY、源码、运行文件和许可。         |

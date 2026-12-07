@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, expect, test } from "vitest";
 import { agentTargets } from "../packages/shared/src/artifacts.ts";
+import { linuxInputs } from "./build-linux-components.mjs";
 import {
   capture,
   digest,
@@ -17,6 +18,14 @@ import {
 } from "./release-inputs.mjs";
 
 const release = json(new URL("../release/inputs.json", import.meta.url));
+
+test.each(["amd64", "arm64"])(
+  "Linux %s components do not download a duplicate musl license",
+  (architecture) => {
+    const { downloads } = linuxInputs(architecture);
+    expect(downloads).not.toHaveProperty("licenses/musl-COPYRIGHT");
+  },
+);
 
 test.each(agentTargets)("%s has pinned Node and ripgrep inputs", (target) => {
   const node = nodeInput(release.node, target);

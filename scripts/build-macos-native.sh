@@ -25,7 +25,7 @@ cp LICENSE "$output/native/licenses/libevent.txt"
 tar -xzf "$inputs/tmux.tar.gz" -C "$build/tmux" --strip-components=1
 cd "$build/tmux"
 while IFS= read -r file || [ -n "$file" ]; do
-  patch -p1 -i "$inputs/native/tmux/$file"
+  patch --fuzz=0 -p1 -i "$inputs/native/tmux/$file"
 done < "$inputs/native/tmux/series"
 # System ioctl headers can load an incomplete queue.h with the same include guard.
 CPPFLAGS="-include $build/tmux/compat/queue.h" \

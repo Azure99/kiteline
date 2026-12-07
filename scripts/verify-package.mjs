@@ -187,6 +187,7 @@ if (kind === "agent") {
   if (platform === "linux") {
     assert.equal(identity.linkage, "static-musl");
     assert.deepEqual(identity.inputs, linuxInputs(arch), "Linux component inputs differ");
+    assert.ok(actual.has("runtime/licenses/musl-COPYRIGHT"));
   } else if (platform === "windows") {
     assert.deepEqual(identity.inputs, windowsInputs(), "Windows component inputs differ");
   }

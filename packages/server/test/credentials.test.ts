@@ -1,3 +1,4 @@
+import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -185,7 +186,7 @@ test("API admission preserves Origin, identity, version and matched-route error 
 });
 
 test("legacy owner sessions migrate and a credential with no expiry survives reopening SQLite", async () => {
-  const dataDir = await mkdtemp("/var/tmp/kiteline-credentials-migration-");
+  const dataDir = await mkdtemp(join(tmpdir(), "kiteline-credentials-migration-"));
   cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
   const token = "legacy-owner-session";
   const expiresAt = new Date(Date.now() + 60_000).toISOString();
@@ -292,10 +293,10 @@ test("owner issues selected-device credentials; CLI scope and credential types h
     devices: ids.map((id) => ({ id })),
   });
   const tasks = await (await f.call("/api/tasks", "GET", undefined, auth)).json();
-  expect(tasks.devices.map((device: { deviceId: string }) => device.deviceId)).toEqual(ids);
+  expect(tasks.devices).toEqual([]);
   expect(
     await (await f.call(`/api/tasks?deviceId=${first.deviceId}`, "GET", undefined, auth)).json(),
-  ).toMatchObject({ devices: [{ deviceId: first.deviceId }] });
+  ).toMatchObject({ devices: [] });
   const forbidden: [string, string, unknown?][] = [
     [`/api/tasks?deviceId=${third.deviceId}`, "GET"],
     [

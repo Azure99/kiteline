@@ -1,3 +1,5 @@
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
@@ -18,10 +20,10 @@ afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
 });
 
-test.runIf(process.platform === "linux")(
+test.skipIf(process.platform !== "linux")(
   "POSIX entry scripts explain unsupported macOS architecture before downloading archives",
   async () => {
-    const root = await mkdtemp("/var/tmp/kiteline-target-script-");
+    const root = await mkdtemp(join(tmpdir(), "kiteline-target-script-"));
     cleanup.push(() => rm(root, { recursive: true, force: true }));
     await writeFile(
       `${root}/uname`,
@@ -67,10 +69,11 @@ test.runIf(process.platform === "linux")(
   },
 );
 
-test.each(["linux", "macos"] as const)(
+// These commands execute POSIX sh scripts with curl exit statuses.
+test.skipIf(process.platform === "win32").each(["linux", "macos"] as const)(
   "the %s upgrade command executes only a fully downloaded script and preserves its arguments",
   async (platform) => {
-    const root = await mkdtemp("/var/tmp/kiteline-upgrade-download-");
+    const root = await mkdtemp(join(tmpdir(), "kiteline-upgrade-download-"));
     cleanup.push(() => rm(root, { recursive: true, force: true }));
     const output = root + "/executed";
     const script = `printf '%s\\n' "$@" > '${output}'\n`;
@@ -103,38 +106,43 @@ test.each(["linux", "macos"] as const)(
   },
 );
 
-test("the real upgrade script refuses stale commands and noninteractive execution before downloads", async () => {
-  let origin = "";
-  const requests: string[] = [];
-  const server = createServer((request, response) => {
-    requests.push(request.url!);
-    void serveAgentInstallation(request.url!, "/unused", origin, request, response).catch(() =>
-      response.writeHead(500).end(),
-    );
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  cleanup.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
-  origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const response = await fetch(origin + "/upgrade.sh");
-  const script = await response.text();
-  for (const [version, message] of [
-    ["stale-version", "server release changed"],
-    [appVersion, "interactive terminal"],
-  ]) {
-    await expect(
-      execute("sh", ["-c", script, "--", "--version", version!, "--platform", "macos"], {
-        timeout: 5000,
-      }),
-    ).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining(message!) });
-  }
-  expect(requests).toEqual(["/upgrade.sh"]);
-});
+// The upgrade script checks POSIX shell and terminal preconditions.
+test.skipIf(process.platform === "win32")(
+  "the real upgrade script refuses stale commands and noninteractive execution before downloads",
+  async () => {
+    let origin = "";
+    const requests: string[] = [];
+    const server = createServer((request, response) => {
+      requests.push(request.url!);
+      void serveAgentInstallation(request.url!, "/unused", origin, request, response).catch(() =>
+        response.writeHead(500).end(),
+      );
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    cleanup.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const response = await fetch(origin + "/upgrade.sh");
+    const script = await response.text();
+    for (const [version, message] of [
+      ["stale-version", "server release changed"],
+      [appVersion, "interactive terminal"],
+    ]) {
+      await expect(
+        execute("sh", ["-c", script, "--", "--version", version!, "--platform", "macos"], {
+          timeout: 5000,
+        }),
+      ).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining(message!) });
+    }
+    expect(requests).toEqual(["/upgrade.sh"]);
+  },
+);
 
-test.each(["linux", "macos"] as const)(
+// These commands execute POSIX sh scripts with curl exit statuses.
+test.skipIf(process.platform === "win32").each(["linux", "macos"] as const)(
   "the %s connection command executes complete downloads and preserves arguments and exit status",
   async (platform) => {
-    const root = await mkdtemp("/var/tmp/kiteline-connect-download-");
+    const root = await mkdtemp(join(tmpdir(), "kiteline-connect-download-"));
     cleanup.push(() => rm(root, { recursive: true, force: true }));
     const output = root + "/executed";
     const script = `printf '%s\\n' "$@" > '${output}'\n`;

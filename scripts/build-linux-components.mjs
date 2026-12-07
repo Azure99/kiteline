@@ -49,9 +49,6 @@ export function linuxInputs(architecture) {
       "tmux.tar.gz": release.tmux,
       "libevent.tar.gz": release.libevent,
       ...recipe.sources,
-      ...Object.fromEntries(
-        Object.entries(recipe.licenses).map(([name, entry]) => [`licenses/${name}`, entry]),
-      ),
       "rg.tar.gz": ripgrepInput(release.ripgrep, `linux-${architecture}`).download,
     },
     files: Object.fromEntries(sourceFiles.map((file) => [file, digest(join(root, file))])),

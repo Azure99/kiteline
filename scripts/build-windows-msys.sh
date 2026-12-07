@@ -13,9 +13,9 @@ mkdir -p "$scratch/source" "$output/terminfo"
 cd "$scratch/source"
 tar -xf "$inputs/tmux.tar.gz" --strip-components=1
 while IFS= read -r file || [ -n "$file" ]; do
-  patch -p1 -i "$inputs/native/tmux/$file"
+  patch --fuzz=0 -p1 -i "$inputs/native/tmux/$file"
 done < "$inputs/native/tmux/series"
-patch -p1 -i "$inputs/native/tmux/cygwin-outfd.patch"
+patch --fuzz=0 -p1 -i "$inputs/native/tmux/cygwin-outfd.patch"
 ./configure --disable-sixel --prefix=/usr/local
 make -j2
 cp tmux.exe "$output/tmux.exe"
