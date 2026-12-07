@@ -8,7 +8,7 @@
 
 ### 支持的浏览器
 
-工作台最低需要 Chromium 97；通过 HTTPS 或 `localhost` 访问时，当前版本的 Chrome 可以从菜单把工作台安装为应用。
+工作台最低需要 Chromium 111；通过 HTTPS 或 `localhost` 访问时，当前版本的 Chrome 可以从菜单把工作台安装为应用。
 
 ### 登录与语言
 

@@ -8,7 +8,7 @@ This guide is for owners who have connected devices and want to use the workbenc
 
 ### Supported browsers
 
-The workbench requires at least Chromium 97. When accessing it over HTTPS or `localhost`, current Chrome versions can install it as an app from the browser menu.
+The workbench requires at least Chromium 111. When accessing it over HTTPS or `localhost`, current Chrome versions can install it as an app from the browser menu.
 
 ### Sign-in and language
 

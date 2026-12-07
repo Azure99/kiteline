@@ -2,7 +2,6 @@ import { defineConfig } from "vite";
 import { readFileSync } from "node:fs";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
-import { editorResetCompat } from "./postcss/editor-reset-compat.js";
 import { xtermAlias, xtermTransform } from "./xterm-config.js";
 
 const serverProxy = { target: "http://127.0.0.1:8080", ws: true };
@@ -12,8 +11,7 @@ export default defineConfig({
   optimizeDeps: { rolldownOptions: { transform: xtermTransform } },
   plugins: [
     react(),
-    // Keep reset layers for editorResetCompat; Vite minifies the result.
-    tailwindcss({ optimize: { minify: false } }),
+    tailwindcss(),
     {
       name: "static-resource-licenses",
       generateBundle() {
@@ -46,12 +44,9 @@ export default defineConfig({
       },
     },
   ],
-  css: { postcss: { plugins: [editorResetCompat()] } },
   build: {
-    target: "chrome97",
-    cssTarget: "chrome97",
-    // The Chrome 97 cascade-layers transform needs the complete stylesheet.
-    cssCodeSplit: false,
+    target: "chrome111",
+    cssTarget: "chrome111",
     license: { fileName: "licenses/dependencies.md" },
   },
   server: {

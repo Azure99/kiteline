@@ -28,8 +28,8 @@
 }
 
 :root {
-  --viewport-height: 100vh;
-  --viewport-large-height: 100vh;
+  --viewport-height: 100dvh;
+  --viewport-large-height: 100lvh;
   --app-safe-bottom: clamp(
     0px,
     calc(
@@ -120,13 +120,6 @@
   --diff-gutter-delete-background-color: #51303a;
 }
 
-@supports (height: 100dvh) {
-  :root {
-    --viewport-height: 100dvh;
-    --viewport-large-height: 100lvh;
-  }
-}
-
 @layer kiteline-editor-reset {
   * {
     box-sizing: border-box;
@@ -179,12 +172,6 @@ body {
     background: var(--code-selection);
   }
 }
-@supports not (color: color-mix(in oklab, black, transparent)) {
-  :where(input, textarea):not([data-slot="input"])::placeholder {
-    color: currentColor;
-    opacity: 0.5;
-  }
-}
 .focus-visible\:ring-2:focus-visible {
   box-shadow:
     var(--tw-inset-shadow, 0 0 #0000),
@@ -233,26 +220,6 @@ body {
 @variant max-desk {
   .dialog-content:is([data-starting-style], [data-ending-style]) {
     translate: 0 8px;
-  }
-}
-@supports not (translate: 0 1px) {
-  .dialog-content {
-    /* Layout transforms must not animate across responsive breakpoints. */
-    transition: opacity 160ms ease-out;
-  }
-  .menu-content {
-    transition:
-      opacity 120ms ease-out,
-      transform 120ms ease-out;
-  }
-  .tooltip-content {
-    transition:
-      opacity 100ms ease-out,
-      transform 100ms ease-out;
-  }
-  .menu-content:is([data-starting-style], [data-ending-style]),
-  .tooltip-content:is([data-starting-style], [data-ending-style]) {
-    transform: translateY(-2px);
   }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -20,7 +20,6 @@
     "@kiteline/shared": "workspace:*",
     "@lezer/highlight": "1.2.3",
     "@tailwindcss/vite": "4.3.3",
-    "@ungap/structured-clone": "1.4.0",
     "@xterm/addon-fit": "0.11.0",
     "@xterm/addon-search": "0.17.0-beta.301",
     "@xterm/addon-web-links": "0.12.0",
@@ -42,13 +41,9 @@
     "tailwindcss": "4.3.3"
   },
   "devDependencies": {
-    "@csstools/postcss-cascade-layers": "6.0.0",
     "@types/react": "19.2.2",
     "@types/react-dom": "19.2.2",
-    "@types/ungap__structured-clone": "1.2.0",
     "@vitejs/plugin-react": "6.1.1",
-    "postcss": "8.5.28",
-    "postcss-selector-parser": "7.1.6",
     "vite": "8.3.0"
   }
 }

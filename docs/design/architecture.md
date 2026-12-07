@@ -135,15 +135,15 @@ agent 的出站代理规则见[出站代理与证书](../guide/devices-advanced.
 
 支持的浏览器见[浏览器与界面](../guide/usage.md#浏览器与界面)。实现方式如下：
 
-- **构建目标**：`packages/web/vite.config.ts` 把 `build.target` 和 `build.cssTarget` 设为 `chrome97`，JavaScript 语法和 CSS 都转换到 Chromium 97 可用的形式。
+- **构建目标**：`packages/web/vite.config.ts` 把 `build.target` 和 `build.cssTarget` 设为 `chrome111`，JavaScript 语法和 CSS 都转换到 Chromium 111 可用的形式。
 - **运行时补充**：`eslint.config.mjs` 对 Web 和可供浏览器使用的 shared 源码检查既定的不兼容 API，排除仅能在 Node 运行的 shared 模块，并限制 Web 导入这些模块。
 - **视口高度**：`packages/web/src/lib/viewport.ts` 为工作台与对话框统一提供测得的可见像素高度，不依赖浏览器是否支持 `dvh`；规则见[输入与焦点](interaction.md#输入与焦点)。
 
-以下改动后要在 Chromium 97 和当前 Chrome 中重新检查：
+以下改动后要在 Chromium 111 和当前 Chrome 中重新检查：
 
-- 升级 Tailwind CSS、`@csstools/postcss-cascade-layers` 或 CodeMirror，或者加入新的全局重置：检查编辑器的选区、光标、行号栏和搜索面板，以及编辑器外的按钮、输入框和焦点样式。
+- 升级 Tailwind CSS 或 CodeMirror，或者加入新的全局重置：检查编辑器的选区、光标、行号栏和搜索面板，以及编辑器外的按钮、输入框和焦点样式。
 - 使用新的 CSS 特性：检查主题颜色、透明色和布局的显示。
-- 使用新的 JavaScript API：确认 Chromium 97 可用；不可用时在 `browser-compat.ts` 补充，或加入 ESLint 的禁用列表。
+- 使用新的 JavaScript API：确认 Chromium 111 可用；不可用时加入 ESLint 的禁用列表。
 
 依赖升级的步骤见[升级固定依赖](../development/release.md#升级固定依赖)。
 
