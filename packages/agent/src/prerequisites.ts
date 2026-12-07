@@ -11,7 +11,7 @@ import { ripgrepBinary, toolCommand } from "./tools.js";
 
 type Command = (file: string, args: string[], env?: NodeJS.ProcessEnv) => Promise<string>;
 type Check = (name: string, action: () => Promise<string>) => Promise<void>;
-const gitRequirement = { file: "git", major: 2, minor: 23 };
+const gitRequirement = { file: "git", major: 2, minor: 25 };
 
 async function checkBundledRipgrep(command: Command) {
   const identity = JSON.parse(await readFile(join(nativeDirectory, "identity.json"), "utf8"));

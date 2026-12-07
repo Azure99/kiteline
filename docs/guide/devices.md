@@ -22,7 +22,7 @@ Windows 上通过 WinSW 后台运行时，服务必须使用安装时记录的�
 
 发布包自带 Node、tmux、终端记录器（recorder）、terminfo、ripgrep 和文件操作辅助程序，设备上不需要安装这些程序，也不需要 npm 或编译器。设备需要自己提供：
 
-- Git 2.23.0 或更高版本。
+- Git 2.25.0 或更高版本。
 - 项目用户的 Shell：Linux 和 macOS 使用账户的登录 Shell，Windows 使用 PowerShell，默认选择见 [shell](reference.md#shell)。
 - Linux 和 macOS：SSH 客户端（`ssh`）和 UTF-8 locale。
 - Linux：`flock`（util-linux）、`infocmp`（ncurses）、`curl`、`tar`、`gzip`、`sha256sum`、`getent`；安装到系统目录时，非 root 用户还需要能使用 `sudo`。
@@ -208,7 +208,7 @@ sed -i -e 's/^mirrorlist=/#mirrorlist=/' -e 's|^#\? *baseurl=http://mirror.cento
 yum install -y curl ca-certificates tar gzip coreutils openssh-clients ncurses glibc-common util-linux sudo
 ```
 
-CentOS 7 已停止维护，官方镜像站已下线，所以 yum 源要改为 `vault.centos.org`。CentOS 7 自带的 Git 低于 2.23.0，需要另外安装，例如 Software Collections 的 `rh-git227`；它的源文件由 `centos-release-scl` 安装，安装后同样改为 vault 源：
+CentOS 7 已停止维护，官方镜像站已下线，所以 yum 源要改为 `vault.centos.org`。CentOS 7 自带的 Git 低于 2.25.0，需要另外安装，例如 Software Collections 的 `rh-git227`；它的源文件由 `centos-release-scl` 安装，安装后同样改为 vault 源：
 
 ```sh
 yum install -y centos-release-scl
@@ -227,7 +227,7 @@ yum install -y rh-git227
 xcode-select --install
 ```
 
-这会安装 Command Line Tools，其中包含 Git。也可以使用其他来源的 Git 2.23.0 或更高版本。SSH 客户端由系统提供。
+这会安装 Command Line Tools，其中包含 Git。也可以使用其他来源的 Git 2.25.0 或更高版本。SSH 客户端由系统提供。
 
 ### Windows
 

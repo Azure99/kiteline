@@ -20,6 +20,7 @@ interface Watched {
   watcher: { close(): Promise<void> };
   owners: Set<string>;
   ready: boolean;
+  closed?: boolean;
   error?: string;
   observedRoot?: string;
 }
@@ -28,6 +29,7 @@ interface Active {
   repos: Map<string, Repo>;
   metadataRoots: string[];
   tree?: Watched;
+  error?: string;
 }
 
 export class WatchRoots {
@@ -128,14 +130,16 @@ export class WatchRoots {
     this.send({ type: "workspace.changed", workspaceId });
   }
 
-  private reconcile() {
+  private reconcile(): void {
     const desired = new Map<string, Set<string>>();
-    for (const [id, active] of this.active)
+    for (const [id, active] of this.active) {
       for (const repo of active.repos.values())
         for (const root of [repo.gitDir, repo.commonDir]) {
           if (!desired.has(root)) desired.set(root, new Set());
-          desired.get(root)!.add(id);
+          // Known metadata stays excluded from trees even after its owner degrades.
+          if (!active.error) desired.get(root)!.add(id);
         }
+    }
     // Windows descendant handles prevent ancestor renames. Chokidar 6 shares
     // a recursive handle when overlapping subscriptions use the same boundary.
     const windowsBoundaries =
@@ -153,11 +157,12 @@ export class WatchRoots {
       return outermost;
     };
     for (const [root, entry] of this.git)
-      if (!desired.has(root)) {
+      if (!desired.get(root)?.size) {
         this.stop(entry);
         this.git.delete(root);
       }
     for (const [root, owners] of desired) {
+      if (!owners.size) continue;
       const existing = this.git.get(root);
       const observedRoot = windowsObservationRoot(root);
       if (existing && existing.observedRoot === observedRoot) {
@@ -171,6 +176,10 @@ export class WatchRoots {
       }
     }
     for (const [id, active] of this.active) {
+      if (active.error) {
+        this.report(id);
+        continue;
+      }
       const observedRoot = windowsObservationRoot(active.root);
       const metadataRoots = [...desired.keys()]
         .filter((root) => {
@@ -232,6 +241,7 @@ export class WatchRoots {
     });
     const entry: Watched = { watcher, owners, ready: false, observedRoot };
     watcher.on("raw", (_event, path, details) => {
+      if (entry.closed) return;
       const { watchedPath } = details as { watchedPath?: string };
       if (windows) {
         if (watchedPath) {
@@ -250,12 +260,21 @@ export class WatchRoots {
       if (isAncestorOrSelf(root, absolute) && !ignored(absolute))
         this.observed(absolute, entry.owners);
     });
-    watcher.on("all", (_event, path) => this.observed(path, entry.owners));
+    watcher.on("all", (_event, path) => {
+      if (!entry.closed) this.observed(path, entry.owners);
+    });
     watcher.on("ready", () => {
+      if (entry.closed) return;
       entry.ready = true;
       for (const id of entry.owners) this.report(id);
     });
     watcher.on("error", (error) => {
+      if (entry.closed) return;
+      const code = error instanceof Error && "code" in error ? error.code : undefined;
+      if (process.platform === "linux" && (code === "KITELINE_WATCH_LIMIT" || code === "ENOSPC")) {
+        this.exhausted(entry, asError(error).message);
+        return;
+      }
       if (process.platform === "linux" && entry.error) return;
       entry.error = asError(error).message;
       for (const id of entry.owners) this.report(id);
@@ -325,9 +344,33 @@ export class WatchRoots {
     return entry;
   }
 
-  private report(workspaceId: string) {
+  private exhausted(entry: Watched, reason: string): void {
+    const owners = [...entry.owners];
+    for (const id of owners) {
+      const active = this.active.get(id);
+      if (!active || active.error) continue;
+      active.error = reason;
+      if (active.tree) this.stop(active.tree);
+      active.tree = undefined;
+      for (const [root, metadata] of this.git) {
+        metadata.owners.delete(id);
+        if (!metadata.owners.size) {
+          this.stop(metadata);
+          this.git.delete(root);
+        }
+      }
+      this.report(id);
+    }
+  }
+
+  private report(workspaceId: string): void {
     const active = this.active.get(workspaceId);
-    if (!active?.tree) return;
+    if (!active) return;
+    if (active.error) {
+      this.send({ type: "watch.status", workspaceId, status: "degraded", reason: active.error });
+      return;
+    }
+    if (!active.tree) return;
     const entries = [
       active.tree,
       ...[...this.git.values()].filter((entry) => entry.owners.has(workspaceId)),
@@ -342,7 +385,9 @@ export class WatchRoots {
     });
   }
 
-  private stop(entry: Watched) {
+  private stop(entry: Watched): void {
+    if (entry.closed) return;
+    entry.closed = true;
     const closing = entry.watcher
       .close()
       .catch((error: unknown) => console.error("Watcher cleanup:", error));

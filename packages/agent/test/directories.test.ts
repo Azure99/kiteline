@@ -1,3 +1,4 @@
+import { tmpdir } from "node:os";
 import { afterEach, expect, test, vi } from "vitest";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -15,8 +16,8 @@ const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
-async function directory() {
-  const path = await mkdtemp("/var/tmp/kiteline-directory-test-");
+async function directory(): Promise<string> {
+  const path = await mkdtemp(join(tmpdir(), "kiteline-directory-test-"));
   cleanups.push(() => rm(path, { recursive: true, force: true }));
   return path;
 }
@@ -116,10 +117,9 @@ test("relative paths retain dot normalization and their total length limit", () 
   for (const path of ["/absolute", "folder/../file"]) expect(() => relativePath(path)).toThrow();
 });
 
-test("directory pages keep raw names non-actionable and enforce the concurrent cursor limit", async () => {
+test("directory pages enforce the concurrent cursor limit", async () => {
   const path = await directory();
   for (let index = 0; index < 501; index++) await writeFile(join(path, `file-${index}`), "");
-  await writeFile(Buffer.concat([Buffer.from(path + "/"), Buffer.from([255])]), "raw");
   const directories = new Directories(new CursorBudget());
   cleanups.push(() => directories.close());
   const first = await directories.list(path, { entries: "absolute" });
@@ -128,11 +128,7 @@ test("directory pages keep raw names non-actionable and enforce the concurrent c
     cursor: first.entries.nextCursor,
   });
   const entries = [...first.entries.items, ...second.entries.items];
-  expect(entries).toHaveLength(502);
-  expect(entries.find((entry) => entry.unavailableReason)).toMatchObject({
-    path: null,
-    unavailableReason: "invalid_utf8",
-  });
+  expect(entries).toHaveLength(501);
   expect(entries.find((entry) => entry.name === "file-0")).toMatchObject({
     path: join(path, "file-0"),
     size: 0,
@@ -148,7 +144,7 @@ test("directory pages keep raw names non-actionable and enforce the concurrent c
     entries: "absolute",
     cursor: peer.entries.nextCursor,
   });
-  expect(peer.entries.items.length + peerMore.entries.items.length).toBe(502);
+  expect(peer.entries.items.length + peerMore.entries.items.length).toBe(501);
   const concurrent = await Promise.allSettled(
     Array.from({ length: 32 }, () => directories.list(path, { entries: "absolute" })),
   );
@@ -290,3 +286,16 @@ test("repository continuation renews on acquisition and a busy reader cannot ren
     }
   }
 });
+
+// POSIX directory entries can contain byte sequences that are not valid UTF-8.
+test.skipIf(process.platform === "win32")(
+  "directory pages keep raw names non-actionable",
+  async () => {
+    const path = await directory();
+    await writeFile(Buffer.concat([Buffer.from(path + "/"), Buffer.from([255])]), "raw");
+    const directories = new Directories(new CursorBudget());
+    cleanups.push(() => directories.close());
+    const page = await directories.list(path, { entries: "absolute" });
+    expect(page.entries.items).toMatchObject([{ path: null, unavailableReason: "invalid_utf8" }]);
+  },
+);

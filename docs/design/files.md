@@ -218,7 +218,7 @@ HTML 预览直接以当前稿件构造 `srcdoc`，只授予 iframe `sandbox="all
 - Git 元数据监听覆盖每个已发现仓库的 gitDir 和 commonDir，只看顶层文件和 `gitTrees` 指定的状态目录，不看 `objects/`。
 - 路径事件通知原监听目标，并传播给根目录位于该事件路径之内的活动工作区及 Git 元数据监听。
 - 文件系统事件按 `watchDebounce` 合并为 `workspace.changed`，通知文件、Git 和仓库发现刷新，不带文件内容。agent 自己完成写操作时立即发送事件。
-- 全部监听就绪后 agent 发送 `watch.status` 为 `normal`，表示监听已就绪，不保证文件系统事件完整。任一监听报错时为 `degraded` 并附原因，界面显示监听退化。已建立的部分监听继续工作。Linux 的 worker 异常退出也报告 `degraded`，不自动重启，下一次订阅变化时重新建立。
+- 全部监听就绪后 agent 发送 `watch.status` 为 `normal`，表示监听已就绪，不保证文件系统事件完整。监听报错时为 `degraded` 并附原因，一般错误不关闭已建立的其他监听。Linux 达到[监听预算](../guide/reference.md#文件)或系统 inotify 配额时，释放受影响工作区的树监听和未被健康工作区共享的 Git 元数据监听；重新订阅后恢复，关闭和交接时可短暂超额。Linux worker 异常退出也报告 `degraded`，下次订阅变化时重新建立。
 - 没有订阅或控制连接断开时释放监听。
 - 浏览器的刷新节奏在 [`packages/web/src/lib/workspace-refresh.ts`](../../packages/web/src/lib/workspace-refresh.ts)：事件合并使用 `watchDebounce`，可见页面还会定时刷新；进入工具立即刷新，重新连接和页面恢复可见时也触发刷新。
 - 文件工具的目录列表刷新和当前显示的打开文件观察分别注册，各按自身是否可见启停，互不等待；采用磁盘正文或保留本地修改的规则见[草稿](#草稿)，不遍历全部打开稿件。草稿、磁盘和 Git index 的关系见 [Git 写操作](git.md#写操作)。

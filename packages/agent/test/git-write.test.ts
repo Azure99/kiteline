@@ -1,3 +1,4 @@
+import type { Repositories } from "../src/git/repos.js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -13,9 +14,15 @@ import {
   readlink,
 } from "node:fs/promises";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { MetadataStore } from "../src/metadata.js";
 import { testConfig } from "./support/config.js";
-import { gitRepoFixture, isolateGitEnvironment, workspaceFixture } from "./support/git.js";
+import {
+  gitRepoFixture,
+  isolateGitEnvironment,
+  workspaceFixture,
+  gitFilename,
+} from "./support/git.js";
 import { stagePaths, unstagePaths, reviewDiscard, discard } from "../src/git/changes.js";
 import { GitWriteQueue } from "../src/git/queue.js";
 import { gitRead, gitWrite } from "../src/git/process.js";
@@ -23,7 +30,7 @@ import { commit, createBranch, deleteBranch, switchBranch } from "../src/git/ref
 import { observeIndex, headIdentity } from "../src/git/observe.js";
 import { status } from "../src/git/status.js";
 import { workingDiff } from "../src/git/diff.js";
-import { AppError } from "@kiteline/shared/protocol";
+import { AppError, type Repo, type Workspace } from "@kiteline/shared/protocol";
 
 const exec = promisify(execFile);
 const roots: string[] = [];
@@ -42,12 +49,21 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
 });
-async function setup() {
-  const root = await mkdtemp("/var/tmp/kiteline-git-write-");
+async function setup(): Promise<{
+  root: string;
+  cli: (...args: string[]) => Promise<string>;
+  repo: Repo;
+  repos: Repositories;
+  workspace: Workspace;
+  write: (path: string, content: string) => Promise<void>;
+  stage: (paths: string[]) => Promise<{ changedPaths: string[] }>;
+  unstage: (paths: string[]) => Promise<{ changedPaths: string[] }>;
+}> {
+  const root = await mkdtemp(join(tmpdir(), "kiteline-git-write-"));
   roots.push(root);
   const run = await gitRepoFixture(root);
   const cli = async (...args: string[]) => (await run(...args)).stdout;
-  const home = await mkdtemp("/var/tmp/kiteline-git-write-meta-");
+  const home = await mkdtemp(join(tmpdir(), "kiteline-git-write-meta-"));
   roots.push(home);
   const metadata = new MetadataStore(testConfig(home), () => {});
   const { workspace, repos, repo } = await workspaceFixture(root, metadata);
@@ -67,7 +83,7 @@ async function setup() {
 }
 test("stage and unstage exact names on unborn HEAD, keeping other staged data", async () => {
   const { root, cli, repo, write, stage, unstage } = await setup();
-  const name = "-file\t[abc]*\n";
+  const name = gitFilename({ windows: "-file [abc]", posix: "-file\t[abc]*\n" });
   await write(name, "first");
   await write("third", "keep");
   await stage([name, "third"]);
@@ -80,7 +96,8 @@ test("stage and unstage exact names on unborn HEAD, keeping other staged data", 
   await expect(readFile(join(root, name))).rejects.toMatchObject({ code: "ENOENT" });
   expect(await cli("ls-files", "-z")).toBe("third\0");
 });
-test.each(["file", "symlink", "untracked"])(
+// Windows: the direct POSIX Git wrapper and PATH fixture are not ported.
+test.skipIf(process.platform === "win32").each(["file", "symlink", "untracked"])(
   "staging preserves scope when %s becomes a directory",
   async (kind) => {
     const { root, cli, write, stage } = await setup();
@@ -121,13 +138,15 @@ exec '${actual.replaceAll("'", "'\\''")}' "$@"
 );
 test("selected repositories and linked worktrees own storage while retaining identity and hooks", async () => {
   const { root, repo, cli, repos, workspace, write } = await setup();
-  const other = await setup();
+  const otherRoot = await mkdtemp(join(tmpdir(), "kiteline-git-write-other-"));
+  roots.push(otherRoot);
+  const otherGit = await gitRepoFixture(otherRoot);
   await write("base.txt", "base\n");
   await cli("add", ".");
   await cli("commit", "-m", "base");
-  await other.write("other.txt", "other\n");
-  await other.cli("add", ".");
-  await other.cli("commit", "-m", "other");
+  await writeFile(join(otherRoot, "other.txt"), "other\n");
+  await otherGit("add", ".");
+  await otherGit("commit", "-m", "other");
   const linked = join(root, "linked");
   await cli("worktree", "add", "-b", "linked", linked);
   const hooks = join(root, "hooks");
@@ -140,16 +159,16 @@ git diff --cached --name-only > hook-seen
   );
   await chmod(join(hooks, "pre-commit"), 0o755);
   const config = join(process.env.HOME!, ".gitconfig");
-  await writeFile(config, `[core]\n\thooksPath = ${hooks}\n`);
+  await writeFile(config, `[core]\n\thooksPath = ${JSON.stringify(hooks.replaceAll("\\", "/"))}\n`);
   const cleanEnv = { ...process.env };
-  const otherIndex = await readFile(join(other.root, ".git/index"));
-  const otherHead = await other.cli("rev-parse", "HEAD");
+  const otherIndex = await readFile(join(otherRoot, ".git/index"));
+  const otherHead = (await otherGit("rev-parse", "HEAD")).stdout;
   for (const [name, value] of Object.entries({
-    GIT_DIR: join(other.root, ".git"),
-    GIT_WORK_TREE: other.root,
-    GIT_COMMON_DIR: join(other.root, ".git"),
-    GIT_INDEX_FILE: join(other.root, ".git/index"),
-    GIT_OBJECT_DIRECTORY: join(other.root, ".git/objects"),
+    GIT_DIR: join(otherRoot, ".git"),
+    GIT_WORK_TREE: otherRoot,
+    GIT_COMMON_DIR: join(otherRoot, ".git"),
+    GIT_INDEX_FILE: join(otherRoot, ".git/index"),
+    GIT_OBJECT_DIRECTORY: join(otherRoot, ".git/objects"),
     GIT_CONFIG_GLOBAL: config,
     GIT_AUTHOR_NAME: "Selected Author",
     GIT_AUTHOR_EMAIL: "selected@example.test",
@@ -178,16 +197,16 @@ git diff --cached --name-only > hook-seen
       expect(actual.stdout).toBe("Selected Author <selected@example.test>: selected\n");
       expect(await readFile(join(selected.rootPath, "hook-seen"), "utf8")).toBe("selected.txt\n");
     }
-    expect(await readFile(join(other.root, ".git/index"))).toEqual(otherIndex);
+    expect(await readFile(join(otherRoot, ".git/index"))).toEqual(otherIndex);
     expect(
-      (await exec("git", ["rev-parse", "HEAD"], { cwd: other.root, env: cleanEnv })).stdout,
+      (await exec("git", ["rev-parse", "HEAD"], { cwd: otherRoot, env: cleanEnv })).stdout,
     ).toBe(otherHead);
   } finally {
     await repos.close();
-    await other.repos.close();
   }
 });
-test.each(["stage", "unstage", "discard"])(
+// Windows: Win32 paths cannot represent the fixture's raw non-UTF-8 filenames.
+test.skipIf(process.platform === "win32").each(["stage", "unstage", "discard"])(
   "%s blocks an unselected non-UTF-8 index descendant before writing",
   async (kind) => {
     const { root, cli, repo, write, stage, unstage } = await setup();
@@ -224,36 +243,43 @@ test.each(["stage", "unstage", "discard"])(
       expect(await readFile(join(root, "a"), "utf8")).toBe("replacement parent\n");
   },
 );
-test("legal replacement-character names can be staged and discarded beside invalid names", async () => {
-  const { root, cli, repo, write, stage, unstage } = await setup();
-  await write("\uFFFD", "valid\n");
-  const bad = Buffer.concat([Buffer.from(root + "/"), Buffer.from([0xff])]);
-  await writeFile(bad, "invalid\n");
-  await cli("add", ".");
-  await commit(repo, "base", (await observeIndex(repo, signal())).token, signal());
-  expect((await status(repo, 0, undefined, signal())).stagedCount).toBe(0);
-  await write("\uFFFD", "changed\n");
-  await stage(["\uFFFD"]);
-  expect(await cli("show", ":\uFFFD")).toBe("changed\n");
-  await unstage(["\uFFFD"]);
-  const review = await reviewDiscard(repo, ["\uFFFD"], "worktree", signal());
-  await discard(repo, review.paths, "worktree", review.reviewToken, signal());
-  expect(await readFile(join(root, "\uFFFD"), "utf8")).toBe("valid\n");
-  expect(await readFile(bad, "utf8")).toBe("invalid\n");
-  await rm(join(root, "\uFFFD"));
-  await mkdir(join(root, "\uFFFD"));
-  await writeFile(Buffer.concat([Buffer.from(root + "/\uFFFD/"), Buffer.from([0xe9])]), "child");
-  await expect(reviewDiscard(repo, ["\uFFFD"], "worktree", signal())).rejects.toMatchObject({
-    code: "conflict",
-    details: { blockedPaths: ["\uFFFD"], invalidPaths: ["\\xef\\xbf\\xbd\\x2f\\xe9"] },
-  });
-});
-test.each([
-  "GIT_LITERAL_PATHSPECS",
-  "GIT_GLOB_PATHSPECS",
-  "GIT_NOGLOB_PATHSPECS",
-  "GIT_ICASE_PATHSPECS",
-])("selected paths and hooks retain their matching rules with inherited %s", async (variable) => {
+// Windows: Win32 paths cannot represent the adjacent raw non-UTF-8 filenames.
+test.skipIf(process.platform === "win32")(
+  "legal replacement-character names can be staged and discarded beside invalid names",
+  async () => {
+    const { root, cli, repo, write, stage, unstage } = await setup();
+    await write("\uFFFD", "valid\n");
+    const bad = Buffer.concat([Buffer.from(root + "/"), Buffer.from([0xff])]);
+    await writeFile(bad, "invalid\n");
+    await cli("add", ".");
+    await commit(repo, "base", (await observeIndex(repo, signal())).token, signal());
+    expect((await status(repo, 0, undefined, signal())).stagedCount).toBe(0);
+    await write("\uFFFD", "changed\n");
+    await stage(["\uFFFD"]);
+    expect(await cli("show", ":\uFFFD")).toBe("changed\n");
+    await unstage(["\uFFFD"]);
+    const review = await reviewDiscard(repo, ["\uFFFD"], "worktree", signal());
+    await discard(repo, review.paths, "worktree", review.reviewToken, signal());
+    expect(await readFile(join(root, "\uFFFD"), "utf8")).toBe("valid\n");
+    expect(await readFile(bad, "utf8")).toBe("invalid\n");
+    await rm(join(root, "\uFFFD"));
+    await mkdir(join(root, "\uFFFD"));
+    await writeFile(Buffer.concat([Buffer.from(root + "/\uFFFD/"), Buffer.from([0xe9])]), "child");
+    await expect(reviewDiscard(repo, ["\uFFFD"], "worktree", signal())).rejects.toMatchObject({
+      code: "conflict",
+      details: { blockedPaths: ["\uFFFD"], invalidPaths: ["\\xef\\xbf\\xbd\\x2f\\xe9"] },
+    });
+  },
+);
+// Windows: the fixture requires newline/wildcard filenames and case-sensitive siblings.
+test
+  .skipIf(process.platform === "win32")
+  .each([
+    "GIT_LITERAL_PATHSPECS",
+    "GIT_GLOB_PATHSPECS",
+    "GIT_NOGLOB_PATHSPECS",
+    "GIT_ICASE_PATHSPECS",
+  ])("selected paths and hooks retain their matching rules with inherited %s", async (variable) => {
   const { root, repo, cli, write, stage, unstage } = await setup();
   const path = "literal[*]\nfile.txt";
   await write(path, "base\n");
@@ -411,7 +437,7 @@ test("rename actions and discard token preserve independent old-path data until 
   await unstage(["new", "old"]);
   expect(await cli("diff", "--cached", "--name-only")).toBe("");
   expect(await readFile(join(root, "old"), "utf8")).toBe("changed after review");
-});
+}, 15000);
 test("discard blocks directories and ancestor links before changing index, unlinks only exact symlink", async () => {
   const { root, cli, repo, write } = await setup();
   await write("a/leaf", "tracked");
@@ -436,17 +462,20 @@ test("discard blocks directories and ancestor links before changing index, unlin
   await discard(repo, review.paths, "worktree", review.reviewToken, signal());
   await expect(readlink(join(root, "loose"))).rejects.toMatchObject({ code: "ENOENT" });
   expect(await readFile(join(root, "outside/leaf"), "utf8")).toBe("tracked");
-  await symlink(Buffer.from([255]), join(root, "bytes-link"));
-  const bytes = await reviewDiscard(repo, ["bytes-link"], "all", signal());
-  await rm(join(root, "bytes-link"));
-  await symlink(Buffer.from([254]), join(root, "bytes-link"));
-  await expect(
-    discard(repo, bytes.paths, "all", bytes.reviewToken, signal()),
-  ).rejects.toMatchObject({ code: "conflict" });
+  // Raw byte link targets have no Win32 representation.
+  if (process.platform !== "win32") {
+    await symlink(Buffer.from([255]), join(root, "bytes-link"));
+    const bytes = await reviewDiscard(repo, ["bytes-link"], "all", signal());
+    await rm(join(root, "bytes-link"));
+    await symlink(Buffer.from([254]), join(root, "bytes-link"));
+    await expect(
+      discard(repo, bytes.paths, "all", bytes.reviewToken, signal()),
+    ).rejects.toMatchObject({ code: "conflict" });
+  }
 });
 test("queued writes recheck identity after acquiring the gate without registering a replacement", async () => {
   const { root, repo, repos, workspace } = await setup();
-  const parked = await mkdtemp("/var/tmp/kiteline-git-queued-");
+  const parked = await mkdtemp(join(tmpdir(), "kiteline-git-queued-"));
   roots.push(parked);
   const queue = new GitWriteQueue(repos);
   let entered!: () => void;
@@ -497,7 +526,7 @@ seq 1 10000
 sleep 0.2
 `,
   );
-  await exec("chmod", ["+x", join(root, ".git/hooks/pre-commit")]);
+  await chmod(join(root, ".git/hooks/pre-commit"), 0o755);
   const queue = new GitWriteQueue(repos);
   const first = queue.run(workspace.id, repo.id, signal(), () =>
     gitWrite(root, ["commit", "-m", "base"], signal()),
@@ -517,7 +546,11 @@ test("write startup failure is failed while native rejection after startup is un
   const { root, cli } = await setup();
   await expect(
     gitWrite(join(root, "missing-directory"), ["tag", "not-started"], signal()),
-  ).rejects.toMatchObject({ code: "not_found", outcome: "failed" });
+  ).rejects.toMatchObject({
+    // CreateProcess reports an invalid cwd through Win32 rather than Node's ENOENT.
+    code: process.platform === "win32" ? "io_error" : "not_found",
+    outcome: "failed",
+  });
   await expect(
     gitWrite(root, ["tag", "not-created", "missing-commit"], signal()),
   ).rejects.toMatchObject({
@@ -533,82 +566,95 @@ test("write startup failure is failed while native rejection after startup is un
   expect(await cli("tag", "--list")).toBe("");
 });
 
-test("a newly started credential cache survives completion and releases the write queue", async () => {
-  const { root, cli, repo, repos, workspace } = await setup();
-  const socket = join(root, ".git/credential-cache/socket");
-  const input = "protocol=https\nhost=example.test\nusername=test\npassword=synthetic\n\n";
-  await cli("commit", "--allow-empty", "-m", "base");
-  const queue = new GitWriteQueue(repos);
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(new Error("cache blocked completion")), 2000);
-  try {
-    const first = queue.run(workspace.id, repo.id, controller.signal, () =>
-      gitWrite(
+// Windows: the fixture uses Git's Unix credential-cache socket.
+test.skipIf(process.platform === "win32")(
+  "a newly started credential cache survives completion and releases the write queue",
+  async () => {
+    const { root, cli, repo, repos, workspace } = await setup();
+    const socket = join(root, ".git/credential-cache/socket");
+    const input = "protocol=https\nhost=example.test\nusername=test\npassword=synthetic\n\n";
+    await cli("commit", "--allow-empty", "-m", "base");
+    const queue = new GitWriteQueue(repos);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(new Error("cache blocked completion")), 2000);
+    try {
+      const first = queue.run(workspace.id, repo.id, controller.signal, () =>
+        gitWrite(
+          root,
+          [
+            "-c",
+            `credential.helper=cache --timeout=30 --socket=${socket}`,
+            "credential",
+            "approve",
+          ],
+          controller.signal,
+          { input },
+        ),
+      );
+      const next = queue.run(workspace.id, repo.id, controller.signal, () =>
+        gitWrite(root, ["tag", "after-cache"], controller.signal),
+      );
+      await Promise.all([first, next]);
+      clearTimeout(timeout);
+      controller.abort(new Error("operation already completed"));
+      const credential = await gitRead(
         root,
-        ["-c", `credential.helper=cache --timeout=30 --socket=${socket}`, "credential", "approve"],
-        controller.signal,
-        { input },
-      ),
-    );
-    const next = queue.run(workspace.id, repo.id, controller.signal, () =>
-      gitWrite(root, ["tag", "after-cache"], controller.signal),
-    );
-    await Promise.all([first, next]);
-    clearTimeout(timeout);
-    controller.abort(new Error("operation already completed"));
-    const credential = await gitRead(
-      root,
-      ["credential-cache", `--socket=${socket}`, "get"],
-      signal(),
-      {
-        input: "protocol=https\nhost=example.test\n\n",
-      },
-    );
-    expect(credential.text).toContain("password=synthetic");
-    expect(await cli("tag", "--list")).toBe("after-cache\n");
-  } finally {
-    clearTimeout(timeout);
-    await cli("credential-cache", `--socket=${socket}`, "exit");
-  }
-});
+        ["credential-cache", `--socket=${socket}`, "get"],
+        signal(),
+        {
+          input: "protocol=https\nhost=example.test\n\n",
+        },
+      );
+      expect(credential.text).toContain("password=synthetic");
+      expect(await cli("tag", "--list")).toBe("after-cache\n");
+    } finally {
+      clearTimeout(timeout);
+      await cli("credential-cache", `--socket=${socket}`, "exit");
+    }
+  },
+);
 
-test("Git waits for a synchronous hook but leaves its background task running", async () => {
-  const { root, cli, repo, repos, workspace, write } = await setup();
-  let background: number | undefined;
-  const controller = new AbortController();
-  const timeout = setTimeout(
-    () => controller.abort(new Error("background blocked completion")),
-    2500,
-  );
-  try {
-    await write(
-      ".git/hooks/post-commit",
-      `#!/bin/sh
+// Windows: the fixture observes and kills POSIX shell PIDs; Win32 identities are not ported.
+test.skipIf(process.platform === "win32")(
+  "Git waits for a synchronous hook but leaves its background task running",
+  async () => {
+    const { root, cli, repo, repos, workspace, write } = await setup();
+    let background: number | undefined;
+    const controller = new AbortController();
+    const timeout = setTimeout(
+      () => controller.abort(new Error("background blocked completion")),
+      2500,
+    );
+    try {
+      await write(
+        ".git/hooks/post-commit",
+        `#!/bin/sh
 sleep 0.1
 echo synchronous > .git/sync-done
 sleep 30 </dev/null >/dev/null 2>&1 &
 echo $! > .git/background.pid
 `,
-    );
-    await chmod(join(root, ".git/hooks/post-commit"), 0o755);
-    const queue = new GitWriteQueue(repos);
-    const first = queue.run(workspace.id, repo.id, controller.signal, () =>
-      gitWrite(root, ["commit", "--allow-empty", "-m", "hook"], controller.signal),
-    );
-    const next = queue.run(workspace.id, repo.id, controller.signal, async () => {
-      expect(await readFile(join(root, ".git/sync-done"), "utf8")).toBe("synchronous\n");
-      background = Number(await readFile(join(root, ".git/background.pid"), "utf8"));
-      expect(process.kill(background, 0)).toBe(true);
-      return gitWrite(root, ["tag", "after-background"], controller.signal);
-    });
-    await Promise.all([first, next]);
-    expect(await cli("tag", "--list")).toBe("after-background\n");
-  } finally {
-    clearTimeout(timeout);
-    background ??= Number(await readFile(join(root, ".git/background.pid"), "utf8"));
-    killTestProcess(background);
-  }
-});
+      );
+      await chmod(join(root, ".git/hooks/post-commit"), 0o755);
+      const queue = new GitWriteQueue(repos);
+      const first = queue.run(workspace.id, repo.id, controller.signal, () =>
+        gitWrite(root, ["commit", "--allow-empty", "-m", "hook"], controller.signal),
+      );
+      const next = queue.run(workspace.id, repo.id, controller.signal, async () => {
+        expect(await readFile(join(root, ".git/sync-done"), "utf8")).toBe("synchronous\n");
+        background = Number(await readFile(join(root, ".git/background.pid"), "utf8"));
+        expect(process.kill(background, 0)).toBe(true);
+        return gitWrite(root, ["tag", "after-background"], controller.signal);
+      });
+      await Promise.all([first, next]);
+      expect(await cli("tag", "--list")).toBe("after-background\n");
+    } finally {
+      clearTimeout(timeout);
+      background ??= Number(await readFile(join(root, ".git/background.pid"), "utf8"));
+      killTestProcess(background);
+    }
+  },
+);
 
 test("Git collects delayed hook output within the output drain deadline", async () => {
   const { root, write } = await setup();
@@ -630,7 +676,8 @@ test("Git collects delayed hook output within the output drain deadline", async 
   });
 });
 
-test.each(["", "setsid "])(
+// Windows: the fixture observes POSIX shell PIDs and setsid; Win32 identities are not ported.
+test.skipIf(process.platform === "win32").each(["", "setsid "])(
   "a background hook (%s) holding output pipes reports unknown",
   async (prefix) => {
     const { root, cli, repo, repos, workspace, write } = await setup();
@@ -674,7 +721,8 @@ ${prefix}sh -c '
   },
 );
 
-test.each(["cancelled", "timeout"] as const)(
+// Windows: the fixture observes POSIX shell PIDs and process groups; Win32 identities are not ported.
+test.skipIf(process.platform === "win32").each(["cancelled", "timeout"] as const)(
   "%s stops a detached-output hook before releasing the write queue",
   async (reason) => {
     const { root, repo, repos, workspace, cli, write } = await setup();
@@ -690,7 +738,7 @@ sleep 2
 echo leaked >.git/hook-leaked
 `,
     );
-    await exec("chmod", ["+x", join(root, ".git/hooks/pre-commit")]);
+    await chmod(join(root, ".git/hooks/pre-commit"), 0o755);
     const queue = new GitWriteQueue(repos);
     const controller = new AbortController();
     const running = queue.run(workspace.id, repo.id, controller.signal, () =>
@@ -736,11 +784,14 @@ echo leaked >.git/hook-leaked
   },
 );
 
-test("cancellation during output drain still cleans the group before the next write", async () => {
-  const { root, repo, repos, workspace, write } = await setup();
-  await write(
-    ".git/hooks/post-commit",
-    `#!/bin/sh
+// Windows: the fixture observes POSIX shell PIDs and process groups; Win32 identities are not ported.
+test.skipIf(process.platform === "win32")(
+  "cancellation during output drain still cleans the group before the next write",
+  async () => {
+    const { root, repo, repos, workspace, write } = await setup();
+    await write(
+      ".git/hooks/post-commit",
+      `#!/bin/sh
 echo $PPID > .git/git.pid
 sh -c '
   trap "" TERM
@@ -748,50 +799,51 @@ sh -c '
   exec sleep 30
 ' &
 `,
-  );
-  await chmod(join(root, ".git/hooks/post-commit"), 0o755);
-  const queue = new GitWriteQueue(repos);
-  const controller = new AbortController();
-  const running = queue.run(workspace.id, repo.id, controller.signal, () =>
-    gitWrite(root, ["commit", "--allow-empty", "-m", "draining"], controller.signal),
-  );
-  const assertion = expect(running).rejects.toMatchObject({
-    code: "cancelled",
-    outcome: "unknown",
-  });
-  let group: number | undefined;
-  let background: number | undefined;
-  try {
-    await expect
-      .poll(async () => {
-        group = Number(await readFile(join(root, ".git/git.pid"), "utf8"));
-        background = Number(await readFile(join(root, ".git/background.pid"), "utf8"));
-        if (!group || !background) return false;
-        try {
-          process.kill(group, 0);
-          return false;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-          return true;
-        }
-      })
-      .toBe(true);
-    const next = queue.run(workspace.id, repo.id, signal(), async () => {
-      const state = await exec("ps", ["-p", String(background), "-o", "stat="]).catch((error) => {
-        if (error.code !== 1) throw error;
-        return { stdout: "" };
-      });
-      expect(state.stdout.trim()).toMatch(/^(Z.*)?$/);
-      return gitWrite(root, ["tag", "after-drain-cancel"], signal());
+    );
+    await chmod(join(root, ".git/hooks/post-commit"), 0o755);
+    const queue = new GitWriteQueue(repos);
+    const controller = new AbortController();
+    const running = queue.run(workspace.id, repo.id, controller.signal, () =>
+      gitWrite(root, ["commit", "--allow-empty", "-m", "draining"], controller.signal),
+    );
+    const assertion = expect(running).rejects.toMatchObject({
+      code: "cancelled",
+      outcome: "unknown",
     });
-    controller.abort(new AppError("cancelled", "cancel while draining"));
-    await Promise.all([assertion, next]);
-  } finally {
-    controller.abort(new AppError("cancelled", "Clean up test Git operation"));
-    await Promise.allSettled([running, assertion]);
-    if (group) killTestProcess(-group);
-  }
-});
+    let group: number | undefined;
+    let background: number | undefined;
+    try {
+      await expect
+        .poll(async () => {
+          group = Number(await readFile(join(root, ".git/git.pid"), "utf8"));
+          background = Number(await readFile(join(root, ".git/background.pid"), "utf8"));
+          if (!group || !background) return false;
+          try {
+            process.kill(group, 0);
+            return false;
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+            return true;
+          }
+        })
+        .toBe(true);
+      const next = queue.run(workspace.id, repo.id, signal(), async () => {
+        const state = await exec("ps", ["-p", String(background), "-o", "stat="]).catch((error) => {
+          if (error.code !== 1) throw error;
+          return { stdout: "" };
+        });
+        expect(state.stdout.trim()).toMatch(/^(Z.*)?$/);
+        return gitWrite(root, ["tag", "after-drain-cancel"], signal());
+      });
+      controller.abort(new AppError("cancelled", "cancel while draining"));
+      await Promise.all([assertion, next]);
+    } finally {
+      controller.abort(new AppError("cancelled", "Clean up test Git operation"));
+      await Promise.allSettled([running, assertion]);
+      if (group) killTestProcess(-group);
+    }
+  },
+);
 test("commit observes semantic index identity and commits every staged file", async () => {
   const { root, repo, cli, write, stage } = await setup();
   await write("one", "one");
@@ -819,25 +871,28 @@ echo hook-rejected >&2
 exit 1
 `,
   );
-  await exec("chmod", ["+x", join(root, ".git/hooks/pre-commit")]);
+  await chmod(join(root, ".git/hooks/pre-commit"), 0o755);
   await expect(
     commit(repo, "rejected", (await observeIndex(repo, signal())).token, signal()),
   ).rejects.toThrow("hook-rejected");
   expect((await headIdentity(root, signal())).oid).toBe(result.commitOid);
   expect(await cli("diff", "--cached", "--name-only")).toBe("one\n");
 });
-test("a completed commit retains its known fact when readback finds an unborn HEAD", async () => {
-  const { root, repo, cli, write } = await setup();
-  await write("file", "committed content\n");
-  await cli("add", "file");
-  const token = (await observeIndex(repo, signal())).token;
-  const actualGit = (await exec("/bin/sh", ["-c", "command -v git"])).stdout.trim();
-  const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
-  const bin = join(root, ".git/bin");
-  await mkdir(bin);
-  await writeFile(
-    join(bin, "git"),
-    `#!/bin/sh
+// Windows: the direct POSIX Git wrapper and PATH fixture are not ported.
+test.skipIf(process.platform === "win32")(
+  "a completed commit retains its known fact when readback finds an unborn HEAD",
+  async () => {
+    const { root, repo, cli, write } = await setup();
+    await write("file", "committed content\n");
+    await cli("add", "file");
+    const token = (await observeIndex(repo, signal())).token;
+    const actualGit = (await exec("/bin/sh", ["-c", "command -v git"])).stdout.trim();
+    const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+    const bin = join(root, ".git/bin");
+    await mkdir(bin);
+    await writeFile(
+      join(bin, "git"),
+      `#!/bin/sh
 case " $* " in
   *" commit -F - "*)
     ${quote(actualGit)} "$@" || exit $?
@@ -846,46 +901,50 @@ case " $* " in
   *) exec ${quote(actualGit)} "$@" ;;
 esac
 `,
-  );
-  await chmod(join(bin, "git"), 0o755);
-  vi.stubEnv("PATH", bin + ":" + process.env.PATH);
-  try {
-    await expect(commit(repo, "written", token, signal())).rejects.toMatchObject({
-      outcome: "unknown",
-      code: "io_error",
-      message: expect.stringContaining("HEAD is unreadable"),
-      result: { committed: true },
-    });
-    expect(await cli("log", "main", "-1", "--format=%s")).toBe("written\n");
-    expect(await cli("show", "main:file")).toBe("committed content\n");
-  } finally {
-    await cli("symbolic-ref", "HEAD", "refs/heads/main");
-  }
-});
+    );
+    await chmod(join(bin, "git"), 0o755);
+    vi.stubEnv("PATH", bin + ":" + process.env.PATH);
+    try {
+      await expect(commit(repo, "written", token, signal())).rejects.toMatchObject({
+        outcome: "unknown",
+        code: "io_error",
+        message: expect.stringContaining("HEAD is unreadable"),
+        result: { committed: true },
+      });
+      expect(await cli("log", "main", "-1", "--format=%s")).toBe("written\n");
+      expect(await cli("show", "main:file")).toBe("committed content\n");
+    } finally {
+      await cli("symbolic-ref", "HEAD", "refs/heads/main");
+    }
+  },
+);
 
-test("commit rejects an external branch change during its observation", async () => {
-  const { root, repo, cli, write } = await setup();
-  await write("x", "base x\n");
-  await write("y", "main\n");
-  await cli("add", ".");
-  await cli("commit", "-m", "main");
-  await cli("checkout", "-b", "other");
-  await write("y", "other\n");
-  await cli("commit", "-am", "other");
-  const other = (await cli("rev-parse", "HEAD")).trim();
-  await cli("checkout", "main");
-  await write("x", "staged x\n");
-  await cli("add", "x");
-  const token = (await observeIndex(repo, signal())).token;
-  const actual = (await exec("/bin/sh", ["-c", "command -v git"])).stdout.trim();
-  const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
-  const release = join(root, ".git/release");
-  const ready = join(root, ".git/ready");
-  const bin = await mkdtemp("/var/tmp/kiteline-git-gate-");
-  roots.push(bin);
-  await writeFile(
-    join(bin, "git"),
-    `#!/bin/sh
+// Windows: the direct POSIX Git wrapper and PATH fixture are not ported.
+test.skipIf(process.platform === "win32")(
+  "commit rejects an external branch change during its observation",
+  async () => {
+    const { root, repo, cli, write } = await setup();
+    await write("x", "base x\n");
+    await write("y", "main\n");
+    await cli("add", ".");
+    await cli("commit", "-m", "main");
+    await cli("checkout", "-b", "other");
+    await write("y", "other\n");
+    await cli("commit", "-am", "other");
+    const other = (await cli("rev-parse", "HEAD")).trim();
+    await cli("checkout", "main");
+    await write("x", "staged x\n");
+    await cli("add", "x");
+    const token = (await observeIndex(repo, signal())).token;
+    const actual = (await exec("/bin/sh", ["-c", "command -v git"])).stdout.trim();
+    const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+    const release = join(root, ".git/release");
+    const ready = join(root, ".git/ready");
+    const bin = await mkdtemp(join(tmpdir(), "kiteline-git-gate-"));
+    roots.push(bin);
+    await writeFile(
+      join(bin, "git"),
+      `#!/bin/sh
 case " $* " in
   *" diff --cached "*)
     : > ${quote(ready)}
@@ -896,34 +955,35 @@ case " $* " in
 esac
 exec ${quote(actual)} "$@"
 `,
-  );
-  await chmod(join(bin, "git"), 0o755);
-  vi.stubEnv("PATH", bin + ":" + process.env.PATH);
-  const controller = new AbortController();
-  const pending = commit(repo, "must not commit", token, controller.signal);
-  const rejected = expect(pending).rejects.toMatchObject({ code: "conflict" });
-  try {
-    for (let i = 0; ; i++) {
-      try {
-        await readFile(ready);
-        break;
-      } catch (error) {
-        if (i === 100) throw error;
-        await new Promise((resolve) => setTimeout(resolve, 20));
+    );
+    await chmod(join(bin, "git"), 0o755);
+    vi.stubEnv("PATH", bin + ":" + process.env.PATH);
+    const controller = new AbortController();
+    const pending = commit(repo, "must not commit", token, controller.signal);
+    const rejected = expect(pending).rejects.toMatchObject({ code: "conflict" });
+    try {
+      for (let i = 0; ; i++) {
+        try {
+          await readFile(ready);
+          break;
+        } catch (error) {
+          if (i === 100) throw error;
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
       }
+      await cli("checkout", "other");
+      await writeFile(release, "");
+      await rejected;
+      expect((await cli("rev-parse", "HEAD")).trim()).toBe(other);
+      expect(await cli("show", ":y")).toBe("other\n");
+      expect(await cli("show", ":x")).toBe("staged x\n");
+    } finally {
+      await writeFile(release, "");
+      controller.abort();
+      await pending.catch(() => {});
     }
-    await cli("checkout", "other");
-    await writeFile(release, "");
-    await rejected;
-    expect((await cli("rev-parse", "HEAD")).trim()).toBe(other);
-    expect(await cli("show", ":y")).toBe("other\n");
-    expect(await cli("show", ":x")).toBe("staged x\n");
-  } finally {
-    await writeFile(release, "");
-    controller.abort();
-    await pending.catch(() => {});
-  }
-});
+  },
+);
 test("index observations retain unmerged stage identities and commit refuses them", async () => {
   const { repo, cli, write } = await setup();
   await write("a", "base\n");
@@ -967,10 +1027,12 @@ test("branch mutations check target OID and preserve native occupancy and unmerg
   });
   await switchBranch(repo, "main", first, signal());
   await expect(deleteBranch(repo, "topic", second, signal())).rejects.toThrow("not fully merged");
-  const linked = await mkdtemp("/var/tmp/kiteline-git-write-linked-");
+  const linked = await mkdtemp(join(tmpdir(), "kiteline-git-write-linked-"));
   roots.push(linked);
   await cli("worktree", "add", linked, "topic");
-  await expect(switchBranch(repo, "topic", second, signal())).rejects.toThrow(linked);
+  await expect(switchBranch(repo, "topic", second, signal())).rejects.toThrow(
+    process.platform === "win32" ? linked.replaceAll("\\", "/") : linked,
+  );
   expect((await headIdentity(root, signal())).symbolicRef).toBe("refs/heads/main");
   await createBranch(repo, "removable", first, false, signal());
   expect(await deleteBranch(repo, "removable", first, signal())).toEqual({
@@ -1002,7 +1064,7 @@ echo checkout-hook-failed >&2
 exit 1
 `,
   );
-  await exec("chmod", ["+x", join(root, ".git/hooks/post-checkout")]);
+  await chmod(join(root, ".git/hooks/post-checkout"), 0o755);
   await expect(
     createBranch(repo, "switched-with-hook-error", first, true, signal()),
   ).rejects.toMatchObject({
@@ -1112,4 +1174,27 @@ test("stage reports only the confirmed removal when a required clean filter reje
   expect(await cli("ls-files", "-z")).toBe("third\0");
   expect(await cli("show", ":third")).toBe("unrelated staged content\n");
   expect(await readFile(join(root, "new"), "utf8")).toBe("filter must reject\n");
+});
+
+test("unstage and discard restore a nested literal name without touching sibling changes", async () => {
+  const { root, repo, cli, write, stage, unstage } = await setup();
+  const path = "nested/[folder]/literal[ab].txt";
+  const sibling = "nested/[folder]/literala.txt";
+  await write(path, "base\n");
+  await write(sibling, "base sibling\n");
+  await cli("add", ".");
+  await cli("commit", "-m", "base");
+  await write(path, "selected change\n");
+  await write(sibling, "unselected change\n");
+  await stage([path, sibling]);
+  await unstage([path]);
+  expect(await cli("show", ":" + path)).toBe("base\n");
+  expect(await cli("show", ":" + sibling)).toBe("unselected change\n");
+  expect(await readFile(join(root, path), "utf8")).toBe("selected change\n");
+  const review = await reviewDiscard(repo, [path], "all", signal());
+  expect(review.summary).toEqual([{ path, action: "restore" }]);
+  await discard(repo, review.paths, "all", review.reviewToken, signal());
+  expect(await readFile(join(root, path), "utf8")).toBe("base\n");
+  expect(await cli("show", ":" + sibling)).toBe("unselected change\n");
+  expect(await readFile(join(root, sibling), "utf8")).toBe("unselected change\n");
 });

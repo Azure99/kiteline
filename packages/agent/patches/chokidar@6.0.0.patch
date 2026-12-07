@@ -1,7 +1,69 @@
+diff --git a/backend.d.ts b/backend.d.ts
+index ab80d1d4b1dac5c60843c75e086e807e5d186c26..60ade1dc62f8ec33f55a4aff5451ba3348bdc3f0 100644
+--- a/backend.d.ts
++++ b/backend.d.ts
+@@ -95,3 +95,5 @@ export declare function failNativeWatch(path: string, error: Error & {
+ }): Promise<boolean>;
+ export declare function nativeResourceCountForTests(): number;
+ export {};
++
++export declare function setNativeWatchLimit(limit: number): void;
+diff --git a/backend.js b/backend.js
+index 78f2fe1783103772884bece59d8c3f2cb3c05ba5..452ef78c68ae70dbbea0ec1e9f425e1e64ad57f5 100644
+--- a/backend.js
++++ b/backend.js
+@@ -117,6 +117,11 @@ function projectNativeRelativePath(nativeRoot, relativePath) {
+     return projected || null;
+ }
+ const FsWatchInstances = new Map();
++let nativeWatchLimit = Infinity;
++// Configured once by Kiteline's dedicated Linux watch worker.
++export function setNativeWatchLimit(limit) {
++    nativeWatchLimit = limit;
++}
+ function systemNativeWatchFactory(path, options, listener) {
+     return fsWatch(path, options, listener);
+ }
+@@ -340,6 +345,12 @@ export function setFsWatchListener(path, fullPath, options, handlers, signal) {
+         attachWatcherSubscriber(cont, subscriber);
+     }
+     else {
++        if (FsWatchInstances.size >= nativeWatchLimit) {
++            handlers.errHandler(Object.assign(new Error(`File watcher budget reached (${nativeWatchLimit})`), {
++                code: 'KITELINE_WATCH_LIMIT',
++            }));
++            return;
++        }
+         cont = createNativeContainer(path, toNativeWatchPath(path), resourceKey, options, subscriber);
+         if (!cont)
+             return;
+diff --git a/index.d.ts b/index.d.ts
+index 87b91f62b50e697d1dcdb40824f73edf1483c1b3..ea22b7a0d0b1866806eeea4e9f8342973a716efe 100644
+--- a/index.d.ts
++++ b/index.d.ts
+@@ -1,5 +1,6 @@
+ /*! chokidar - MIT License (c) 2012 Paul Miller (paulmillr.com) */
+ import { EventEmitter } from 'node:events';
++export { setNativeWatchLimit } from './backend.js';
+ import { type Stats } from 'node:fs';
+ import { type ReaddirpOptions, ReaddirpStream } from 'readdirp';
+ import { EventPolicy } from './policy.js';
+diff --git a/index.js b/index.js
+index 0c179fb13c136dfa43e53c8a82177b9443dfa6ef..247a86d534435a76d344a3732338399803e67b98 100644
+--- a/index.js
++++ b/index.js
+@@ -1,5 +1,6 @@
+ /*! chokidar - MIT License (c) 2012 Paul Miller (paulmillr.com) */
+ import { EventEmitter } from 'node:events';
++export { setNativeWatchLimit } from './backend.js';
+ import { realpathSync } from 'node:fs';
+ import { readdir } from 'node:fs/promises';
+ import * as sp from 'node:path';
 diff --git a/runtime.js b/runtime.js
+index 7268f933dea13c014bbbd03efc3bab1a9cecfc8b..2f9905c33a4539e7049901b9018376ea63fb19c6 100644
 --- a/runtime.js
 +++ b/runtime.js
-@@ -76,7 +76,7 @@
+@@ -76,7 +76,7 @@ export function statIdentity(stats) {
  export function logicalPathKey(path) {
      const resolved = sp.resolve(path);
      return (isWindows || !resolved.includes('\\')

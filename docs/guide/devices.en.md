@@ -22,7 +22,7 @@ When running in the background through WinSW on Windows, the service must use th
 
 The package includes Node, tmux, the terminal recorder, terminfo, ripgrep and file-operation helpers. You do not need to install these, npm or a compiler. The device must provide:
 
-- Git 2.23.0 or later.
+- Git 2.25.0 or later.
 - The project user's shell: the account's login shell on Linux and macOS, PowerShell on Windows. See [Shell](reference.en.md#shell) for the default selection.
 - Linux and macOS: an SSH client (`ssh`) and a UTF-8 locale.
 - Linux: `flock` (util-linux), `infocmp` (ncurses), `curl`, `tar`, `gzip`, `sha256sum` and `getent`; installing in system directories also requires sudo access when the project user is not root.
@@ -208,7 +208,7 @@ sed -i -e 's/^mirrorlist=/#mirrorlist=/' -e 's|^#\? *baseurl=http://mirror.cento
 yum install -y curl ca-certificates tar gzip coreutils openssh-clients ncurses glibc-common util-linux sudo
 ```
 
-CentOS 7 is no longer maintained and its official mirrors are offline, so its yum repositories must use `vault.centos.org`. Its bundled Git is older than 2.23.0; install a newer version separately, such as Software Collections' `rh-git227`. Install the Software Collections repository files with `centos-release-scl`, then switch those to vault as well:
+CentOS 7 is no longer maintained and its official mirrors are offline, so its yum repositories must use `vault.centos.org`. Its bundled Git is older than 2.25.0; install a newer version separately, such as Software Collections' `rh-git227`. Install the Software Collections repository files with `centos-release-scl`, then switch those to vault as well:
 
 ```sh
 yum install -y centos-release-scl
@@ -227,7 +227,7 @@ Prepare Git as the project user:
 xcode-select --install
 ```
 
-This installs Command Line Tools, including Git. You can also use Git 2.23.0 or later from another source. The system provides the SSH client.
+This installs Command Line Tools, including Git. You can also use Git 2.25.0 or later from another source. The system provides the SSH client.
 
 ### Windows
 

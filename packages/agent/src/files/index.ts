@@ -1,9 +1,11 @@
 import { agentLimits } from "../limits.js";
-import { mkdir, open } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, open, unlink } from "node:fs/promises";
 import { join, posix } from "node:path";
 import {
   AppError,
   OperationError,
+  type Entry,
   type FileListing,
   type FileInspection,
 } from "@kiteline/shared/protocol";
@@ -81,7 +83,7 @@ export class Files {
     return { entry, targetVersion };
   }
 
-  create(workspaceId: string, input: string, kind: string, signal?: AbortSignal) {
+  create(workspaceId: string, input: string, kind: string, signal?: AbortSignal): Promise<Entry> {
     if (kind !== "file" && kind !== "directory")
       throw new AppError("invalid_argument", "Invalid file type");
     const root = this.metadata.workspace(workspaceId).path;
@@ -92,7 +94,21 @@ export class Files {
       const target = await locate(root, path);
       signal?.throwIfAborted();
       if (kind === "directory") await mkdir(target.absolute);
-      else {
+      else if (process.platform === "win32") {
+        // Windows exclusive open can follow a dangling link; publish the directory entry instead.
+        const temporary = join(target.parent, `.kiteline-create-${randomUUID()}.tmp`);
+        const file = await open(temporary, "wx");
+        try {
+          await file.close();
+          await renameEntry(temporary, target.absolute, { replace: false });
+        } catch (error) {
+          await unlink(temporary).catch((cleanupError: unknown) => {
+            if ((cleanupError as NodeJS.ErrnoException).code !== "ENOENT")
+              console.error("File creation cleanup:", temporary, cleanupError);
+          });
+          throw error;
+        }
+      } else {
         const file = await open(target.absolute, "wx");
         try {
           await file.close();

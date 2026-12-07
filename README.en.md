@@ -28,7 +28,7 @@ Kiteline is a self-hosted workbench for coding agents. Claude Code, Codex, and o
 
 ## Get Started
 
-Kiteline is for one developer. Use a Linux host with Docker for the server. On each development machine, install Git 2.23+, the shells your projects need, and a coding CLI you have signed in to. [System requirements](docs/guide/devices.en.md#supported-systems-and-prerequisites)
+Kiteline is for one developer. Use a Linux host with Docker for the server. On each development machine, install Git 2.25+, the shells your projects need, and a coding CLI you have signed in to. [System requirements](docs/guide/devices.en.md#supported-systems-and-prerequisites)
 
 ```sh
 mkdir kiteline && cd kiteline

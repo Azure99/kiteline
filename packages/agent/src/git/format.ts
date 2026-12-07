@@ -23,7 +23,7 @@ export function literalPathspec(path: string) {
 export function leafPathspecs(paths: string[]) {
   return paths.flatMap((path) => {
     const escaped = path.replace(/[\\*?[\]]/g, "\\$&");
-    // Git 2.23 otherwise treats the plain prefix as the gitlink itself.
+    // Escape the glob prefix so it excludes descendants without excluding the gitlink itself.
     const prefix = escaped.startsWith("\\") ? escaped : `\\${escaped}`;
     return [literalPathspec(path), `:(top,glob,exclude)${prefix}/**`];
   });

@@ -1,5 +1,5 @@
 import { agentLimits } from "../limits.js";
-import { basename, dirname } from "node:path";
+import { basename, dirname, normalize } from "node:path";
 import {
   AppError,
   type Branch,
@@ -10,6 +10,7 @@ import {
   type GitHistory,
   type GitPath,
   type Repo,
+  type RpcResult,
 } from "@kiteline/shared/protocol";
 import { relativePath } from "../files/paths.js";
 import { boundedDiff, numstatReader, selectedPatch, rawReader, type RawChange } from "./diff.js";
@@ -256,7 +257,10 @@ export async function commitDiff(
   );
   return boundedDiff(patch.text, summary, patch.truncated);
 }
-export async function branches(repo: Repo, signal: AbortSignal) {
+export async function branches(
+  repo: Repo,
+  signal: AbortSignal,
+): Promise<RpcResult<"git.branches">> {
   const head = await headIdentity(repo.rootPath, signal);
   const output = await gitRead(
     repo.rootPath,
@@ -276,7 +280,7 @@ export async function branches(repo: Repo, signal: AbortSignal) {
       name: ref.slice(branchRefPrefix.length),
       oid,
       current: ref === head.symbolicRef,
-      worktreePath: worktreePath || undefined,
+      worktreePath: worktreePath ? normalize(worktreePath) : undefined,
     };
   });
   // Git also reports the bare main entry as a worktree path.

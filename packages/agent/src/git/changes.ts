@@ -11,6 +11,7 @@ import {
   type GitEntry,
   type GitReview,
   type Repo,
+  type RpcResult,
 } from "@kiteline/shared/protocol";
 import { entryInfo, gitMetadataPath, relativePath } from "../files/paths.js";
 import { gitRead, gitProgressError, gitWrite } from "./process.js";
@@ -103,7 +104,12 @@ async function indexRecords(
   await gitRead(repo.rootPath, ["ls-files", "--stage", "-z"], signal, { onData: reader.data });
   reader.end();
 }
-async function leaves(repo: Repo, paths: string[], source: "HEAD" | "index", signal: AbortSignal) {
+async function leaves(
+  repo: Repo,
+  paths: string[],
+  source: "HEAD" | "index",
+  signal: AbortSignal,
+): Promise<Map<string, Leaf>> {
   const wanted = new Map(paths.map((path) => [Buffer.from(path).toString("hex"), path]));
   const found = new Map<string, Leaf>();
   if (source === "index") {
@@ -118,12 +124,9 @@ async function leaves(repo: Repo, paths: string[], source: "HEAD" | "index", sig
       const [mode, , oid] = record.subarray(0, tab).toString("ascii").split(" ");
       if (path !== undefined) found.set(path, { mode: mode!, oid: oid!, stage: 0 });
     });
-    await gitRead(
-      repo.rootPath,
-      ["ls-tree", "-z", "--full-tree", "HEAD", "--", ...paths.map(literalPathspec)],
-      signal,
-      { onData: reader.data },
-    );
+    await gitRead(repo.rootPath, ["ls-tree", "-r", "-z", "--full-tree", "HEAD"], signal, {
+      onData: reader.data,
+    });
     reader.end();
   }
   return found;
@@ -211,7 +214,11 @@ async function steps(run: (done: (paths: string[]) => void) => Promise<void>) {
   }
   return { changedPaths: [...changed] };
 }
-export async function stagePaths(repo: Repo, paths: string[], signal: AbortSignal) {
+export async function stagePaths(
+  repo: Repo,
+  paths: string[],
+  signal: AbortSignal,
+): Promise<RpcResult<"git.stage">> {
   const entries = await selectedStatus(repo, paths, signal, { renameOrigins: "none" });
   const remove: string[] = [];
   const add: string[] = [];
@@ -246,12 +253,21 @@ export async function stagePaths(repo: Repo, paths: string[], signal: AbortSigna
     await forceRemove(repo, remove, signal);
     done(remove);
     if (add.length) {
-      await gitWrite(repo.rootPath, ["add", "-A", "--", ...leafPathspecs(add)], signal);
+      await gitWrite(
+        repo.rootPath,
+        ["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
+        signal,
+        { input: nul(leafPathspecs(add)) },
+      );
       done(add);
     }
   });
 }
-export async function unstagePaths(repo: Repo, paths: string[], signal: AbortSignal) {
+export async function unstagePaths(
+  repo: Repo,
+  paths: string[],
+  signal: AbortSignal,
+): Promise<RpcResult<"git.unstage">> {
   const entries = await selectedStatus(repo, paths, signal, { renameOrigins: "index" });
   const head = await leaves(repo, paths, "HEAD", signal);
   const remove: string[] = [];
@@ -276,10 +292,11 @@ export async function unstagePaths(repo: Repo, paths: string[], signal: AbortSig
           "--no-recurse-submodules",
           "--source=HEAD",
           "--staged",
-          "--",
-          ...add.map(literalPathspec),
+          "--pathspec-from-file=-",
+          "--pathspec-file-nul",
         ],
         signal,
+        { input: nul(add.map(literalPathspec)) },
       );
       done(add);
     }
@@ -478,7 +495,7 @@ export async function discard(
   scope: DiscardScope,
   reviewToken: string,
   signal: AbortSignal,
-) {
+): Promise<RpcResult<"git.discard">> {
   const plan = await discardPlan(repo, paths, scope, signal);
   if (
     plan.review.reviewToken !== reviewToken ||
@@ -501,10 +518,11 @@ export async function discard(
           "--no-recurse-submodules",
           ...(scope === "all" ? ["--source=HEAD", "--staged"] : []),
           "--worktree",
-          "--",
-          ...plan.restore.map(literalPathspec),
+          "--pathspec-from-file=-",
+          "--pathspec-file-nul",
         ],
         signal,
+        { input: nul(plan.restore.map(literalPathspec)) },
       );
       done(plan.restore);
     }

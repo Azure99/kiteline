@@ -36,7 +36,7 @@ async function setup() {
   const workspace = (id: string, path: string): Workspace => ({ id, path, name: id });
   return { root, watches, events, workspace };
 }
-test.runIf(process.platform === "linux" || process.platform === "darwin")(
+test.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
   "workspace watches follow moved subtrees and file changes without following symlinks",
   async () => {
     const { root, watches, events, workspace } = await setup();
@@ -324,7 +324,9 @@ test("replacing registered shared Git metadata notifies its owners and honors re
 });
 
 test("dependencies stay ignored while repositories join metadata watching before scan completion", async () => {
-  const { root, watches, events, workspace } = await setup();
+  const { root: parent, watches, events, workspace } = await setup();
+  const root = join(parent, "workspace");
+  await mkdir(root);
   const ignored = join(root, "node_modules");
   const nested = join(ignored, "project");
   await mkdir(nested, { recursive: true });
@@ -443,7 +445,10 @@ test("a replaced non-Git workspace root resumes without subscribing to its sibli
     .toBe(true);
 });
 
-test("a bare workspace watches Git state without recursively watching objects", async () => {
+async function createWatchedBareWorkspace(): Promise<{
+  root: string;
+  events: { type: string; workspaceId: string; status?: string }[];
+}> {
   const { root, watches, events, workspace } = await setup();
   await run("git", ["init", "--bare", root]);
   watches.set([workspace("a", root)]);
@@ -460,15 +465,23 @@ test("a bare workspace watches Git state without recursively watching objects", 
     .poll(() => events.some((event) => event.status === "normal"), pollOptions)
     .toBe(true);
   events.length = 0;
-  await run("git", ["--git-dir", root, "symbolic-ref", "HEAD", "refs/heads/next"]);
-  await expect
-    .poll(() => events.some((event) => event.type === "workspace.changed"), pollOptions)
-    .toBe(true);
-  events.length = 0;
+  return { root, events };
+}
+
+test("a bare workspace ignores object tree changes", async () => {
+  const { root, events } = await createWatchedBareWorkspace();
   await mkdir(join(root, "objects", "cc"));
   await writeFile(join(root, "objects", "cc", "object"), "ignored");
   await new Promise((resolve) => setTimeout(resolve, 450));
   expect(events).toEqual([]);
+});
+
+test("a bare workspace notifies when HEAD changes", async () => {
+  const { root, events } = await createWatchedBareWorkspace();
+  await run("git", ["--git-dir", root, "symbolic-ref", "HEAD", "refs/heads/next"]);
+  await expect
+    .poll(() => events.some((event) => event.type === "workspace.changed"), pollOptions)
+    .toBe(true);
 });
 
 test("discovery resolves a linked .git directory for external metadata watching", async () => {
@@ -599,7 +612,7 @@ test("closing during startup permits a new subscription and immediate write noti
     .toBe(true);
 });
 
-test.runIf(process.platform === "linux" || process.platform === "darwin")(
+test.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
   "atomic directory replacement keeps overlapping workspaces watching",
   async () => {
     const { root, watches, events, workspace } = await setup();
@@ -672,7 +685,7 @@ test.runIf(process.platform === "linux" || process.platform === "darwin")(
   },
 );
 
-test.runIf(process.platform === "linux" || process.platform === "darwin")(
+test.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
   "replacing an active parent notifies nested workspaces and Git metadata owners",
   async () => {
     const { root, watches, events, workspace } = await setup();
@@ -781,7 +794,7 @@ test.runIf(process.platform === "linux" || process.platform === "darwin")(
   20_000,
 );
 
-test.runIf(process.platform === "darwin")(
+test.skipIf(process.platform !== "darwin")(
   "a missing workspace starts watching when its root is created",
   async () => {
     const { root, watches, events, workspace } = await setup();

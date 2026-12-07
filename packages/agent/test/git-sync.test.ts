@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { mkdtemp, mkdir, writeFile, readFile, rm, chmod } from "node:fs/promises";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import type { Repo } from "@kiteline/shared/protocol";
 import { MetadataStore } from "../src/metadata.js";
 import { testConfig } from "./support/config.js";
@@ -23,8 +24,14 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
 });
-async function setup() {
-  const home = await mkdtemp("/var/tmp/kiteline-git-sync-");
+async function setup(): Promise<{
+  root: string;
+  home: string;
+  cli: (...args: string[]) => Promise<string>;
+  write: (path: string, text: string) => Promise<void>;
+  repo: Repo;
+}> {
+  const home = await mkdtemp(join(tmpdir(), "kiteline-git-sync-"));
   roots.push(home);
   const root = join(home, "project");
   await mkdir(root);
@@ -87,22 +94,25 @@ test("merge token binds its native target, survives staging, and continues throu
   expect(result.headOid).toBe((await headIdentity(root, signal())).oid);
 });
 
-test("successful continue keeps its output when the following observation fails", async () => {
-  const { repo, cli, write } = await divergent();
-  await expect(cli("merge", "topic")).rejects.toThrow();
-  await write("f", "resolved one\n");
-  await write("g", "resolved two\n");
-  await cli("add", "f", "g");
-  const ready = await operation(repo);
-  const headPath = join(repo.gitDir, "HEAD");
-  const originalHead = await readFile(headPath);
-  const actualGit = (await exec("/bin/sh", ["-c", "command -v git"])).stdout.trim();
-  const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
-  const bin = join(repo.gitDir, "bin");
-  await mkdir(bin);
-  await writeFile(
-    join(bin, "git"),
-    `#!/bin/sh
+// Windows: the direct POSIX Git wrapper and PATH fixture are not ported.
+test.skipIf(process.platform === "win32")(
+  "successful continue keeps its output when the following observation fails",
+  async () => {
+    const { repo, cli, write } = await divergent();
+    await expect(cli("merge", "topic")).rejects.toThrow();
+    await write("f", "resolved one\n");
+    await write("g", "resolved two\n");
+    await cli("add", "f", "g");
+    const ready = await operation(repo);
+    const headPath = join(repo.gitDir, "HEAD");
+    const originalHead = await readFile(headPath);
+    const actualGit = (await exec("/bin/sh", ["-c", "command -v git"])).stdout.trim();
+    const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+    const bin = join(repo.gitDir, "bin");
+    await mkdir(bin);
+    await writeFile(
+      join(bin, "git"),
+      `#!/bin/sh
 case " $* " in
   *" merge --continue "*)
     ${quote(actualGit)} "$@" || exit $?
@@ -113,28 +123,29 @@ case " $* " in
   *) exec ${quote(actualGit)} "$@" ;;
 esac
 `,
-  );
-  await chmod(join(bin, "git"), 0o755);
-  vi.stubEnv("PATH", bin + ":" + process.env.PATH);
-  try {
-    await expect(
-      finishOperation(repo, "merge", ready.token!, "continue", signal()),
-    ).rejects.toMatchObject({
-      outcome: "unknown",
-      code: "io_error",
-      message: expect.stringContaining("Write completed"),
-      result: {
-        stdout: expect.stringContaining("write-stdout"),
-        stderr: expect.stringContaining("write-stderr"),
-        truncated: false,
-      },
-    });
-  } finally {
-    await writeFile(headPath, originalHead);
-  }
-  expect((await cli("rev-list", "--parents", "-n1", "HEAD")).trim().split(" ")).toHaveLength(3);
-  expect((await status(repo, 0, undefined, signal())).operation).toBeUndefined();
-});
+    );
+    await chmod(join(bin, "git"), 0o755);
+    vi.stubEnv("PATH", bin + ":" + process.env.PATH);
+    try {
+      await expect(
+        finishOperation(repo, "merge", ready.token!, "continue", signal()),
+      ).rejects.toMatchObject({
+        outcome: "unknown",
+        code: "io_error",
+        message: expect.stringContaining("Write completed"),
+        result: {
+          stdout: expect.stringContaining("write-stdout"),
+          stderr: expect.stringContaining("write-stderr"),
+          truncated: false,
+        },
+      });
+    } finally {
+      await writeFile(headPath, originalHead);
+    }
+    expect((await cli("rev-list", "--parents", "-n1", "HEAD")).trim().split(" ")).toHaveLength(3);
+    expect((await status(repo, 0, undefined, signal())).operation).toBeUndefined();
+  },
+);
 
 test.each(["--merge", "--apply"])(
   "ordinary rebase %s can continue through consecutive conflicts",

@@ -4,13 +4,19 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { mkdtemp, mkdir, writeFile, readFile, rm, rename, chmod, symlink } from "node:fs/promises";
 import { join } from "node:path";
-import { AppError } from "@kiteline/shared/protocol";
+import { tmpdir } from "node:os";
+import { AppError, type Repo, type Workspace } from "@kiteline/shared/protocol";
 import { MetadataStore } from "../src/metadata.js";
 import { CursorBudget } from "../src/cursor-budget.js";
 import { Repositories } from "../src/git/repos.js";
 import { GitWriteQueue } from "../src/git/queue.js";
 import { testConfig } from "./support/config.js";
-import { gitRepoFixture, isolateGitEnvironment, workspaceFixture } from "./support/git.js";
+import {
+  gitRepoFixture,
+  isolateGitEnvironment,
+  workspaceFixture,
+  gitFilename,
+} from "./support/git.js";
 import { gitRead, gitWrite } from "../src/git/process.js";
 import { observeIndex } from "../src/git/observe.js";
 import { status } from "../src/git/status.js";
@@ -28,8 +34,16 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
 });
-async function setup() {
-  const home = await mkdtemp("/var/tmp/kiteline-git-read-");
+async function setup(): Promise<{
+  home: string;
+  root: string;
+  cli: Awaited<ReturnType<typeof gitRepoFixture>>;
+  metadata: MetadataStore;
+  workspace: Workspace;
+  repos: Repositories;
+  repo: Repo;
+}> {
+  const home = await mkdtemp(join(tmpdir(), "kiteline-git-read-"));
   roots.push(home);
   const root = join(home, "project");
   await mkdir(root);
@@ -38,7 +52,8 @@ async function setup() {
   const { workspace, repos, repo } = await workspaceFixture(root, metadata);
   return { home, root, cli, metadata, workspace, repos, repo };
 }
-test.each([false, true])(
+// Windows: the fixture observes a POSIX shell PID through ps; native process observation is not ported.
+test.skipIf(process.platform === "win32").each([false, true])(
   "read stdout overflow stops the running Git alias with truncate=%s",
   async (truncate) => {
     const { root, cli, repos } = await setup();
@@ -84,7 +99,7 @@ done
 );
 
 test("inspection does not register a repository and each accepted observation notifies", async () => {
-  const home = await mkdtemp("/var/tmp/kiteline-git-observe-");
+  const home = await mkdtemp(join(tmpdir(), "kiteline-git-observe-"));
   roots.push(home);
   const root = join(home, "project");
   await mkdir(root);
@@ -145,7 +160,7 @@ test("identity rejection keeps the accepted repository without registering its r
   }
 });
 test("bare verification cannot register a repository but discovery accepts its unavailable fact", async () => {
-  const home = await mkdtemp("/var/tmp/kiteline-git-bare-");
+  const home = await mkdtemp(join(tmpdir(), "kiteline-git-bare-"));
   roots.push(home);
   const root = join(home, "bare.git");
   await run("git", ["init", "--bare", root]);
@@ -195,7 +210,7 @@ test.each([false, true])(
       const outer = shared ? await metadata.add(home) : undefined;
       if (outer) await repos.discover(outer.id, undefined, signals());
       const scanning = outer ?? workspace;
-      const parked = await mkdtemp("/var/tmp/kiteline-git-parked-");
+      const parked = await mkdtemp(join(tmpdir(), "kiteline-git-parked-"));
       roots.push(parked);
       await rename(join(root, ".git"), join(parked, ".git"));
       await expect(repos.discover(scanning.id, undefined, signals())).resolves.toEqual({
@@ -208,7 +223,10 @@ test.each([false, true])(
       expect((await repos.inspect(root, root, signals())).id).toBe(repo.id);
       if (outer) {
         await expect(repos.resolve(workspace.id, repo.id, signals())).resolves.toEqual(repo);
-        await repos.retain(new Set([outer.id]));
+        await repos.retain({
+          registeredWorkspaceIds: new Set([outer.id]),
+          watchedWorkspaceIds: new Set([outer.id]),
+        });
       }
       await expect(repos.resolve(scanning.id, repo.id, signals())).rejects.toMatchObject({
         code: "not_found",
@@ -219,37 +237,72 @@ test.each([false, true])(
   },
 );
 test("leaving a workspace cancels its active discovery without returning a dead cursor", async () => {
-  const { workspace, repos } = await setup();
+  const { workspace, repos, repo } = await setup();
   const pending = repos.discover(workspace.id, undefined, signals());
   const cancelled = expect(pending).rejects.toMatchObject({ code: "cancelled" });
-  await repos.retain(new Set());
+  await repos.retain({
+    registeredWorkspaceIds: new Set([workspace.id]),
+    watchedWorkspaceIds: new Set(),
+  });
   await cancelled;
+  await expect(repos.resolve(workspace.id, repo.id, signals())).resolves.toEqual(repo);
   await repos.close();
 });
-test("discovery retains a distinct mixed-case metadata name on a case-sensitive volume", async () => {
-  const { root, cli, workspace, repos } = await setup();
-  const nested = join(root, ".GiT", "project");
-  await mkdir(nested, { recursive: true });
-  await cli("-C", nested, "init");
+
+test("removing a workspace rejects retained repository access before the next watch prunes its catalog", async () => {
+  const { workspace, metadata, repos, repo } = await setup();
   try {
-    const found = await repos.discover(workspace.id, undefined, signals());
-    expect(found.complete).toBe(true);
-    expect(found.repos.map((repo) => repo.path).sort()).toEqual([".", ".GiT/project"]);
+    await metadata.remove(workspace.id, () => false);
+    await expect(repos.resolve(workspace.id, repo.id, signals())).rejects.toMatchObject({
+      code: "not_found",
+      message: "Workspace does not exist",
+    });
+    await repos.retain({
+      registeredWorkspaceIds: new Set(metadata.value.workspaces.map((item) => item.id)),
+      watchedWorkspaceIds: new Set(),
+    });
+    expect(repos.known.size).toBe(0);
   } finally {
     await repos.close();
   }
 });
+// Windows: the fixture requires case-sensitive .git/.GiT siblings.
+test.skipIf(process.platform === "win32")(
+  "discovery retains a distinct mixed-case metadata name on a case-sensitive volume",
+  async () => {
+    const { root, cli, workspace, repos } = await setup();
+    const nested = join(root, ".GiT", "project");
+    await mkdir(nested, { recursive: true });
+    await cli("-C", nested, "init");
+    try {
+      const found = await repos.discover(workspace.id, undefined, signals());
+      expect(found.complete).toBe(true);
+      expect(found.repos.map((repo) => repo.path).sort()).toEqual([".", ".GiT/project"]);
+    } finally {
+      await repos.close();
+    }
+  },
+);
 test("returning to a workspace keeps discovery started after leaving", async () => {
   const { workspace, repos } = await setup();
   const old = repos.discover(workspace.id, undefined, signals());
   const cancelled = expect(old).rejects.toMatchObject({ code: "cancelled" });
-  const leaving = repos.retain(new Set());
+  const leaving = repos.retain({
+    registeredWorkspaceIds: new Set([workspace.id]),
+    watchedWorkspaceIds: new Set(),
+  });
   const returned = repos.discover(workspace.id, undefined, signals());
   const completed = expect(returned).resolves.toMatchObject({ complete: true });
   await Promise.all([leaving, cancelled, completed]);
   await repos.close();
 });
-test.each(["mod", "module[*]\n\\link", "[prefix]module", "-mod", "项目"])(
+test.each([
+  "mod",
+  gitFilename({ windows: "module[abc]", posix: "module[*]\n\\link" }),
+  "[prefix]module",
+  "-mod",
+  "项目",
+])(
   "gitlink %s diffs include pointer changes without selecting a replacement directory",
   async (path) => {
     const { root, cli, repo, repos } = await setup();
@@ -317,51 +370,56 @@ test("untracked dash previews the file rather than standard input", async () => 
   expect(result.patch).toContain("+actual file");
   await repos.close();
 });
-test("non-UTF-8 paths stay local to their rows while valid names and history remain usable", async () => {
-  const { root, cli, repo, repos, workspace } = await setup();
-  const bad = (byte: number) => Buffer.concat([Buffer.from(root + "/"), Buffer.from([byte])]);
-  for (const name of ["good", "\uFFFD", "\\xff"]) await writeFile(join(root, name), "valid\n");
-  await writeFile(bad(0xe9), "invalid text\n");
-  await writeFile(bad(0xff), Buffer.from([0, 1, 2]));
-  expect((await repos.discover(workspace.id, undefined, signals())).issues).toEqual([]);
-  await mkdir(bad(0xfe));
-  expect((await repos.discover(workspace.id, undefined, signals())).issues).toMatchObject([
-    { path: ".", error: { code: "unsupported" } },
-  ]);
-  await rm(bad(0xfe), { recursive: true });
-  const untracked = await status(repo, 0, undefined, signals());
-  expect(untracked.totalCount).toBe(5);
-  expect(untracked.entries.filter((entry) => entry.path === undefined)).toHaveLength(2);
-  await cli("add", ".");
-  const staged = await status(repo, 0, undefined, signals());
-  expect(staged.stagedCount).toBe(5);
-  expect(
-    staged.entries
-      .filter((entry) => entry.path === undefined)
-      .map((entry) => entry.pathError)
-      .sort(),
-  ).toEqual(["\\xe9", "\\xff"]);
-  for (const path of ["good", "\uFFFD", "\\xff"])
-    expect((await workingDiff(repo, path, "staged", signals())).patch).toContain("+valid");
-  await cli("commit", "-m", "mixed names");
-  const oid = (await cli("rev-parse", "HEAD")).stdout.trim();
-  const files = await commitFiles(repo, oid, undefined, 0, signals());
-  expect(files.files).toHaveLength(5);
-  expect(files.files.find((item) => item.pathError === "\\xff")?.binary).toBe(true);
-  expect(files.files.find((item) => item.path === "\\xff")?.binary).toBe(false);
-  for (const path of ["good", "\uFFFD"])
-    expect((await commitDiff(repo, oid, undefined, path, signals())).patch).toContain("+valid");
-  const before = await observeIndex(repo, signals());
-  await writeFile(bad(0xe9), "invalid changed\n");
-  await writeFile(join(root, "good"), "valid changed\n");
-  expect((await workingDiff(repo, "good", "worktree", signals())).patch).toContain(
-    "+valid changed",
-  );
-  await cli("add", ".");
-  expect((await observeIndex(repo, signals())).token).not.toBe(before.token);
-  await repos.close();
-});
-test.each(["old", "new"])(
+// Windows: Win32 paths cannot represent the fixture's raw non-UTF-8 filenames.
+test.skipIf(process.platform === "win32")(
+  "non-UTF-8 paths stay local to their rows while valid names and history remain usable",
+  async () => {
+    const { root, cli, repo, repos, workspace } = await setup();
+    const bad = (byte: number) => Buffer.concat([Buffer.from(root + "/"), Buffer.from([byte])]);
+    for (const name of ["good", "\uFFFD", "\\xff"]) await writeFile(join(root, name), "valid\n");
+    await writeFile(bad(0xe9), "invalid text\n");
+    await writeFile(bad(0xff), Buffer.from([0, 1, 2]));
+    expect((await repos.discover(workspace.id, undefined, signals())).issues).toEqual([]);
+    await mkdir(bad(0xfe));
+    expect((await repos.discover(workspace.id, undefined, signals())).issues).toMatchObject([
+      { path: ".", error: { code: "unsupported" } },
+    ]);
+    await rm(bad(0xfe), { recursive: true });
+    const untracked = await status(repo, 0, undefined, signals());
+    expect(untracked.totalCount).toBe(5);
+    expect(untracked.entries.filter((entry) => entry.path === undefined)).toHaveLength(2);
+    await cli("add", ".");
+    const staged = await status(repo, 0, undefined, signals());
+    expect(staged.stagedCount).toBe(5);
+    expect(
+      staged.entries
+        .filter((entry) => entry.path === undefined)
+        .map((entry) => entry.pathError)
+        .sort(),
+    ).toEqual(["\\xe9", "\\xff"]);
+    for (const path of ["good", "\uFFFD", "\\xff"])
+      expect((await workingDiff(repo, path, "staged", signals())).patch).toContain("+valid");
+    await cli("commit", "-m", "mixed names");
+    const oid = (await cli("rev-parse", "HEAD")).stdout.trim();
+    const files = await commitFiles(repo, oid, undefined, 0, signals());
+    expect(files.files).toHaveLength(5);
+    expect(files.files.find((item) => item.pathError === "\\xff")?.binary).toBe(true);
+    expect(files.files.find((item) => item.path === "\\xff")?.binary).toBe(false);
+    for (const path of ["good", "\uFFFD"])
+      expect((await commitDiff(repo, oid, undefined, path, signals())).patch).toContain("+valid");
+    const before = await observeIndex(repo, signals());
+    await writeFile(bad(0xe9), "invalid changed\n");
+    await writeFile(join(root, "good"), "valid changed\n");
+    expect((await workingDiff(repo, "good", "worktree", signals())).patch).toContain(
+      "+valid changed",
+    );
+    await cli("add", ".");
+    expect((await observeIndex(repo, signals())).token).not.toBe(before.token);
+    await repos.close();
+  },
+);
+// Windows: Win32 paths cannot represent the fixture's raw non-UTF-8 filenames.
+test.skipIf(process.platform === "win32").each(["old", "new"])(
   "a non-UTF-8 rename %s end makes the whole row non-operable",
   async (end) => {
     const { root, cli, repo, repos } = await setup();
@@ -403,7 +461,8 @@ test("discovery keeps nested and linked worktrees distinct and excludes external
   await writeFile(join(root, "base"), "base");
   await cli("add", ".");
   await cli("commit", "-m", "base");
-  const nested = join(root, "ignored", "nested\n");
+  const nestedName = gitFilename({ windows: "nested space", posix: "nested\n" });
+  const nested = join(root, "ignored", nestedName);
   await mkdir(nested, { recursive: true });
   await run("git", ["init", nested]);
   await writeFile(join(root, ".gitignore"), "ignored/\n");
@@ -413,7 +472,11 @@ test("discovery keeps nested and linked worktrees distinct and excludes external
   await writeFile(join(root, "broken", ".git"), "gitdir: missing\n");
   const found = await repos.discover(workspace.id, undefined, signals());
   expect(found.complete).toBe(true);
-  expect(found.repos.map((item) => item.path).sort()).toEqual([".", "ignored/nested\n", "linked"]);
+  expect(found.repos.map((item) => item.path).sort()).toEqual([
+    ".",
+    `ignored/${nestedName}`,
+    "linked",
+  ]);
   const linked = found.repos.find((item) => item.linked)!;
   expect(linked.commonDir).toBe(repo.commonDir);
   expect(linked.id).not.toBe(repo.id);
@@ -421,7 +484,7 @@ test("discovery keeps nested and linked worktrees distinct and excludes external
   const child = await metadata.add(join(root, "ignored"));
   expect(
     (await repos.discover(child.id, undefined, signals())).repos.map((item) => item.path),
-  ).toEqual(["nested\n"]);
+  ).toEqual([nestedName]);
   await rename(root, join(home, "moved"));
   await expect(repos.resolve(workspace.id, repo.id, signals())).rejects.toMatchObject({
     code: "not_found",
@@ -474,7 +537,8 @@ test("status pages count the whole repo, reject stale pages, and use semantic in
   expect((await status(repo, first.nextOffset!, undefined, signals())).stagedCount).toBe(1);
   await repos.close();
 }, 15_000);
-test.each(["status", "commitFiles"] as const)(
+// Windows filenames cannot contain the quotes that make this fixture expand during JSON escaping.
+test.skipIf(process.platform === "win32").each(["status", "commitFiles"] as const)(
   "%s checks oversized JSON entries after a full page and before the requested offset",
   async (reader) => {
     const { root, cli, repo, repos } = await setup();
@@ -567,8 +631,8 @@ test("status trims the complete envelope and derives continuation after every tr
 });
 test("diff preserves machine paths, rename, modes, binary and both sides without loading old untracked content", async () => {
   const { root, cli, repo, repos } = await setup();
-  const old = "old\n[abc]",
-    next = "-new *";
+  const old = gitFilename({ windows: "old [abc]", posix: "old\n[abc]" }),
+    next = gitFilename({ windows: "-new [literal]", posix: "-new *" });
   await writeFile(join(root, old), "one\n\nthree\n");
   await writeFile(join(root, "binary"), Buffer.from([0, 1, 2]));
   await cli("add", ".");
@@ -598,8 +662,11 @@ test("diff preserves machine paths, rename, modes, binary and both sides without
   expect(working.patch).toContain("\n \n");
   expect(working.patch).toContain("No newline at end of file");
   expect(working.patch).not.toContain("unrelated untracked");
-  await chmod(join(root, next), 0o755);
-  expect((await workingDiff(repo, next, "worktree", signals())).summary.newMode).toBe("100755");
+  // Win32 chmod does not expose the POSIX executable-bit change.
+  if (process.platform !== "win32") {
+    await chmod(join(root, next), 0o755);
+    expect((await workingDiff(repo, next, "worktree", signals())).summary.newMode).toBe("100755");
+  }
   await writeFile(join(root, "binary"), Buffer.from([0, 1, 3]));
   expect((await workingDiff(repo, "binary", "worktree", signals())).summary.binary).toBe(true);
   await writeFile(join(root, "untracked"), "a".repeat(agentLimits.resultBytes + 100));
@@ -677,7 +744,8 @@ test("history anchors pages and root commit files continue with exact paths and 
   await Promise.all(
     Array.from({ length: textFileCount }, (_, i) => writeFile(join(root, `item-${i}`), "text\n")),
   );
-  await writeFile(join(root, "special\n[]"), "root text\n");
+  const special = gitFilename({ windows: "special []", posix: "special\n[]" });
+  await writeFile(join(root, special), "root text\n");
   await writeFile(join(root, "binary"), Buffer.from([0, 1, 2]));
   await cli("add", ".");
   await cli("commit", "-m", "root subject");
@@ -715,8 +783,8 @@ test("history anchors pages and root commit files continue with exact paths and 
       .filter((item) => !item.binary)
       .every((item) => item.additions === 1 && item.deletions === 0),
   ).toBe(true);
-  const patch = await commitDiff(repo, oid, undefined, "special\n[]", signals());
-  expect(patch.summary).toMatchObject({ path: "special\n[]", status: "A", binary: false });
+  const patch = await commitDiff(repo, oid, undefined, special, signals());
+  expect(patch.summary).toMatchObject({ path: special, status: "A", binary: false });
   expect(patch.patch).toContain("+root text");
   expect(patch.patch).not.toContain("\u001b");
   await cli("commit", "--allow-empty", "-m", "new head");
@@ -792,8 +860,8 @@ test("commit file offsets continue at the actual byte-limited page length", asyn
 }, 15_000);
 test("commit statistics preserve rename paths, zero counts, deletions and counts beyond patch truncation", async () => {
   const { root, cli, repo, repos } = await setup();
-  const old = "old\tname.txt",
-    next = "renamed\tline\nbreak.txt";
+  const old = gitFilename({ windows: "old name.txt", posix: "old\tname.txt" }),
+    next = gitFilename({ windows: "renamed line break.txt", posix: "renamed\tline\nbreak.txt" });
   await writeFile(join(root, old), "keep\n".repeat(10));
   await writeFile(join(root, "mode.sh"), "#!/bin/sh\necho hi\n");
   await writeFile(join(root, "gone.txt"), "gone\nsecond\n");
@@ -805,6 +873,7 @@ test("commit statistics preserve rename paths, zero counts, deletions and counts
   await rm(join(root, "gone.txt"));
   await writeFile(join(root, "large.txt"), "a complete added line\n".repeat(70_000));
   await cli("add", ".");
+  if (process.platform === "win32") await cli("update-index", "--chmod=+x", "mode.sh");
   await cli("commit", "-m", "mixed statistics");
   const oid = (await history(repo, undefined, 0, signals())).anchorOid!;
   const files = (await commitFiles(repo, oid, undefined, 0, signals())).files;
@@ -852,7 +921,10 @@ test("merge parents are explicit and branches expose linked worktree occupancy",
   expect((await commitFiles(repo, merge.oid, merge.parents[1], 0, signals())).files).toMatchObject([
     { path: "main", additions: 1, deletions: 0 },
   ]);
-  const linked = join(home, 'linked\t路径"\\\n');
+  const linked = join(
+    home,
+    gitFilename({ windows: "linked 路径 [literal]", posix: 'linked\t路径"\\\n' }),
+  );
   await cli("worktree", "add", linked, "feature");
   await cli("worktree", "lock", linked);
   const list = await branches(repo, signals());
@@ -882,7 +954,7 @@ test.each(["bare.git", ".git"])("bare %s does not occupy its HEAD branch", async
 });
 test("single-file diffs exclude descendants when a file becomes a directory", async () => {
   const { root, cli, repo, repos } = await setup();
-  const path = "item\n[]*";
+  const path = gitFilename({ windows: "item []", posix: "item\n[]*" });
   await writeFile(join(root, path), "old item\n");
   await cli("add", ".");
   await cli("commit", "-m", "base");
@@ -938,7 +1010,8 @@ test("staging and discarding a real gitlink conflict remain unsupported", async 
   }
 });
 
-test.each(["missing", "parent-file"])(
+// Windows: the direct POSIX Git wrapper and PATH fixture are not ported.
+test.skipIf(process.platform === "win32").each(["missing", "parent-file"])(
   "status retains a listed untracked item that becomes %s without changing its list token",
   async (replacement) => {
     const { root, repo, repos, cli } = await setup();

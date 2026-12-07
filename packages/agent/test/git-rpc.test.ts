@@ -4,22 +4,23 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { WebSocket, WebSocketServer } from "ws";
 import {
   AppError,
   appVersion,
   OperationError,
   errorReply,
+  record,
+  string,
   type KitelineError,
   type RepoDiscovery,
   type GitReview,
   type GitStatus,
-  type Reply,
 } from "@kiteline/shared/protocol";
 import { Agent } from "../src/agent.js";
-import { privateDirectory, type AgentConfig } from "../src/config.js";
+import { defaultAgentLimits, privateDirectory, type AgentConfig } from "../src/config.js";
 import { Repositories } from "../src/git/repos.js";
 import { gitProgressError } from "../src/git/process.js";
 import { testConfig } from "./support/config.js";
@@ -37,8 +38,17 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-async function setup(options: { server?: string; limits?: Partial<AgentConfig["limits"]> } = {}) {
-  const data = await mkdtemp("/var/tmp/kiteline-git-rpc-");
+async function setup(
+  options: { server?: string; limits?: Partial<AgentConfig["limits"]> } = {},
+): Promise<{
+  data: string;
+  root: string;
+  cli: (...args: string[]) => Promise<string>;
+  agent: Agent;
+  signal: AbortSignal;
+  params: { workspaceId: string; repoId: string };
+}> {
+  const data = await mkdtemp(join(tmpdir(), "kiteline-git-rpc-"));
   cleanups.push(() => rm(data, { recursive: true, force: true }));
   const root = join(data, "workspace");
   await mkdir(root);
@@ -47,7 +57,9 @@ async function setup(options: { server?: string; limits?: Partial<AgentConfig["l
   await writeFile(join(root, "file.txt"), "original\n");
   await cli("add", "file.txt");
   await cli("commit", "-m", "base");
-  const agent = new Agent(testConfig(data, { limits: options.limits }), {
+  const config = testConfig(join(data, "state"), { limits: options.limits });
+  for (const path of [config.dataDir, config.runDir]) await privateDirectory(path);
+  const agent = new Agent(config, {
     deviceId: "test",
     deviceToken: "test",
     server: options.server ?? "https://localhost",
@@ -405,7 +417,15 @@ test("branch grammar precedes repository lookup while valid names retain queue s
   expect(await cli("branch", "--list", "topic")).toBe("");
 });
 
-test("control Git deadlines cover queueing and branch validation", async () => {
+type ControlGitFixture = Omit<Awaited<ReturnType<typeof setup>>, "data"> & {
+  peer: WebSocket;
+  replies: Map<string, unknown>;
+  progress: Map<string, string[]>;
+};
+
+async function startControlGitFixture(
+  options: { limits?: Partial<AgentConfig["limits"]> } = {},
+): Promise<ControlGitFixture> {
   const server = createServer();
   const sockets = new WebSocketServer({ server });
   server.listen(0, "127.0.0.1");
@@ -415,28 +435,96 @@ test("control Git deadlines cover queueing and branch validation", async () => {
     await new Promise<void>((resolve) => sockets.close(() => resolve()));
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
+  const address = server.address();
+  if (address === null || typeof address === "string") throw new Error("Expected TCP address");
   const { agent, params, signal, root, cli } = await setup({
-    server: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
-    limits: { rpcTimeout: 50, gitWriteTimeout: 1500 },
+    server: `http://127.0.0.1:${address.port}`,
+    limits: options.limits,
   });
   await writeFile(join(root, "completed.txt"), "within the Git deadline\n");
   await writeFile(join(root, "expired.txt"), "must not be staged\n");
-  for (const path of [agent.config.dataDir, agent.config.runDir]) await privateDirectory(path);
-  const connected = once(sockets, "connection");
+  const connected = new Promise<WebSocket>((resolve) => sockets.once("connection", resolve));
   await agent.start();
-  const [peer] = (await connected) as [WebSocket];
-  const replies = new Map<string, Reply>();
+  const peer = await connected;
+  const replies = new Map<string, unknown>();
   const progress = new Map<string, string[]>();
   peer.on("message", (raw) => {
-    const message = JSON.parse(raw.toString());
-    if (message.type === "rpc.result") replies.set(message.reply.id, message.reply);
+    const message = record(JSON.parse(raw.toString()));
+    if (message.type === "rpc.result") {
+      const reply = record(message.reply);
+      replies.set(string(reply.id), reply);
+    }
     if (message.type === "request.progress") {
-      const phases = progress.get(message.id) ?? [];
-      phases.push(message.phase);
-      progress.set(message.id, phases);
+      const id = string(message.id);
+      const phases = progress.get(id) ?? [];
+      phases.push(string(message.phase));
+      progress.set(id, phases);
     }
   });
   peer.send(JSON.stringify({ type: "welcome", connectionId: "test", serverVersion: appVersion }));
+  return { agent, params, signal, root, cli, peer, replies, progress };
+}
+
+test("returning to a watched workspace reads its discovered repository without another discovery", async () => {
+  const { agent, params, root, peer, replies } = await startControlGitFixture();
+  expect(agent.config.limits.rpcTimeout).toBe(defaultAgentLimits.rpcTimeout);
+  const otherRoot = join(root, "other-workspace");
+  await mkdir(otherRoot);
+  const otherWorkspace = await agent.metadata.add(otherRoot);
+  const sendRequest = async (
+    id: string,
+    method: string,
+    requestParams: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> => {
+    peer.send(JSON.stringify({ type: "rpc.request", id, method, params: requestParams }));
+    await expect.poll(() => replies.has(id)).toBe(true);
+    return record(replies.get(id));
+  };
+  peer.send(JSON.stringify({ type: "watch.set", workspaceIds: [params.workspaceId] }));
+  const discovered = await sendRequest("initial-discovery", "repos.discover", {
+    workspaceId: params.workspaceId,
+  });
+  expect(discovered, JSON.stringify(discovered)).toMatchObject({
+    outcome: "succeeded",
+    result: { complete: true, repos: [{ id: params.repoId }] },
+  });
+  const before = await sendRequest("initial-status", "git.status", params);
+  expect(before, JSON.stringify(before)).toMatchObject({
+    outcome: "succeeded",
+    result: { branch: "main" },
+  });
+  peer.send(JSON.stringify({ type: "watch.set", workspaceIds: [otherWorkspace.id] }));
+  const other = await sendRequest("other-workspace-files", "files.list", {
+    workspaceId: otherWorkspace.id,
+    path: ".",
+  });
+  expect(other, JSON.stringify(other)).toMatchObject({ outcome: "succeeded" });
+  peer.send(JSON.stringify({ type: "watch.set", workspaceIds: [params.workspaceId] }));
+  const returned = await sendRequest("returned-status", "git.status", params);
+  expect(returned, JSON.stringify(returned)).toEqual({ ...before, id: "returned-status" });
+  expect([...replies.keys()]).toEqual([
+    "initial-discovery",
+    "initial-status",
+    "other-workspace-files",
+    "returned-status",
+  ]);
+  const control = agent.socket;
+  if (!control) throw new Error("Expected an agent control connection");
+  const disconnected = once(control, "close");
+  peer.close();
+  await disconnected;
+  await expect(
+    agent.dispatch("git.status", params, new AbortController().signal),
+  ).rejects.toMatchObject({
+    code: "not_found",
+    message: "Repository was not found or has expired; refresh repositories",
+  });
+});
+
+test("control Git deadlines cover queued writes on every platform", async () => {
+  const { agent, params, signal, cli, peer, replies, progress } = await startControlGitFixture({
+    limits: { rpcTimeout: 50, gitWriteTimeout: 1500 },
+  });
   for (const id of ["completed", "expired"]) {
     let entered!: () => void;
     let release!: () => void;
@@ -485,15 +573,23 @@ test("control Git deadlines cover queueing and branch validation", async () => {
   }
   expect(await cli("diff", "--cached", "--name-only")).toBe("completed.txt\n");
   expect(await cli("show", ":completed.txt")).toBe("within the Git deadline\n");
+}, 15000);
 
-  const actualGit = (await exec("/bin/sh", ["-c", "command -v git"])).stdout.trim();
-  const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
-  const bin = join(agent.config.dataDir, "git-bin");
-  const ready = join(bin, "grammar-ready");
-  await mkdir(bin);
-  await writeFile(
-    join(bin, "git"),
-    `#!/bin/sh
+// Windows: this test observes a delayed check-ref-format POSIX wrapper.
+test.skipIf(process.platform === "win32")(
+  "control Git deadlines include branch-name validation before queueing",
+  async () => {
+    const { agent, params, cli, peer, replies, progress } = await startControlGitFixture({
+      limits: { rpcTimeout: 50, gitWriteTimeout: 1500 },
+    });
+    const actualGit = (await exec("/bin/sh", ["-c", "command -v git"])).stdout.trim();
+    const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+    const bin = join(agent.config.dataDir, "git-bin");
+    const ready = join(bin, "grammar-ready");
+    await mkdir(bin);
+    await writeFile(
+      join(bin, "git"),
+      `#!/bin/sh
 case " $* " in
   *" check-ref-format "*)
     echo ready > ${quote(ready)}
@@ -502,29 +598,70 @@ case " $* " in
 esac
 exec ${quote(actualGit)} "$@"
 `,
+    );
+    await chmod(join(bin, "git"), 0o755);
+    vi.stubEnv("PATH", bin + ":" + process.env.PATH);
+    const changed = vi.spyOn(agent.watches, "notifyWritten");
+    const id = "grammar-timeout";
+    peer.send(
+      JSON.stringify({
+        type: "rpc.request",
+        id,
+        method: "git.branch.create",
+        params: { ...params, name: id, switch: false },
+      }),
+    );
+    await expect.poll(() => readFile(ready, "utf8")).toBe("ready\n");
+    expect(replies.has(id)).toBe(false);
+    expect(progress.has(id)).toBe(false);
+    await expect
+      .poll(() => replies.get(id), { timeout: 4000 })
+      .toMatchObject({ outcome: "failed", error: { code: "timeout" } });
+    expect(progress.has(id)).toBe(false);
+    expect(changed).not.toHaveBeenCalled();
+    expect(await cli("branch", "--list", "grammar-*")).toBe("");
+  },
+  15000,
+);
+
+test("comparison RPCs expose branch bases, distinct untracked diffs and argument errors", async () => {
+  const { agent, root, cli, params, signal } = await setup();
+  await cli("switch", "-c", "feature");
+  await cli("rm", "--cached", "file.txt");
+  await writeFile(join(root, "file.txt"), "replacement\n");
+  const comparison = await agent.dispatch("git.compare", params, signal);
+  expect(comparison).toMatchObject({
+    baseRef: "refs/heads/main",
+    files: [
+      { path: "file.txt", status: "D" },
+      { path: "file.txt", status: "?" },
+    ],
+  });
+  const deleted = await agent.dispatch(
+    "git.diff",
+    { ...params, side: "compare", baseRef: "refs/heads/main", path: "file.txt" },
+    signal,
   );
-  await chmod(join(bin, "git"), 0o755);
-  vi.stubEnv("PATH", bin + ":" + process.env.PATH);
-  const changed = vi.spyOn(agent.watches, "notifyWritten");
-  const id = "grammar-timeout";
-  peer.send(
-    JSON.stringify({
-      type: "rpc.request",
-      id,
-      method: "git.branch.create",
-      params: { ...params, name: id, switch: false },
-    }),
+  expect(deleted).toMatchObject({ summary: { status: "D" } });
+  const replacement = await agent.dispatch(
+    "git.diff",
+    { ...params, side: "worktree", path: "file.txt" },
+    signal,
   );
-  await expect.poll(() => readFile(ready, "utf8")).toBe("ready\n");
-  expect(replies.has(id)).toBe(false);
-  expect(progress.has(id)).toBe(false);
-  await expect
-    .poll(() => replies.get(id), { timeout: 4000 })
-    .toMatchObject({ outcome: "failed", error: { code: "timeout" } });
-  expect(progress.has(id)).toBe(false);
-  expect(changed).not.toHaveBeenCalled();
-  expect(await cli("branch", "--list", "grammar-*")).toBe("");
-}, 15000);
+  expect(replacement).toMatchObject({ summary: { status: "?" } });
+  for (const invalid of [
+    { method: "git.compare", args: { offset: -1 } },
+    { method: "git.compare", args: { baseRef: "HEAD~1" } },
+    {
+      method: "git.diff",
+      args: { side: "compare", baseRef: "HEAD~1", path: "file.txt" },
+    },
+  ]) {
+    await expect(
+      agent.dispatch(invalid.method, { ...params, ...invalid.args }, signal),
+    ).rejects.toMatchObject({ code: "invalid_argument" });
+  }
+});
 
 test("commit message dispatch reads the selected OID within its registered workspace", async () => {
   const { agent, cli, params, signal } = await setup();
@@ -539,7 +676,7 @@ test("commit message dispatch reads the selected OID within its registered works
   await expect(
     agent.dispatch("git.commitMessage", { ...params, repoId: "unknown", commitOid }, signal),
   ).rejects.toMatchObject({ code: "not_found" });
-  const outside = await agent.metadata.add(await mkdtemp("/var/tmp/kiteline-git-outside-"));
+  const outside = await agent.metadata.add(await mkdtemp(join(tmpdir(), "kiteline-git-outside-")));
   cleanups.push(() => rm(outside.path, { recursive: true, force: true }));
   await expect(
     agent.dispatch("git.commitMessage", { ...params, workspaceId: outside.id, commitOid }, signal),

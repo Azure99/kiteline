@@ -222,7 +222,6 @@ export const en = {
     actionsNamed: "Actions for {{name}}",
     watchLimited: "Live updates limited",
     watchDetails: "Details",
-    watchRefresh: "Files and Git still refresh periodically when you view them.",
     watchUnavailable: "Directory watching is unavailable",
   },
   auth: {

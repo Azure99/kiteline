@@ -229,16 +229,19 @@ By default, a source is the TCP peer address, so requests through one reverse-pr
 
 ### Files
 
-| Item                               | Value                                                               | Configuration               |
-| ---------------------------------- | ------------------------------------------------------------------- | --------------------------- |
-| Open, edit and save text           | 2 MiB, measured with the encoding and line endings used when saving | `editorBytes`               |
-| Individual upload or download      | 1 GiB                                                               | `transferBytes`             |
-| Concurrent file transfers          | 4                                                                   | `transfersPerDevice`        |
-| Image preview                      | 20 MiB and at most 20,000,000 pixels                                | `imageBytes`, `imagePixels` |
-| Transfer timeout without progress  | 120 seconds                                                         | Fixed                       |
-| One copy, move or delete operation | 500 entries                                                         | Fixed                       |
-| Disk search results                | 1,000 entries                                                       | Fixed                       |
-| Search duration                    | 10 seconds; returns matches found before timeout                    | `searchTimeout`             |
+The file tree marks only the repository selected in the Git panel; when its status exceeds the [limit for one page](#git), the tree shows no Git markers. Files whose names differ from those reported by Git are also unmarked.
+
+| Item                               | Value                                                                                                                             | Configuration               |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
+| Open, edit and save text           | 2 MiB, measured with the encoding and line endings used when saving                                                               | `editorBytes`               |
+| Individual upload or download      | 1 GiB                                                                                                                             | `transferBytes`             |
+| Concurrent file transfers          | 4                                                                                                                                 | `transfersPerDevice`        |
+| Image preview                      | 20 MiB and at most 20,000,000 pixels                                                                                              | `imageBytes`, `imagePixels` |
+| Transfer timeout without progress  | 120 seconds                                                                                                                       | Fixed                       |
+| One copy, move or delete operation | 500 entries                                                                                                                       | Fixed                       |
+| File watches per Linux agent       | `min(8192, floor(fs.inotify.max_user_watches / 8))`, or 8192 if the quota cannot be read; includes working trees and Git metadata | Fixed                       |
+| Disk search results                | 1,000 entries                                                                                                                     | Fixed                       |
+| Search duration                    | 10 seconds; returns matches found before timeout                                                                                  | `searchTimeout`             |
 
 Content search counts matching lines; file-name search counts files.
 

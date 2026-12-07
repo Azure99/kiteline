@@ -28,7 +28,7 @@ Kiteline 是一个自托管的 coding agent 工作台。Claude Code、Codex 等�
 
 ## 开始使用
 
-Kiteline 面向个人使用。准备一台安装了 Docker 的 Linux 主机部署 server；开发设备需安装 Git 2.23+、所需 Shell，以及已登录的 coding CLI。[系统要求](docs/guide/devices.md#支持的系统与准备)
+Kiteline 面向个人使用。准备一台安装了 Docker 的 Linux 主机部署 server；开发设备需安装 Git 2.25+、所需 Shell，以及已登录的 coding CLI。[系统要求](docs/guide/devices.md#支持的系统与准备)
 
 ```sh
 mkdir kiteline && cd kiteline
