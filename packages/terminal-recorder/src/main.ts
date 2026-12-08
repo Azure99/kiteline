@@ -1,8 +1,9 @@
-import { asError, errorReply, AppError } from "@kiteline/shared/protocol";
-import type {
-  RecorderConfig,
-  RecorderMessage,
-  RecorderRequest,
+import { asError, errorReply, AppError, OperationError } from "@kiteline/shared/protocol";
+import {
+  recorderStartupCheckFailed,
+  type RecorderConfig,
+  type RecorderMessage,
+  type RecorderRequest,
 } from "@kiteline/shared/protocol/ipc";
 import { JsonWriter, readLines } from "@kiteline/shared/protocol/stdio";
 import { RecordedSession } from "./session.js";
@@ -15,7 +16,7 @@ interface Creation {
   finish: () => void;
 }
 
-async function main() {
+async function main(): Promise<void> {
   if (process.argv[2] !== "--agent" || !process.argv[3])
     throw new Error("The terminal recorder is started by kiteline-agent.");
   const config = JSON.parse(process.argv[3]) as RecorderConfig;
@@ -90,6 +91,22 @@ async function main() {
           result = await session.start();
         } catch (error) {
           session.fault(error);
+          if (
+            message.type === "create" &&
+            error instanceof AppError &&
+            error.code === recorderStartupCheckFailed
+          ) {
+            try {
+              await retire(session);
+            } catch (cleanupError) {
+              throw new OperationError(
+                recorderStartupCheckFailed,
+                `${error.message}; recording cleanup failed: ${asError(cleanupError).message}`,
+                "unknown",
+                { sessionId: message.sessionId },
+              );
+            }
+          }
           throw error;
         }
       } else {

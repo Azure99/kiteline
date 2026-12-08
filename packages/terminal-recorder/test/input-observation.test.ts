@@ -66,10 +66,11 @@ test("Web admission, detach, competing conditions and queued expiry share one in
     const expires = expect(accepted).rejects.toMatchObject({ code: "timeout", outcome: "failed" });
     await expect(send(condition)).rejects.toMatchObject({ code: "conflict" });
     queue.detach("web");
-    expect(await model.observe({ ifChanged: initial.position }, false)).toEqual({
-      reason: "unchanged",
+    expect(await model.observe({}, false)).toMatchObject({
+      reason: "full",
       position: initial.position,
       input: { epoch: initial.position.epoch, inputSeq: 3 },
+      screen: [{ text: "" }, {}, {}],
     });
     await expires;
     expect(model.inputState().inputSeq).toBe(3);

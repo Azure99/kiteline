@@ -1,6 +1,10 @@
 import type { SnapshotOptions, ScreenWait, TerminalOperation } from "./terminal-observation.js";
 import type { KitelineError, Reply, TerminalNotice } from "./index.js";
 import type { ProgramStatusSummary } from "./program-status.js";
+import { peerErrorCode } from "./validation.js";
+
+export const recorderStartupCheckFailed = peerErrorCode("recorder_startup_check_failed");
+
 
 export interface RecorderConfig {
   terminalInputBytes: number;

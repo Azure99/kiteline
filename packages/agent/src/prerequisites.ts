@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { terminfoDirectory, tmuxBinary, tmuxEnvironment } from "@kiteline/shared/terminal/node";
 import { windowsNative } from "@kiteline/shared/windows/native";
 import { asError } from "@kiteline/shared/protocol";
-import { agentConfig, privateDirectory } from "./config.js";
+import { privateDirectory, type AgentConfig } from "./config.js";
 import { nativeDirectory } from "@kiteline/shared/node/paths";
 import { checkRunDir } from "./terminal/paths.js";
 import { ripgrepBinary, toolCommand } from "./tools.js";
@@ -130,8 +130,7 @@ export async function checkHostEnvironment(shell: string, check: Check, command:
   });
 }
 
-export async function checkPrerequisites() {
-  const config = await agentConfig();
+export async function checkPrerequisites(config: AgentConfig): Promise<{ passed: true }> {
   const windows = process.platform === "win32";
   const macos = process.platform === "darwin";
   const failures: string[] = [];
@@ -168,5 +167,5 @@ ${failures.join("\n")}
 Provide ${gitRequirement.file} >= ${gitRequirement.major}.${gitRequirement.minor}.0, SSH, an executable Shell, a UTF-8 locale, infocmp and flock in the launching environment. Reinstall the matching complete package for bundled component failures.`,
     );
   }
-  console.log("Setup checks passed.");
+  return { passed: true };
 }

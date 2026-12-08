@@ -1,38 +1,44 @@
-import { afterEach, expect, test, vi } from "vitest";
-import { access, mkdtemp, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { afterEach, expect, test, vi, type Mock } from "vitest";
+import { access, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
   AppError,
+  OperationError,
   errorReply,
   limits,
   type AgentEvent,
   type Reply,
+  type Workspace,
 } from "@kiteline/shared/protocol";
 import { sessionFiles, tmux, shellWords } from "@kiteline/shared/terminal/node";
 import * as terminalNode from "@kiteline/shared/terminal/node";
 import {
   terminalOutputCost,
+  recorderStartupCheckFailed,
   type RecorderCall,
   type RecorderMessage,
 } from "@kiteline/shared/protocol/ipc";
 import { Agent } from "../src/agent.js";
 import { testConfig } from "./support/config.js";
+import { delayRecorderOutput, type DelayedRecorderEnd } from "./support/recorder-output.js";
+import { controlProcessPid, observeControlProcess } from "./support/control-process.js";
+import {
+  terminalDirectory,
+  removeTerminalDirectory,
+  terminalShell,
+  nodeCommand,
+  terminalCommand,
+} from "../../terminal-recorder/test/support/terminal.js";
 
 type SessionObservers = Partial<
   ConstructorParameters<typeof import("../src/terminal/sessions.js").Sessions>[2]
 >;
-interface DelayedEnd {
-  sessionId: string;
-  message?: Extract<RecorderMessage, { type: "ended" }>;
-  release?: () => void;
-}
 const construction = vi.hoisted(() => ({
   observers: undefined as SessionObservers | undefined,
-  delayedEnd: undefined as DelayedEnd | undefined,
+  delayedEnd: undefined as DelayedRecorderEnd | undefined,
 }));
 vi.mock("../src/terminal/sessions.js", async (original) => {
   const actual = await original<typeof import("../src/terminal/sessions.js")>();
@@ -59,23 +65,35 @@ vi.mock("../src/terminal/sessions.js", async (original) => {
     },
   };
 });
-vi.mock("../src/terminal/recorder.js", async (original) => {
-  const actual = await original<typeof import("../src/terminal/recorder.js")>();
+vi.mock("node:child_process", async (original) => {
+  const actual = await original<typeof import("node:child_process")>();
   return {
     ...actual,
-    Recorder: class extends actual.Recorder {
-      constructor(...[config, events]: ConstructorParameters<typeof actual.Recorder>) {
-        const delayed = construction.delayedEnd;
-        super(config, {
-          exit: events.exit,
-          message: (message) => {
-            if (delayed && message.type === "ended" && message.sessionId === delayed.sessionId) {
-              delayed.message = message;
-              delayed.release = () => events.message(message);
-            } else events.message(message);
-          },
+    spawn: (...args: Parameters<typeof actual.spawn>) => {
+      const child = actual.spawn(...args);
+      if (Array.isArray(args[1]) && args[1][0]?.endsWith("/terminal-recorder/dist/main.js")) {
+        if (!child.stdout) throw new Error("Expected the recorder stdout pipe");
+        Object.defineProperty(child, "stdout", {
+          value: delayRecorderOutput(child.stdout, () => construction.delayedEnd),
         });
       }
+      return child;
+    },
+  };
+});
+vi.mock("@kiteline/shared/windows/job", async (original) => {
+  const actual = await original<typeof import("@kiteline/shared/windows/job")>();
+  return {
+    ...actual,
+    spawnJob: async (...args: Parameters<typeof actual.spawnJob>) => {
+      const job = await actual.spawnJob(...args);
+      if (args[1][0]?.replaceAll("\\", "/").endsWith("/terminal-recorder/dist/main.js")) {
+        if (!job.stdout) throw new Error("Expected the recorder stdout pipe");
+        Object.defineProperty(job, "stdout", {
+          value: delayRecorderOutput(job.stdout, () => construction.delayedEnd),
+        });
+      }
+      return job;
     },
   };
 });
@@ -109,9 +127,10 @@ afterEach(async () => {
     }
   } finally {
     Object.assign(limits, { interactionTimeout: originalInteractionTimeout });
+    construction.delayedEnd = undefined;
   }
   if (failures.length) throw new AggregateError(failures, "Terminal test cleanup failed");
-});
+}, 60000);
 const pollOptions = { timeout: 5000, interval: 20 };
 function outputCredit(message: Extract<RecorderMessage, { type: "bytes" | "frame" }>) {
   if (message.type === "bytes")
@@ -128,11 +147,11 @@ async function fixture({
 }: {
   rpcTimeout?: number;
   observers?: SessionObservers;
-  delayedEnd?: DelayedEnd;
+  delayedEnd?: DelayedRecorderEnd;
   server?: string;
-} = {}) {
-  const dataDir = await mkdtemp(join(tmpdir(), "kiteline-term-"));
-  cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
+} = {}): Promise<{ agent: Agent; workspace: Workspace; dataDir: string; signal: AbortSignal }> {
+  const dataDir = await terminalDirectory();
+  cleanups.push(() => removeTerminalDirectory(dataDir));
   const runDir = join(dataDir, "run");
   await mkdir(runDir);
   construction.observers = observers;
@@ -142,14 +161,14 @@ async function fixture({
     agent = new Agent(
       testConfig(dataDir, {
         runDir,
-        shell: "/bin/bash",
+        shell: terminalShell,
         limits: { terminalSessionsPerDevice: 3, rpcTimeout },
       }),
       { deviceId: "terminal-test", deviceToken: "local", server },
     );
   } finally {
     construction.observers = undefined;
-    construction.delayedEnd = undefined;
+    // The recorder launches lazily and reads delayedEnd during this fixture's lifetime.
   }
   cleanups.push(() => agent.close());
   const workspace = await agent.metadata.add(dataDir);
@@ -226,8 +245,10 @@ test("short session IDs match exactly and preserve occupied directories and acti
   const first = await agent.sessions.create({ workspaceId: workspace.id }, signal);
   expect(first.id).toMatch(/^[a-f0-9]{16}$/);
   const directory = join(dataDir, "run", first.id);
-  expect((await stat(directory)).mode & 0o777).toBe(0o700);
-  expect((await stat(sessionFiles(directory).config)).mode & 0o777).toBe(0o600);
+  if (process.platform !== "win32") {
+    expect((await stat(directory)).mode & 0o777).toBe(0o700);
+    expect((await stat(sessionFiles(directory).config)).mode & 0o777).toBe(0o600);
+  }
   await expect(
     agent.dispatch(
       "sessions.snapshot",
@@ -275,10 +296,15 @@ test("recording actions start their deadline after values and retain it through 
     const clock = vi.spyOn(Date, "now").mockReturnValue(beforeValues);
     const params: Record<string, unknown> = { ...target, timeoutMs: 1 };
     if (method === "sessions.send") {
-      params.input = { type: "text", text: "printf unexpected > expired-input.txt", enter: true };
+      params.input = {
+        type: "text",
+        text: nodeCommand("require('node:fs').writeFileSync('expired-input.txt', 'unexpected')"),
+        enter: true,
+      };
       Object.defineProperty(params, "ifInput", {
         get: () => {
           clock.mockReturnValue(afterValues);
+          if (snapshot.reason === "ended") throw new Error("Expected a live terminal");
           return snapshot.input;
         },
       });
@@ -370,6 +396,24 @@ test.each(["create", "recover"] as const)(
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
+    let cancellationAcknowledged = false;
+    const originalCreate = recorder.create.bind(recorder);
+    const create = vi.spyOn(recorder, "create").mockImplementation((options) => {
+      const operation = originalCreate(options);
+      return {
+        ...operation,
+        cancel: async () => {
+          await operation.cancel();
+          cancellationAcknowledged = true;
+        },
+        result: operation.result.then(async (result) => {
+          sessionId = options.sessionId;
+          acknowledge();
+          await gate;
+          return result;
+        }),
+      };
+    });
     const request = vi
       .spyOn(recorder, "request")
       .mockImplementation(async <T>(message: RecorderCall) => {
@@ -398,10 +442,22 @@ test.each(["create", "recover"] as const)(
         closed = true;
       });
       await new Promise<void>((resolve) => setImmediate(resolve));
-      // The real recorder must remain usable while Sessions still owns the pending confirmation.
-      await expect(
-        original({ type: "snapshot", sessionId, options: {}, historyGap: false }),
-      ).resolves.toMatchObject({ cols: expect.any(Number), rows: expect.any(Number) });
+      if (process.platform === "win32" && action === "create") {
+        // Windows retires this recording before waiting for its pending creation confirmation.
+        await expect.poll(() => cancellationAcknowledged, pollOptions).toBe(true);
+        await expect(
+          original({ type: "snapshot", sessionId, options: {}, historyGap: false }),
+        ).rejects.toMatchObject({
+          code: "recording_unavailable",
+          message: "Terminal recording is unavailable",
+        });
+        expect(recorder.pid).toBe(recorderPid);
+        expect(() => process.kill(recorderPid, 0)).not.toThrow();
+      } else {
+        await expect(
+          original({ type: "snapshot", sessionId, options: {}, historyGap: false }),
+        ).resolves.toMatchObject({ cols: expect.any(Number), rows: expect.any(Number) });
+      }
       expect(closed).toBe(false);
       expect(await tmux(socket, ["display-message", "-p", "#{pane_dead}"])).toBe("0\n");
       release();
@@ -417,6 +473,7 @@ test.each(["create", "recover"] as const)(
       release();
       await Promise.allSettled([creation, closing]);
       request.mockRestore();
+      create.mockRestore();
     }
   },
   15000,
@@ -488,7 +545,7 @@ test("real recorder captures Shell output, restores history and pastes while nat
       attachmentId: "first",
       dataBase64: Buffer.from(data).toString("base64"),
     });
-  input("printf 'FIRST-OUTPUT\\n'\r");
+  input(nodeCommand("process.stdout.write('FIRST-OUTPUT\\n')") + "\r");
   await expect.poll(() => output.includes("FIRST-OUTPUT\r\n"), pollOptions).toBe(true);
   const identity = await paneIdentity(dataDir, session.id);
   await tmux(identity.socket, ["copy-mode", "-t", identity.paneId!]);
@@ -496,16 +553,17 @@ test("real recorder captures Shell output, restores history and pastes while nat
     type: "paste",
     sessionId: session.id,
     attachmentId: "first",
-    text: "printf '你好\\n' > result.txt\nprintf 'SECOND\\n' >> result.txt",
+    text: [
+      nodeCommand("require('node:fs').writeFileSync('result.txt', process.argv[1] + '\\n')", [
+        "你好",
+      ]),
+      nodeCommand("require('node:fs').appendFileSync('result.txt', 'SECOND\\n')"),
+    ].join("\n"),
   });
   input("\r");
   await expect
-    .poll(
-      async () =>
-        (await readFile(join(dataDir, "result.txt"), "utf8").catch(() => "")) === "你好\nSECOND\n",
-      pollOptions,
-    )
-    .toBe(true);
+    .poll(() => readFile(join(dataDir, "result.txt")), pollOptions)
+    .toEqual(Buffer.from("你好\nSECOND\n"));
   expect(
     (
       await tmux(identity.socket, [
@@ -532,39 +590,44 @@ test("real recorder captures Shell output, restores history and pastes while nat
   expect(agent.sessions.list().sessions).toEqual([]);
 }, 15000);
 
-test("recorder death keeps the same task, and agent stop only ends its registered tmux servers", async () => {
-  const { agent, workspace, dataDir, signal } = await fixture();
-  const outsider = join(dataDir, "unmanaged.sock");
-  await tmux(outsider, ["new-session", "-d", "-s", "unmanaged", "/bin/sleep", "60"]);
-  cleanups.push(() => tmux(outsider, ["kill-server"]).catch(() => {}));
-  const session = await agent.sessions.create({ workspaceId: workspace.id }, signal);
-  const identity = await paneIdentity(dataDir, session.id);
-  const pane = () =>
-    tmux(identity.socket, [
-      "display-message",
-      "-p",
-      "-t",
-      identity.paneId!,
-      "#{pane_pid} #{pane_dead}",
-    ]);
-  const before = await pane();
-  process.kill(agent.sessions.recorder.pid!, "SIGKILL");
-  await expect
-    .poll(
-      () =>
-        agent.sessions.list().sessions.find((item) => item.id === session.id)!.webStatus ===
-        "unavailable",
-      pollOptions,
-    )
-    .toBe(true);
-  expect(await pane()).toBe(before);
-  expect(agent.sessions.list().sessions.find((item) => item.id === session.id)!.historyGap).toBe(
-    true,
-  );
-  await agent.close();
-  expect(agent.sessions.list().sessions).toEqual([]);
-  await expect(tmux(outsider, ["has-session", "-t", "unmanaged"])).resolves.toBe("");
-}, 15000);
+// The unmanaged server fixture launches /bin/sleep without the Windows job/server prestart.
+test.skipIf(process.platform === "win32")(
+  "recorder death keeps the same task, and agent stop only ends its registered tmux servers",
+  async () => {
+    const { agent, workspace, dataDir, signal } = await fixture();
+    const outsider = join(dataDir, "unmanaged.sock");
+    await tmux(outsider, ["new-session", "-d", "-s", "unmanaged", "/bin/sleep", "60"]);
+    cleanups.push(() => tmux(outsider, ["kill-server"]).catch(() => {}));
+    const session = await agent.sessions.create({ workspaceId: workspace.id }, signal);
+    const identity = await paneIdentity(dataDir, session.id);
+    const pane = () =>
+      tmux(identity.socket, [
+        "display-message",
+        "-p",
+        "-t",
+        identity.paneId!,
+        "#{pane_pid} #{pane_dead}",
+      ]);
+    const before = await pane();
+    process.kill(agent.sessions.recorder.pid!, "SIGKILL");
+    await expect
+      .poll(
+        () =>
+          agent.sessions.list().sessions.find((item) => item.id === session.id)!.webStatus ===
+          "unavailable",
+        pollOptions,
+      )
+      .toBe(true);
+    expect(await pane()).toBe(before);
+    expect(agent.sessions.list().sessions.find((item) => item.id === session.id)!.historyGap).toBe(
+      true,
+    );
+    await agent.close();
+    expect(agent.sessions.list().sessions).toEqual([]);
+    await expect(tmux(outsider, ["has-session", "-t", "unmanaged"])).resolves.toBe("");
+  },
+  15000,
+);
 
 test("creation cancellation remains queryable, immediate end cleans up, and short commands leave no sessions", async () => {
   const controller = new AbortController();
@@ -583,7 +646,7 @@ test("creation cancellation remains queryable, immediate end cleans up, and shor
   expect(agent.sessions.list().sessions).toEqual([]);
   const shortcut = await agent.metadata.putShortcut({
     name: "Short",
-    command: "printf short; exit 17",
+    command: nodeCommand("process.stdout.write('short')") + "; exit 17",
   });
   await agent.sessions
     .create({ workspaceId: workspace.id, shortcutId: shortcut.id }, signal)
@@ -609,7 +672,7 @@ test("workspace removal and terminal creation cannot both succeed", async () => 
     expect(agent.metadata.workspace(session.workspaceId)).toBeDefined();
 });
 
-test("recovery restores the same task and pending Shell input, then redraw and end remain ordered", async () => {
+test("recorder death exits the old control client and recovery restores input and output", async () => {
   let output = "";
   let ready = false;
   let consumed = 0;
@@ -645,7 +708,13 @@ test("recovery restores the same task and pending Shell input, then redraw and e
       identity.paneId!,
       "#{pane_id} #{window_id} #{pane_pid} #{pane_width} #{pane_height}",
     ]);
-  await tmux(identity.socket, ["send-keys", "-l", "printf '%s' RECOVERED > recovered.txt"]);
+  await tmux(identity.socket, [
+    "send-keys",
+    "-l",
+    process.platform === "win32"
+      ? "[System.IO.File]::WriteAllText('recovered.txt', 'RECOVERED')"
+      : "printf '%s' RECOVERED > recovered.txt",
+  ]);
   await tmux(identity.socket, [
     "set-buffer",
     "-b",
@@ -658,6 +727,8 @@ test("recovery restores the same task and pending Shell input, then redraw and e
     "stale",
   ]);
   const before = await pane();
+  const controlRunning = await observeControlProcess(identity.socket);
+  expect(await controlRunning()).toBe(true);
   process.kill(agent.sessions.recorder.pid!, "SIGKILL");
   await expect
     .poll(
@@ -667,6 +738,7 @@ test("recovery restores the same task and pending Shell input, then redraw and e
       pollOptions,
     )
     .toBe(true);
+  await expect.poll(controlRunning, pollOptions).toBe(false);
   expect(
     agent.sessions.recover({ workspaceId: workspace.id, sessionId: session.id }).webStatus,
   ).toBe("recovering");
@@ -699,7 +771,7 @@ test("recovery restores the same task and pending Shell input, then redraw and e
     history: "retained",
   });
   await expect.poll(() => ready, pollOptions).toBe(true);
-  expect(output.replaceAll("\r\n", "")).toContain("recovered.txt");
+  expect(output.replaceAll("\x1b[0m", "").replaceAll("\r\n", "")).toContain("recovered.txt");
   agent.sessions.recorder.send({
     type: "input",
     sessionId: session.id,
@@ -713,67 +785,80 @@ test("recovery restores the same task and pending Shell input, then redraw and e
       pollOptions,
     )
     .toBe(true);
+  output = "";
+  const command = nodeCommand(
+    "require('node:fs').writeFileSync('new-input.txt', 'NEW-INPUT'); console.log('NEW-' + 'OUTPUT')",
+  );
+  agent.sessions.recorder.send({
+    type: "input",
+    sessionId: session.id,
+    attachmentId: "recovered",
+    dataBase64: Buffer.from(command + "\r").toString("base64"),
+  });
+  await expect
+    .poll(() => readFile(join(dataDir, "new-input.txt"), "utf8"), pollOptions)
+    .toBe("NEW-INPUT");
+  await expect.poll(() => output, pollOptions).toContain("NEW-OUTPUT");
   await agent.sessions.redraw({ workspaceId: workspace.id, sessionId: session.id });
   expect(await pane()).toBe(before);
-  const clients = await tmux(identity.socket, [
-    "list-clients",
-    "-F",
-    "#{client_pid} #{client_control_mode}",
-  ]);
-  const controlPid = Number(clients.trim().split(" ")[0]);
-  process.kill(controlPid, "SIGTERM");
-  await expect
-    .poll(
-      () =>
-        agent.sessions.list().sessions.find((item) => item.id === session.id)!.webStatus ===
-        "unavailable",
-      pollOptions,
-    )
-    .toBe(true);
-  agent.sessions.recover({ workspaceId: workspace.id, sessionId: session.id });
-  await expect
-    .poll(
-      () =>
-        agent.sessions.list().sessions.find((item) => item.id === session.id)!.webStatus !==
-        "recovering",
-      pollOptions,
-    )
-    .toBe(true);
-  expect(agent.sessions.list().sessions.find((item) => item.id === session.id)!.webStatus).toBe(
-    "available",
-  );
   await agent.sessions.end({ workspaceId: workspace.id, sessionId: session.id });
   expect(agent.sessions.list().sessions).toEqual([]);
 }, 15000);
 
-test("recorder exit fails pending snapshot and wait requests while send remains unknown", async () => {
-  const { agent, workspace, signal } = await fixture();
+test("control client death makes recording unavailable and recovery keeps the same pane", async () => {
+  const { agent, workspace, dataDir, signal } = await fixture();
   const session = await agent.sessions.create({ workspaceId: workspace.id }, signal);
   const target = { workspaceId: workspace.id, sessionId: session.id };
-  const pid = agent.sessions.recorder.pid!;
-  process.kill(pid, "SIGSTOP");
-  const pending = Promise.all(
-    [
-      agent.dispatch("sessions.snapshot", target, signal),
-      agent.dispatch("sessions.wait", { ...target, timeoutMs: 8000 }, signal),
-      agent.dispatch("sessions.send", { ...target, input: { type: "text", text: "x" } }, signal),
-    ].map((operation) =>
-      operation.then(
-        (result) => ({ outcome: "succeeded", result }),
-        (error: unknown) => errorReply("test", error),
-      ),
-    ),
-  );
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  process.kill(pid, "SIGKILL");
-  expect(await pending).toMatchObject([
-    { outcome: "failed", error: { code: "recording_unavailable" } },
-    { outcome: "failed", error: { code: "recording_unavailable" } },
-    { outcome: "unknown", error: { code: "recording_unavailable" } },
-  ]);
-});
+  const { socket } = await paneIdentity(dataDir, session.id);
+  const pane = () => tmux(socket, ["display-message", "-p", "#{pane_id} #{pane_pid} #{pane_dead}"]);
+  const before = await pane();
+  const controlPid = await controlProcessPid(socket);
+  process.kill(controlPid, "SIGTERM");
+  await expect
+    .poll(() => agent.sessions.list().sessions[0]?.webStatus, pollOptions)
+    .toBe("unavailable");
+  agent.sessions.recover(target);
+  await expect
+    .poll(() => agent.sessions.list().sessions[0]?.webStatus, pollOptions)
+    .toBe("available");
+  expect(await pane()).toBe(before);
+  await agent.sessions.end(target);
+  expect(agent.sessions.list().sessions).toEqual([]);
+}, 15000);
 
-test.each(["sessions.snapshot", "sessions.wait"] as const)(
+// This fixture suspends the recorder with SIGSTOP before killing it.
+test.skipIf(process.platform === "win32")(
+  "recorder exit fails pending snapshot and wait requests while send remains unknown",
+  async () => {
+    const { agent, workspace, signal } = await fixture();
+    const session = await agent.sessions.create({ workspaceId: workspace.id }, signal);
+    const target = { workspaceId: workspace.id, sessionId: session.id };
+    const pid = agent.sessions.recorder.pid!;
+    process.kill(pid, "SIGSTOP");
+    const pending = Promise.all(
+      [
+        agent.dispatch("sessions.snapshot", target, signal),
+        agent.dispatch("sessions.wait", { ...target, timeoutMs: 8000 }, signal),
+        agent.dispatch("sessions.send", { ...target, input: { type: "text", text: "x" } }, signal),
+      ].map((operation) =>
+        operation.then(
+          (result) => ({ outcome: "succeeded", result }),
+          (error: unknown) => errorReply("test", error),
+        ),
+      ),
+    );
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    process.kill(pid, "SIGKILL");
+    expect(await pending).toMatchObject([
+      { outcome: "failed", error: { code: "recording_unavailable" } },
+      { outcome: "failed", error: { code: "recording_unavailable" } },
+      { outcome: "unknown", error: { code: "recording_unavailable" } },
+    ]);
+  },
+);
+
+// This fixture suspends the recorder with SIGSTOP to force request timeouts.
+test.skipIf(process.platform === "win32").each(["sessions.snapshot", "sessions.wait"] as const)(
   "%s keeps an unacknowledged recorder timeout unknown",
   async (method) => {
     const { agent, workspace, signal } = await fixture();
@@ -794,436 +879,485 @@ test.each(["sessions.snapshot", "sessions.wait"] as const)(
   },
 );
 
-test("an unresponsive recorder cannot leave a phantom creation or block agent shutdown", async () => {
-  const { agent, workspace, signal } = await fixture();
-  await agent.sessions.create({ workspaceId: workspace.id }, signal);
-  // This budget also bounds shutdown's wait before killing the stopped recorder.
-  Object.assign(limits, interactionTimeoutOverrides.stalled);
-  process.kill(agent.sessions.recorder.pid!, "SIGSTOP");
-  await expect(agent.sessions.create({ workspaceId: workspace.id }, signal)).rejects.toMatchObject({
-    outcome: "unknown",
-  });
-  expect(agent.sessions.list().sessions.some((item) => item.state === "starting")).toBe(true);
-  process.kill(agent.sessions.recorder.pid!, "SIGKILL");
-  await expect.poll(() => agent.sessions.list().sessions.length === 1, pollOptions).toBe(true);
-  Object.assign(limits, { interactionTimeout: originalInteractionTimeout });
-  const session = await agent.sessions.create({ workspaceId: workspace.id }, signal);
-  expect(session.webStatus).toBe("available");
-  Object.assign(limits, interactionTimeoutOverrides.stalled);
-  process.kill(agent.sessions.recorder.pid!, "SIGSTOP");
-  const redraw = agent
-    .dispatch("sessions.redraw", { workspaceId: workspace.id, sessionId: session.id }, signal)
-    .catch((error: unknown) => error);
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  await agent.close();
-  expect(await redraw).toMatchObject({
-    code: "recording_unavailable",
-    message: "Terminal recorder exited with signal SIGKILL",
-    outcome: "unknown",
-  });
-  expect(agent.sessions.list().sessions).toEqual([]);
-}, 10000);
-
-test("a failed end does not permanently block recovery of a surviving task", async () => {
-  const { agent, workspace, signal } = await fixture();
-  const session = await agent.sessions.create({ workspaceId: workspace.id }, signal);
-  Object.assign(limits, interactionTimeoutOverrides.stalled);
-  process.kill(agent.sessions.recorder.pid!, "SIGSTOP");
-  await expect(
-    agent.sessions.end({ workspaceId: workspace.id, sessionId: session.id }),
-  ).rejects.toMatchObject({
-    outcome: "unknown",
-  });
-  process.kill(agent.sessions.recorder.pid!, "SIGKILL");
-  await expect
-    .poll(
-      () =>
-        agent.sessions.list().sessions.find((item) => item.id === session.id)!.webStatus ===
-        "unavailable",
-      pollOptions,
-    )
-    .toBe(true);
-  Object.assign(limits, interactionTimeoutOverrides.recovery);
-  expect(
-    agent.sessions.recover({ workspaceId: workspace.id, sessionId: session.id }).webStatus,
-  ).toBe("recovering");
-  await expect
-    .poll(
-      () =>
-        agent.sessions.list().sessions.find((item) => item.id === session.id)!.webStatus !==
-        "recovering",
-      pollOptions,
-    )
-    .toBe(true);
-  expect(agent.sessions.list().sessions.find((item) => item.id === session.id)!.webStatus).toBe(
-    "available",
-  );
-}, 10000);
-
-test("a timed-out creation stays registered while missing and later recovers the actual late pane", async () => {
-  const { agent, workspace, dataDir, signal } = await fixture();
-  await agent.sessions.create({ workspaceId: workspace.id }, signal);
-  const recorderPid = agent.sessions.recorder.pid!;
-  Object.assign(limits, interactionTimeoutOverrides.stalled);
-  process.kill(recorderPid, "SIGSTOP");
-  let paused = true;
-  const actualTmux = terminalNode.tmux;
-  let inspection: ReturnType<typeof vi.spyOn> | undefined;
-  try {
-    const failure = await agent.sessions
-      .create({ workspaceId: workspace.id }, signal)
-      .catch((error: unknown) => error);
-    expect(failure).toMatchObject({
+// This fixture suspends real recorder processes with SIGSTOP.
+test.skipIf(process.platform === "win32")(
+  "an unresponsive recorder cannot leave a phantom creation or block agent shutdown",
+  async () => {
+    const { agent, workspace, signal } = await fixture();
+    await agent.sessions.create({ workspaceId: workspace.id }, signal);
+    // This budget also bounds shutdown's wait before killing the stopped recorder.
+    Object.assign(limits, interactionTimeoutOverrides.stalled);
+    process.kill(agent.sessions.recorder.pid!, "SIGSTOP");
+    await expect(
+      agent.sessions.create({ workspaceId: workspace.id }, signal),
+    ).rejects.toMatchObject({
       outcome: "unknown",
-      result: { sessionId: expect.any(String) },
     });
-    const id = (failure as { result: { sessionId: string } }).result.sessionId;
-    const socket = join(dataDir, "run", id, "tmux.sock");
-    let missingInspections = 0;
-    inspection = vi.spyOn(terminalNode, "tmux").mockImplementation(async (...args) => {
-      try {
-        return await actualTmux(...args);
-      } catch (error) {
-        if (args[0] === socket && args[1][0] === "list-panes") {
-          expect(terminalNode.tmuxServerMissing(error)).toBe(true);
-          missingInspections++;
-        }
-        throw error;
-      }
-    });
-    await expect.poll(() => missingInspections, pollOptions).toBeGreaterThan(0);
-    expect(agent.sessions.list().sessions.find((item) => item.id === id)).toMatchObject({
-      state: "starting",
-      webStatus: "unavailable",
-    });
-    process.kill(recorderPid, "SIGCONT");
-    paused = false;
-    await expect
-      .poll(
-        () => actualTmux(socket, ["list-panes", "-F", "#{pane_dead}"]).catch(() => ""),
-        pollOptions,
-      )
-      .toBe("0\n");
-    const paneBefore = await actualTmux(socket, [
-      "display-message",
-      "-p",
-      "#{pane_id} #{window_id} #{pane_pid} #{pane_width} #{pane_height}",
-    ]);
-    await expect
-      .poll(() => agent.sessions.list().sessions.find((item) => item.id === id)?.state, pollOptions)
-      .toBe("running");
-    expect(agent.sessions.list().sessions.find((item) => item.id === id)?.webStatus).toBe(
-      "unavailable",
-    );
-    Object.assign(limits, interactionTimeoutOverrides.recovery);
-    agent.sessions.recover({ workspaceId: workspace.id, sessionId: id });
-    await expect
-      .poll(
-        () => agent.sessions.list().sessions.find((item) => item.id === id)?.webStatus,
-        pollOptions,
-      )
-      .toBe("available");
-    expect(
-      await actualTmux(socket, [
-        "display-message",
-        "-p",
-        "#{pane_id} #{window_id} #{pane_pid} #{pane_width} #{pane_height}",
-      ]),
-    ).toBe(paneBefore);
-    await agent.sessions.end({ workspaceId: workspace.id, sessionId: id });
-  } finally {
-    inspection?.mockRestore();
-    if (paused) process.kill(recorderPid, "SIGCONT");
-  }
-}, 15000);
-
-test("an actual dead pane clears a timed-out creation before its delayed ended notification", async () => {
-  const delayedEnd: DelayedEnd = { sessionId: "" };
-  const { agent, workspace, dataDir, signal } = await fixture({ delayedEnd });
-  await agent.sessions.create({ workspaceId: workspace.id }, signal);
-  const shortcut = await agent.metadata.putShortcut({
-    name: "Late short",
-    command: "printf late-dead; exit 19",
-  });
-  const recorder = agent.sessions.recorder;
-  const recorderPid = recorder.pid!;
-  const originalRequest = recorder.request.bind(recorder);
-  let releaseTimeout!: () => void;
-  const timeoutRelease = new Promise<void>((resolve) => (releaseTimeout = resolve));
-  let timeout: unknown;
-  let targetId = "";
-  recorder.request = async <T>(message: RecorderCall): Promise<T> => {
-    if (message.type !== "create") return originalRequest<T>(message);
-    targetId = message.sessionId;
-    delayedEnd.sessionId = targetId;
-    try {
-      return await originalRequest<T>(message);
-    } catch (error) {
-      timeout = error;
-      await timeoutRelease;
-      throw error;
-    }
-  };
-
-  Object.assign(limits, interactionTimeoutOverrides.stalled);
-  process.kill(recorderPid, "SIGSTOP");
-  let paused = true;
-  const creation = agent.sessions.create(
-    { workspaceId: workspace.id, shortcutId: shortcut.id },
-    signal,
-  );
-  void creation.catch(() => {});
-  try {
-    await expect
-      .poll(() => timeout, pollOptions)
-      .toMatchObject({ code: "timeout", outcome: "unknown" });
-    process.kill(recorderPid, "SIGCONT");
-    paused = false;
-    await expect
-      .poll(() => delayedEnd.message, pollOptions)
-      .toMatchObject({ sessionId: targetId, exitCode: 19 });
-    expect(
-      await tmux(join(dataDir, "run", targetId, "tmux.sock"), [
-        "list-panes",
-        "-a",
-        "-F",
-        "#{pane_id} #{window_id} #{pane_dead} #{pane_dead_status}",
-      ]),
-    ).toMatch(/^%\d+ @\d+ 1 19\n$/);
-    expect(agent.sessions.list().sessions.find((item) => item.id === targetId)?.state).toBe(
-      "starting",
-    );
-    releaseTimeout();
-    await expect(creation).rejects.toBe(timeout);
-    expect(agent.sessions.list().sessions.some((item) => item.id === targetId)).toBe(false);
-  } finally {
-    if (paused) process.kill(recorderPid, "SIGCONT");
-    releaseTimeout();
-    await creation.catch(() => {});
-    recorder.request = originalRequest;
-    delayedEnd.release?.();
-  }
-}, 15000);
-
-test("session cleanup preserves a live pane after kill failure and reports an inspection timeout", async () => {
-  const { agent, workspace, dataDir, signal } = await fixture({ rpcTimeout: 200 });
-  const session = await agent.sessions.create({ workspaceId: workspace.id }, signal);
-  const { socket } = await paneIdentity(dataDir, session.id);
-  const serverPid = Number((await tmux(socket, ["display-message", "-p", "#{pid}"])).trim());
-  const pane = () =>
-    actualTmux(socket, ["display-message", "-p", "#{pane_id} #{pane_pid} #{pane_dead}"]);
-  const actualTmux = terminalNode.tmux;
-  const before = await pane();
-  process.kill(agent.sessions.recorder.pid!, "SIGKILL");
-  await expect
-    .poll(
-      () => agent.sessions.list().sessions.find((item) => item.id === session.id)?.webStatus,
-      pollOptions,
-    )
-    .toBe("unavailable");
-  let pauseInspection = false;
-  let paused = false;
-  let held = false;
-  let killFailure: unknown;
-  let inspectionFailure: unknown;
-  const injection = vi.spyOn(terminalNode, "tmux").mockImplementation(async (...args) => {
-    if (args[0] !== socket) return actualTmux(...args);
-    if (args[1][0] === "kill-server") {
-      await rename(socket, socket + ".held");
-      held = true;
-      try {
-        return await actualTmux(...args);
-      } catch (error) {
-        killFailure = error;
-        throw error;
-      } finally {
-        await rename(socket + ".held", socket);
-        held = false;
-        if (pauseInspection) {
-          process.kill(serverPid, "SIGSTOP");
-          paused = true;
-        }
-      }
-    }
-    const resumeServer = () => {
-      if (paused) {
-        process.kill(serverPid, "SIGCONT");
-        paused = false;
-      }
-    };
-    // Resume the stopped server on the actual query abort so its client can finish exiting.
-    args[3]?.addEventListener("abort", resumeServer, { once: true });
-    try {
-      return await actualTmux(...args);
-    } catch (error) {
-      inspectionFailure = error;
-      throw error;
-    } finally {
-      args[3]?.removeEventListener("abort", resumeServer);
-      resumeServer();
-    }
-  });
-  try {
-    const liveFailure = await agent.sessions
-      .end({ workspaceId: workspace.id, sessionId: session.id })
+    expect(agent.sessions.list().sessions.some((item) => item.state === "starting")).toBe(true);
+    process.kill(agent.sessions.recorder.pid!, "SIGKILL");
+    await expect.poll(() => agent.sessions.list().sessions.length === 1, pollOptions).toBe(true);
+    Object.assign(limits, { interactionTimeout: originalInteractionTimeout });
+    const session = await agent.sessions.create({ workspaceId: workspace.id }, signal);
+    expect(session.webStatus).toBe("available");
+    Object.assign(limits, interactionTimeoutOverrides.stalled);
+    process.kill(agent.sessions.recorder.pid!, "SIGSTOP");
+    const redraw = agent
+      .dispatch("sessions.redraw", { workspaceId: workspace.id, sessionId: session.id }, signal)
       .catch((error: unknown) => error);
-    expect(liveFailure).toBe(killFailure);
-    expect(liveFailure).toMatchObject({ code: "command_failed" });
-    expect(await pane()).toBe(before);
-    expect(agent.sessions.list().sessions.some((item) => item.id === session.id)).toBe(true);
-    pauseInspection = true;
-    const unknownFailure = await agent.sessions
-      .end({ workspaceId: workspace.id, sessionId: session.id })
-      .catch((error: unknown) => error);
-    expect(unknownFailure).toBe(inspectionFailure);
-    expect(unknownFailure).toMatchObject({ name: "AbortError" });
-    expect(terminalNode.tmuxServerMissing(unknownFailure)).toBe(false);
-    expect(await pane()).toBe(before);
-    expect(agent.sessions.list().sessions.some((item) => item.id === session.id)).toBe(true);
-  } finally {
-    injection.mockRestore();
-    if (paused) process.kill(serverPid, "SIGCONT");
-    if (held) await rename(socket + ".held", socket);
-  }
-  await agent.sessions.end({ workspaceId: workspace.id, sessionId: session.id });
-  expect(agent.sessions.list().sessions).toEqual([]);
-}, 15000);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await agent.close();
+    expect(await redraw).toMatchObject({
+      code: "recording_unavailable",
+      message: "Terminal recorder exited with signal SIGKILL",
+      outcome: "unknown",
+    });
+    expect(agent.sessions.list().sessions).toEqual([]);
+  },
+  10000,
+);
 
-test("a failed tmux kill marks the session unavailable and can recover the same live task", async () => {
-  let ended = false;
-  let ready = false;
-  let consumed = 0;
-  let output = "";
-  const { agent, workspace, dataDir, signal } = await fixture({
-    observers: {
-      frame: (message) => {
-        if (message.type === "ended") ended = true;
-        if (message.type !== "frame" && message.type !== "bytes") return;
-        if (message.type === "frame" && message.frame.type === "ready") ready = true;
-        if (message.type === "bytes") {
-          const bytes = Buffer.from(message.dataBase64, "base64");
-          output += bytes.toString();
-        }
-        const credit = outputCredit(message);
-        if (credit) {
-          consumed += credit;
-          agent.sessions.recorder.send({
-            type: "consumed",
-            sessionId: session.id,
-            attachmentId: "after-kill",
-            bytes: consumed,
-          });
-        }
-      },
-    },
-  });
-  const session = await agent.sessions.create({ workspaceId: workspace.id }, signal);
-  const identity = await paneIdentity(dataDir, session.id);
-  const serverPid = Number(
-    (await tmux(identity.socket, ["display-message", "-p", "#{pid}"])).trim(),
-  );
-  const processStart = async () => {
-    const value = await readFile(`/proc/${serverPid}/stat`, "utf8").catch(() => "");
-    return value.slice(value.lastIndexOf(")") + 2).split(" ")[19];
-  };
-  const started = await processStart();
-  let held = false;
-  const restoreSocket = async () => {
-    if (held) {
-      await rename(identity.socket + ".held", identity.socket);
-      held = false;
-    }
-  };
-  const stopOwned = async () => {
-    if (started && (await processStart()) === started) {
-      try {
-        process.kill(serverPid, "SIGKILL");
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-      }
-    }
-  };
-  cleanups.push(async () => {
-    try {
-      await restoreSocket();
-      await tmux(identity.socket, ["kill-server"]).catch(() => {});
-    } finally {
-      await stopOwned();
-    }
-  });
-  const pane = () => tmux(identity.socket, ["display-message", "-p", "#{pane_pid} #{pane_dead}"]);
-  const before = await pane();
-  await rename(identity.socket, identity.socket + ".held");
-  held = true;
-  const recorder = agent.sessions.recorder;
-  const original = recorder.request.bind(recorder);
-  recorder.request = async <T>(message: RecorderCall): Promise<T> => {
-    try {
-      return await original<T>(message);
-    } catch (error) {
-      if (message.type === "end") await restoreSocket();
-      throw error;
-    }
-  };
-  try {
+// This fixture suspends the recorder with SIGSTOP to force an end timeout.
+test.skipIf(process.platform === "win32")(
+  "a failed end does not permanently block recovery of a surviving task",
+  async () => {
+    const { agent, workspace, signal } = await fixture();
+    const session = await agent.sessions.create({ workspaceId: workspace.id }, signal);
+    Object.assign(limits, interactionTimeoutOverrides.stalled);
+    process.kill(agent.sessions.recorder.pid!, "SIGSTOP");
     await expect(
       agent.sessions.end({ workspaceId: workspace.id, sessionId: session.id }),
     ).rejects.toMatchObject({
-      code: "command_failed",
+      outcome: "unknown",
     });
-  } finally {
-    recorder.request = original;
-    await restoreSocket();
-  }
-  expect(ended).toBe(false);
-  expect(agent.sessions.list().sessions.find((item) => item.id === session.id)!).toMatchObject({
-    webStatus: "unavailable",
-    historyGap: true,
-  });
-  expect(await pane()).toBe(before);
-  expect(
-    agent.sessions.recover({ workspaceId: workspace.id, sessionId: session.id }).webStatus,
-  ).toBe("recovering");
-  await expect
-    .poll(
-      () =>
-        agent.sessions.list().sessions.find((item) => item.id === session.id)!.webStatus !==
-        "recovering",
-      pollOptions,
-    )
-    .toBe(true);
-  expect(agent.sessions.list().sessions.find((item) => item.id === session.id)!.webStatus).toBe(
-    "available",
-  );
-  expect(await pane()).toBe(before);
+    process.kill(agent.sessions.recorder.pid!, "SIGKILL");
+    await expect
+      .poll(
+        () =>
+          agent.sessions.list().sessions.find((item) => item.id === session.id)!.webStatus ===
+          "unavailable",
+        pollOptions,
+      )
+      .toBe(true);
+    Object.assign(limits, interactionTimeoutOverrides.recovery);
+    expect(
+      agent.sessions.recover({ workspaceId: workspace.id, sessionId: session.id }).webStatus,
+    ).toBe("recovering");
+    await expect
+      .poll(
+        () =>
+          agent.sessions.list().sessions.find((item) => item.id === session.id)!.webStatus !==
+          "recovering",
+        pollOptions,
+      )
+      .toBe(true);
+    expect(agent.sessions.list().sessions.find((item) => item.id === session.id)!.webStatus).toBe(
+      "available",
+    );
+  },
+  10000,
+);
 
-  await agent.sessions.recorder.request({
-    type: "attach",
-    sessionId: session.id,
-    attachmentId: "after-kill",
-    historyGap: true,
-    history: "retained",
-  });
-  await expect.poll(() => ready, pollOptions).toBe(true);
-  agent.sessions.recorder.send({
-    type: "input",
-    sessionId: session.id,
-    attachmentId: "after-kill",
-    dataBase64: Buffer.from("printf 'AFTER-KILL\\n' | tee survived.txt\r").toString("base64"),
-  });
-  await expect
-    .poll(
-      async () =>
-        output.includes("AFTER-KILL\r\n") &&
-        (await readFile(join(dataDir, "survived.txt"), "utf8").catch(() => "")) === "AFTER-KILL\n",
-      pollOptions,
-    )
-    .toBe(true);
-  await agent.sessions.end({ workspaceId: workspace.id, sessionId: session.id });
-  expect(agent.sessions.list().sessions).toEqual([]);
-}, 15000);
+// This fixture uses SIGSTOP/SIGCONT to delay creation in the recorder.
+test.skipIf(process.platform === "win32")(
+  "a timed-out creation stays registered while missing and later recovers the actual late pane",
+  async () => {
+    const { agent, workspace, dataDir, signal } = await fixture();
+    await agent.sessions.create({ workspaceId: workspace.id }, signal);
+    const recorderPid = agent.sessions.recorder.pid!;
+    Object.assign(limits, interactionTimeoutOverrides.stalled);
+    process.kill(recorderPid, "SIGSTOP");
+    let paused = true;
+    const actualTmux = terminalNode.tmux;
+    let inspection: ReturnType<typeof vi.spyOn> | undefined;
+    try {
+      const failure = await agent.sessions
+        .create({ workspaceId: workspace.id }, signal)
+        .catch((error: unknown) => error);
+      expect(failure).toMatchObject({
+        outcome: "unknown",
+        result: { sessionId: expect.any(String) },
+      });
+      const id = (failure as { result: { sessionId: string } }).result.sessionId;
+      const socket = join(dataDir, "run", id, "tmux.sock");
+      let missingInspections = 0;
+      inspection = vi.spyOn(terminalNode, "tmux").mockImplementation(async (...args) => {
+        try {
+          return await actualTmux(...args);
+        } catch (error) {
+          if (args[0] === socket && args[1][0] === "list-panes") {
+            expect(terminalNode.tmuxServerMissing(error)).toBe(true);
+            missingInspections++;
+          }
+          throw error;
+        }
+      });
+      await expect.poll(() => missingInspections, pollOptions).toBeGreaterThan(0);
+      expect(agent.sessions.list().sessions.find((item) => item.id === id)).toMatchObject({
+        state: "starting",
+        webStatus: "unavailable",
+      });
+      process.kill(recorderPid, "SIGCONT");
+      paused = false;
+      await expect
+        .poll(
+          () => actualTmux(socket, ["list-panes", "-F", "#{pane_dead}"]).catch(() => ""),
+          pollOptions,
+        )
+        .toBe("0\n");
+      const paneBefore = await actualTmux(socket, [
+        "display-message",
+        "-p",
+        "#{pane_id} #{window_id} #{pane_pid} #{pane_width} #{pane_height}",
+      ]);
+      await expect
+        .poll(
+          () => agent.sessions.list().sessions.find((item) => item.id === id)?.state,
+          pollOptions,
+        )
+        .toBe("running");
+      expect(agent.sessions.list().sessions.find((item) => item.id === id)?.webStatus).toBe(
+        "unavailable",
+      );
+      Object.assign(limits, interactionTimeoutOverrides.recovery);
+      agent.sessions.recover({ workspaceId: workspace.id, sessionId: id });
+      await expect
+        .poll(
+          () => agent.sessions.list().sessions.find((item) => item.id === id)?.webStatus,
+          pollOptions,
+        )
+        .toBe("available");
+      expect(
+        await actualTmux(socket, [
+          "display-message",
+          "-p",
+          "#{pane_id} #{window_id} #{pane_pid} #{pane_width} #{pane_height}",
+        ]),
+      ).toBe(paneBefore);
+      await agent.sessions.end({ workspaceId: workspace.id, sessionId: id });
+    } finally {
+      inspection?.mockRestore();
+      if (paused) process.kill(recorderPid, "SIGCONT");
+    }
+  },
+  15000,
+);
 
-test("a recorder-sized OSC report can exceed Agent control budget without losing later reports", async () => {
+// This fixture uses SIGSTOP/SIGCONT to delay the ended notification.
+test.skipIf(process.platform === "win32")(
+  "a dead pane clears a timed-out creation after its delayed end stream drains",
+  async () => {
+    const delayedEnd: DelayedRecorderEnd = { sessionId: "" };
+    const { agent, workspace, dataDir, signal } = await fixture({ delayedEnd });
+    await agent.sessions.create({ workspaceId: workspace.id }, signal);
+    const shortcut = await agent.metadata.putShortcut({
+      name: "Late short",
+      command: "printf late-dead; exit 19",
+    });
+    const recorder = agent.sessions.recorder;
+    const recorderPid = recorder.pid!;
+    const originalRequest = recorder.request.bind(recorder);
+    let releaseTimeout!: () => void;
+    const timeoutRelease = new Promise<void>((resolve) => (releaseTimeout = resolve));
+    let timeout: unknown;
+    let targetId = "";
+    recorder.request = async <T>(message: RecorderCall): Promise<T> => {
+      if (message.type !== "create") return originalRequest<T>(message);
+      targetId = message.sessionId;
+      delayedEnd.sessionId = targetId;
+      try {
+        return await originalRequest<T>(message);
+      } catch (error) {
+        timeout = error;
+        await timeoutRelease;
+        throw error;
+      }
+    };
+
+    Object.assign(limits, interactionTimeoutOverrides.stalled);
+    process.kill(recorderPid, "SIGSTOP");
+    let paused = true;
+    const creation = agent.sessions.create(
+      { workspaceId: workspace.id, shortcutId: shortcut.id },
+      signal,
+    );
+    void creation.catch(() => {});
+    try {
+      await expect
+        .poll(() => timeout, pollOptions)
+        .toMatchObject({ code: "timeout", outcome: "unknown" });
+      process.kill(recorderPid, "SIGCONT");
+      paused = false;
+      await expect
+        .poll(() => delayedEnd.message, pollOptions)
+        .toMatchObject({ sessionId: targetId, result: { exitCode: 19 } });
+      expect(
+        await tmux(join(dataDir, "run", targetId, "tmux.sock"), [
+          "list-panes",
+          "-a",
+          "-F",
+          "#{pane_id} #{window_id} #{pane_dead} #{pane_dead_status}",
+        ]),
+      ).toMatch(/^%\d+ @\d+ 1 19\n$/);
+      expect(agent.sessions.list().sessions.find((item) => item.id === targetId)?.state).toBe(
+        "starting",
+      );
+      releaseTimeout();
+      await expect
+        .poll(
+          () =>
+            delayedEnd.queued?.some((line) => {
+              const message: RecorderMessage = JSON.parse(line.toString());
+              return (
+                message.type === "reply" &&
+                message.reply.outcome === "failed" &&
+                message.reply.error.code === "recording_unavailable"
+              );
+            }),
+          pollOptions,
+        )
+        .toBe(true);
+      expect(agent.sessions.list().sessions.some((item) => item.id === targetId)).toBe(true);
+      delayedEnd.release?.();
+      await expect(creation).rejects.toBe(timeout);
+      expect(agent.sessions.list().sessions.some((item) => item.id === targetId)).toBe(false);
+      expect(
+        await agent.sessions.snapshot({ workspaceId: workspace.id, sessionId: targetId }),
+      ).toMatchObject({ reason: "ended", exitCode: 19, explicit: false });
+    } finally {
+      if (paused) process.kill(recorderPid, "SIGCONT");
+      releaseTimeout();
+      delayedEnd.release?.();
+      await creation.catch(() => {});
+      recorder.request = originalRequest;
+    }
+  },
+  15000,
+);
+
+// This fixture uses SIGSTOP/SIGCONT on the POSIX tmux server PID.
+test.skipIf(process.platform === "win32")(
+  "session cleanup preserves a live pane after kill failure and reports an inspection timeout",
+  async () => {
+    const { agent, workspace, dataDir, signal } = await fixture({ rpcTimeout: 200 });
+    const session = await agent.sessions.create({ workspaceId: workspace.id }, signal);
+    const { socket } = await paneIdentity(dataDir, session.id);
+    const serverPid = Number((await tmux(socket, ["display-message", "-p", "#{pid}"])).trim());
+    const pane = () =>
+      actualTmux(socket, ["display-message", "-p", "#{pane_id} #{pane_pid} #{pane_dead}"]);
+    const actualTmux = terminalNode.tmux;
+    const before = await pane();
+    process.kill(agent.sessions.recorder.pid!, "SIGKILL");
+    await expect
+      .poll(
+        () => agent.sessions.list().sessions.find((item) => item.id === session.id)?.webStatus,
+        pollOptions,
+      )
+      .toBe("unavailable");
+    let pauseInspection = false;
+    let paused = false;
+    let held = false;
+    let killFailure: unknown;
+    let inspectionFailure: unknown;
+    const actualKill = terminalNode.killTerminalServer;
+    const killInjection = vi
+      .spyOn(terminalNode, "killTerminalServer")
+      .mockImplementation(async (...args) => {
+        if (args[0] !== socket) return actualKill(...args);
+        await rename(socket, socket + ".held");
+        held = true;
+        try {
+          return await actualKill(...args);
+        } catch (error) {
+          killFailure = error;
+          throw error;
+        } finally {
+          await rename(socket + ".held", socket);
+          held = false;
+          if (pauseInspection) {
+            process.kill(serverPid, "SIGSTOP");
+            paused = true;
+          }
+        }
+      });
+    const injection = vi.spyOn(terminalNode, "tmux").mockImplementation(async (...args) => {
+      if (args[0] !== socket) return actualTmux(...args);
+      const resumeServer = () => {
+        if (paused) {
+          process.kill(serverPid, "SIGCONT");
+          paused = false;
+        }
+      };
+      // Resume the stopped server on the actual query abort so its client can finish exiting.
+      args[3]?.addEventListener("abort", resumeServer, { once: true });
+      try {
+        return await actualTmux(...args);
+      } catch (error) {
+        inspectionFailure = error;
+        throw error;
+      } finally {
+        args[3]?.removeEventListener("abort", resumeServer);
+        resumeServer();
+      }
+    });
+    try {
+      const liveFailure = await agent.sessions
+        .end({ workspaceId: workspace.id, sessionId: session.id })
+        .catch((error: unknown) => error);
+      expect(liveFailure).toBe(killFailure);
+      expect(liveFailure).toMatchObject({ code: "command_failed" });
+      expect(await pane()).toBe(before);
+      expect(agent.sessions.list().sessions.some((item) => item.id === session.id)).toBe(true);
+      pauseInspection = true;
+      const unknownFailure = await agent.sessions
+        .end({ workspaceId: workspace.id, sessionId: session.id })
+        .catch((error: unknown) => error);
+      expect(unknownFailure).toBe(inspectionFailure);
+      expect(unknownFailure).toMatchObject({ name: "AbortError" });
+      expect(terminalNode.tmuxServerMissing(unknownFailure)).toBe(false);
+      expect(await pane()).toBe(before);
+      expect(agent.sessions.list().sessions.some((item) => item.id === session.id)).toBe(true);
+    } finally {
+      injection.mockRestore();
+      killInjection.mockRestore();
+      if (paused) process.kill(serverPid, "SIGCONT");
+      if (held) await rename(socket + ".held", socket);
+    }
+    await agent.sessions.end({ workspaceId: workspace.id, sessionId: session.id });
+    expect(agent.sessions.list().sessions).toEqual([]);
+  },
+  15000,
+);
+
+// This fixture renames a Unix socket and checks tmux process identity through /proc.
+test.skipIf(process.platform === "win32")(
+  "a failed tmux kill marks the session unavailable and can recover the same live task",
+  async () => {
+    let ended = false;
+    let ready = false;
+    let consumed = 0;
+    let output = "";
+    const { agent, workspace, dataDir, signal } = await fixture({
+      observers: {
+        frame: (message) => {
+          if (message.type === "ended") ended = true;
+          if (message.type !== "frame" && message.type !== "bytes") return;
+          if (message.type === "frame" && message.frame.type === "ready") ready = true;
+          if (message.type === "bytes") {
+            const bytes = Buffer.from(message.dataBase64, "base64");
+            output += bytes.toString();
+          }
+          const credit = outputCredit(message);
+          if (credit) {
+            consumed += credit;
+            agent.sessions.recorder.send({
+              type: "consumed",
+              sessionId: session.id,
+              attachmentId: "after-kill",
+              bytes: consumed,
+            });
+          }
+        },
+      },
+    });
+    const session = await agent.sessions.create({ workspaceId: workspace.id }, signal);
+    const identity = await paneIdentity(dataDir, session.id);
+    const serverPid = Number(
+      (await tmux(identity.socket, ["display-message", "-p", "#{pid}"])).trim(),
+    );
+    const processStart = async () => {
+      const value = await readFile(`/proc/${serverPid}/stat`, "utf8").catch(() => "");
+      return value.slice(value.lastIndexOf(")") + 2).split(" ")[19];
+    };
+    const started = await processStart();
+    let held = false;
+    const restoreSocket = async () => {
+      if (held) {
+        await rename(identity.socket + ".held", identity.socket);
+        held = false;
+      }
+    };
+    const stopOwned = async () => {
+      if (started && (await processStart()) === started) {
+        try {
+          process.kill(serverPid, "SIGKILL");
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+        }
+      }
+    };
+    cleanups.push(async () => {
+      try {
+        await restoreSocket();
+        await tmux(identity.socket, ["kill-server"]).catch(() => {});
+      } finally {
+        await stopOwned();
+      }
+    });
+    const pane = () => tmux(identity.socket, ["display-message", "-p", "#{pane_pid} #{pane_dead}"]);
+    const before = await pane();
+    await rename(identity.socket, identity.socket + ".held");
+    held = true;
+    try {
+      await expect(
+        agent.sessions.end({ workspaceId: workspace.id, sessionId: session.id }),
+      ).rejects.toMatchObject({
+        code: "command_failed",
+      });
+    } finally {
+      await restoreSocket();
+    }
+    expect(ended).toBe(false);
+    expect(agent.sessions.list().sessions.find((item) => item.id === session.id)!).toMatchObject({
+      webStatus: "unavailable",
+      historyGap: true,
+    });
+    expect(await pane()).toBe(before);
+    expect(
+      agent.sessions.recover({ workspaceId: workspace.id, sessionId: session.id }).webStatus,
+    ).toBe("recovering");
+    await expect
+      .poll(
+        () =>
+          agent.sessions.list().sessions.find((item) => item.id === session.id)!.webStatus !==
+          "recovering",
+        pollOptions,
+      )
+      .toBe(true);
+    expect(agent.sessions.list().sessions.find((item) => item.id === session.id)!.webStatus).toBe(
+      "available",
+    );
+    expect(await pane()).toBe(before);
+
+    await agent.sessions.recorder.request({
+      type: "attach",
+      sessionId: session.id,
+      attachmentId: "after-kill",
+      historyGap: true,
+      history: "retained",
+    });
+    await expect.poll(() => ready, pollOptions).toBe(true);
+    agent.sessions.recorder.send({
+      type: "input",
+      sessionId: session.id,
+      attachmentId: "after-kill",
+      dataBase64: Buffer.from("printf 'AFTER-KILL\\n' | tee survived.txt\r").toString("base64"),
+    });
+    await expect
+      .poll(
+        async () =>
+          output.includes("AFTER-KILL\r\n") &&
+          (await readFile(join(dataDir, "survived.txt"), "utf8").catch(() => "")) ===
+            "AFTER-KILL\n",
+        pollOptions,
+      )
+      .toBe(true);
+    await agent.sessions.end({ workspaceId: workspace.id, sessionId: session.id });
+    expect(agent.sessions.list().sessions).toEqual([]);
+  },
+  15000,
+);
+
+test("long OSC reports are bounded before Agent control delivery without losing later reports", async () => {
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   await once(server, "listening");
   cleanups.push(async () => {
@@ -1251,25 +1385,9 @@ test("a recorder-sized OSC report can exceed Agent control budget without losing
     { workspaceId: workspace.id, name: "Budget source" },
     signal,
   );
-  const notice = { title: "", body: "" };
-  const ipc = { type: "notice", sessionId: session.id, notice };
-  notice.body = "x".repeat(
-    limits.controlMessageBytes - Buffer.byteLength(JSON.stringify(ipc) + "\n"),
-  );
-  expect(Buffer.byteLength(JSON.stringify(ipc) + "\n")).toBe(limits.controlMessageBytes);
-  expect(
-    Buffer.byteLength(
-      JSON.stringify({
-        type: "terminal.notice",
-        sessionId: session.id,
-        workspaceId: workspace.id,
-        name: session.name,
-        notice,
-      }),
-    ),
-  ).toBeGreaterThan(limits.controlMessageBytes);
+  const body = "x".repeat(300_000);
   const path = join(dataDir, "control-budget.bin");
-  await writeFile(path, `\x1b]9;${notice.body}\x07\x1b]9;after budget\x07`);
+  await writeFile(path, `\x1b]9;${body}\x07\x1b]9;after budget\x07`);
   const logged = vi.spyOn(console, "error").mockImplementation(() => {});
   const print = (command: string) =>
     agent.dispatch(
@@ -1282,16 +1400,21 @@ test("a recorder-sized OSC report can exceed Agent control budget without losing
       signal,
     );
   try {
-    await print(`cat '${path}'`);
-    await expect
-      .poll(() => observedSizes, pollOptions)
-      .toEqual([notice.body.length, "after budget".length]);
-    expect(logged).toHaveBeenCalledExactlyOnceWith(
-      `Terminal report dropped for ${session.id}: Control message exceeds the size limit`,
+    await print(
+      nodeCommand("process.stdout.write(require('node:fs').readFileSync(process.argv[1]))", [path]),
     );
+    await expect.poll(() => observedSizes, pollOptions).toEqual([2048, "after budget".length]);
+    expect(logged).not.toHaveBeenCalled();
     await expect
       .poll(() => received, pollOptions)
       .toEqual([
+        {
+          type: "terminal.notice",
+          workspaceId: workspace.id,
+          sessionId: session.id,
+          name: "Budget source",
+          notice: { title: "", body: "x".repeat(2048) },
+        },
         {
           type: "terminal.notice",
           workspaceId: workspace.id,
@@ -1304,11 +1427,11 @@ test("a recorder-sized OSC report can exceed Agent control budget without losing
     peer.close(4001, "connection_replaced");
     await closed;
     logged.mockClear();
-    await print("printf '\\033]9;after disconnect\\007'");
+    await print(nodeCommand("process.stdout.write('\\x1b]9;after disconnect\\x07')"));
     await expect
       .poll(() => logged.mock.calls, pollOptions)
       .toContainEqual([`Terminal report dropped for ${session.id}: server unavailable`]);
-    expect(received).toHaveLength(1);
+    expect(received).toHaveLength(2);
     expect(agent.sessions.list().sessions[0]).toMatchObject({
       id: session.id,
       webStatus: "available",
@@ -1327,18 +1450,25 @@ test("unattached terminal reports retain real source identity and survive an ove
     { workspaceId: workspace.id, name: "Actual source" },
     signal,
   );
-  const body = Buffer.from("Confirm?").toString("base64");
+  const body = Buffer.from("Con\u202efirm?").toString("base64");
   const path = join(dataDir, "reports.bin");
   await writeFile(
     path,
-    `\x1b]9;first\x07\x1b]9;${"x".repeat(limits.controlMessageBytes)}\x07\x1b]7501;state=blocked:app=unrelated:id=another/source:msg=${body}\x07NOTICE_END\r\n`,
+    `\x1b]9;\uFEFF\u061cfi\u202erst\x07\x1b]9;${"x".repeat(limits.controlMessageBytes)}\x07\x1b]7501;state=blocked:app=unrelated:id=another/source:msg=${body}\x07NOTICE_END\r\n`,
   );
   await agent.dispatch(
     "sessions.send",
     {
       workspaceId: workspace.id,
       sessionId: session.id,
-      input: { type: "text", text: `cat '${path}'`, enter: true },
+      input: {
+        type: "text",
+        text: nodeCommand(
+          "process.stdout.write(require('node:fs').readFileSync(process.argv[1]))",
+          [path],
+        ),
+        enter: true,
+      },
     },
     signal,
   );
@@ -1350,7 +1480,15 @@ test("unattached terminal reports retain real source identity and survive an ove
         workspaceId: workspace.id,
         sessionId: session.id,
         name: "Actual source",
+        // xterm removes U+FEFF before the notice reaches the limiter.
         notice: { title: "", body: "first" },
+      },
+      {
+        type: "terminal.notice",
+        workspaceId: workspace.id,
+        sessionId: session.id,
+        name: "Actual source",
+        notice: { title: "", body: "x".repeat(2048) },
       },
       {
         type: "terminal.notice",
@@ -1383,7 +1521,7 @@ test("unattached terminal reports retain real source identity and survive an ove
       pollOptions,
     )
     .toBe("available");
-  expect(reports).toHaveLength(2);
+  expect(reports).toHaveLength(3);
 }, 15000);
 
 test("program records keep small summaries, recover unknown and drain output before ended", async () => {
@@ -1446,7 +1584,7 @@ test("program records keep small summaries, recover unknown and drain output bef
   const shortcut = await agent.metadata.putShortcut({
     name: "Status",
     icon: "terminal",
-    command: "exec " + shellWords([process.execPath, program]),
+    command: terminalCommand([process.execPath, program]),
   });
   const session = await agent.sessions.create(
     { workspaceId: workspace.id, shortcutId: shortcut.id },
@@ -1457,7 +1595,7 @@ test("program records keep small summaries, recover unknown and drain output bef
   await expect
     .poll(async () => {
       const screen = await agent.sessions.snapshot(target);
-      return screen.reason !== "unchanged" && screen.screen.some((line) => line.text === "READY");
+      return screen.reason !== "ended" && screen.screen.some((line) => line.text === "READY");
     }, pollOptions)
     .toBe(true);
   await agent.sessions.send({ ...target, input: { type: "text", text: "b" } });
@@ -1518,10 +1656,12 @@ test("program records keep small summaries, recover unknown and drain output bef
   await expect
     .poll(() => [...streams.values()].every((stream) => stream.ended), pollOptions)
     .toBe(true);
+  const finalOutput = "FINAL_TAIL\x1b]7501;state=working";
   for (const stream of streams.values()) {
     expect(stream.dataAtEnd).toBe(stream.data);
-    expect(stream.dataAtEnd).toContain("FINAL_TAIL");
-    expect(stream.dataAtEnd!.endsWith("\x1b]7501;state=working")).toBe(true);
+    expect(stream.dataAtEnd).toContain(finalOutput);
+    // PowerShell restores its title and terminal modes after the program's final write.
+    if (process.platform !== "win32") expect(stream.dataAtEnd!.endsWith(finalOutput)).toBe(true);
   }
   await expect.poll(() => agent.sessions.list().sessions, pollOptions).toEqual([]);
 }, 15000);
@@ -1574,7 +1714,7 @@ test("oversized program records fail only the snapshot and remain readable after
   const shortcut = await agent.metadata.putShortcut({
     name: "Status budget",
     icon: "terminal",
-    command: "exec " + shellWords([process.execPath, program]),
+    command: terminalCommand([process.execPath, program]),
   });
   const session = await agent.sessions.create(
     { workspaceId: workspace.id, shortcutId: shortcut.id },
@@ -1629,21 +1769,24 @@ test("oversized program records fail only the snapshot and remain readable after
   expect(agent.sessions.list().sessions[0]?.webStatus).toBe("available");
 }, 15000);
 
-test("program queries default off and answer once before DA1 with two attached viewers", async () => {
-  const ready = new Set<string>();
-  const { agent, workspace, dataDir, signal } = await fixture({
-    observers: {
-      frame: (message) => {
-        if (message.type === "frame" && message.frame.type === "ready") {
-          ready.add(message.attachmentId);
-        }
+// The unmanaged default-server fixture uses POSIX tmux command launching without a Windows job.
+test.skipIf(process.platform === "win32")(
+  "program queries default off and answer once before DA1 with two attached viewers",
+  async () => {
+    const ready = new Set<string>();
+    const { agent, workspace, dataDir, signal } = await fixture({
+      observers: {
+        frame: (message) => {
+          if (message.type === "frame" && message.frame.type === "ready") {
+            ready.add(message.attachmentId);
+          }
+        },
       },
-    },
-  });
-  const program = join(dataDir, "program-status-query.mjs");
-  await writeFile(
-    program,
-    String.raw`
+    });
+    const program = join(dataDir, "program-status-query.mjs");
+    await writeFile(
+      program,
+      String.raw`
       import { writeFileSync } from "node:fs";
       const path = process.argv[2];
       const results = [];
@@ -1677,62 +1820,215 @@ test("program queries default off and answer once before DA1 with two attached v
       writeFileSync(path + ".ready", "ready");
       process.stdout.write("READY");
     `,
-  );
-  const reply =
-    "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\";
-  const da1 = "\x1b[?1;2c";
+    );
+    const reply =
+      "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\";
+    const da1 = "\x1b[?1;2c";
 
-  const defaultOutput = join(dataDir, "query-default.json");
-  const defaultSocket = join(dataDir, "default.sock");
-  await tmux(defaultSocket, [
-    "-f",
-    "/dev/null",
-    "new-session",
-    "-d",
-    "-s",
-    "query",
-    shellWords([process.execPath, program, defaultOutput]),
-  ]);
-  cleanups.push(() => tmux(defaultSocket, ["kill-server"]));
-  await expect.poll(() => readFile(defaultOutput + ".ready", "utf8"), pollOptions).toBe("ready");
-  expect((await tmux(defaultSocket, ["show-options", "-gwv", "program-status"])).trim()).toBe(
-    "off",
-  );
-  await tmux(defaultSocket, ["send-keys", "-t", "query", "q"]);
-  await expect
-    .poll(async () => JSON.parse(await readFile(defaultOutput, "utf8")), pollOptions)
-    .toEqual([da1]);
-
-  const output = join(dataDir, "query-private.json");
-  const shortcut = await agent.metadata.putShortcut({
-    name: "Status query",
-    icon: "terminal",
-    command: "exec " + shellWords([process.execPath, program, output]),
-  });
-  const session = await agent.sessions.create(
-    { workspaceId: workspace.id, shortcutId: shortcut.id },
-    signal,
-  );
-  const target = { workspaceId: workspace.id, sessionId: session.id };
-  await expect.poll(() => readFile(output + ".ready", "utf8"), pollOptions).toBe("ready");
-  const { socket } = await paneIdentity(dataDir, session.id);
-  expect((await tmux(socket, ["show-options", "-gwv", "program-status"])).trim()).toBe("on");
-  for (const attachmentId of ["query-first", "query-second"]) {
-    await agent.sessions.recorder.request({
-      type: "attach",
-      sessionId: session.id,
-      attachmentId,
-      history: "retained",
-      historyGap: false,
-    });
-  }
-  await expect.poll(() => ready.size, pollOptions).toBe(2);
-  const expected: string[] = [];
-  for (const command of ["q", "b", "s", "r"]) {
-    await agent.sessions.send({ ...target, input: { type: "text", text: command } });
-    expected.push(command === "r" ? da1 : reply + da1);
+    const defaultOutput = join(dataDir, "query-default.json");
+    const defaultSocket = join(dataDir, "default.sock");
+    await tmux(defaultSocket, [
+      "-f",
+      "/dev/null",
+      "new-session",
+      "-d",
+      "-s",
+      "query",
+      shellWords([process.execPath, program, defaultOutput]),
+    ]);
+    cleanups.push(() => tmux(defaultSocket, ["kill-server"]));
+    await expect.poll(() => readFile(defaultOutput + ".ready", "utf8"), pollOptions).toBe("ready");
+    expect((await tmux(defaultSocket, ["show-options", "-gwv", "program-status"])).trim()).toBe(
+      "off",
+    );
+    await tmux(defaultSocket, ["send-keys", "-t", "query", "q"]);
     await expect
-      .poll(async () => JSON.parse(await readFile(output, "utf8")), pollOptions)
-      .toEqual(expected);
+      .poll(async () => JSON.parse(await readFile(defaultOutput, "utf8")), pollOptions)
+      .toEqual([da1]);
+
+    const output = join(dataDir, "query-private.json");
+    const shortcut = await agent.metadata.putShortcut({
+      name: "Status query",
+      icon: "terminal",
+      command: "exec " + shellWords([process.execPath, program, output]),
+    });
+    const session = await agent.sessions.create(
+      { workspaceId: workspace.id, shortcutId: shortcut.id },
+      signal,
+    );
+    const target = { workspaceId: workspace.id, sessionId: session.id };
+    await expect.poll(() => readFile(output + ".ready", "utf8"), pollOptions).toBe("ready");
+    const { socket } = await paneIdentity(dataDir, session.id);
+    expect((await tmux(socket, ["show-options", "-gwv", "program-status"])).trim()).toBe("on");
+    for (const attachmentId of ["query-first", "query-second"]) {
+      await agent.sessions.recorder.request({
+        type: "attach",
+        sessionId: session.id,
+        attachmentId,
+        history: "retained",
+        historyGap: false,
+      });
+    }
+    await expect.poll(() => ready.size, pollOptions).toBe(2);
+    const expected: string[] = [];
+    for (const command of ["q", "b", "s", "r"]) {
+      await agent.sessions.send({ ...target, input: { type: "text", text: command } });
+      expected.push(command === "r" ? da1 : reply + da1);
+      await expect
+        .poll(async () => JSON.parse(await readFile(output, "utf8")), pollOptions)
+        .toEqual(expected);
+    }
+  },
+  15000,
+);
+
+function rejectCreation(
+  recorder: Agent["sessions"]["recorder"],
+  reject: (sessionId: string) => Promise<never>,
+): Mock<Agent["sessions"]["recorder"]["create"]> | Mock<Agent["sessions"]["recorder"]["request"]> {
+  const request = recorder.request.bind(recorder);
+  const create = recorder.create.bind(recorder);
+  return process.platform === "win32"
+    ? vi.spyOn(recorder, "create").mockImplementation((message) => {
+        const creation = create(message);
+        return { ...creation, result: creation.result.then(() => reject(message.sessionId)) };
+      })
+    : vi.spyOn(recorder, "request").mockImplementation(async (message) => {
+        const result = await request(message);
+        if (message.type === "create") return reject(message.sessionId);
+        return result;
+      });
+}
+
+test.each([
+  "tmux control client is missing the flow-control flag",
+  "tmux configuration failed: %config-error invalid option",
+])("a known startup rejection ends the newly created terminal: %s", async (diagnostic) => {
+  const { agent, workspace, signal, dataDir } = await fixture();
+  const recorder = agent.sessions.recorder;
+  let identity: { socket: string; paneId: string } | undefined;
+  let directory: string | undefined;
+  let rejectedId: string | undefined;
+  const rejectCreated = async (sessionId: string) => {
+    rejectedId = sessionId;
+    directory = join(dataDir, "run", sessionId);
+    identity = await paneIdentity(dataDir, sessionId);
+    expect((await tmux(identity.socket, ["display-message", "-p", "#{pane_dead}"])).trim()).toBe(
+      "0",
+    );
+    throw new AppError(recorderStartupCheckFailed, diagnostic);
+  };
+  const interception = rejectCreation(recorder, rejectCreated);
+  try {
+    await expect(
+      agent.sessions.create({ workspaceId: workspace.id }, signal),
+    ).rejects.toMatchObject({ code: "unsupported", message: diagnostic });
+    expect(identity).toBeDefined();
+    expect(agent.sessions.list().sessions).toEqual([]);
+    await expect(access(directory!)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(tmux(identity!.socket, ["list-panes"])).rejects.toThrow();
+    expect(
+      await agent.sessions.snapshot({ workspaceId: workspace.id, sessionId: rejectedId }),
+    ).toMatchObject({
+      reason: "ended",
+      exitCode: null,
+      explicit: false,
+    });
+  } finally {
+    interception.mockRestore();
   }
-}, 15000);
+});
+
+test("a known rejection retains an uncertain recording cleanup result after ending the server", async () => {
+  const { agent, workspace, dataDir, signal } = await fixture();
+  let sessionId: string | undefined;
+  const interception = rejectCreation(agent.sessions.recorder, async (id) => {
+    sessionId = id;
+    throw new OperationError(
+      recorderStartupCheckFailed,
+      "tmux configuration failed; recording cleanup failed",
+      "unknown",
+      { sessionId: id },
+    );
+  });
+  try {
+    const reply = await agent.sessions.create({ workspaceId: workspace.id }, signal).then(
+      (result) => ({ outcome: "succeeded", result }),
+      (error: unknown) => errorReply("create", error),
+    );
+    expect(reply).toMatchObject({
+      outcome: "unknown",
+      result: { sessionId },
+      error: {
+        code: "unsupported",
+        message: "tmux configuration failed; recording cleanup failed",
+      },
+    });
+    expect(agent.sessions.list().sessions).toEqual([]);
+    await expect(access(join(dataDir, "run", sessionId!))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  } finally {
+    interception.mockRestore();
+  }
+});
+
+// Renaming the Unix socket makes the real kill fail while the original pane remains observable.
+test.skipIf(process.platform === "win32")(
+  "a rejected startup reports unknown and the session ID when its live pane cannot be cleaned up",
+  async () => {
+    const { agent, workspace, dataDir, signal } = await fixture();
+    const actualTmux = terminalNode.tmux;
+    const actualKill = terminalNode.killTerminalServer;
+    let sessionId: string | undefined;
+    let identity: { socket: string; paneId: string } | undefined;
+    let before: string | undefined;
+    const rejection = rejectCreation(agent.sessions.recorder, async (id) => {
+      sessionId = id;
+      identity = await paneIdentity(dataDir, id);
+      before = await actualTmux(identity.socket, [
+        "display-message",
+        "-p",
+        "#{pane_id} #{pane_pid} #{pane_dead}",
+      ]);
+      throw new AppError(recorderStartupCheckFailed, "tmux configuration failed");
+    });
+    const killFailure = vi
+      .spyOn(terminalNode, "killTerminalServer")
+      .mockImplementation(async (...args) => {
+        if (args[0] !== identity?.socket) return actualKill(...args);
+        await rename(identity.socket, identity.socket + ".held");
+        try {
+          return await actualKill(...args);
+        } finally {
+          await rename(identity.socket + ".held", identity.socket);
+        }
+      });
+    try {
+      const reply = await agent.sessions.create({ workspaceId: workspace.id }, signal).then(
+        (result) => ({ outcome: "succeeded", result }),
+        (error: unknown) => errorReply("create", error),
+      );
+      expect(reply).toMatchObject({
+        outcome: "unknown",
+        result: { sessionId },
+        error: {
+          code: "unsupported",
+          message: expect.stringMatching(/^tmux configuration failed; terminal cleanup failed:/),
+        },
+      });
+      expect(sessionId).toBeDefined();
+      expect(agent.sessions.list().sessions.map((session) => session.id)).toEqual([sessionId]);
+      expect(
+        await actualTmux(identity!.socket, [
+          "display-message",
+          "-p",
+          "#{pane_id} #{pane_pid} #{pane_dead}",
+        ]),
+      ).toBe(before);
+    } finally {
+      rejection.mockRestore();
+      killFailure.mockRestore();
+    }
+  },
+);

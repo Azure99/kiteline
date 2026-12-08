@@ -32,7 +32,7 @@ import {
   initializeTerminalUnicode,
 } from "@kiteline/shared/terminal";
 import type { TerminalEvent } from "@kiteline/shared/protocol/ipc";
-import { terminalNotice } from "./notice.js";
+import { limitTerminalNotice, terminalNotice } from "./notice.js";
 
 const { Terminal } = headless;
 const { SerializeAddon } = serialize;
@@ -124,11 +124,13 @@ export class Model {
           (report.state === "blocked" ||
             (report.id === "" && (report.state === "done" || report.state === "error")))
         ) {
-          this.events.notice?.({
-            title: report.title ?? "",
-            body: report.msg ?? "",
-            state: report.state,
-          });
+          this.events.notice?.(
+            limitTerminalNotice({
+              title: report.title ?? "",
+              body: report.msg ?? "",
+              state: report.state,
+            }),
+          );
         }
       }
       return true;
@@ -223,12 +225,7 @@ export class Model {
       };
       const cancel = schedule(() => {
         cleanup();
-        reject(
-          new AppError(
-            "timeout",
-            "Actual terminal dimensions were not received; reopen the display and try again",
-          ),
-        );
+        reject(new AppError("timeout", "Actual terminal dimensions were not received"));
       });
       const abort = () => {
         cleanup();

@@ -21,6 +21,11 @@ export const defaultTerminalHistoryLines = 5_000;
 export { rpcTraits, isRpcMethod } from "./rpc.js";
 export * from "./tasks.js";
 export * from "./terminal-observation.js";
+export {
+  stripBidiControls,
+  terminalNoticeTitleBytes,
+  terminalNoticeBodyBytes,
+} from "./terminal-notice.js";
 export * from "./program-status.js";
 export * from "./git-status.js";
 export type {

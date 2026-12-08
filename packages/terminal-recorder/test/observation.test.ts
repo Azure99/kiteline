@@ -44,34 +44,36 @@ test("snapshots preserve queue order, pending wrap and partially parsed control 
   }
 });
 
-test("conditional snapshots bind options and return current input without an output change", async () => {
+test("snapshots always include the screen and current input at an option-independent position", async () => {
   const terminal = model();
   try {
     const initial = await terminal.observe({}, false);
     expect(initial).toMatchObject({
       reason: "full",
-      position: { seq: 0, tail: null, attrs: false },
       input: { epoch: initial.position.epoch, inputSeq: 0 },
     });
+    expect(initial.position).toEqual({ epoch: initial.position.epoch, seq: 0 });
     terminal.admitInput();
-    expect(await terminal.observe({ ifChanged: initial.position }, false)).toEqual({
-      reason: "unchanged",
+    expect(await terminal.observe({}, false)).toMatchObject({
+      reason: "full",
       position: initial.position,
       input: { epoch: initial.position.epoch, inputSeq: 1 },
+      screen: [{ text: "", wrapped: false }, {}, {}],
     });
-    expect(await terminal.observe({ tail: 0, ifChanged: initial.position }, false)).toMatchObject({
+    const withTail = await terminal.observe({ tail: 0 }, false);
+    expect(withTail).toMatchObject({
       reason: "full",
-      position: { tail: 0 },
       tail: { lines: [] },
     });
-    expect(
-      await terminal.observe({ attrs: true, ifChanged: initial.position }, false),
-    ).toMatchObject({ reason: "full", position: { attrs: true }, screen: [{ attrs: [] }, {}, {}] });
-    expect(
-      await terminal.observe({ ifChanged: { ...initial.position, epoch: "previous" } }, false),
-    ).toMatchObject({ reason: "reset", screen: [{ text: "" }, {}, {}] });
+    expect(withTail.position).toEqual(initial.position);
+    const withAttrs = await terminal.observe({ attrs: true }, false);
+    expect(withAttrs).toMatchObject({
+      reason: "full",
+      screen: [{ attrs: [] }, { attrs: [] }, { attrs: [] }],
+    });
+    expect(withAttrs.position).toEqual(initial.position);
     terminal.output(Buffer.from("\x1b[H"));
-    expect(await terminal.observe({ ifChanged: initial.position }, false)).toMatchObject({
+    expect(await terminal.observe({}, false)).toMatchObject({
       reason: "full",
       position: { seq: 1 },
       screen: [{ text: "" }, {}, {}],
@@ -87,7 +89,7 @@ test("attribute-only repaint changes position and reports named non-default cell
     terminal.output(Buffer.from("界🙂é"));
     const first = await terminal.observe({ attrs: true }, false);
     terminal.output(Buffer.from("\r\x1b[7;1;38;2;1;2;3;48;5;4m界🙂\x1b[0mé"));
-    const second = await terminal.observe({ attrs: true, ifChanged: first.position }, false);
+    const second = await terminal.observe({ attrs: true }, false);
     expect(second).toMatchObject({
       reason: "full",
       position: { seq: first.position.seq + 1 },
@@ -109,8 +111,6 @@ test("attribute-only repaint changes position and reports named non-default cell
         { attrs: [] },
       ],
     });
-    if (first.reason === "unchanged" || second.reason === "unchanged")
-      throw new Error("Changed observations must include the screen");
     expect(first.screen.map((line) => line.text)).toEqual(second.screen.map((line) => line.text));
     expect(first.screen[0]?.attrs).toEqual([]);
   } finally {

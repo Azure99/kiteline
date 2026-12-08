@@ -1,6 +1,7 @@
-import { execFile } from "node:child_process";
+import { execFile, type PromiseWithChild } from "node:child_process";
 import { mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { promisify } from "node:util";
 import { vi } from "vitest";
 import { CursorBudget } from "../../src/cursor-budget.js";
@@ -9,8 +10,9 @@ import type { MetadataStore } from "../../src/metadata.js";
 
 const exec = promisify(execFile);
 
-export async function isolateGitEnvironment() {
-  const home = await mkdtemp("/var/tmp/kiteline-git-env-");
+export async function isolateGitEnvironment(): Promise<string> {
+  const home = await mkdtemp(join(tmpdir(), "kiteline-git-env-"));
+  // Git uses HOME; native Windows Known Folders require the real USERPROFILE.
   vi.stubEnv("HOME", home);
   vi.stubEnv("XDG_CONFIG_HOME", join(home, ".config"));
   vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
@@ -18,10 +20,15 @@ export async function isolateGitEnvironment() {
   return home;
 }
 
-export async function gitRepoFixture(root: string) {
+export async function gitRepoFixture(
+  root: string,
+): Promise<(...args: string[]) => PromiseWithChild<{ stdout: string; stderr: string }>> {
   const cli = (...args: string[]) => exec("git", args, { cwd: root });
   await cli("init");
   await cli("symbolic-ref", "HEAD", "refs/heads/main");
+  await cli("config", "core.autocrlf", "false");
+  // Serialization-budget fixtures deliberately exceed Git for Windows' default path limit.
+  if (process.platform === "win32") await cli("config", "core.longpaths", "true");
   await cli("config", "user.name", "Kiteline Test");
   await cli("config", "user.email", "kiteline@example.test");
   return cli;
@@ -35,4 +42,8 @@ export async function workspaceFixture(root: string, metadata: MetadataStore) {
   });
   const found = await repos.discover(workspace.id, undefined, new AbortController().signal);
   return { workspace, repos, repo: found.repos[0]! };
+}
+
+export function gitFilename(names: { windows: string; posix: string }): string {
+  return process.platform === "win32" ? names.windows : names.posix;
 }

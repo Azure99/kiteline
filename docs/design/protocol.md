@@ -179,7 +179,7 @@ Web owner 在 `POST /api/credentials` 提交 `{name, deviceIds, expiresAt}`，�
 
 ### 在线终端报告
 
-recorder 接收 OSC 9 通知、`OSC 777;notify;title;body`，并将合法 OSC 7501 中新出现的 blocked、根记录 done/error 并入同一 notice 通路。`TerminalNotice.state` 只携带 blocked/done/error，普通通知不带 state；不解析文案推断状态。当前记录的替换、清除和其他状态不会撤销已经收到的历史报告。
+recorder 接收 OSC 9 通知、`OSC 777;notify;title;body`，并将合法 OSC 7501 中新出现的 blocked、根记录 done/error 并入同一 notice 通路。`TerminalNotice.state` 只携带 blocked/done/error，普通通知不带 state；不解析文案推断状态。当前记录的替换、清除和其他状态不会撤销已经收到的历史报告。发出 notice 前统一去除 Unicode 方向控制字符，并按[通知限额](../guide/reference.md#限额)截取完整 UTF-8 前缀。网页为程序状态的标题和正文生成展示副本，复用同一字符清洗函数，再用于条目去重、通知匹配、预览和详情；终端网格、原始程序状态记录及 CLI 数据保持协议内容。
 
 报告独立于终端显示和工作区 watch。recorder 只发送解码后的展示内容与真实 session ID；agent 从会话记录补工作区和会话名称；server 从已认证的连接补设备 ID，并生成 `noticeId` 和接收时间 `receivedAt`。接收时间为同一进程内严格递增的整数毫秒，突发时可能领先墙钟，不提供跨重启总序。server 检查补齐字段后的完整 `terminal.notice` 事件不超过 `controlMessageBytes`，再按设备权限分发。不信任程序提供的 app、id 或路径作为来源。恢复 capture 不产生新报告。报告超限时丢弃并记录原因，不中断终端记录；未到达 server 的消息不补发。
 

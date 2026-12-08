@@ -214,6 +214,9 @@ Linux agent 还需先在 [Azure99/node-static-builds](https://github.com/Azure99
 
 确认 [`native/tmux/series`](../../native/tmux/series) 的共用补丁和 Windows 的 [`cygwin-outfd.patch`](../../native/tmux/cygwin-outfd.patch) 仍可应用，并验证终端输入、粘贴、恢复和远程 TTY 接续。tmux 变化后重新运行 `pnpm native:build`。
 
+- 核对 `native/tmux/flow-control.patch` 新增的 client/pane 标志位与上游同一组标志没有重值；编译成功不能证明位值唯一。
+- tmux 3.8 调整了控制客户端缓冲；升级到该版本或更高版本时，重新检查流控补丁与缓冲逻辑的配合，并用双控制客户端背压测试确认停读受管客户端会阻塞 producer，恢复后输出完整。
+
 ### Ubuntu 镜像与快照
 
 更新 `release/inputs.json` 的 `ubuntu` digest 和 `release/ubuntu.sources` 的快照。快照日期还出现在 `inputs.json` 的 `caCertificates`、`libevent` 及 `agent-linux.json` 源码地址中，需配套更新地址和摘要。

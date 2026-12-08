@@ -31,7 +31,7 @@ Shell 的选择和执行参数见 [agent 配置文件](../guide/reference.md#age
 
 - recorder 在应答前失败或退出：agent 在私有 socket 上执行 `list-panes -a` 查证。pane 存活则设为 `running`、记录不可用（可以恢复）；确认不存在且不会再出现时删除登记并返回失败；无法确认时保留 `starting`，返回带 `sessionId` 的结果未确认（见[结果语义](protocol.md#结果语义)）。
 - 调用方停止等待（RPC 取消、超时或控制连接断开）：agent 只停止等待，返回带 `sessionId` 的 `cancelled`、结果未确认，创建在后台继续。
-- Windows 上创建失败或 agent 停止时，agent 发送 `cancelCreate`。recorder 等该次创建的准备步骤结束、关闭已建立的部分后才应答；不应答时 agent 结束 recorder 的整个进程集合。此后不会有迟到的创建。
+- Windows 上创建失败或 agent 停止时，agent 发送 `cancelCreate`。recorder 等该次创建的准备步骤结束、关闭已建立的部分后才应答；不应答时 agent 结束 recorder 的整个进程集合。此后不会有迟到的创建。agent 正常停止时，再等待尚未交付的创建确认，最后清理独立 tmux server 和 pane。
 - Linux 和 macOS 没有撤销步骤，失败后 tmux 会话仍可能出现。agent 定期查证记录不可用的会话：查证找到 pane（包括 dead pane）时确认创建已经到达，暂时缺失的结果本身不清除迟到创建的可能性；存活的 `starting` 会话变为 `running`，确认已结束且不会迟到的删除登记。
 - 网页收到结果未确认时重新读取会话列表，按 `sessionId` 找回会话，从不自动重发创建。
 
@@ -230,6 +230,10 @@ list 小摘要、完整 snapshot/wait 和超限规则见[程序当前记录](pro
 - 每个显示的待发队列、未确认窗口和 IPC 积压各有上限。显示超限只关闭该附着，共享 IPC 故障可能影响多个附着。控制命令结果、IPC 单行和本机请求以 `controlMessageBytes` 为上限。超出记录能力时报告记录故障并保留程序。
 - `terminalSnapshotBytes` 只限制序列化结果，不限制内存；内存还包括各会话的 tmux 和 headless 网格、尾段和队列。
 - 释放显示会取消它尚未注入的输入、帧路由和恢复引用。会话结束时删除 `<运行目录>/<会话 ID>/`。
+
+### 启动拒绝
+
+tmux 缺少 `flow-control` 标志或配置出错时拒绝启动。启动核对失败的新建请求会清理该会话的 server 和程序；清理失败时返回 `unknown` 和会话 ID。恢复失败保留原程序。调用超时或调用者取消仍可能留下已创建的程序，按未知结果语义处理。
 
 ### agent 异常退出后
 

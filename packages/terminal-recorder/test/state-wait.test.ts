@@ -5,7 +5,7 @@ import {
   type ProgramState,
   type TerminalPosition,
 } from "@kiteline/shared/protocol";
-import { waitForProgramState } from "../../cli/src/terminal-observe.js";
+import { waitForProgramState } from "@kiteline/shared/node/cli";
 import { Model } from "../src/model.js";
 
 const osc = (body: string) => `\x1b]7501;${body}\x1b\\`;
@@ -29,19 +29,15 @@ function wait(
   target: Model,
   states: ProgramState[],
   after?: TerminalPosition,
-  recordId?: string,
   timeoutMs = 100,
-) {
-  return target.wait({ mode: "state", states, after, recordId }, false, Date.now() + timeoutMs);
+): ReturnType<Model["wait"]> {
+  return target.wait({ mode: "state", states, after }, false, Date.now() + timeoutMs);
 }
 
-test("state waits validate a nonempty state set and preserve an explicit root filter", () => {
-  expect(
-    parseScreenWait({ mode: "state", states: ["done", "error", "done"], recordId: "" }),
-  ).toEqual({
+test("state waits validate and deduplicate a nonempty state set", () => {
+  expect(parseScreenWait({ mode: "state", states: ["done", "error", "done"] })).toEqual({
     mode: "state",
     states: ["done", "error"],
-    recordId: "",
     after: undefined,
     tail: undefined,
     attrs: undefined,
@@ -67,7 +63,7 @@ test("history returns the latest matching appearance in a batch even after clear
       record: { state: "done", appearanceSeq: before.seq + 1 },
     });
     const after = (await target.observe({}, false)).position;
-    expect((await wait(target, ["done", "error"], after, undefined, 1)).reason).toBe("timeout");
+    expect((await wait(target, ["done", "error"], after, 1)).reason).toBe("timeout");
   } finally {
     await target.dispose();
   }
@@ -89,7 +85,7 @@ test("no-after checks current records then returns the latest new transient matc
       record: { state: "error", appearanceSeq: 3 },
       snapshot: { programStatus: [] },
     });
-    expect((await wait(target, ["done"], undefined, undefined, 1)).reason).toBe("timeout");
+    expect((await wait(target, ["done"], undefined, 1)).reason).toBe("timeout");
   } finally {
     await target.dispose();
   }
@@ -134,20 +130,28 @@ test("history chooses the latest match across output batches", async () => {
   }
 });
 
-test("root is the default while child records require an exact record ID", async () => {
+test("state waits only match root records while snapshots retain child reports", async () => {
   const target = model();
   try {
     const before = (await target.observe({}, false)).position;
     await write(target, osc("state=blocked:id=child/grand") + osc("state=blocked:id=child"));
-    expect((await wait(target, ["blocked"], before, undefined, 1)).reason).toBe("timeout");
-    expect((await wait(target, ["blocked"], undefined, "", 1)).reason).toBe("timeout");
-    expect(await wait(target, ["blocked"], before, "child")).toMatchObject({
+    expect((await wait(target, ["blocked"], before, 1)).reason).toBe("timeout");
+    expect((await wait(target, ["blocked"], undefined, 1)).reason).toBe("timeout");
+    await write(target, osc("state=blocked"));
+    expect(await wait(target, ["blocked"], before)).toMatchObject({
       reason: "matched",
-      record: { id: "child" },
+      record: { id: "" },
+      snapshot: {
+        programStatus: [
+          { id: "child/grand", state: "blocked" },
+          { id: "child", state: "blocked" },
+          { id: "", state: "blocked" },
+        ],
+      },
     });
-    expect(await wait(target, ["blocked"], undefined, "child")).toMatchObject({
+    expect(await wait(target, ["blocked"])).toMatchObject({
       reason: "matched",
-      record: { id: "child" },
+      record: { id: "" },
     });
   } finally {
     await target.dispose();
@@ -237,7 +241,7 @@ test("256 appearances are retained independently of current-record count and rep
       reason: "gap",
       retainedAfter: boundary,
     });
-    expect((await wait(target, ["blocked"], boundary, undefined, 1)).reason).toBe("timeout");
+    expect((await wait(target, ["blocked"], boundary, 1)).reason).toBe("timeout");
     expect(await wait(target, ["error"], boundary)).toMatchObject({
       reason: "matched",
       record: { state: "error" },
@@ -267,7 +271,7 @@ test("a retained match wins after partial batch eviction; absent matches report 
       reason: "gap",
       retainedAfter: { epoch: after.epoch, seq: after.seq },
     });
-    expect((await wait(target, ["done"], after, undefined, 1)).reason).toBe("timeout");
+    expect((await wait(target, ["done"], after, 1)).reason).toBe("timeout");
   } finally {
     await target.dispose();
   }
@@ -393,7 +397,7 @@ test("timeout includes checked output and another epoch returns reset", async ()
   const target = model();
   try {
     const initial = (await target.observe({}, false)).position;
-    const pending = wait(target, ["error"], initial, undefined, 20);
+    const pending = wait(target, ["error"], initial, 20);
     await write(target, osc("state=working"));
     const timeout = await pending;
     expect(timeout).toMatchObject({ reason: "timeout", snapshot: { position: { seq: 1 } } });

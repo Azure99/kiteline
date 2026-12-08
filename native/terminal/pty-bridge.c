@@ -8,8 +8,10 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
+#include <utmp.h>
 #ifdef __APPLE__
 #include <util.h>
 #else
@@ -134,19 +136,40 @@ int main(int argc, char **argv) {
     free(output);
     return 1;
   }
-  int master;
-  pid_t child = forkpty(&master, NULL, NULL, &size);
+  int master, slave;
+  if (openpty(&master, &slave, NULL, NULL, &size) == -1) {
+    perror("openpty");
+    goto release_buffers;
+  }
+  struct termios attributes;
+  // Configure the slave before either the parent writes input or the child emits output.
+  if (tcgetattr(slave, &attributes) == -1) {
+    perror("read PTY terminal attributes");
+    goto release_pty;
+  }
+  cfmakeraw(&attributes);
+  attributes.c_cc[VMIN] = 1;
+  attributes.c_cc[VTIME] = 0;
+  if (tcsetattr(slave, TCSANOW, &attributes) == -1) {
+    perror("set PTY raw mode");
+    goto release_pty;
+  }
+  pid_t child = fork();
   if (child == -1) {
-    perror("forkpty");
-    free(input.buffer);
-    free(output);
-    return 1;
+    perror("fork PTY client");
+    goto release_pty;
   }
   if (child == 0) {
+    close(master);
+    if (login_tty(slave) == -1) {
+      perror("attach PTY client");
+      _exit(127);
+    }
     execv(argv[5], &argv[5]);
     perror("exec PTY client");
     _exit(127);
   }
+  close(slave);
   signal(SIGPIPE, SIG_IGN);
   signal(SIGTERM, interrupt);
   signal(SIGINT, interrupt);
@@ -261,4 +284,12 @@ int main(int argc, char **argv) {
     return 1;
   }
   return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+
+release_pty:
+  close(master);
+  close(slave);
+release_buffers:
+  free(input.buffer);
+  free(output);
+  return 1;
 }

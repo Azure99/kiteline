@@ -1,3 +1,4 @@
+import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -13,7 +14,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
 let root: string;
 beforeEach(async () => {
-  root = await mkdtemp("/var/tmp/kiteline-windows-lock-");
+  root = await mkdtemp(join(tmpdir(), "kiteline-windows-lock-"));
   Object.defineProperty(process, "platform", { value: "win32" });
 });
 afterEach(async () => {

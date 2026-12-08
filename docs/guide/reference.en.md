@@ -226,6 +226,7 @@ By default, a source is the TCP peer address, so requests through one reverse-pr
 | Current program records per terminal             | 256                                           | Fixed                       |
 | State-wait appearance history                    | Latest 256 appearances in each recorder epoch | Fixed                       |
 | Runtime directory path                           | 76 bytes (UTF-8)                              | Fixed                       |
+| Program notice title / body                      | 192 / 2048 UTF-8 bytes                        | Fixed                       |
 
 ### Files
 

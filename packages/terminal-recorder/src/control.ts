@@ -1,5 +1,4 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { finished } from "node:stream/promises";
@@ -20,16 +19,26 @@ import {
 } from "@kiteline/shared/terminal/node";
 import { paneCommand } from "@kiteline/shared/terminal/windows";
 import { spawnJob, type JobChild } from "@kiteline/shared/windows/job";
-import type { TerminalSource, TerminalIdentity } from "@kiteline/shared/protocol/ipc";
+import {
+  recorderStartupCheckFailed,
+  type TerminalSource,
+  type TerminalIdentity,
+} from "@kiteline/shared/protocol/ipc";
+
+const linuxPaneOomScoreAdjustment = 500;
+
+function configurationError(line: string): AppError | undefined {
+  if (!/^%config-error(?: |$)/.test(line)) return;
+  return new AppError(recorderStartupCheckFailed, `tmux configuration failed: ${line}`);
+}
 
 interface Pending {
   resolve: (result: string[]) => void;
   reject: (error: Error) => void;
   cancel: () => void;
-  // Marks a capture-group member, whose reply is delivered while its line is handled, before later
-  // pane events. tmux skips the rest of a group after a failure, so a failed member faults Control.
-  // Its block is kept until the fault, so dispose rejects it too.
-  groupReply?: (lines: string[]) => void;
+  // Runs before later pane events. A failed check or capture-group member faults Control;
+  // its block stays pending until dispose rejects it too.
+  consumeReply?: (lines: string[]) => void;
 }
 interface CapturedScreen {
   cols: number;
@@ -70,7 +79,6 @@ export class Control {
   private stopped?: Promise<void>;
   private pending: Pending[] = [];
   private block?: { guard: string; lines: string[]; bytes: number; pending: Pending };
-  private disposed = false;
   private stderr = new BytePrefix(8192);
   private initializing = true;
   // Pane events before the capture reply are already in the captured screen; later ones must
@@ -88,6 +96,9 @@ export class Control {
     timer?: NodeJS.Timeout;
   }>();
   private abort = new AbortController();
+  private get disposed(): boolean {
+    return this.abort.signal.aborted;
+  }
   get signal() {
     return this.abort.signal;
   }
@@ -142,10 +153,10 @@ export class Control {
     this.captured = options.type === "create";
   }
 
-  start() {
+  start(): Promise<TerminalIdentity> {
     return (this.starting ??= this.initialize().catch((error: unknown) => {
       this.dispose(error instanceof Error ? error : new Error(String(error)));
-      throw error;
+      throw this.abort.signal.reason;
     }));
   }
   private async initialize(): Promise<TerminalIdentity> {
@@ -155,8 +166,34 @@ export class Control {
     if (creating && process.platform !== "win32")
       await writeFile(config, terminalPreset(o), { mode: 0o600 });
     if (this.disposed) throw new AppError("cancelled", "Terminal creation interrupted");
-    const started = this.expect();
+    const started = this.expect(
+      creating
+        ? (lines) => {
+            // Prestarted tmux can report config errors inside new-session's successful reply.
+            for (const line of lines.slice(1)) {
+              const error = configurationError(line);
+              if (error) throw error;
+            }
+          }
+        : undefined,
+    );
     void started.catch(() => {});
+    let shell: string[] = [];
+    if (o.type === "create") {
+      if (o.command === undefined) shell = [o.shell, "-l"];
+      else shell = [o.shell, "-lc", o.command];
+    }
+    let pane: string[];
+    if (process.platform === "win32") pane = paneCommand(o.socket);
+    else if (process.platform === "linux")
+      pane = [
+        "/bin/sh",
+        "-c",
+        `{ echo ${linuxPaneOomScoreAdjustment} > /proc/self/oom_score_adj; } 2>/dev/null; exec "$@"`,
+        "kiteline-pane",
+        ...shell,
+      ];
+    else pane = shell;
     const command = creating
       ? [
           "new-session",
@@ -172,12 +209,7 @@ export class Control {
           "-y",
           String(o.rows),
           // tmux removes one escape before a trailing argv semicolon.
-          ...(process.platform === "win32"
-            ? paneCommand(o.socket)
-            : o.command === undefined
-              ? [o.shell, "-l"]
-              : [o.shell, "-lc", o.command]
-          ).map((value) => value.replace(/;$/, "\\;")),
+          ...pane.map((value) => value.replace(/;$/, "\\;")),
         ]
       : ["attach-session", "-f", "flow-control", "-E", "-t", tmuxSession];
     if (!creating) this.identity = o;
@@ -263,6 +295,7 @@ export class Control {
     const life = await this.command(
       `display-message -p -t ${this.identity.paneId} '${lifeFormat}'`,
     );
+    this.abort.signal.throwIfAborted();
     this.life(life[0] ?? "");
     this.initializing = false;
     if (this.initialDeath !== undefined) this.events.dead(this.initialDeath);
@@ -315,7 +348,7 @@ export class Control {
     );
     await completed;
   }
-  private expect(groupReply?: (lines: string[]) => void) {
+  private expect(consumeReply?: (lines: string[]) => void): Promise<string[]> {
     return new Promise<string[]>((resolve, reject) => {
       const cancel = this.schedule(() =>
         this.fail(new AppError("timeout", "tmux control command timed out")),
@@ -324,14 +357,14 @@ export class Control {
         resolve,
         reject,
         cancel,
-        groupReply,
+        consumeReply,
       });
     });
   }
-  command(value: string) {
+  command(value: string, consumeReply?: (lines: string[]) => void): Promise<string[]> {
     if (this.disposed)
       return Promise.reject(new AppError("recording_unavailable", "Recording interrupted"));
-    const result = this.expect();
+    const result = this.expect(consumeReply);
     this.stdin!.write(value + "\n");
     return result;
   }
@@ -371,9 +404,10 @@ export class Control {
         const error = text.startsWith("%error ")
           ? new AppError("command_failed", block.lines.join("\n"))
           : undefined;
-        if (block.pending.groupReply) {
+        if (error && this.initializing) throw error;
+        if (block.pending.consumeReply) {
           if (error) throw error;
-          block.pending.groupReply(block.lines);
+          block.pending.consumeReply(block.lines);
         }
         this.block = undefined;
         block.pending.cancel();
@@ -387,6 +421,8 @@ export class Control {
       }
       return;
     }
+    const configError = configurationError(text);
+    if (configError) throw configError;
     const beginPrefix = "%begin ";
     if (text.startsWith(beginPrefix)) {
       const pending = this.pending.shift();
@@ -432,11 +468,10 @@ export class Control {
     this.dispose(error);
     this.events.fault(error);
   }
-  dispose(error = new Error("Control closed")) {
+  dispose(error: Error = new Error("Control closed")): void {
     if (this.disposed) return;
-    this.disposed = true;
-    this.stdout?.resume();
     this.abort.abort(error);
+    this.stdout?.resume();
     for (const resume of this.resumed) resume();
     this.resumed.clear();
     if (this.block) {

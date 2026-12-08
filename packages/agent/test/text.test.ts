@@ -1,3 +1,5 @@
+import type { AgentConfig } from "../src/config.js";
+import { tmpdir } from "node:os";
 import { afterEach, expect, test } from "vitest";
 import {
   mkdtemp,
@@ -23,8 +25,15 @@ const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
-async function setup() {
-  const data = await mkdtemp("/var/tmp/kiteline-text-test-");
+async function setup(): Promise<{
+  root: string;
+  data: string;
+  id: string;
+  files: TextFiles;
+  signal: AbortSignal;
+  config: AgentConfig;
+}> {
+  const data = await mkdtemp(join(tmpdir(), "kiteline-text-test-"));
   cleanups.push(() => rm(data, { recursive: true, force: true }));
   const root = join(data, "workspace");
   await mkdir(root);
@@ -47,7 +56,7 @@ test("text revisions survive same-byte inode replacement and save follows links 
   expect(first.meta).toMatchObject({
     bom: true,
     lineEnding: "crlf",
-    mode: 0o640,
+    mode: (await stat(join(root, "target"))).mode & 0o777,
     resolvedPath: join(root, "target"),
   });
   const { text, format } = decodeText(await first.read(0, first.meta.size));
@@ -65,7 +74,9 @@ test("text revisions survive same-byte inode replacement and save follows links 
   await write.temporary.dispose();
   expect(await readlink(join(root, "link"))).toBe("target");
   expect(await readFile(join(root, "target"))).toEqual(bytes);
-  expect((await stat(join(root, "target"))).mode & 0o777).toBe(0o640);
+  // Windows file permissions are governed by ACLs rather than POSIX mode bits.
+  if (process.platform !== "win32")
+    expect((await stat(join(root, "target"))).mode & 0o777).toBe(0o640);
   const after = await readWorkspaceFile(root, "link", "text", config.limits, signal);
   expect(after.meta.revision).toBe(saved.revision);
   await after.finish();

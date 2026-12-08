@@ -5,6 +5,7 @@ import { AppError } from "@kiteline/shared/protocol";
 import { tmux } from "@kiteline/shared/terminal/node";
 import { isMissingInputBuffer, webInputBuffer } from "../src/input.js";
 
+// The fixture starts a POSIX shell directly; Windows requires a separately owned tmux server.
 test.skipIf(process.platform === "win32")(
   "only the exact private-buffer missing error is ignored, and deletion preserves user buffers",
   async () => {

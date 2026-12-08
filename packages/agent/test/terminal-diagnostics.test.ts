@@ -1,3 +1,4 @@
+import { tmpdir } from "node:os";
 import { fork } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -17,7 +18,7 @@ interface Message {
 test.skipIf(process.platform !== "linux")(
   "a late cleanup failure reaches Agent stderr without replacing a later recorder exit reason",
   async () => {
-    const directory = await mkdtemp("/var/tmp/kiteline-terminal-diagnostics-");
+    const directory = await mkdtemp(join(tmpdir(), "kiteline-terminal-diagnostics-"));
     const child = fork(
       fileURLToPath(new URL("./support/terminal-diagnostics-child.mjs", import.meta.url)),
       [directory],
@@ -122,7 +123,7 @@ test.skipIf(process.platform !== "linux").each([
   { name: "the exit code", invalidReply: false },
   { name: "an existing protocol failure", invalidReply: true },
 ])("recorder startup forwards stderr and reports $name", async ({ invalidReply }) => {
-  const directory = await mkdtemp("/var/tmp/kiteline-terminal-diagnostics-");
+  const directory = await mkdtemp(join(tmpdir(), "kiteline-terminal-diagnostics-"));
   const marker = "RECORDER_FATAL_FIXTURE";
   const invalidJson = "NOT_JSON";
   await writeFile(

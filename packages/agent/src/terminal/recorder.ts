@@ -1,8 +1,9 @@
-import { limits } from "@kiteline/shared/protocol";
+import { limits, type Reply } from "@kiteline/shared/protocol";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { finished } from "node:stream/promises";
+import type { Readable, Writable } from "node:stream";
 import { AppError, OperationError, asError } from "@kiteline/shared/protocol";
 import type {
   CreateTerminal,
@@ -15,6 +16,7 @@ import type {
 import { JsonWriter, readLines } from "@kiteline/shared/protocol/stdio";
 import { internalNodeEnvironment } from "@kiteline/shared/terminal/node";
 import { spawnJob, type JobChild } from "@kiteline/shared/windows/job";
+import { waitForGroup } from "../process-group.js";
 
 export const recorderEntry = resolve(
   import.meta.dirname,
@@ -26,6 +28,7 @@ interface Pending {
   reject: (error: Error) => void;
   timer?: NodeJS.Timeout;
   readOnly: boolean;
+  onReply?: (reply: Reply) => void;
 }
 interface Instance {
   ready: Promise<void>;
@@ -90,43 +93,66 @@ export class Recorder {
     if (instance.stopping) throw new AppError("recording_unavailable", "Terminal recorder exited");
     return instance;
   }
-  private async launch(instance: Instance) {
+  private async launch(instance: Instance): Promise<void> {
     const args = [recorderEntry, "--agent", JSON.stringify(this.config)];
-    let stdin;
-    let stdout;
-    let stderr;
+    let stdin: Writable;
+    let stdout: Readable;
+    let stderr: Readable;
+    let exited: Promise<{ code: number | null | undefined; signal?: NodeJS.Signals | null }>;
+    let stopProcessGroup: () => Promise<void>;
     if (process.platform === "win32") {
       const job = await spawnJob(process.execPath, args, { env: internalNodeEnvironment() });
       instance.job = job;
       stdin = job.stdin!;
       stdout = job.stdout!;
       stderr = job.stderr!;
-      const drained = Promise.all([
-        finished(stdout, { writable: false, cleanup: true }),
-        finished(stderr, { writable: false, cleanup: true }),
-      ]);
-      void drained.catch(() => {});
-      let code: number | undefined;
-      void (async () => {
-        code = (await job.exited).code;
-        instance.stopping = true;
-        await job.stop();
-        // A final reply can already be buffered when the leader exits.
-        await drained;
-      })()
-        .catch((error: unknown) => {
-          instance.failure = String(error);
-        })
-        .finally(() => this.exited(instance, code));
+      exited = job.exited.then(({ code }) => ({ code }));
+      stopProcessGroup = () => job.stop();
     } else {
-      const child = spawn(process.execPath, args, { stdio: "pipe" });
+      const child = spawn(process.execPath, args, { stdio: "pipe", detached: true });
       instance.child = child;
       ({ stdin, stdout, stderr } = child);
       child.on("error", (error) => {
         instance.failure = error.message;
       });
-      child.on("close", (code, signal) => this.exited(instance, code, signal));
+      exited = new Promise((resolve) => {
+        child.once("exit", (code, signal) => resolve({ code, signal }));
+      });
+      stopProcessGroup = async () => {
+        const pid = child.pid!;
+        try {
+          process.kill(-pid, "SIGKILL");
+        } catch (error) {
+          const code = error instanceof Error && "code" in error ? error.code : undefined;
+          if (code !== "ESRCH")
+            console.error("Could not terminate the terminal recorder process group:", error);
+        }
+        await waitForGroup(pid, (error) =>
+          console.error("Could not inspect the terminal recorder process group:", error),
+        );
+      };
+      child.on("close", (code, signal) => {
+        if (child.pid === undefined) this.exited(instance, code, signal);
+      });
     }
+    const drained = Promise.all([
+      finished(stdout, { writable: false, cleanup: true }),
+      finished(stderr, { writable: false, cleanup: true }),
+    ]);
+    void drained.catch(() => {});
+    let code: number | null | undefined;
+    let signal: NodeJS.Signals | null | undefined;
+    void (async () => {
+      ({ code, signal } = await exited);
+      instance.stopping = true;
+      await stopProcessGroup();
+      // Descendants must release the pipes before buffered final replies can drain.
+      await drained;
+    })()
+      .catch((error: unknown) => {
+        instance.failure = String(error);
+      })
+      .finally(() => this.exited(instance, code, signal));
     instance.writer = new JsonWriter(stdin);
     stderr.on("data", (data: Buffer) => process.stderr.write(data));
     stdin.on("error", () => {});
@@ -140,6 +166,7 @@ export class Recorder {
           if (pending) {
             instance.pending.delete(message.reply.id);
             clearTimeout(pending.timer);
+            pending.onReply?.(message.reply);
             if (message.reply.outcome === "succeeded") pending.resolve(message.reply.result);
             else if (message.reply.outcome === "failed")
               pending.reject(new AppError(message.reply.error.code, message.reply.error.message));
@@ -165,7 +192,7 @@ export class Recorder {
     instance: Instance,
     code: number | null = null,
     signal: NodeJS.Signals | null = null,
-  ) {
+  ): void {
     if (instance.finished) return;
     instance.finished = true;
     instance.stopping = true;
@@ -177,6 +204,7 @@ export class Recorder {
         : code !== null
           ? `Terminal recorder exited with code ${code}`
           : "Terminal recorder exited");
+    console.error(reason);
     for (const pending of instance.pending.values()) {
       clearTimeout(pending.timer);
       pending.reject(
@@ -192,6 +220,61 @@ export class Recorder {
   }
   async request<T>(message: RecorderCall): Promise<T> {
     return this.call<T>(await this.ensure(), message);
+  }
+  async endSession(
+    sessionId: string,
+    options: { terminateProgram?: () => Promise<void> } = {},
+  ): Promise<void> {
+    const instance = this.instance;
+    if (!instance) return;
+    let receipt: Reply | undefined;
+    let termination: Promise<void> | undefined;
+    const terminateProgram = options.terminateProgram;
+    const terminate = terminateProgram
+      ? (): Promise<void> => (termination ??= terminateProgram())
+      : undefined;
+    const finishStopping = async (): Promise<void> => {
+      if (terminate) await terminate();
+      // The instance is unavailable for writes before its buffered end results finish draining.
+      await instance.done;
+    };
+    let failure: { error: unknown } | undefined;
+    try {
+      await instance.ready;
+      if (!instance.stopping) {
+        await this.call(instance, { type: "end", sessionId }, undefined, {
+          // Timeout terminates the program but retains this FIFO request for its final result.
+          onTimeout: terminate,
+          onReply: (reply) => {
+            receipt = reply;
+          },
+        });
+      }
+    } catch (error) {
+      failure = { error };
+    }
+    try {
+      if (instance.stopping) {
+        await finishStopping();
+        return;
+      }
+      if (failure) {
+        const { error } = failure;
+        if (!receipt) {
+          if (!terminate && error instanceof AppError && error.code === "recording_unavailable") {
+            if (!(error instanceof OperationError) || error.outcome === "failed") return;
+          }
+          // A missing acknowledgement cannot authorize termination after a definite send failure.
+          throw error;
+        }
+        if (receipt.outcome === "failed" && receipt.error.code === "recording_unavailable") return;
+        if (receipt.outcome === "failed" || !terminate) throw error;
+        await terminate();
+      }
+    } finally {
+      if (termination) await termination;
+    }
+    if (instance.stopping) await finishStopping();
   }
   create(message: CreateTerminal): Creation {
     const instance = this.ensure();
@@ -216,13 +299,28 @@ export class Recorder {
       },
     };
   }
-  private call<T>(instance: Instance, message: RecorderCall, id = randomUUID()): Promise<T> {
+  private call<T>(
+    instance: Instance,
+    message: RecorderCall,
+    id = randomUUID(),
+    callbacks?: {
+      onTimeout?: () => Promise<void>;
+      onReply?: (reply: Reply) => void;
+    },
+  ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       // Redraw's control deadlines already exclude time spent under output backpressure.
       const timer =
         message.type === "redraw"
           ? undefined
           : setTimeout(() => {
+              if (callbacks?.onTimeout) {
+                void callbacks.onTimeout().catch((error: unknown) => {
+                  instance.pending.delete(id);
+                  reject(error);
+                });
+                return;
+              }
               instance.pending.delete(id);
               reject(
                 new OperationError(
@@ -237,6 +335,7 @@ export class Recorder {
         reject,
         timer,
         readOnly: message.type === "snapshot" || message.type === "wait",
+        onReply: callbacks?.onReply,
       });
       try {
         this.write(instance, { ...message, id } as RecorderRequest);

@@ -226,6 +226,7 @@ agent 数据目录中的 `agent.json`、`connection.json`、`temporary-files.jso
 | 每终端程序当前记录                    | 256                                 | 固定                        |
 | 状态等待出现历史                      | 每个 recorder epoch 最近 256 次出现 | 固定                        |
 | 运行目录路径                          | 76 字节（UTF-8）                    | 固定                        |
+| 程序通知标题 / 正文                   | 192 / 2048 UTF-8 字节               | 固定                        |
 
 ### 文件
 

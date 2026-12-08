@@ -137,6 +137,23 @@ server 升级后，已打开的页面显示 Web 和 Server 的版本并暂停远
 
 会话菜单的“结束会话”确认一次后，结束会话及其中的全部程序。
 
+### 解除遗留模式
+
+程序被强行结束、Shell 已回到提示符后，如果画面空白、光标消失，或滚轮和点击变成字符，可在该 Shell 中执行以下命令解除遗留模式。
+
+POSIX Shell（例如 bash、zsh）：
+
+```sh
+printf '\033[?1049l\033[?1003l\033[?1006l\033[?1004l\033[?1l\033>\033[?25h'
+```
+
+Windows PowerShell 5.1：
+
+```powershell
+$escape = [char]27
+[Console]::Write("$escape[?1049l$escape[?1003l$escape[?1006l$escape[?1004l$escape[?1l$escape>$escape[?25h")
+```
+
 ### 在 CLI 中接续
 
 会话菜单的“在 CLI 中接续”提供当前设备、工作区和会话的完整命令，在已登录此 server 的本机终端中执行。尚未配置 CLI 时，点“安装与登录”进入引导；设置菜单的“CLI 接入”也直接打开引导。CLI 与网页操作同一个 Shell，脱离后会话继续运行；按键、安装和凭据见[远程 CLI](cli.md#接续已有终端)。设备本机的工作区与会话管理命令见[命令参考](reference.md#kiteline-agent-命令)。

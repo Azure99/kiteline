@@ -1,3 +1,4 @@
+import { tmpdir } from "node:os";
 import { expect, test, vi } from "vitest";
 import fs from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
@@ -7,7 +8,7 @@ import { readInstallation } from "../src/install/paths.js";
 import { unixInstallationLayout } from "../src/install/layout.js";
 
 test("unreadable temporary records are logged and ignored; readable residual paths are removed", async () => {
-  const root = await fs.mkdtemp("/var/tmp/kiteline-temporary-records-");
+  const root = await fs.mkdtemp(join(tmpdir(), "kiteline-temporary-records-"));
   const owner = new TemporaryFiles(root);
   try {
     const signal = new AbortController().signal;
@@ -51,7 +52,7 @@ test("unreadable temporary records are logged and ignored; readable residual pat
 });
 
 test("installation records distinguish a missing file from damaged current data", async () => {
-  const root = await fs.mkdtemp("/var/tmp/kiteline-installation-record-");
+  const root = await fs.mkdtemp(join(tmpdir(), "kiteline-installation-record-"));
   const path = join(root, "installation.json");
   const read = fs.readFile;
   const reader = vi
@@ -64,7 +65,7 @@ test("installation records distinguish a missing file from damaged current data"
   syncBuiltinESMExports();
   try {
     expect(await readInstallation()).toBeUndefined();
-    const value = { user: "kiteline", uid: 1000, gid: 1000, home: "/home/kiteline" };
+    const value = { user: "kiteline", uid: 1000, gid: 1000, home: root };
     await fs.writeFile(path, JSON.stringify(value));
     expect(await readInstallation()).toEqual(value);
     for (const content of [

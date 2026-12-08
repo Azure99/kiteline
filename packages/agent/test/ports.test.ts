@@ -1,3 +1,4 @@
+import { tmpdir } from "node:os";
 import { expect, test, vi } from "vitest";
 import fs from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -48,7 +49,7 @@ test("real snapshots deduplicate IPv4/IPv6 listeners and respect cancellation", 
   }
 });
 
-test.runIf(process.platform === "linux")(
+test.skipIf(process.platform !== "linux")(
   "missing IPv6 proc table still returns the real IPv4 listeners",
   async () => {
     const createReadStream = fs.createReadStream;
@@ -75,10 +76,10 @@ test.runIf(process.platform === "linux")(
   },
 );
 
-test.runIf(process.platform === "linux")(
+test.skipIf(process.platform !== "linux")(
   "partial suggestions require an additional unique port across both proc tables",
   async () => {
-    const root = await mkdtemp("/var/tmp/kiteline-port-boundary-");
+    const root = await mkdtemp(join(tmpdir(), "kiteline-port-boundary-"));
     const createReadStream = fs.createReadStream;
     const redirected = vi
       .spyOn(fs, "createReadStream")

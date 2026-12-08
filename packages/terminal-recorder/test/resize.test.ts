@@ -1,23 +1,30 @@
-import { expect, test, vi } from "vitest";
-import { mkdtemp, rm } from "node:fs/promises";
+import { onTestFinished, expect, test, vi } from "vitest";
 import { tmux } from "@kiteline/shared/terminal/node";
 import { RecordedSession } from "../src/session.js";
+import {
+  terminalDirectory,
+  removeTerminalDirectory,
+  terminalShell,
+  prepareTerminal,
+} from "./support/terminal.js";
 
 test("redraw keeps preceding Web and actual tmux sizes while the model parses output", async () => {
-  const directory = await mkdtemp("/var/tmp/kiteline-resize-");
+  const directory = await terminalDirectory();
   const socket = directory + "/tmux.sock";
+  const options = {
+    type: "create" as const,
+    sessionId: "resize",
+    socket,
+    workspaceId: "workspace",
+    workspacePath: directory,
+    shell: terminalShell,
+    cols: 100,
+    rows: 30,
+    historyLines: 1000,
+  };
+  const stopServer = await prepareTerminal(options);
   const session = new RecordedSession(
-    {
-      type: "create",
-      sessionId: "resize",
-      socket,
-      workspaceId: "workspace",
-      workspacePath: directory,
-      shell: "/bin/bash",
-      cols: 100,
-      rows: 30,
-      historyLines: 1000,
-    },
+    options,
     { terminalInputBytes: 65536 },
     () => true,
     () => {},
@@ -28,58 +35,77 @@ test("redraw keeps preceding Web and actual tmux sizes while the model parses ou
   };
   const size = async () =>
     (await tmux(socket, ["display-message", "-p", "#{pane_width} #{pane_height}"])).trim();
-  try {
-    await session.start();
-    backlog();
-    session.input.resize("web", 130, 55);
-    await session.input.redraw();
-    expect(await size()).toBe("130 55");
-    backlog();
-    await session.control.resize(140, 60);
-    await session.input.redraw();
-    expect(await size()).toBe("140 60");
-  } finally {
-    await session.end();
-    await session.close();
-    await rm(directory, { recursive: true, force: true });
-  }
+  onTestFinished(async () => {
+    try {
+      await session.end();
+      await session.close();
+    } finally {
+      await stopServer();
+      await removeTerminalDirectory(directory);
+    }
+  }, 30000);
+
+  await session.start();
+  backlog();
+  session.input.resize("web", 130, 55);
+  await session.input.redraw();
+  expect(await size()).toBe("130 55");
+  backlog();
+  await session.control.resize(140, 60);
+  await session.input.redraw();
+  expect(await size()).toBe("140 60");
 }, 10000);
 
-test("Web resize merging respects RPC boundaries and an ordered expiry retains its capacity", async () => {
-  const directory = await mkdtemp("/var/tmp/kiteline-resize-queue-");
-  const socket = directory + "/tmux.sock";
-  const sizes: { cols: number; rows: number }[] = [];
-  const inputCapacity = 128;
-  const session = new RecordedSession(
-    {
-      type: "create",
+// This fixture requires stty raw -echo and a POSIX sleep process as its receiver.
+test.skipIf(process.platform === "win32")(
+  "Web resize merging respects RPC boundaries and an ordered expiry retains its capacity",
+  async () => {
+    const directory = await terminalDirectory();
+    const socket = directory + "/tmux.sock";
+    const sizes: { cols: number; rows: number }[] = [];
+    const inputCapacity = 128;
+    const options = {
+      type: "create" as const,
       sessionId: "resize-queue",
       socket,
       workspaceId: "workspace",
       workspacePath: directory,
-      shell: "/bin/bash",
+      shell: terminalShell,
       command: "stty raw -echo; exec sleep 60",
       cols: 100,
       rows: 5,
       historyLines: 100,
-    },
-    { terminalInputBytes: inputCapacity },
-    (message) => {
-      if (message.type === "frame" && message.frame.type === "resize")
-        sizes.push({ cols: message.frame.cols, rows: message.frame.rows });
-      return true;
-    },
-    () => {},
-  );
-  const size = async () =>
-    (await tmux(socket, ["display-message", "-p", "#{pane_width} #{pane_height}"])).trim();
-  let release!: () => void;
-  const blocked = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  let ordered: ReturnType<typeof vi.spyOn> | undefined;
-  let barrier: Promise<void> | undefined;
-  try {
+    };
+    const stopServer = await prepareTerminal(options);
+    const session = new RecordedSession(
+      options,
+      { terminalInputBytes: inputCapacity },
+      (message) => {
+        if (message.type === "frame" && message.frame.type === "resize")
+          sizes.push({ cols: message.frame.cols, rows: message.frame.rows });
+        return true;
+      },
+      () => {},
+    );
+    const size = async () =>
+      (await tmux(socket, ["display-message", "-p", "#{pane_width} #{pane_height}"])).trim();
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let ordered: ReturnType<typeof vi.spyOn> | undefined = undefined;
+    let barrier: Promise<void> | undefined = undefined;
+    onTestFinished(async () => {
+      release();
+      await barrier;
+      ordered?.mockRestore();
+      session.control.setPaused(false);
+      await session.end();
+      await session.close();
+      await stopServer();
+      await removeTerminalDirectory(directory);
+    }, 30000);
+
     await session.start();
     await session.attach("web", "screen", false);
     session.control.setPaused(true);
@@ -142,13 +168,6 @@ test("Web resize merging respects RPC boundaries and an ordered expiry retains i
     await fullInput();
     expect(await size()).toBe("150 10");
     expect(sizes).toHaveLength(3);
-  } finally {
-    release();
-    await barrier;
-    ordered?.mockRestore();
-    session.control.setPaused(false);
-    await session.end();
-    await session.close();
-    await rm(directory, { recursive: true, force: true });
-  }
-}, 10000);
+  },
+  10000,
+);

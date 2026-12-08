@@ -31,6 +31,7 @@ agent 启动 tmux 时设置 `TERMINFO_DIRS`，依次为随包现代目录、随�
 - 锁：命令入口和 agent 用系统的 `flock` 命令取得管理锁和使用锁（见[锁](agent-lifecycle.md#锁)）。
 - 不覆盖的重命名：文件的新建发布、重命名、移动和上传等不能覆盖目标的步骤调用 `rename-noreplace`，它使用 `renameat2(RENAME_NOREPLACE)`。内核或文件系统不支持这个调用时，这些文件操作失败并报告系统错误。`check` 只确认程序能启动，不能提前发现这种情况。文件语义见[文件](files.md#整理操作)。
 - 进程组：定时任务和 Git 子进程各自在独立的进程组中运行。停止时向进程组发送 SIGTERM，宽限期后发送 SIGKILL。离开原进程组的后代进程不在停止范围内。各自的停止规则见[定时任务](scheduled-tasks.md#执行与停止)和 [Git](git.md#写操作)。
+- recorder 进程组：recorder 在独立的进程组中运行。异常退出时，agent 先清理同组的控制客户端，再结算未完成的请求，tmux server 和 pane 保留以供恢复。
 - 端口建议的来源见[开发服务访问](http-access.md#端口建议)。
 
 ### 服务
@@ -81,7 +82,7 @@ agent 和 recorder 在 Windows 上启动的每个进程（tmux server 和每次 
 - agent 先在独立 Job 中启动空的 tmux server，工作目录为工作区目录；确认 server 可以应答后才让 recorder 创建会话。
 - recorder 用私有的 `script` 提供 PTY，在原始模式下运行 tmux control 客户端。所有 tmux 客户端都带 `-N`，不启动新的 server。
 - pane 中运行原生 Node 的 `shared/dist/terminal/pane.js`，从会话目录的 `pane.json` 读取启动信息，以参数数组和继承的标准输入输出启动配置的 PowerShell。PowerShell 退出后将 32 位退出码发布到 tmux pane；启动失败、被信号结束或发布失败时退出码为空。启动脚本忽略 Ctrl-C 和 Ctrl-Break，由 PowerShell 处理。
-- 远程 attach 使用与 Unix 同源的 `forkpty` 桥，在独立 Job 中运行普通 tmux client；原 server Job 不属于这次连接。
+- 远程 attach 使用与 Unix 同源的 PTY 桥，在 fork 前配置 slave 的原始模式，在独立 Job 中运行普通 tmux client；原 server Job 不属于这次连接。
 - Windows CLI 由 `kiteline.ps1` 入口保存和恢复控制台输入模式。Node 排空输出后通过临时文件把结果交给入口并直接退出，避免退出清理被不读取输出的宿主卡住；排空超时时入口恢复控制台并以非 0 退出。宿主完全不读取输出时，入口可能一直等待，但 Node 和远端桥在期限内退出。
 - 定时任务的启动参数见 [agent 配置文件](../guide/reference.md#agent-配置文件)，进程管理见[定时任务契约](scheduled-tasks.md#执行与停止)。
 

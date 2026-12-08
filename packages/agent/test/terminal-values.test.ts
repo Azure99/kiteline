@@ -3,10 +3,9 @@ import {
   AppError,
   asError,
   parseInputPosition,
-  parseScreenPosition,
+  parseScreenOptions,
   parseScreenWait,
   parseSessionInput,
-  parseSnapshotOptions,
   parseTerminalCols,
   parseTerminalPosition,
   parseTerminalQuietMs,
@@ -22,7 +21,6 @@ test("terminal positions share the 128 UTF-16 epoch limit without restricting Un
   for (const parse of [
     (epoch: unknown) => parseTerminalPosition({ epoch, seq: 0 }),
     (epoch: unknown) => parseInputPosition({ epoch, inputSeq: 0 }),
-    (epoch: unknown) => parseScreenPosition({ epoch, seq: 0, tail: null, attrs: false }),
   ]) {
     expect(parse(epoch)).toMatchObject({ epoch });
     expect(parse("wire:epoch")).toMatchObject({ epoch: "wire:epoch" });
@@ -44,26 +42,15 @@ test("terminal positions share the 128 UTF-16 epoch limit without restricting Un
     expect(() => parseTerminalPosition(invalid)).toThrowError(AppError);
 });
 
-test("snapshot conditions require explicit options while omitted screen options stay omitted", () => {
-  expect(parseSnapshotOptions({})).toEqual({ tail: undefined, attrs: undefined });
-  expect(parseSnapshotOptions({ tail: 0, attrs: false })).toEqual({ tail: 0, attrs: false });
+test("screen options preserve omitted values and validate explicit tail and attrs", () => {
+  expect(parseScreenOptions({})).toEqual({ tail: undefined, attrs: undefined });
+  expect(parseScreenOptions({ tail: 0, attrs: false })).toEqual({ tail: 0, attrs: false });
+  expect(parseScreenOptions({ tail: 50_000, attrs: true })).toEqual({
+    tail: 50_000,
+    attrs: true,
+  });
   for (const options of [{ tail: null }, { attrs: null }])
-    expect(() => parseSnapshotOptions(options)).toThrowError(AppError);
-  for (const tail of [null, 0, 50_000]) {
-    const ifChanged = { ...position, tail, attrs: false };
-    expect(parseSnapshotOptions({ ifChanged })).toEqual({
-      tail: undefined,
-      attrs: undefined,
-      ifChanged,
-    });
-  }
-  for (const ifChanged of [
-    position,
-    { ...position, attrs: false },
-    { ...position, tail: null },
-    { ...position, tail: null, attrs: null },
-  ])
-    expect(() => parseScreenPosition(ifChanged)).toThrowError(AppError);
+    expect(() => parseScreenOptions(options)).toThrowError(AppError);
 });
 
 test("terminal input preserves empty and literal text and ignores unrelated key payload", () => {

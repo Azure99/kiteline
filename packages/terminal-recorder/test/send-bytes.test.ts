@@ -1,10 +1,11 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { expect, test, vi } from "vitest";
+import { onTestFinished, expect, test, vi } from "vitest";
 import { shellWords, tmux } from "@kiteline/shared/terminal/node";
 import { terminalKeys } from "@kiteline/shared/protocol";
 import { modelLimits } from "../src/model.js";
 import { RecordedSession } from "../src/session.js";
+import { terminalDirectory, removeTerminalDirectory } from "./support/terminal.js";
 
 async function receiver({
   bracketedPaste = false,
@@ -14,8 +15,13 @@ async function receiver({
   bracketedPaste?: boolean;
   applicationCursorKeys?: boolean;
   terminalInputBytes?: number;
-} = {}) {
-  const directory = await mkdtemp("/var/tmp/kiteline-send-bytes-");
+} = {}): Promise<{
+  session: RecordedSession;
+  directory: string;
+  ready(): Promise<void>;
+  close(): Promise<void>;
+}> {
+  const directory = await terminalDirectory();
   const program = resolve(import.meta.dirname, "support/send-bytes-receiver.mjs");
   const session = new RecordedSession(
     {
@@ -50,10 +56,7 @@ async function receiver({
         .poll(
           async () => {
             const snapshot = await session.model.observe({}, false);
-            return (
-              snapshot.reason !== "unchanged" &&
-              snapshot.screen.some((line) => line.text === "READY")
-            );
+            return snapshot.screen.some((line) => line.text === "READY");
           },
           { timeout: 2000 },
         )
@@ -62,12 +65,13 @@ async function receiver({
     async close() {
       await session.end();
       await session.close();
-      await rm(directory, { recursive: true, force: true });
+      await removeTerminalDirectory(directory);
     },
   };
 }
 
-test.each([false, true])(
+// The byte receiver requires stty raw -echo; Windows console byte translation is not covered.
+test.skipIf(process.platform === "win32").each([false, true])(
   "real tmux preserves text, paste and named key bytes (bracketed/application=%s)",
   async (modes) => {
     const fixture = await receiver({
@@ -82,56 +86,65 @@ test.each([false, true])(
         "\r\r\x1b\x03\t" +
         `\x1b${arrows}A\x1b${arrows}B\x1b[5~\x1b[6~`,
     );
-    try {
-      await fixture.ready();
-      const before = await session.model.observe({}, false);
-      const first = await session.input.operation({
-        type: "session.send",
-        input: { type: "text", text: "Enter", enter: true },
-        ifInput: before.input,
-        deadline: Date.now() + 2000,
-      });
-      expect(first).toEqual({
-        before: { epoch: before.position.epoch, seq: before.position.seq },
-        input: { epoch: before.position.epoch, inputSeq: 1 },
-      });
+    onTestFinished(async () => {
+      await fixture.close();
+    }, 30000);
+
+    await fixture.ready();
+    const before = await session.model.observe({}, false);
+    const first = await session.input.operation({
+      type: "session.send",
+      input: { type: "text", text: "Enter", enter: true },
+      ifInput: before.input,
+      deadline: Date.now() + 2000,
+    });
+    expect(first).toEqual({
+      before: { epoch: before.position.epoch, seq: before.position.seq },
+      input: { epoch: before.position.epoch, inputSeq: 1 },
+    });
+    await session.input.operation({
+      type: "session.send",
+      input: { type: "paste", text: "a\nb", enter: true },
+      deadline: Date.now() + 2000,
+    });
+    for (const key of terminalKeys)
       await session.input.operation({
         type: "session.send",
-        input: { type: "paste", text: "a\nb", enter: true },
+        input: { type: "key", key },
         deadline: Date.now() + 2000,
       });
-      for (const key of terminalKeys)
-        await session.input.operation({
-          type: "session.send",
-          input: { type: "key", key },
-          deadline: Date.now() + 2000,
-        });
-      await expect
-        .poll(() => readFile(fixture.directory + "/received"), { timeout: 2000 })
-        .toEqual(expected);
-      expect(session.model.inputState().inputSeq).toBe(10);
-      expect(await session.model.observe({ ifChanged: before.position }, false)).toMatchObject({
-        reason: "unchanged",
-        input: { inputSeq: 10 },
-      });
-    } finally {
-      await fixture.close();
-    }
+    await expect
+      .poll(() => readFile(fixture.directory + "/received"), { timeout: 2000 })
+      .toEqual(expected);
+    expect(session.model.inputState().inputSeq).toBe(10);
+    expect(await session.model.observe({}, false)).toMatchObject({
+      reason: "full",
+      input: { inputSeq: 10 },
+    });
   },
   10000,
 );
 
-test("parser pressure pauses at high water and resumes only below low water before real input", async () => {
-  const fixture = await receiver();
-  const { session } = fixture;
-  const highWater = modelLimits.terminalModelHighWaterBytes;
-  const lowWater = modelLimits.terminalModelLowWaterBytes;
-  let release!: () => void;
-  const blocked = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  let barrier: Promise<void> | undefined;
-  try {
+// This fixture uses a stty raw -echo byte receiver that has not been ported to Windows.
+test.skipIf(process.platform === "win32")(
+  "parser pressure pauses at high water and resumes only below low water before real input",
+  async () => {
+    const fixture = await receiver();
+    const { session } = fixture;
+    const highWater = modelLimits.terminalModelHighWaterBytes;
+    const lowWater = modelLimits.terminalModelLowWaterBytes;
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let barrier: Promise<void> | undefined = undefined;
+    onTestFinished(async () => {
+      release();
+      await barrier;
+      session.control.setPaused(false);
+      await fixture.close();
+    }, 30000);
+
     await fixture.ready();
     barrier = session.model.ordered(() => blocked);
     session.model.output(Buffer.alloc(highWater - lowWater, "x"));
@@ -154,24 +167,28 @@ test("parser pressure pauses at high water and resumes only below low water befo
     await expect
       .poll(() => readFile(fixture.directory + "/received", "utf8"), { timeout: 2000 })
       .toBe("AFTER_PRESSURE");
-  } finally {
-    release();
-    await barrier;
-    session.control.setPaused(false);
-    await fixture.close();
-  }
-}, 10000);
+  },
+  10000,
+);
 
-test("a started resize expiry is unknown and the next real input waits for the shared queue", async () => {
-  const fixture = await receiver();
-  const { session } = fixture;
-  const originalResize = session.control.resize.bind(session.control);
-  let started!: () => void;
-  const entered = new Promise<void>((resolve) => {
-    started = resolve;
-  });
-  let resize: ReturnType<typeof vi.spyOn> | undefined;
-  try {
+// This fixture uses a stty raw -echo byte receiver that has not been ported to Windows.
+test.skipIf(process.platform === "win32")(
+  "a started resize expiry is unknown and the next real input waits for the shared queue",
+  async () => {
+    const fixture = await receiver();
+    const { session } = fixture;
+    const originalResize = session.control.resize.bind(session.control);
+    let started!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    let resize: ReturnType<typeof vi.spyOn> | undefined = undefined;
+    onTestFinished(async () => {
+      resize?.mockRestore();
+      session.control.setPaused(false);
+      await fixture.close();
+    }, 30000);
+
     await fixture.ready();
     resize = vi.spyOn(session.control, "resize").mockImplementation((cols, rows, signal) => {
       session.control.setPaused(true);
@@ -208,17 +225,21 @@ test("a started resize expiry is unknown and the next real input waits for the s
     await expect
       .poll(() => readFile(fixture.directory + "/received"), { timeout: 2000 })
       .toEqual(Buffer.from("AFTER"));
-  } finally {
-    resize?.mockRestore();
-    session.control.setPaused(false);
-    await fixture.close();
-  }
-}, 10000);
+  },
+  10000,
+);
 
-test("mixed Web and RPC inputs retain other attachments and omit detached or expired bytes", async () => {
-  const fixture = await receiver();
-  const { session } = fixture;
-  try {
+// This fixture uses a stty raw -echo byte receiver that has not been ported to Windows.
+test.skipIf(process.platform === "win32")(
+  "mixed Web and RPC inputs retain other attachments and omit detached or expired bytes",
+  async () => {
+    const fixture = await receiver();
+    const { session } = fixture;
+    onTestFinished(async () => {
+      session.control.setPaused(false);
+      await fixture.close();
+    }, 30000);
+
     await fixture.ready();
     session.control.setPaused(true);
     session.input.input("drop", Buffer.from("DROP-1"));
@@ -255,22 +276,29 @@ test("mixed Web and RPC inputs retain other attachments and omit detached or exp
     await expect
       .poll(() => readFile(fixture.directory + "/received"), { timeout: 2000 })
       .toEqual(Buffer.from("abp\rqRPCcdTAIL"));
-  } finally {
-    session.control.setPaused(false);
-    await fixture.close();
-  }
-}, 10000);
+  },
+  10000,
+);
 
-test("a queued arrow uses the producer's new mode and the preceding ordered output position", async () => {
-  const fixture = await receiver();
-  const { session } = fixture;
-  let release!: () => void;
-  const blocked = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  let output: ReturnType<typeof vi.spyOn> | undefined;
-  let barrier: Promise<void> | undefined;
-  try {
+// This fixture uses a stty raw -echo byte receiver that has not been ported to Windows.
+test.skipIf(process.platform === "win32")(
+  "a queued arrow uses the producer's new mode and the preceding ordered output position",
+  async () => {
+    const fixture = await receiver();
+    const { session } = fixture;
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let output: ReturnType<typeof vi.spyOn> | undefined = undefined;
+    let barrier: Promise<void> | undefined = undefined;
+    onTestFinished(async () => {
+      release();
+      await barrier;
+      output?.mockRestore();
+      await fixture.close();
+    }, 30000);
+
     await fixture.ready();
     let entered!: () => void;
     const waiting = new Promise<void>((resolve) => {
@@ -302,13 +330,9 @@ test("a queued arrow uses the producer's new mode and the preceding ordered outp
     await expect
       .poll(() => readFile(fixture.directory + "/received"), { timeout: 2000 })
       .toEqual(Buffer.from("\x1bOA"));
-  } finally {
-    release();
-    await barrier;
-    output?.mockRestore();
-    await fixture.close();
-  }
-}, 10000);
+  },
+  10000,
+);
 
 test.skipIf(process.platform !== "linux")(
   "an unknown send retains its actual client and capacity until queued expiry and later input",
@@ -319,92 +343,90 @@ test.skipIf(process.platform !== "linux")(
     const { session } = fixture;
     const firstText = "FIRST".padEnd(requestBytes, "1");
     const secondText = "SECOND".padEnd(requestBytes, "2");
-    let serverPid: number | undefined;
+    let serverPid: number | undefined = undefined;
     let serverStopped = false;
     let clientPid: number | undefined;
     let clientStopped = false;
-    let first: Promise<unknown> | undefined;
-    try {
-      await fixture.ready();
-      serverPid = Number(
-        (await tmux(session.options.socket, ["display-message", "-p", "#{pid}"])).trim(),
-      );
-      process.kill(serverPid, "SIGSTOP");
-      serverStopped = true;
-      const deadline = Date.now() + 1500;
-      first = session.input.operation({
-        type: "session.send",
-        input: { type: "text", text: firstText },
-        deadline,
-      });
-      const expiredFirst = expect(first).rejects.toMatchObject({
-        code: "timeout",
-        outcome: "unknown",
-      });
-      await expect
-        .poll(
-          async () => {
-            const ids = (
-              await readFile(`/proc/${process.pid}/task/${process.pid}/children`, "utf8")
-            )
-              .trim()
-              .split(/\s+/)
-              .filter(Boolean);
-            for (const id of ids) {
-              const args = (await readFile(`/proc/${id}/cmdline`, "utf8")).split("\0");
-              if (args.includes(session.options.socket) && args.includes("load-buffer"))
-                clientPid = Number(id);
-            }
-            return clientPid !== undefined;
-          },
-          { timeout: 1000 },
-        )
-        .toBe(true);
-      process.kill(clientPid!, "SIGSTOP");
-      clientStopped = true;
-      const clientState = async () =>
-        (await readFile(`/proc/${clientPid}/stat`, "utf8")).split(") ")[1]![0];
-      await expect.poll(clientState, { timeout: 1000 }).toBe("T");
-      expect(Date.now()).toBeLessThan(deadline);
-      process.kill(serverPid, "SIGCONT");
-      serverStopped = false;
-      await expiredFirst;
-      expect(await clientState()).toBe("T");
-      const second = session.input.operation({
-        type: "session.send",
-        input: { type: "text", text: secondText },
-        deadline: Date.now() + 100,
-      });
-      await expect(
-        session.input.operation({
-          type: "session.send",
-          input: { type: "text", text: "EXCESS" },
-          deadline: Date.now() + 2000,
-        }),
-      ).rejects.toMatchObject({ code: "limit_exceeded" });
-      await expect(second).rejects.toMatchObject({ code: "timeout", outcome: "failed" });
-      expect(await clientState()).toBe("T");
-      expect((await readFile(fixture.directory + "/received")).includes(secondText)).toBe(false);
-      process.kill(clientPid!, "SIGCONT");
-      clientStopped = false;
-      await session.input.operation({
-        type: "session.send",
-        input: { type: "text", text: "AFTER" },
-        deadline: Date.now() + 2000,
-      });
-      await expect
-        .poll(async () => (await readFile(fixture.directory + "/received")).subarray(-5), {
-          timeout: 2000,
-        })
-        .toEqual(Buffer.from("AFTER"));
-      expect((await readFile(fixture.directory + "/received")).includes(secondText)).toBe(false);
-      expect(session.model.inputState().inputSeq).toBe(3);
-    } finally {
+    let first: Promise<unknown> | undefined = undefined;
+    onTestFinished(async () => {
       if (serverStopped) process.kill(serverPid!, "SIGCONT");
       if (clientStopped) process.kill(clientPid!, "SIGCONT");
       await first?.catch(() => {});
       await fixture.close();
-    }
+    }, 30000);
+
+    await fixture.ready();
+    serverPid = Number(
+      (await tmux(session.options.socket, ["display-message", "-p", "#{pid}"])).trim(),
+    );
+    process.kill(serverPid, "SIGSTOP");
+    serverStopped = true;
+    const deadline = Date.now() + 1500;
+    first = session.input.operation({
+      type: "session.send",
+      input: { type: "text", text: firstText },
+      deadline,
+    });
+    const expiredFirst = expect(first).rejects.toMatchObject({
+      code: "timeout",
+      outcome: "unknown",
+    });
+    await expect
+      .poll(
+        async () => {
+          const ids = (await readFile(`/proc/${process.pid}/task/${process.pid}/children`, "utf8"))
+            .trim()
+            .split(/\s+/)
+            .filter(Boolean);
+          for (const id of ids) {
+            const args = (await readFile(`/proc/${id}/cmdline`, "utf8")).split("\0");
+            if (args.includes(session.options.socket) && args.includes("load-buffer"))
+              clientPid = Number(id);
+          }
+          return clientPid !== undefined;
+        },
+        { timeout: 1000 },
+      )
+      .toBe(true);
+    process.kill(clientPid!, "SIGSTOP");
+    clientStopped = true;
+    const clientState = async () =>
+      (await readFile(`/proc/${clientPid}/stat`, "utf8")).split(") ")[1]![0];
+    await expect.poll(clientState, { timeout: 1000 }).toBe("T");
+    expect(Date.now()).toBeLessThan(deadline);
+    process.kill(serverPid, "SIGCONT");
+    serverStopped = false;
+    await expiredFirst;
+    expect(await clientState()).toBe("T");
+    const second = session.input.operation({
+      type: "session.send",
+      input: { type: "text", text: secondText },
+      deadline: Date.now() + 100,
+    });
+    await expect(
+      session.input.operation({
+        type: "session.send",
+        input: { type: "text", text: "EXCESS" },
+        deadline: Date.now() + 2000,
+      }),
+    ).rejects.toMatchObject({ code: "limit_exceeded" });
+    await expect(second).rejects.toMatchObject({ code: "timeout", outcome: "failed" });
+    expect(await clientState()).toBe("T");
+    expect((await readFile(fixture.directory + "/received")).includes(secondText)).toBe(false);
+    process.kill(clientPid!, "SIGCONT");
+    clientStopped = false;
+    await session.input.operation({
+      type: "session.send",
+      input: { type: "text", text: "AFTER" },
+      deadline: Date.now() + 2000,
+    });
+    await expect
+      .poll(async () => (await readFile(fixture.directory + "/received")).subarray(-5), {
+        timeout: 2000,
+      })
+      .toEqual(Buffer.from("AFTER"));
+    expect((await readFile(fixture.directory + "/received")).includes(secondText)).toBe(false);
+    expect(session.model.inputState().inputSeq).toBe(3);
   },
   10000,
 );

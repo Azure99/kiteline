@@ -1,3 +1,4 @@
+import { tmpdir } from "node:os";
 import { expect, test, vi } from "vitest";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -24,7 +25,7 @@ import {
 import { localRequest } from "../src/local.js";
 
 test("task changes wait for welcome and then publish the current snapshot", async () => {
-  const root = await mkdtemp("/var/tmp/kiteline-task-events-");
+  const root = await mkdtemp(join(tmpdir(), "kiteline-task-events-"));
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   await once(server, "listening");
   const messages: AgentControlMessage[] = [];
@@ -34,7 +35,7 @@ test("task changes wait for welcome and then publish the current snapshot", asyn
       resolve(socket);
     });
   });
-  const agent = new Agent(testConfig(root), {
+  const agent = new Agent(testConfig(join(root, "data")), {
     deviceId: "task-events",
     deviceToken: "task-events",
     server: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
@@ -87,7 +88,7 @@ test("task changes wait for welcome and then publish the current snapshot", asyn
 });
 
 test("agent shutdown waits for an accepted workspace publication", async () => {
-  const dataDir = await mkdtemp("/var/tmp/kiteline-workspace-publication-");
+  const dataDir = await mkdtemp(join(tmpdir(), "kiteline-workspace-publication-"));
   const agent = new Agent(testConfig(dataDir), {
     deviceId: "test",
     deviceToken: "test",
@@ -115,7 +116,7 @@ test("agent shutdown waits for an accepted workspace publication", async () => {
 });
 
 test("agent shutdown waits for cancelled bulk cleanup and its completion notification", async () => {
-  const dataDir = await mkdtemp("/var/tmp/kiteline-bulk-shutdown-");
+  const dataDir = await mkdtemp(join(tmpdir(), "kiteline-bulk-shutdown-"));
   const root = join(dataDir, "workspace");
   await mkdir(root);
   await writeFile(join(root, "source"), "published");
@@ -200,10 +201,10 @@ test("agent shutdown waits for cancelled bulk cleanup and its completion notific
 });
 
 test("shutdown settles every cleanup phase and owns cleanup after socket termination", async () => {
-  const root = await mkdtemp("/var/tmp/kiteline-cleanup-phases-");
+  const root = await mkdtemp(join(tmpdir(), "kiteline-cleanup-phases-"));
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   await once(server, "listening");
-  const agent = new Agent(testConfig(root), {
+  const agent = new Agent(testConfig(join(root, "data")), {
     deviceId: "cleanup-phases",
     deviceToken: "cleanup-phases",
     server: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
@@ -311,10 +312,10 @@ test("shutdown settles every cleanup phase and owns cleanup after socket termina
 });
 
 test("control disconnect reports cleanup failures without stopping local owners", async () => {
-  const root = await mkdtemp("/var/tmp/kiteline-disconnect-cleanup-");
+  const root = await mkdtemp(join(tmpdir(), "kiteline-disconnect-cleanup-"));
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   await once(server, "listening");
-  const agent = new Agent(testConfig(root), {
+  const agent = new Agent(testConfig(join(root, "data")), {
     deviceId: "disconnect-cleanup",
     deviceToken: "disconnect-cleanup",
     server: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
@@ -414,10 +415,11 @@ test("control disconnect reports cleanup failures without stopping local owners"
   }
 });
 
-test.runIf(process.platform !== "win32")(
+// Windows child.kill("SIGTERM") terminates the process instead of exercising graceful signal cleanup.
+test.skipIf(process.platform === "win32")(
   "real main owns its runtime directory until normal cleanup completes",
   async () => {
-    const root = await mkdtemp("/var/tmp/kiteline-runtime-owner-");
+    const root = await mkdtemp(join(tmpdir(), "kiteline-runtime-owner-"));
     const other = join(root, "other");
     const config = testConfig(root, { runDir: root });
     const children: { child: ReturnType<typeof spawn>; ended: ReturnType<typeof once> }[] = [];
@@ -473,8 +475,9 @@ test.runIf(process.platform !== "win32")(
 );
 
 test("stopping during schedule load prevents late timers and local admission, and waits once", async () => {
-  const root = await mkdtemp("/var/tmp/kiteline-startup-test-");
-  const config = testConfig(root);
+  const root = await mkdtemp(join(tmpdir(), "kiteline-startup-test-"));
+  const config = testConfig(join(root, "data"));
+  await privateDirectory(config.dataDir);
   const saved = new ScheduledTasks(config, () => {});
   const agent = new Agent(config, {
     deviceId: "test",
@@ -518,8 +521,8 @@ test("stopping during schedule load prevents late timers and local admission, an
     await Promise.all([starting, closing]);
     await new Promise((resolve) => setTimeout(resolve, 600));
     await expect(access(join(root, "should-not-run"))).rejects.toMatchObject({ code: "ENOENT" });
-    await expect(access(join(config.runDir, "agent.sock"))).rejects.toMatchObject({
-      code: "ENOENT",
+    await expect(localRequest(config, "sessions.list", {})).rejects.toMatchObject({
+      code: "offline",
     });
     await expect(
       agent.dispatch("sessions.list", {}, new AbortController().signal),

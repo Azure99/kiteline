@@ -74,6 +74,8 @@ Once the device is online, open "Add workspace" from the binding dialog or devic
 
 ## Run in the background
 
+Kiteline makes terminal processes more likely to be killed by the Linux OOM killer before the user's other processes, reducing the risk of ending the entire agent.
+
 A foreground agent stops when its terminal closes, on Ctrl-C or when the user signs out. To start at boot and keep terminals and scheduled tasks running after the project user signs out, use a service manager: systemd on Linux, launchd on macOS, or WinSW on Windows.
 
 The following steps apply to system installations. Example configurations are in the installation's `deploy/` directory (`/opt/kiteline-agent/deploy/` on Linux and macOS, `C:\Program Files\kiteline-agent\deploy\` on Windows). The project does not install, start or remove services for you. Upgrades replace the whole installation directory, so copy examples elsewhere before editing. Alpine uses OpenRC by default rather than systemd; write a service using the user, directories and environment variables in the systemd example as a reference.

@@ -137,6 +137,25 @@ A history gap means some output during a recorder failure was not captured in we
 
 "End session" in the session menu asks once, then ends the session and every program in it.
 
+If a stopped program leaves the shell display, cursor, or mouse modes unusable, use the [mode recovery commands](#clear-leaked-terminal-modes) below.
+
+### Clear leaked terminal modes
+
+After a program is forcibly stopped and the shell prompt has returned, if the screen is blank, the cursor is hidden, or mouse actions print characters, run the following in that shell to clear the leftover modes.
+
+POSIX shells (such as bash or zsh):
+
+```sh
+printf '\033[?1049l\033[?1003l\033[?1006l\033[?1004l\033[?1l\033>\033[?25h'
+```
+
+Windows PowerShell 5.1:
+
+```powershell
+$escape = [char]27
+[Console]::Write("$escape[?1049l$escape[?1003l$escape[?1006l$escape[?1004l$escape[?1l$escape>$escape[?25h")
+```
+
 ### Continue in CLI
 
 The session menu’s “Continue in CLI” provides a complete command for the current device, workspace and session. Run it in a local terminal logged in to this server. If the CLI is not set up, choose “Install and log in” to open the guide; “CLI setup” in the Settings menu also opens the guide directly. CLI and Web operate the same shell, and the session keeps running after detaching. See [Remote CLI](cli.en.md#attach-to-an-existing-terminal) for keys, installation and credentials. Device-side workspace and session management commands are in the [command reference](reference.en.md#kiteline-agent-commands).

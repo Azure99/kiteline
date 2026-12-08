@@ -1,7 +1,8 @@
+import { tmpdir } from "node:os";
 import { agentLimits } from "../src/limits.js";
 import { afterEach, expect, test, vi } from "vitest";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { delimiter, join } from "node:path";
 import { AppError } from "@kiteline/shared/protocol";
 import { searchFiles } from "../src/files/search.js";
 import * as paths from "../src/files/paths.js";
@@ -12,8 +13,8 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
 });
-async function setup() {
-  const root = await mkdtemp("/var/tmp/kiteline-search-");
+async function setup(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "kiteline-search-"));
   roots.push(root);
   return root;
 }
@@ -23,8 +24,12 @@ test("search uses bundled rg when PATH contains a different executable", async (
   const root = await setup();
   const tools = await setup();
   await writeFile(join(root, "file.txt"), "needle\n");
-  await writeFile(join(tools, "rg"), "#!/bin/sh\nexit 42\n", { mode: 0o755 });
-  vi.stubEnv("PATH", tools + ":" + process.env.PATH);
+  if (process.platform === "win32") {
+    await copyFile(process.execPath, join(tools, "rg.exe"));
+  } else {
+    await writeFile(join(tools, "rg"), "#!/bin/sh\nexit 42\n", { mode: 0o755 });
+  }
+  vi.stubEnv("PATH", tools + delimiter + process.env.PATH);
   const result = await searchFiles(root, "content", "needle", false, signal());
   expect(result.matches).toMatchObject([{ path: "file.txt", text: "needle" }]);
 });
@@ -188,34 +193,37 @@ test.each(["name", "content"] as const)(
   },
 );
 
-test("real rg respects ignore rules, excludes metadata and directory links, and preserves literal paths", async () => {
-  const root = await setup();
-  await mkdir(join(root, ".git"));
-  await writeFile(join(root, ".git", "hidden"), "needle");
-  await writeFile(join(root, ".gitignore"), "ignored.txt\n");
-  await writeFile(join(root, "ignored.txt"), "needle");
-  await writeFile(join(root, ".visible"), "needle");
-  await writeFile(join(root, "line\nname.txt"), "needle");
-  await writeFile(join(root, "literal\\name.txt"), "needle");
-  await writeFile(Buffer.concat([Buffer.from(root + "/"), Buffer.from([0xff])]), "needle");
-  await symlink(root, join(root, "loop"));
-  const names = await searchFiles(root, "name", "", false, signal());
-  expect(names.matches.map((item) => item.path).sort()).toEqual([
-    ".gitignore",
-    ".visible",
-    "line\nname.txt",
-    "literal\\name.txt",
-  ]);
-  expect(names.truncated).toBe(true);
-  const all = await searchFiles(root, "content", "needle", true, signal());
-  expect(all.matches.map((item) => item.path).sort()).toEqual([
-    ".visible",
-    "ignored.txt",
-    "line\nname.txt",
-    "literal\\name.txt",
-  ]);
-  expect(all.truncated).toBe(true);
-});
+for (const { names, raw } of [
+  { names: ["中文 name.txt", "[literal].txt", "-dash.txt"], raw: false },
+  // Windows entry names cannot contain newline, backslash or invalid UTF-8 bytes.
+  { names: ["line\nname.txt", "literal\\name.txt"], raw: true },
+]) {
+  test.skipIf(raw && process.platform === "win32")(
+    `real rg respects ignore rules and literal paths (raw=${raw})`,
+    async () => {
+      const root = await setup();
+      await mkdir(join(root, ".git"));
+      await writeFile(join(root, ".git", "hidden"), "needle");
+      await writeFile(join(root, ".gitignore"), "ignored.txt\n");
+      await writeFile(join(root, "ignored.txt"), "needle");
+      await writeFile(join(root, ".visible"), "needle");
+      for (const name of names) await writeFile(join(root, name), "needle");
+      if (raw)
+        await writeFile(Buffer.concat([Buffer.from(root + "/"), Buffer.from([0xff])]), "needle");
+      await symlink(root, join(root, "loop"));
+      const found = await searchFiles(root, "name", "", false, signal());
+      expect(found.matches.map((item) => item.path).sort()).toEqual(
+        [".gitignore", ".visible", ...names].sort(),
+      );
+      expect(found.truncated).toBe(raw);
+      const all = await searchFiles(root, "content", "needle", true, signal());
+      expect(all.matches.map((item) => item.path).sort()).toEqual(
+        [".visible", "ignored.txt", ...names].sort(),
+      );
+      expect(all.truncated).toBe(raw);
+    },
+  );
+}
 
 test("content results use UTF-16 highlights, base64 bodies and bounded long-line fragments", async () => {
   const root = await setup();
@@ -279,6 +287,7 @@ test("quoted global excludes and escaped directory rules apply to both search mo
   await writeFile(join(root, "keep.txt"), "needle\n");
   await writeFile(join(root, "drop.sql"), "needle\n");
   vi.stubEnv("HOME", home);
+  vi.stubEnv("USERPROFILE", home);
   for (const mode of ["name", "content"] as const) {
     const query = mode === "name" ? "." : "needle";
     const paths = (await searchFiles(root, mode, query, false, signal())).matches.map(

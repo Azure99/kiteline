@@ -1,6 +1,10 @@
 import { AppError, limits } from "@kiteline/shared/protocol";
-import { terminalOutputCost } from "@kiteline/shared/protocol/ipc";
-import type { TerminalEvent, TerminalFrame } from "@kiteline/shared/protocol/ipc";
+import { terminalOutputCost, terminalSlowDisplayReason } from "@kiteline/shared/protocol/ipc";
+import type {
+  TerminalEvent,
+  TerminalFrame,
+  TerminalSlowDisplayDetails,
+} from "@kiteline/shared/protocol/ipc";
 import { eventCost, type Snapshot } from "./model.js";
 
 type Piece = Buffer | TerminalFrame;
@@ -52,6 +56,7 @@ export class Attachment {
     if (this.pendingBytes + bytes > limits.terminalDisplayBytes) {
       this.fail(
         new AppError("limit_exceeded", "Display is receiving output too slowly; reconnect"),
+        { reason: terminalSlowDisplayReason },
       );
       return;
     }
@@ -96,7 +101,7 @@ export class Attachment {
     this.pieces = eventPieces(event);
     return this.next();
   }
-  private pump() {
+  private pump(): void {
     while (!this.closed) {
       const piece = this.held ?? this.next();
       if (!piece) break;
@@ -114,6 +119,7 @@ export class Attachment {
             "limit_exceeded",
             "Display transmission backlog exceeds the limit; reconnect",
           ),
+          { reason: terminalSlowDisplayReason },
         );
         return;
       }
@@ -124,12 +130,13 @@ export class Attachment {
       }
     }
   }
-  fail(error: Error) {
+  fail(error: Error, details?: TerminalSlowDisplayDetails): void {
     if (this.closed) return;
     this.send({
       type: "error",
       code: error instanceof AppError ? error.code : "io_error",
       message: error.message,
+      ...(details ? { details } : {}),
     });
     this.close();
   }

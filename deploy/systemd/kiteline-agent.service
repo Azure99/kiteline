@@ -15,6 +15,7 @@ EnvironmentFile=-/etc/kiteline-agent.env
 ExecStart=/usr/local/bin/kiteline-agent run
 Restart=on-failure
 RestartSec=3
+OOMPolicy=continue
 KillMode=control-group
 TimeoutStopSec=45
 

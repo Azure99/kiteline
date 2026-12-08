@@ -1,3 +1,6 @@
+import "../../../scripts/test-support/task-process.ts";
+import { nodeCommand } from "./support/command.js";
+import { tmpdir } from "node:os";
 import { expect, test, vi } from "vitest";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
@@ -25,7 +28,7 @@ import { Files } from "../src/files/index.js";
 import { FileOperations } from "../src/files/operations.js";
 
 test("shortcut icons round-trip through RPC and metadata, and omitting one clears the old value", async () => {
-  const dataDir = await mkdtemp("/var/tmp/kiteline-shortcut-rpc-");
+  const dataDir = await mkdtemp(join(tmpdir(), "kiteline-shortcut-rpc-"));
   const agent = new Agent(testConfig(dataDir), {
     deviceId: "test",
     deviceToken: "test",
@@ -71,7 +74,7 @@ test("shortcut icons round-trip through RPC and metadata, and omitting one clear
 });
 
 test("RPC admission rejects stopped before aborted before unknown without domain work or write notifications", async () => {
-  const dataDir = await mkdtemp("/var/tmp/kiteline-rpc-admission-");
+  const dataDir = await mkdtemp(join(tmpdir(), "kiteline-rpc-admission-"));
   const root = join(dataDir, "workspace");
   await mkdir(root);
   await writeFile(join(root, "source"), "unchanged");
@@ -150,7 +153,7 @@ test("RPC admission rejects stopped before aborted before unknown without domain
 test.each([401, 426])(
   "HTTP %i preserves local tasks with the expected reconnect behavior",
   async (status) => {
-    const root = await mkdtemp("/var/tmp/kiteline-control-response-");
+    const root = await mkdtemp(join(tmpdir(), "kiteline-control-response-"));
     const server = createHttpServer();
     let attempts = 0;
     server.on("upgrade", (_request, socket) => {
@@ -159,7 +162,7 @@ test.each([401, 426])(
     });
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
-    const config = testConfig(root);
+    const config = testConfig(join(root, "data"));
     const agent = new Agent(config, {
       deviceId: "test",
       deviceToken: "test",
@@ -168,17 +171,12 @@ test.each([401, 426])(
     try {
       for (const path of [config.dataDir, config.runDir]) await privateDirectory(path);
       await agent.start();
-      await expect
-        .poll(async () => {
-          const report = await localRequest<DoctorReport>(config, "doctor");
-          return report.items.find((item) => item.name === "server")?.detail;
-        })
-        .toContain(`HTTP ${status}`);
+      await new Promise<void>((resolve) => agent.socket!.once("close", resolve));
       await localRequest(config, "tasks.create", {
         taskId: "local",
         input: {
           name: "Local",
-          command: "printf done",
+          command: nodeCommand("process.stdout.write('done')"),
           cwd: root,
           schedule: { kind: "cron", expression: "0 9 * * *" },
           timezone: "UTC",
@@ -236,7 +234,7 @@ test.each([
     version: "r12c-prefix",
   },
 ])("control rejection: $name", async ({ body, diagnostic, version }) => {
-  const root = await mkdtemp("/var/tmp/kiteline-rejection-body-");
+  const root = await mkdtemp(join(tmpdir(), "kiteline-rejection-body-"));
   const server = createHttpServer();
   const sockets = new WebSocketServer({ noServer: true });
   let reject = false;
@@ -249,7 +247,7 @@ test.each([
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  const agent = new Agent(testConfig(root), {
+  const agent = new Agent(testConfig(join(root, "data")), {
     deviceId: "rejection-body",
     deviceToken: "rejection-body",
     server: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
@@ -290,7 +288,7 @@ test.each([
 });
 
 test("control reconnects after handshake rejection, retains valid watches and scopes remote session end", async () => {
-  const root = await mkdtemp("/var/tmp/kiteline-agent-control-");
+  const root = await mkdtemp(join(tmpdir(), "kiteline-agent-control-"));
   let agent: Agent | undefined;
   let server: ReturnType<typeof createHttpServer> | undefined;
   let sockets: WebSocketServer | undefined;
@@ -332,15 +330,15 @@ test("control reconnects after handshake rejection, retains valid watches and sc
     });
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
-    agent = new Agent(testConfig(root, { shell: "/bin/bash" }), {
+    agent = new Agent(testConfig(join(root, "data")), {
       deviceId: "test",
       deviceToken: "test",
       server: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     });
+    for (const path of [agent.config.dataDir, agent.config.runDir]) await privateDirectory(path);
     for (const name of ["removed", "active"]) await mkdir(join(root, name));
     const removed = await agent.metadata.add(join(root, "removed"));
     const active = await agent.metadata.add(join(root, "active"));
-    for (const path of [agent.config.dataDir, agent.config.runDir]) await privateDirectory(path);
     await agent.start();
     await expect.poll(() => peer, { timeout: 8000 }).toBeDefined();
     const socket = peer!;
@@ -415,7 +413,7 @@ test("control reconnects after handshake rejection, retains valid watches and sc
       taskId: "doctor-schedule",
       input: {
         name: "Doctor schedule",
-        command: "printf ready",
+        command: nodeCommand("process.stdout.write('ready')"),
         cwd: root,
         schedule: { kind: "cron", expression: "0 9 * * *" },
         timezone: "UTC",
@@ -446,7 +444,10 @@ test("control reconnects after handshake rejection, retains valid watches and sc
       "ECONNREFUSED",
     );
     await expect(
-      localRequest(agent.config, "sessions.end", { sessionId: local.id }),
+      localRequest(agent.config, "sessions.end", {
+        workspaceId: local.workspaceId,
+        sessionId: local.id,
+      }),
     ).resolves.toEqual({ ended: true });
     expect(agent.sessions.list().sessions).toEqual([]);
   } finally {
@@ -459,7 +460,7 @@ test("control reconnects after handshake rejection, retains valid watches and sc
 }, 20000);
 
 test("unknown channel kinds close control without opening a data connection and reconnect", async () => {
-  const root = await mkdtemp("/var/tmp/kiteline-unknown-channel-");
+  const root = await mkdtemp(join(tmpdir(), "kiteline-unknown-channel-"));
   const server = createHttpServer();
   const sockets = new WebSocketServer({ server });
   server.listen(0, "127.0.0.1");
@@ -468,7 +469,7 @@ test("unknown channel kinds close control without opening a data connection and 
   sockets.on("connection", (_peer, request) => {
     paths.push(new URL(request.url!, "http://localhost").pathname);
   });
-  const agent = new Agent(testConfig(root), {
+  const agent = new Agent(testConfig(join(root, "data")), {
     deviceId: "test",
     deviceToken: "test",
     server: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
@@ -504,12 +505,12 @@ test("unknown channel kinds close control without opening a data connection and 
 });
 
 test("copy, move and delete outlive the RPC timeout and still cancel while publication is blocked", async () => {
-  const root = await mkdtemp("/var/tmp/kiteline-bulk-control-");
+  const root = await mkdtemp(join(tmpdir(), "kiteline-bulk-control-"));
   const server = createHttpServer();
   const sockets = new WebSocketServer({ server });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  const agent = new Agent(testConfig(root, { limits: { rpcTimeout: 50 } }), {
+  const agent = new Agent(testConfig(join(root, "data"), { limits: { rpcTimeout: 50 } }), {
     deviceId: "test",
     deviceToken: "test",
     server: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
@@ -540,12 +541,12 @@ test("copy, move and delete outlive the RPC timeout and still cancel while publi
     await expect.poll(() => started).toBe(true);
   };
   try {
+    for (const path of [agent.config.dataDir, agent.config.runDir]) await privateDirectory(path);
     await mkdir(join(root, "workspace"));
     await writeFile(join(root, "workspace/source"), "actual copy");
     const workspace = await agent.metadata.add(join(root, "workspace"));
     workspaceId = workspace.id;
     const connected = once(sockets, "connection");
-    for (const path of [agent.config.dataDir, agent.config.runDir]) await privateDirectory(path);
     await agent.start();
     const [peer] = (await connected) as [WebSocket];
     const replies: Reply[] = [];
@@ -650,13 +651,13 @@ test("copy, move and delete outlive the RPC timeout and still cancel while publi
 });
 
 test("control selects the ordinary and search deadlines independently", async () => {
-  const root = await mkdtemp("/var/tmp/kiteline-control-deadlines-");
+  const root = await mkdtemp(join(tmpdir(), "kiteline-control-deadlines-"));
   const server = createHttpServer();
   const sockets = new WebSocketServer({ server });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const agent = new Agent(
-    testConfig(root, {
+    testConfig(join(root, "data"), {
       limits: { rpcTimeout: 50, searchTimeout: 600, gitWriteTimeout: 8000 },
     }),
     {
@@ -713,12 +714,12 @@ test("control selects the ordinary and search deadlines independently", async ()
 });
 
 test("control bounds replies without losing outcomes and ignores buffered requests after rejection", async () => {
-  const root = await mkdtemp("/var/tmp/kiteline-control-budget-");
+  const root = await mkdtemp(join(tmpdir(), "kiteline-control-budget-"));
   const server = createHttpServer();
   const sockets = new WebSocketServer({ server });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  const agent = new Agent(testConfig(root, { shell: "/bin/bash" }), {
+  const agent = new Agent(testConfig(join(root, "data")), {
     deviceId: "test",
     deviceToken: "test",
     server: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,

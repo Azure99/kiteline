@@ -1,3 +1,4 @@
+import { tmpdir } from "node:os";
 import { afterEach, expect, test, vi } from "vitest";
 import { createServer, type RequestListener } from "node:http";
 import { createServer as createSecureServer } from "node:https";
@@ -23,10 +24,18 @@ async function fixture({
   secureTarget = true,
   credentials = "user:pass",
   ipOnlyCertificate = false,
-} = {}) {
+} = {}): Promise<{
+  url: URL;
+  wsUrl: URL;
+  proxyUrl: string;
+  requests: { target: string; auth?: string }[];
+  proxyPeers: Set<Duplex>;
+  peers: Set<Socket>;
+  setMode(value: "reject" | "forward" | "connect-stall" | "tls-stall"): void;
+}> {
   for (const name of ["http_proxy", "https_proxy", "all_proxy", "no_proxy"])
     for (const key of [name, name.toUpperCase()]) vi.stubEnv(key, "");
-  const root = await mkdtemp("/var/tmp/kiteline-network-");
+  const root = await mkdtemp(join(tmpdir(), "kiteline-network-"));
   const keyFile = join(root, "key.pem"),
     certFile = join(root, "cert.pem");
   execFileSync(

@@ -77,7 +77,6 @@ test("resized observations exclude hidden old cells while retaining visible spac
       ),
     );
     const observed = await model.observe({ attrs: true }, false);
-    if (observed.reason === "unchanged") throw new Error("The first observation must be full");
     // Hidden content keeps xterm's trimmed length beyond cols; retain the visible grid spaces.
     expect(observed.screen.map((line) => line.text)).toEqual([
       "中文A" + " ".repeat(7),
@@ -687,5 +686,29 @@ test.each([
   } finally {
     await model.dispose();
     restored.terminal.dispose();
+  }
+});
+
+test("only display backlogs carry the slow display retry reason", () => {
+  for (const blockedSend of [false, true]) {
+    const frames: TerminalFrame[] = [];
+    const attachment = new Attachment(
+      "slow",
+      (piece) => {
+        if (!Buffer.isBuffer(piece)) frames.push(piece);
+        return !blockedSend;
+      },
+      () => {},
+    );
+    attachment.output({
+      type: "output",
+      data: "x".repeat(blockedSend ? 1 : limits.terminalDisplayBytes + 1),
+    });
+    expect(frames.at(-1)).toMatchObject({
+      type: "error",
+      code: "limit_exceeded",
+      details: { reason: "slow_display" },
+    });
+    attachment.close();
   }
 });

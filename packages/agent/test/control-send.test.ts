@@ -1,3 +1,5 @@
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -14,8 +16,14 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-async function fixture() {
-  const root = await mkdtemp("/var/tmp/kiteline-control-send-");
+async function fixture(): Promise<{
+  agent: Agent;
+  peer: WebSocket;
+  messages: AgentControlMessage[];
+  request: (id: string) => void;
+  replies: () => Extract<AgentControlMessage, { type: "rpc.result" }>[];
+}> {
+  const root = await mkdtemp(join(tmpdir(), "kiteline-control-send-"));
   cleanups.push(() => rm(root, { recursive: true, force: true }));
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   await once(server, "listening");
@@ -30,7 +38,7 @@ async function fixture() {
       resolve(peer);
     });
   });
-  const agent = new Agent(testConfig(root), {
+  const agent = new Agent(testConfig(join(root, "data")), {
     deviceId: "control-send",
     deviceToken: "control-send",
     server: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,

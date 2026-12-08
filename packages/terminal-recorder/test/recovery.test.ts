@@ -1,10 +1,10 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { expect, onTestFinished, test, vi } from "vitest";
 import headless from "@xterm/headless";
-import { AppError, type TerminalNotice } from "@kiteline/shared/protocol";
+import { AppError, type TerminalNotice, type TerminalScreen } from "@kiteline/shared/protocol";
 import type {
   RecorderMessage,
   RecoverTerminal,
@@ -13,6 +13,7 @@ import type {
 import { shellWords, tmux } from "@kiteline/shared/terminal/node";
 import { RecordedSession } from "../src/session.js";
 import { Control } from "../src/control.js";
+import { terminalDirectory, removeTerminalDirectory } from "./support/terminal.js";
 
 const transport = vi.hoisted(() => ({
   wrap: undefined as ((child: ChildProcessWithoutNullStreams) => void) | undefined,
@@ -84,8 +85,16 @@ function holdCaptureReply(options: { failMetadata?: boolean } = {}) {
   };
 }
 
-async function fixture(buffer: "normal" | "alternate") {
-  const directory = await mkdtemp("/var/tmp/kiteline-recovery-");
+async function fixture(buffer: "normal" | "alternate"): Promise<{
+  messages: RecorderMessage[];
+  recovery: RecoverTerminal;
+  send: (text: string) => Promise<string>;
+  exit: () => Promise<string>;
+  alive(): Promise<void>;
+  recover(): RecordedSession;
+  compare(session: RecordedSession): Promise<TerminalScreen & { reason: "full" }>;
+}> {
+  const directory = await terminalDirectory();
   const socket = join(directory, "tmux.sock");
   const options = {
     type: "create" as const,
@@ -121,9 +130,9 @@ async function fixture(buffer: "normal" | "alternate") {
       await original.close();
     } finally {
       await tmux(socket, ["kill-server"]).catch(() => {});
-      await rm(directory, { recursive: true, force: true });
+      await removeTerminalDirectory(directory);
     }
-  });
+  }, 30000);
   const identity = await original.start();
   await expect.poll(() => readFile(join(directory, "ready"), "utf8")).toMatch(/^\d+$/);
   const pid = await readFile(join(directory, "ready"), "utf8");
@@ -154,7 +163,6 @@ async function fixture(buffer: "normal" | "alternate") {
     },
     async compare(session: RecordedSession) {
       const snapshot = await session.model.observe({}, true);
-      if (snapshot.reason === "unchanged") throw new Error("Expected a full screen");
       const lines = (await tmux(socket, ["capture-pane", "-p", "-t", identity.paneId]))
         .trimEnd()
         .split("\n");
@@ -170,7 +178,8 @@ async function fixture(buffer: "normal" | "alternate") {
   };
 }
 
-test.each([
+// Held capture replies wrap POSIX child_process.spawn; Windows Control uses spawnJob instead.
+test.skipIf(process.platform === "win32").each([
   { buffer: "normal" as const, mode: "output" as const, key: "o", expected: "      AFTERX" },
   { buffer: "alternate" as const, mode: "tail" as const, key: "t", expected: "  TAILX" },
 ])("$buffer buffer recovery preserves later output once and subsequent input", async (sample) => {
@@ -204,10 +213,7 @@ test.each([
   await expect
     .poll(async () => {
       const snapshot = await session.model.observe({}, true);
-      return (
-        snapshot.reason !== "unchanged" &&
-        snapshot.screen.some((line) => line.text === sample.expected)
-      );
+      return snapshot.screen.some((line) => line.text === sample.expected);
     })
     .toBe(true);
   const snapshot = await target.compare(session);
@@ -229,76 +235,85 @@ test.each([
   await target.alive();
 });
 
-test("recovery applies layout changes following the capture reply in the same chunk", async () => {
-  const target = await fixture("normal");
-  const delivery = holdCaptureReply();
-  const session = target.recover();
-  const events: TerminalEvent[] = [];
-  const detach = await session.model.attach(
-    "retained",
-    1000,
-    () => {},
-    (event) => events.push(event),
-    new AbortController().signal,
-  );
-  const started = session.start();
-  await delivery.ready;
-  const resized = session.control.command("refresh-client -C 52x10");
-  await expect.poll(delivery.text).toContain("52x10");
-  delivery.release();
-  await Promise.all([started, resized]);
-  detach();
-  // Capture matches the model's initial size, so it emits output without an initial resize.
-  expect(events.slice(0, 2)).toMatchObject([
-    { type: "output" },
-    { type: "resize", cols: 52, rows: 10 },
-  ]);
-  expect(await session.model.observe({}, true)).toMatchObject({
-    cols: 52,
-    rows: 10,
-    screen: [{ text: "BEFORE" }, ...Array.from({ length: 9 }, () => ({ text: "" }))],
-  });
-});
-
-test("Control delivers restore, resize and output in their stream order", async () => {
-  const target = await fixture("normal");
-  const delivery = holdCaptureReply();
-  const events: Array<{ type: string; cols?: number; rows?: number }> = [];
-  const fault = vi.fn();
-  const control = new Control(
-    { type: "recover", ...target.recovery },
-    {
-      restore: (screen) => events.push({ type: "restore", ...screen }),
-      resize: (cols, rows) => events.push({ type: "resize", cols, rows }),
-      output: () => events.push({ type: "output" }),
-      dead: () => {},
-      fault,
-    },
-    3000,
-  );
-  try {
-    await control.start();
-    const captured = control.capture();
+// Held capture replies wrap POSIX child_process.spawn; Windows Control uses spawnJob instead.
+test.skipIf(process.platform === "win32")(
+  "recovery applies layout changes following the capture reply in the same chunk",
+  async () => {
+    const target = await fixture("normal");
+    const delivery = holdCaptureReply();
+    const session = target.recover();
+    const events: TerminalEvent[] = [];
+    const detach = await session.model.attach(
+      "retained",
+      1000,
+      () => {},
+      (event) => events.push(event),
+      new AbortController().signal,
+    );
+    const started = session.start();
     await delivery.ready;
-    const resized = control.command("refresh-client -C 52x10");
+    const resized = session.control.command("refresh-client -C 52x10");
     await expect.poll(delivery.text).toContain("52x10");
-    await target.send("t");
-    await expect.poll(delivery.text).toContain("TAIL");
     delivery.release();
-    await Promise.all([captured, resized]);
-    expect(events).toMatchObject([
-      { type: "restore", cols: 40, rows: 8 },
-      { type: "resize", cols: 52, rows: 10 },
+    await Promise.all([started, resized]);
+    detach();
+    // Capture matches the model's initial size, so it emits output without an initial resize.
+    expect(events.slice(0, 2)).toMatchObject([
       { type: "output" },
+      { type: "resize", cols: 52, rows: 10 },
     ]);
-    expect(fault).not.toHaveBeenCalled();
-    await target.alive();
-  } finally {
-    await control.close();
-  }
-});
+    expect(await session.model.observe({}, true)).toMatchObject({
+      cols: 52,
+      rows: 10,
+      screen: [{ text: "BEFORE" }, ...Array.from({ length: 9 }, () => ({ text: "" }))],
+    });
+  },
+);
 
-test.each(["after", "before"] as const)(
+// Held capture replies wrap POSIX child_process.spawn; Windows Control uses spawnJob instead.
+test.skipIf(process.platform === "win32")(
+  "Control delivers restore, resize and output in their stream order",
+  async () => {
+    const target = await fixture("normal");
+    const delivery = holdCaptureReply();
+    const events: Array<{ type: string; cols?: number; rows?: number }> = [];
+    const fault = vi.fn();
+    const control = new Control(
+      { type: "recover", ...target.recovery },
+      {
+        restore: (screen) => events.push({ type: "restore", ...screen }),
+        resize: (cols, rows) => events.push({ type: "resize", cols, rows }),
+        output: () => events.push({ type: "output" }),
+        dead: () => {},
+        fault,
+      },
+      3000,
+    );
+    try {
+      await control.start();
+      const captured = control.capture();
+      await delivery.ready;
+      const resized = control.command("refresh-client -C 52x10");
+      await expect.poll(delivery.text).toContain("52x10");
+      await target.send("t");
+      await expect.poll(delivery.text).toContain("TAIL");
+      delivery.release();
+      await Promise.all([captured, resized]);
+      expect(events).toMatchObject([
+        { type: "restore", cols: 40, rows: 8 },
+        { type: "resize", cols: 52, rows: 10 },
+        { type: "output" },
+      ]);
+      expect(fault).not.toHaveBeenCalled();
+      await target.alive();
+    } finally {
+      await control.close();
+    }
+  },
+);
+
+// Held exit notifications wrap POSIX child_process.spawn; Windows Control uses spawnJob instead.
+test.skipIf(process.platform === "win32").each(["after", "before"] as const)(
   "pane exit delivered %s the capture reply preserves recovery failure",
   async (order) => {
     const target = await fixture("alternate");
@@ -334,13 +349,24 @@ test.each(["after", "before"] as const)(
             },
           ]
         : []),
-      { type: "ended", sessionId: "recovery", exitCode: 23 },
+      expect.objectContaining({
+        type: "ended",
+        sessionId: "recovery",
+        result: expect.objectContaining({ reason: "ended", exitCode: 23, explicit: false }),
+      }),
     ]);
+    const ending = target.messages.find((message) => message.type === "ended");
+    if (ending?.type !== "ended") throw new Error("Expected the terminal end result");
+    if (order === "before") {
+      expect(ending.result).not.toHaveProperty("snapshot");
+      expect(ending.result.snapshotError).toMatchObject({ code: "recording_unavailable" });
+    } else expect(ending.result.snapshot).toBeDefined();
   },
   10000,
 );
 
-test.each(["error", "timeout", "dispose", "restore"] as const)(
+// This recovery fixture wraps POSIX spawn and compares the receiver PID with pane_pid.
+test.skipIf(process.platform === "win32").each(["error", "timeout", "dispose", "restore"] as const)(
   "capture %s failure makes recording unavailable and leaves the program running",
   async (failure) => {
     const target = await fixture("normal");

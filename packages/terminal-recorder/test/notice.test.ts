@@ -1,7 +1,29 @@
 import { expect, test } from "vitest";
 import type { TerminalNotice } from "@kiteline/shared/protocol";
-import { terminalNotice } from "../src/notice.js";
+import { terminalNotice, limitTerminalNotice } from "../src/notice.js";
 import { Model } from "../src/model.js";
+
+test("notice text removes only direction controls and keeps complete UTF-8 prefixes", () => {
+  const title = "\uFEFF\u200B" + "中".repeat(100);
+  const body = "😀".repeat(511) + "中END";
+  const notice = limitTerminalNotice({
+    title: "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069" + title,
+    body,
+    state: "blocked",
+  });
+  expect(notice).toEqual({
+    title: "\uFEFF\u200B" + "中".repeat(62),
+    body: "😀".repeat(511) + "中E",
+    state: "blocked",
+  });
+  expect(Buffer.byteLength(notice.title)).toBe(192);
+  expect(Buffer.byteLength(notice.body)).toBe(2048);
+});
+
+test("OSC parsing returns direction-free notification text within its UTF-8 limits", () => {
+  const notice = terminalNotice(777, `notify;\u202e${"中".repeat(100)};\u2066${"x".repeat(3000)}`);
+  expect(notice).toEqual({ title: "中".repeat(64), body: "x".repeat(2048) });
+});
 
 const base64 = (text: string) => Buffer.from(text).toString("base64");
 
