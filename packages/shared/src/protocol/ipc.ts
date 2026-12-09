@@ -1,5 +1,10 @@
-import type { SnapshotOptions, ScreenWait, TerminalOperation } from "./terminal-observation.js";
-import type { KitelineError, Reply, TerminalNotice } from "./index.js";
+import type {
+  ScreenOptions,
+  ScreenWait,
+  TerminalOperation,
+  TerminalEndedResult,
+} from "./terminal-observation.js";
+import type { KitelineError, Reply, TerminalNotice, Metadata } from "./index.js";
 import type { ProgramStatusSummary } from "./program-status.js";
 import { peerErrorCode } from "./validation.js";
 
@@ -64,7 +69,7 @@ export type RecorderRequest =
       type: "snapshot";
       id: string;
       sessionId: string;
-      options: SnapshotOptions;
+      options: ScreenOptions;
       historyGap: boolean;
     }
   | {
@@ -96,7 +101,7 @@ export type RecorderMessage =
   | { type: "frame"; sessionId: string; attachmentId: string; frame: TerminalFrame }
   | { type: "bytes"; sessionId: string; attachmentId: string; dataBase64: string }
   | { type: "fault"; sessionId: string; error: KitelineError }
-  | { type: "ended"; sessionId: string; exitCode: number | null };
+  | { type: "ended"; sessionId: string; result: TerminalEndedResult };
 
 type WithoutId<T> = T extends { id: string } ? Omit<T, "id"> : never;
 export type RecorderCall = WithoutId<RecorderRequest>;

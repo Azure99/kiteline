@@ -9,6 +9,7 @@ import { BytePrefix } from "@kiteline/shared/node/buffers";
 import {
   msysDirectory,
   msysPath,
+  readPaneLife,
   sessionFiles,
   shellWords,
   terminalPreset,
@@ -289,11 +290,16 @@ export class Control {
       paneId: match[1]!,
       windowId: match[2]!,
     };
-    const lifeFormat =
-      process.platform === "win32" ? "#{pane_dead}" : "#{pane_dead} #{pane_dead_status}";
-    await this.command(`refresh-client -B 'life:%*:${lifeFormat}'`);
+    await this.command("display-message -p '#{client_flags}'", (flags) => {
+      if (!flags[0]?.split(",").includes("flow-control"))
+        throw new AppError(
+          recorderStartupCheckFailed,
+          "tmux control client is missing the flow-control flag",
+        );
+    });
+    await this.command(`refresh-client -B 'life:%*:${this.lifeFormat}'`);
     const life = await this.command(
-      `display-message -p -t ${this.identity.paneId} '${lifeFormat}'`,
+      `display-message -p -t ${this.identity.paneId} '${this.lifeFormat}'`,
     );
     this.abort.signal.throwIfAborted();
     this.life(life[0] ?? "");
@@ -374,28 +380,17 @@ export class Control {
     signal?.throwIfAborted();
     await this.command(`refresh-client -C ${cols}x${rows}`);
   }
-  private life(value: string) {
-    const match = /^1(?: (\d*))?$/.exec(value.trimEnd());
-    if (match) {
-      let code: number | null;
-      if (process.platform === "win32") {
-        // When publication succeeds, the wrapper writes the full DWORD status before exiting.
-        try {
-          code = readFileSync(sessionFiles(dirname(this.options.socket)).paneExit).readUInt32LE();
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ENOENT")
-            console.error("Could not read the terminal exit code:", error);
-          code = null;
-        }
-      } else {
-        const value = match[1] ? Number(match[1]) : null;
-        code = value !== null && value <= 0xffffffff ? value : null;
-      }
-      if (this.initializing) this.initialDeath = code;
-      else this.events.dead(code);
+  private get lifeFormat(): string {
+    return process.platform === "win32" ? "#{pane_dead}" : "#{pane_dead} #{pane_dead_status}";
+  }
+  private life(value: string): void {
+    const state = readPaneLife(this.options.socket, value);
+    if (state && !state.alive) {
+      if (this.initializing) this.initialDeath = state.exitCode;
+      else this.events.dead(state.exitCode);
     }
   }
-  private line(line: Buffer) {
+  private line(line: Buffer): void {
     if (this.disposed) return;
     const text = line.toString("utf8");
     if (this.block) {

@@ -1,3 +1,5 @@
+import { terminalNoticeTitleBytes, terminalNoticeBodyBytes } from "./terminal-notice.js";
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 export const programStates = ["idle", "working", "done", "blocked", "error"] as const;
@@ -19,7 +21,8 @@ export interface ProgramStatusSummary {
   records: number;
 }
 
-function decodeText(value: string, encodedLimit: number, decodedLimit: number) {
+function decodeText(value: string, decodedLimit: number): string | undefined {
+  const encodedLimit = Math.ceil(decodedLimit / 3) * 4;
   if (
     value.length > encodedLimit ||
     !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}(?:==)?|[A-Za-z0-9+/]{3}=?|)?$/.test(value)
@@ -62,7 +65,8 @@ export function parseProgramStatus(body: string): ProgramStatusReport | undefine
     if (!/^[a-z]+$/.test(key) || !/^[A-Za-z0-9_.,+/=-]*$/.test(value)) continue;
     if (key === "app" && value.length > 32) return;
     if (key === "msg" || key === "title") {
-      const text = decodeText(value, key === "msg" ? 2732 : 256, key === "msg" ? 2048 : 192);
+      const maximumBytes = key === "msg" ? terminalNoticeBodyBytes : terminalNoticeTitleBytes;
+      const text = decodeText(value, maximumBytes);
       if (text === undefined) return;
       fields.set(key, text);
     } else {

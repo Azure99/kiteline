@@ -199,6 +199,8 @@ server 在内存中保留每个设备/工作区/session 的最新普通或 block
 
 recorder 通过可靠 IPC `program.status` 发送小摘要；agent 只在摘要变化时失效列表，正文变化仍由完整读取取得。recorder 故障保留已观察摘要并将 recording 标为 unavailable。当前记录不持久化。完整 JSON 仍受 `controlMessageBytes` 限制；超限读取明确返回 `failed/limit_exceeded`，不裁剪 records，之后缩小记录仍可读取。
 
+`sessions.snapshot` 与 `sessions.wait` 对保留的结束结果返回同一 `reason: "ended"` 形状，包含退出码及结束操作所见状态的 `explicit`，快照与投影诊断均可选；不是 RPC 失败。有效观察参数仍须校验，`attrs` 按请求投影，晚到的 `tail` 不增加历史。recorder 到 agent 的完整结束事件只走一次可靠 IPC，不发往网页显示；显示继续使用带退出码的小 ended 帧。结束结果的所有权、裁行和清理期间读取见[远程观察](terminal.md#远程观察)。
+
 ### 心跳与背压
 
 - 控制连接（两端）、事件连接和终端数据连接（server 的两侧和 agent 一侧）按 `heartbeatInterval` 发送 ping，超过 `heartbeatTimeout` 没有收到 pong 时强制断开。文件和开发服务的数据连接不发送 ping。
@@ -293,7 +295,7 @@ Agent 根据 `rpcTraits.deadline` 选择 `rpcTimeout`、`searchTimeout` 或 `git
 agent 按需启动 recorder，并通过 `RecorderConfig` 传入配置；Windows 上 recorder 运行在 Job 对象中。消息类型见 `packages/shared/src/protocol/ipc.ts` 的 `RecorderRequest` 和 `RecorderMessage`，启动入口见 `packages/agent/src/terminal/recorder.ts`，终端行为见[终端](terminal.md)。
 
 - **传输。** agent 写 recorder 的 stdin，recorder 写 stdout，每行一条 JSON，每行不超过 `controlMessageBytes`（`packages/shared/src/protocol/stdio.ts`）。发送队列按附着分别计量：某个附着的积压超过 `terminalPendingBytes` 时，发往该附着的新消息被拒绝（agent 一侧返回 `limit_exceeded`），其他附着不受影响。
-- **请求结果。** 需要回复的请求带 `id`，recorder 用 `reply` 返回 `Reply`。除 `redraw` 外，agent 最多等待 `interactionTimeout`，超时按 `timeout` 和结果未确认处理。recorder 退出时，等待中的 `snapshot` 和 `wait` 以 `failed/recording_unavailable` 结束，其余请求仍以 `recording_unavailable` 和结果未确认结束。
+- **请求结果。** 需要回复的请求带 `id`，recorder 用 `reply` 返回 `Reply`。除 `redraw` 与 Windows 明确结束会话时的 `end` 外，agent 最多等待 `interactionTimeout`，超时按 `timeout` 和结果未确认处理。Windows `end` 的等待规则见[远程观察](terminal.md#远程观察)。recorder 退出时，等待中的 `snapshot` 和 `wait` 以 `failed/recording_unavailable` 结束，其余请求仍以 `recording_unavailable` 和结果未确认结束。
 - **附着数据。** 终端帧和输出按会话、附着路由到浏览器。普通输入、粘贴、尺寸和消费确认不等待独立回复；一次粘贴始终是一条消息，不能拆成普通输入。
 - **短命令。** snapshot/wait 直接读取 recorder model；`sessions.send` 和 `sessions.resize` 进入该会话的输入队列并返回独立回复，不创建附着。超大快照仅该次请求返回 `limit_exceeded`，不会使 recording 进入故障。
 - **撤销创建。** `cancelCreate` 的成功回复表示所指向的创建不会再启动 tmux；得不到回复时，agent 停止整个 recorder。随后的查证规则见[会话生命周期](terminal.md#会话生命周期)。

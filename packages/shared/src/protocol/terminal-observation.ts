@@ -1,12 +1,14 @@
 import { AppError, integer, record, string } from "./validation.js";
 import { limits } from "./limits.js";
 import { programStates, type ProgramState, type ProgramStatusRecord } from "./program-status.js";
+import type { KitelineError } from "./index.js";
 
 export const defaultTerminalOperationTimeoutMs = 5_000;
 export const defaultTerminalWaitTimeoutMs = 1_000;
 export const defaultTerminalQuietMs = 300;
 export const maxTerminalTimeoutMs = 10_000;
 export const maxTerminalQuietMs = 10_000;
+export const terminalEndedResultBytes = 512 * 1024;
 
 export interface TerminalPosition {
   epoch: string;
@@ -15,13 +17,6 @@ export interface TerminalPosition {
 export interface ScreenOptions {
   tail?: number;
   attrs?: boolean;
-}
-export interface ScreenPosition extends TerminalPosition {
-  tail: number | null;
-  attrs: boolean;
-}
-export interface SnapshotOptions extends ScreenOptions {
-  ifChanged?: ScreenPosition;
 }
 export interface InputPosition {
   epoch: string;
@@ -47,21 +42,27 @@ export interface ScreenLine {
   attrs?: (CellStyle & { start: number; end: number })[];
 }
 export interface TerminalScreen {
-  position: ScreenPosition;
+  position: TerminalPosition;
   input: InputPosition;
   cols: number;
   rows: number;
   active: "normal" | "alternate";
   cursor: { x: number; y: number; visible: boolean };
   screen: ScreenLine[];
+  screenOmitted?: number;
   tail?: { buffer: "normal"; omitted: number; lines: ScreenLine[] };
   historyGap: boolean;
   synchronizedOutput: boolean;
   programStatus: ProgramStatusRecord[];
 }
-export type SnapshotResult =
-  | (TerminalScreen & { reason: "full" | "reset" })
-  | { reason: "unchanged"; position: ScreenPosition; input: InputPosition };
+export interface TerminalEndedResult {
+  reason: "ended";
+  exitCode: number | null;
+  explicit: boolean;
+  snapshot?: TerminalScreen;
+  snapshotError?: KitelineError;
+}
+export type SnapshotResult = (TerminalScreen & { reason: "full" }) | TerminalEndedResult;
 export const terminalKeys = [
   "Enter",
   "Escape",
@@ -85,7 +86,6 @@ export interface ObservedProgramStatusRecord extends ProgramStatusRecord {
 export interface StateWait {
   mode: "state";
   states: ProgramState[];
-  recordId?: string;
   after?: TerminalPosition;
 }
 export type ScreenWait = ScreenOptions &
@@ -93,7 +93,8 @@ export type ScreenWait = ScreenOptions &
 export type ScreenWaitResult =
   | { reason: "quiet" | "changed" | "reset" | "timeout"; snapshot: TerminalScreen }
   | { reason: "matched"; snapshot: TerminalScreen; record: ObservedProgramStatusRecord }
-  | { reason: "gap"; snapshot: TerminalScreen; retainedAfter: TerminalPosition };
+  | { reason: "gap"; snapshot: TerminalScreen; retainedAfter: TerminalPosition }
+  | TerminalEndedResult;
 export type TerminalOperation =
   | { type: "session.send"; input: SessionInput; ifInput?: InputPosition; deadline: number }
   | { type: "session.resize"; cols: number; rows: number; deadline: number };
@@ -132,29 +133,11 @@ function optionalBoolean(value: unknown, name: string) {
   throw new AppError("invalid_argument", `Invalid ${name}`);
 }
 
-function parseScreenOptions(params: Record<string, unknown>): ScreenOptions {
+export function parseScreenOptions(params: Record<string, unknown>): ScreenOptions {
   return {
     tail: params.tail === undefined ? undefined : parseTerminalTail(params.tail),
     attrs: optionalBoolean(params.attrs, "attrs"),
   };
-}
-
-export function parseScreenPosition(value: unknown): ScreenPosition {
-  const position = record(value);
-  if (typeof position.attrs !== "boolean")
-    throw new AppError("invalid_argument", "ifChanged.attrs must be a boolean");
-  return {
-    epoch: parseEpoch(position.epoch),
-    seq: integer(position.seq, "seq", 0, Number.MAX_SAFE_INTEGER),
-    tail: position.tail === null ? null : parseTerminalTail(position.tail, "ifChanged.tail"),
-    attrs: position.attrs,
-  };
-}
-
-export function parseSnapshotOptions(params: Record<string, unknown>): SnapshotOptions {
-  const options: SnapshotOptions = parseScreenOptions(params);
-  if (params.ifChanged !== undefined) options.ifChanged = parseScreenPosition(params.ifChanged);
-  return options;
 }
 
 export function parseTerminalKey(value: unknown): (typeof terminalKeys)[number] {
@@ -222,10 +205,6 @@ export function parseScreenWait(params: Record<string, unknown>): ScreenWait {
       ...options,
       mode: "state",
       states: parseProgramStates(params.states),
-      recordId:
-        params.recordId === undefined || params.recordId === ""
-          ? params.recordId
-          : string(params.recordId, "recordId", 128),
       after: params.after === undefined ? undefined : parseTerminalPosition(params.after),
     };
   const mode = parseTerminalWaitMode(params.mode === undefined ? "quiet" : params.mode);

@@ -32,6 +32,10 @@ export async function terminalRpc(
           workspaceId: string(params.workspaceId),
           name: optionalString(params.name, "name", limits.nameLength),
           shortcutId: optionalString(params.shortcutId, "shortcut"),
+          command:
+            params.command === undefined
+              ? undefined
+              : string(params.command, "command", limits.shortcutCommandLength),
         },
         signal,
       ) satisfies Promise<RpcResult<typeof method>>;
@@ -56,11 +60,11 @@ export async function terminalRpc(
         sessionId: string(params.sessionId),
       }) satisfies Promise<RpcResult<typeof method>>;
     case "sessions.snapshot":
-      return sessions.snapshot(params);
+      return sessions.snapshot(params, signal);
     case "sessions.send":
       return sessions.send(params);
     case "sessions.wait":
-      return sessions.wait(params);
+      return sessions.wait(params, signal);
     case "sessions.resize":
       return sessions.resize(params);
   }

@@ -41,12 +41,16 @@ async function main(): Promise<void> {
     });
     return cleanup;
   }
-  function emit(message: RecorderMessage, owner?: string) {
+  function emit(message: RecorderMessage, owner?: string): boolean {
     const accepted = writer.send(message, owner);
-    if (!accepted && !owner) void close();
+    if (!accepted && message.type === "ended") {
+      console.error(`Could not deliver the terminal end result for ${message.sessionId}`);
+      process.exitCode = 1;
+      void close();
+    } else if (!accepted && !owner) void close();
     return accepted;
   }
-  async function request(message: RecorderRequest) {
+  async function request(message: RecorderRequest): Promise<void> {
     if (closing) return;
     // Admission precedes every await, including waiting for an older recording to close.
     let creation: Creation | undefined;
@@ -117,13 +121,13 @@ async function main(): Promise<void> {
         }
         switch (message.type) {
           case "snapshot":
-            result = await session.model.observe(message.options, message.historyGap);
+            result = await session.observe(() =>
+              session.model.observe(message.options, message.historyGap),
+            );
             break;
           case "wait":
-            result = await session.model.wait(
-              message.options,
-              message.historyGap,
-              message.deadline,
+            result = await session.observe(() =>
+              session.model.wait(message.options, message.historyGap, message.deadline),
             );
             break;
           case "session.send":

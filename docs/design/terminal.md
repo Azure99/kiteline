@@ -53,7 +53,7 @@ Shell 的选择和执行参数见 [agent 配置文件](../guide/reference.md#age
 
 agent 正常停止（包括停止或重启服务）时，`Agent.close()` 在每个会话的私有 socket 上执行 `kill-server`，会话中的程序随之结束。新启动的 agent 会话表为空，不导入旧会话。停止顺序见[启动与停止](agent-lifecycle.md#启动与停止)，异常退出见[资源与清理](#资源与清理)。
 
-程序退出后，`remain-on-exit on` 让 pane 保留到 agent 读取退出码。受管 pane 必须同时得到子进程退出状态、PTY 读取 EOF 并排空原始输出后才变为 dead，避免慢消费期间提前关闭 PTY 丢失尾部。recorder 订阅 `#{pane_dead}`，在控制流中排在之前的输出之后处理结束：先把结束帧（含退出码）排入每个显示的有序输出，再通知 agent；显示仍受消费信用限制，agent 删除登记可以早于尾部输出和结束帧的实际交付。agent 在私有 socket 上执行 `kill-server`（Windows 还要结束 tmux server 的进程集合并等它清空），删除登记，推送 `sessions.changed`，再删除会话目录。明确结束会话时，agent 先等进行中的创建或恢复，再让 recorder 关闭控制客户端并执行 `kill-server`，退出码为空。
+程序退出后，`remain-on-exit on` 让 pane 保留到 agent 读取退出码。受管 pane 必须同时得到子进程退出状态、PTY 读取 EOF 并排空原始输出后才变为 dead，避免慢消费期间提前关闭 PTY 丢失尾部。recorder 订阅 `#{pane_dead}`，在控制流中排在之前的输出之后处理结束：先把结束帧（含退出码）排入每个显示的有序输出，再通知 agent；显示仍受消费信用限制，agent 删除登记可以早于尾部输出和结束帧的实际交付。agent 在私有 socket 上执行 `kill-server`（Windows 还要结束 tmux server 的进程集合并等它清空），删除登记，推送 `sessions.changed`，再删除会话目录。明确结束会话时，agent 先等进行中的创建或恢复，再让 recorder 关闭控制客户端并执行 `kill-server`；退出信息与录制空档诊断的含义见[参考](../guide/reference.md#终端与工作区)。
 
 不变量：
 
@@ -180,7 +180,7 @@ Insert 与 Send 都使用既有 `sessions.send` 粘贴操作，分别不附和�
 
 `sessions.snapshot` 在 model 的有序解析队列中读取活动屏幕，返回物理行、尺寸、0-based 光标与可见性、normal/alternate、historyGap 和 synchronizedOutput。可选 `tail` 只读 normal buffer 的当前保留历史；`omitted` 是本次未带出的保留行数，不含已淘汰或故障丢失的原文。可选 `attrs` 返回以 cell 列计的具名非默认样式区间，`end` 不含；颜色为 palette 索引或 RGB，文本与样式分离。宽字符和折行不通过删除控制码推断。
 
-每个 model 新建 `epoch`，每次已解析输出或尺寸变化递增 `seq`；相同文字重绘也可能推进 seq。快照的 `position` 还包含 `tail: null | number` 和 `attrs: boolean`。调用方仅能在同一目标携带该完整位置作 `ifChanged`；选项相同且位置未变才返回 `unchanged`，仍返回当前 `{epoch,inputSeq}`。更换观察选项返回完整数据，epoch 不同返回 `reset` 全屏。没有观察缓存；`send.before` 不是条件快照位置。
+每个 model 新建 `epoch`，每次已解析输出或尺寸变化递增 `seq`；相同文字重绘也可能推进 seq。快照始终返回当前完整画面，`position` 只含 epoch 和 seq，与 tail、attrs 选项无关。输入回执 `{epoch,inputSeq}` 单独返回，输入被接受而输出未变时，只有 inputSeq 推进。
 
 终端值规则见 `packages/shared/src/protocol/terminal-observation.ts`。
 
@@ -188,7 +188,7 @@ send、resize、wait 在全部值解析成功后按 timeoutMs 建立一次绝对
 
 `sessions.wait` 使用相同输出事件和有序队列。quiet 从 recorder 完成已有解析后计时，输出与 resize 重置窗口；change 比较 `after` 的 epoch/seq，能看到请求到达前已发生的变化。总等待始终有限。quiet、changed、timeout、reset 都返回当时完整画面；quiet 只表示近期没有输出活动，不表示业务完成。
 
-`sessions.wait` 的 state 分支接受状态集合及精确 `recordId`，默认只匹配根记录。带 `after` 时，返回其后保留历史中最新匹配的完整报告，报告可已从当前记录中清除。不带 `after` 时，先检查当前记录；没有匹配才以当前位置为锚点等待新出现，不回放调用前已清除的报告。
+`sessions.wait` 的 state 分支接受状态集合，只匹配根记录。带 `after` 时，返回其后保留历史中最新匹配的完整报告，报告可已从当前记录中清除。不带 `after` 时，先检查当前记录；没有匹配才以当前位置为锚点等待新出现，不回放调用前已清除的报告。
 
 recorder 在当前记录之外保存有限的出现 FIFO，容量见[限额](../guide/reference.md#终端)。重复报告及不构成出现的进度更新不占历史；clear、prompt、RIS 只清当前记录，同 epoch 历史仍可查询。`record.appearanceSeq` 与 `snapshot.position` 共用输出序列，同批出现都标记为该批解析完成后的位置。同批多个匹配只返回最后一个，以结果的 `snapshot.position` 续等会从该批之后继续。
 
@@ -196,7 +196,15 @@ recorder 在当前记录之外保存有限的出现 FIFO，容量见[限额](../
 
 CLI 的 state 长等待仅在分段 `timeout` 后以结果的 `snapshot.position` 作为下一段 `after`，`matched`、`gap`、`reset` 直接返回。长等待和文本匹配的使用见[用短命令操作终端](../guide/cli.md#用短命令操作终端)。
 
-观察结果超过 `controlMessageBytes` 时返回 `failed/limit_exceeded`，保留终端运行；不截屏、不自动调整尺寸。等待中的 model 关闭以 `recording_unavailable` 结束。显式 `sessions.recover` 后的新 model 使用新 epoch，能观察时直接返回 reset，不要求先返回错误再抓屏。
+活会话观察结果超过 `controlMessageBytes` 时返回 `failed/limit_exceeded`，保留终端运行；不截屏、不自动调整尺寸。记录故障造成的 model 关闭以 `recording_unavailable` 结束。显式 `sessions.recover` 后的新 model 使用新 epoch；等待携带旧 epoch 时返回 reset，快照直接返回当前完整画面，不要求先返回错误再抓屏。
+
+可信结束后，recorder 在销毁 model 前沿有序 IPC 只发送一份带样式的终屏，每份结束事件使用独立 owner 的已有待写预算，仍与应答共用同一 FIFO，进行中的观察请求只回复小的结束指示。agent 为这些请求和晚到的 snapshot/wait 投影同一结果；已经匹配的状态等待仍可先返回 matched。终屏仅含活动屏幕，没有滚屏历史。完整 ended JSON 受独立预算约束，直接从顶部丢弃完整物理行并以 `screenOmitted` 计数，尺寸与光标保持原坐标；不先套用活会话观察上限。非行元数据超限或投影失败保留结束事实，以 `snapshotError` 代替快照。结果字段及预算见 [观察类型](../../packages/shared/src/protocol/terminal-observation.ts)。
+
+删除登记前，对仍有录制的会话，agent 等待现有 recorder 的 `end` 应答，确认同一 FIFO 中此前的结束事件已交付；若 recorder 已在停止，则等待其标准输出排空后的退出完成，不为清理启动新 recorder。 Windows 明确结束请求到达既有时限时，先独立清理底层 tmux Job，但保留同一次请求的确认通路，直到应答或 recorder 排空；底层程序已停止不等于终屏已交付。Windows 停止 agent 时先完成创建取消和进行中的创建或恢复，再并行关闭 recorder 与等待清理任务，避免清理任务等待排空、关闭操作又等待清理任务的互等。
+
+Sessions 为每个会话持有唯一结束结果和唯一结算入口：首个可信结果到达即结算，不等后续资源释放；所有读取只投影这一份结果，等待只等同一个结算，加本次请求的期限或取消。已经发出的 recorder 读回执为 matched 时仍优先返回 matched；其他回执或失败先检查已结算结果。健康 wait 由 recorder 在原动作期限给出带屏 timeout；生命周期中断后 agent 才按同一期限保护在途观察。snapshot 没有自身动作期限。若取得可信结果的确认动作失败而仍没有结果，只取消这次动作关联的等待，已有读错误的观察保留原错误；目录删除等后续资源错误不唤醒等待，也不覆盖结果。
+
+结束操作在同一个 tmux 命令组内先读取 pane 状态再结束 server。Windows 上 kill 失败且没有终止证明时，成功停止 Job 本身才构成终止证明；kill 已成功后或已有完整结束结果时，Job 释放与诊断流排空只是资源处理，不延迟已可结算的结果。agent 在实际删除登记处为同一结束对象建立按工作区和会话查询的保留索引，索引只按删除顺序淘汰，不另存一份结果。它不参与会话列表、名额、输入、结束或恢复，agent 重启后丢失。退出信息的含义见[参考](../guide/reference.md#终端与工作区)。启动失败清理不算显式结束，未确认创建成功的结束仍不能把创建调用变为成功。
 
 ## 程序报告状态
 
@@ -204,7 +212,7 @@ recorder 持续解析程序主动发送的 OSC 7501，不依赖网页附着。sh
 
 私有 tmux preset 开启默认 off 的 `program-status` 选项。tmux 解析 `OSC 7501;?` 后在同 pane 输入流中固定回复 `OSC 7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth ST`，同时支持 ST/BEL 终止符；随后 DA1 的应答仍按原顺序到达。应答不包含报告内容，不依赖网页或 recorder 附着；headless 和网页不代答，普通报告不产生应答。
 
-OSC133 A 和顶层 pane 退出删除 working/blocked，保留 idle/done/error；RIS 清空全部，DECSTR 和备用屏切换保留。普通 shell 内子进程退出依赖 producer clear 或新的 shell prompt，不轮询子进程。自然结束的状态清理排在此前输出之后、各显示的 ended 之前；随后 agent 删除会话，最终摘要不构成结束结果存档。
+OSC133 A 和顶层 pane 退出删除 working/blocked，保留 idle/done/error；RIS 清空全部，DECSTR 和备用屏切换保留。普通 shell 内子进程退出依赖 producer clear 或新的 shell prompt，不轮询子进程。自然结束的状态清理排在此前输出之后、各显示的 ended 与终屏投影之前；随后 agent 删除会话。
 
 list 小摘要、完整 snapshot/wait 和超限规则见[程序当前记录](protocol.md#程序当前记录)。
 

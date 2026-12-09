@@ -35,7 +35,6 @@ import type {
 } from "./tasks.js";
 
 import type {
-  SnapshotOptions,
   SnapshotResult,
   InputPosition,
   TerminalPosition,
@@ -129,7 +128,7 @@ interface RpcMethods extends GitWriteMethods {
   "sessions.end": Contract<SessionParams, { ended: boolean }>;
   "sessions.recover": Contract<SessionParams, Session>;
   "sessions.redraw": Contract<SessionParams, Session>;
-  "sessions.snapshot": Contract<SessionParams & SnapshotOptions, SnapshotResult>;
+  "sessions.snapshot": Contract<SessionParams & ScreenOptions, SnapshotResult>;
   "sessions.send": Contract<
     SessionParams & { input: SessionInput; ifInput?: InputPosition; timeoutMs?: number },
     { before: TerminalPosition; input: InputPosition }

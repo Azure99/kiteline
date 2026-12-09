@@ -6,7 +6,6 @@ import type {
   TerminalScreen,
   ScreenWait,
   ScreenWaitResult,
-  SnapshotOptions,
   SnapshotResult,
   InputPosition,
   CellStyle,
@@ -14,12 +13,15 @@ import type {
   ProgramStatusSummary,
   ProgramStatusRecord,
   ObservedProgramStatusRecord,
+  TerminalEndedResult,
 } from "@kiteline/shared/protocol";
 import { StringDecoder } from "node:string_decoder";
 import headless from "@xterm/headless";
 import serialize from "@xterm/addon-serialize";
 import {
   AppError,
+  asError,
+  terminalEndedResultBytes,
   limits,
   ProgramStatusStore,
   parseProgramStatus,
@@ -210,7 +212,7 @@ export class Model {
     rows: number,
     schedule: (fail: () => void) => () => void,
     signal: AbortSignal,
-  ) {
+  ): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       const cleanup = () => {
         cancel();
@@ -366,12 +368,12 @@ export class Model {
       inputSeq: this.inputSeq,
     };
   }
-  private screen(options: ScreenOptions, historyGap: boolean): TerminalScreen {
-    const position = {
-      ...this.position(),
-      tail: options.tail ?? null,
-      attrs: options.attrs ?? false,
-    };
+  private screen(
+    options: ScreenOptions,
+    historyGap: boolean,
+    ended?: Pick<TerminalEndedResult, "reason" | "exitCode" | "explicit" | "snapshotError">,
+  ): TerminalScreen {
+    const position = this.position();
     const terminal = this.terminal;
     const active = terminal.buffer.active;
     let lineBytes = 0;
@@ -414,63 +416,87 @@ export class Model {
       // Stop building a large tail before allocating a reply that IPC cannot carry.
       // This lower bound excludes the envelope, whose existing writer checks the full size.
       lineBytes += Buffer.byteLength(JSON.stringify(result));
-      if (lineBytes > limits.controlMessageBytes)
+      if (!ended && lineBytes > limits.controlMessageBytes)
         throw new AppError("limit_exceeded", "Terminal observation exceeds the size limit");
       return result;
     };
-    const screen = Array.from({ length: terminal.rows }, (_, y) =>
-      project(active.getLine(active.baseY + y)!),
-    );
     const normal = terminal.buffer.normal;
     const omitted = Math.max(0, normal.baseY - (options.tail ?? 0));
-    return {
+    const snapshot: TerminalScreen = {
       position,
       input: this.inputState(),
       cols: terminal.cols,
       rows: terminal.rows,
       active: active.type,
       cursor: { x: active.cursorX, y: active.cursorY, visible: terminal.modes.showCursor },
-      screen,
+      screen: [],
       historyGap,
       synchronizedOutput: terminal.modes.synchronizedOutputMode,
       programStatus: this.programStatus.snapshot(),
-      ...(options.tail === undefined
-        ? {}
-        : {
-            tail: {
-              buffer: "normal" as const,
-              omitted,
-              lines: Array.from({ length: normal.baseY - omitted }, (_, y) =>
-                project(normal.getLine(omitted + y)!),
-              ),
-            },
-          }),
     };
+    if (ended) {
+      snapshot.screenOmitted = terminal.rows;
+      let bytes = 0;
+      for (let y = terminal.rows - 1; y >= 0; y--) {
+        const line = project(active.getLine(active.baseY + y)!);
+        const added = Buffer.byteLength(JSON.stringify(line)) + (snapshot.screen.length ? 1 : 0);
+        const metadataBytes = Buffer.byteLength(
+          JSON.stringify({ ...ended, snapshot: { ...snapshot, screen: [], screenOmitted: y } }),
+        );
+        if (metadataBytes + bytes + added > terminalEndedResultBytes) break;
+        snapshot.screen.unshift(line);
+        snapshot.screenOmitted = y;
+        bytes += added;
+      }
+      if (Buffer.byteLength(JSON.stringify({ ...ended, snapshot })) > terminalEndedResultBytes)
+        throw new AppError("limit_exceeded", "Terminal end result metadata exceeds the size limit");
+    } else {
+      snapshot.screen = Array.from({ length: terminal.rows }, (_, y) =>
+        project(active.getLine(active.baseY + y)!),
+      );
+      if (options.tail !== undefined)
+        snapshot.tail = {
+          buffer: "normal",
+          omitted,
+          lines: Array.from({ length: normal.baseY - omitted }, (_, y) =>
+            project(normal.getLine(omitted + y)!),
+          ),
+        };
+    }
+    return snapshot;
   }
-  observe(options: SnapshotOptions, historyGap: boolean): Promise<SnapshotResult> {
-    return this.ordered(() => {
-      const position = {
-        ...this.position(),
-        tail: options.tail ?? null,
-        attrs: options.attrs ?? false,
-      };
-      const condition = options.ifChanged;
-      if (
-        condition &&
-        condition.epoch === position.epoch &&
-        condition.seq === position.seq &&
-        condition.tail === position.tail &&
-        condition.attrs === position.attrs
-      )
-        return { reason: "unchanged", position, input: this.inputState() };
-      return {
-        ...this.screen(options, historyGap),
-        reason: condition && condition.epoch !== position.epoch ? "reset" : "full",
-      };
-    });
+  endResult({
+    exitCode,
+    explicit,
+    historyGap,
+    snapshotError,
+  }: Pick<TerminalEndedResult, "exitCode" | "explicit" | "snapshotError"> & {
+    historyGap: boolean;
+  }): TerminalEndedResult {
+    const ended: Pick<TerminalEndedResult, "reason" | "exitCode" | "explicit" | "snapshotError"> = {
+      reason: "ended",
+      exitCode,
+      explicit,
+    };
+    if (snapshotError) ended.snapshotError = snapshotError;
+    try {
+      return { ...ended, snapshot: this.screen({ attrs: true }, historyGap, ended) };
+    } catch (error) {
+      return { ...ended, snapshotError: asError(error) };
+    }
   }
-  wait(options: ScreenWait, historyGap: boolean, deadline: number) {
-    return new Promise<ScreenWaitResult>((resolve, reject) => {
+  observe(
+    options: ScreenOptions,
+    historyGap: boolean,
+  ): Promise<Exclude<SnapshotResult, TerminalEndedResult>> {
+    return this.ordered(() => ({ ...this.screen(options, historyGap), reason: "full" }));
+  }
+  wait(
+    options: ScreenWait,
+    historyGap: boolean,
+    deadline: number,
+  ): Promise<Exclude<ScreenWaitResult, TerminalEndedResult>> {
+    return new Promise<Exclude<ScreenWaitResult, TerminalEndedResult>>((resolve, reject) => {
       let timer: NodeJS.Timeout | undefined;
       let quietAt = 0;
       let done = false;
@@ -489,7 +515,7 @@ export class Model {
         if (done) return;
         try {
           const position = this.position();
-          let reason: ScreenWaitResult["reason"] | undefined;
+          let reason: Exclude<ScreenWaitResult, TerminalEndedResult>["reason"] | undefined;
           let matched: ObservedProgramStatusRecord | undefined;
           if (options.mode === "state") {
             const matches = (record: ProgramStatusRecord) =>

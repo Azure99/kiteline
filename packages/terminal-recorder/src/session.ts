@@ -1,4 +1,10 @@
-import { AppError, asError, limits, type TerminalNotice } from "@kiteline/shared/protocol";
+import {
+  AppError,
+  asError,
+  limits,
+  type TerminalNotice,
+  type TerminalEndedResult,
+} from "@kiteline/shared/protocol";
 import type {
   TerminalSource,
   TerminalIdentity,
@@ -6,7 +12,7 @@ import type {
   RecorderMessage,
   TerminalFrame,
 } from "@kiteline/shared/protocol/ipc";
-import { tmux } from "@kiteline/shared/terminal/node";
+import { killTerminalServer } from "@kiteline/shared/terminal/node";
 import { Control } from "./control.js";
 import { Model, modelLimits } from "./model.js";
 import { Attachment } from "./attachment.js";
@@ -62,7 +68,7 @@ export class RecordedSession {
             this.initialized = true;
           });
         },
-        dead: (code) => this.finish(code),
+        dead: (exitCode) => this.finish({ exitCode, explicit: false }),
         fault: (error) => this.fault(error),
       },
       limits.interactionTimeout,
@@ -74,12 +80,16 @@ export class RecordedSession {
   start() {
     return (this.starting ??= this.initialize());
   }
-  private notice(notice: TerminalNotice) {
+  private notice(notice: TerminalNotice): void {
     if (!this.initialized || this.ended || this.failed) return;
     try {
       if (
         !this.emit(
-          { type: "notice", sessionId: this.options.sessionId, notice },
+          {
+            type: "notice",
+            sessionId: this.options.sessionId,
+            notice,
+          },
           `notice:${this.options.sessionId}`,
         )
       )
@@ -89,7 +99,7 @@ export class RecordedSession {
       console.error(`Terminal report dropped for ${this.options.sessionId}: ${error.message}`);
     }
   }
-  private async initialize() {
+  private async initialize(): Promise<TerminalIdentity> {
     const identity = await this.control.start();
     if (!this.initialized) {
       await this.control.command(`delete-buffer -b ${webInputBuffer}`).catch((error: unknown) => {
@@ -107,8 +117,8 @@ export class RecordedSession {
       await this.input.redraw();
       await this.model.checkpointNow();
     }
-    if (this.failed || this.ended)
-      throw new AppError("recording_unavailable", "Terminal ended or recording interrupted");
+    if (this.failed && !this.ended)
+      throw new AppError("recording_unavailable", "Terminal recording interrupted");
     return identity;
   }
   private frame(id: string, frame: TerminalFrame) {
@@ -186,15 +196,41 @@ export class RecordedSession {
   acceptsInput(id: string) {
     return !this.ended && !this.failed && this.displays.get(id)?.ready;
   }
-  private finish(exitCode: number | null) {
-    void this.model.ordered(() => {
+  private finish({
+    exitCode,
+    explicit,
+    snapshotError,
+  }: Pick<TerminalEndedResult, "exitCode" | "explicit" | "snapshotError">): Promise<void> {
+    return this.model.ordered(() => {
       if (this.ended || this.failed) return;
       this.model.finishProgramStatus();
       this.ended = true;
       void this.input.close();
       this.control.dispose();
       for (const display of this.displays.values()) display.attachment.end(exitCode);
-      this.emit({ type: "ended", sessionId: this.options.sessionId, exitCode });
+      this.emit(
+        {
+          type: "ended",
+          sessionId: this.options.sessionId,
+          result: this.initialized
+            ? this.model.endResult({
+                exitCode,
+                explicit,
+                snapshotError,
+                historyGap: this.options.type === "recover",
+              })
+            : {
+                reason: "ended",
+                exitCode,
+                explicit,
+                snapshotError: {
+                  code: "recording_unavailable",
+                  message: "Terminal ended before its screen could be recovered",
+                },
+              },
+        },
+        `ended:${this.options.sessionId}`,
+      );
       void this.model.dispose();
       this.maybeRelease();
     });
@@ -211,21 +247,28 @@ export class RecordedSession {
     void this.model.dispose();
     this.maybeRelease();
   }
-  async end() {
+  async observe<T>(read: () => Promise<T>): Promise<T | { reason: "ended" }> {
+    if (this.ended) return { reason: "ended" };
+    try {
+      return await read();
+    } catch (error) {
+      if (this.ended) return { reason: "ended" };
+      throw error;
+    }
+  }
+  async end(): Promise<void> {
     await this.starting?.catch(() => {});
     await this.control.close();
     try {
-      await tmux(
+      const result = await killTerminalServer(
         this.options.socket,
-        ["kill-server"],
-        undefined,
         AbortSignal.timeout(limits.interactionTimeout),
       );
+      await this.finish(result);
     } catch (error) {
       this.fault(error);
       throw error;
     }
-    this.finish(null);
   }
   close() {
     if (this.closing) return this.closing;

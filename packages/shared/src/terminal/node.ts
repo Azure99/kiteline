@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
-import { join, resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { finished } from "node:stream/promises";
-import { AppError, limits } from "../protocol/index.js";
+import { AppError, limits, type TerminalEndedResult } from "../protocol/index.js";
 import type { CreateTerminal } from "../protocol/ipc.js";
 import { nativeDirectory } from "../node/paths.js";
 import { shellQuote } from "../template.js";
@@ -207,4 +208,41 @@ export async function tmux(
   if (code !== 0)
     throw new AppError("command_failed", stderr.text().trim() || `tmux exited ${code}`);
   return Buffer.concat(stdout).toString();
+}
+
+export type PaneLife = { alive: true; exitCode: null } | { alive: false; exitCode: number | null };
+
+export function readPaneLife(socket: string, value: string): PaneLife | undefined {
+  const match = /^([01])(?: (\d*))?$/.exec(value.trimEnd());
+  if (!match) return;
+  if (match[1] === "0") return { alive: true, exitCode: null };
+  let exitCode: number | null = null;
+  if (process.platform === "win32") {
+    // The wrapper publishes the complete DWORD before the pane exits.
+    try {
+      exitCode = readFileSync(sessionFiles(dirname(socket)).paneExit).readUInt32LE();
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT"))
+        console.error("Could not read the terminal exit code:", error);
+    }
+  } else if (match[2]) {
+    const status = Number(match[2]);
+    if (Number.isInteger(status) && status <= 0xffffffff) exitCode = status;
+  }
+  return { alive: false, exitCode };
+}
+
+export async function killTerminalServer(
+  socket: string,
+  signal: AbortSignal,
+): Promise<Pick<TerminalEndedResult, "exitCode" | "explicit">> {
+  const output = await tmux(
+    socket,
+    ["list-panes", "-a", "-F", "#{pane_dead} #{pane_dead_status}", ";", "kill-server"],
+    undefined,
+    signal,
+  );
+  const state = readPaneLife(socket, output);
+  if (!state) throw new AppError("io_error", "Could not read the terminal state before ending it");
+  return { exitCode: state.exitCode, explicit: state.alive };
 }
