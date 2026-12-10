@@ -1,3 +1,4 @@
+import { tmpdir } from "node:os";
 import { afterEach, expect, test } from "vitest";
 import { readFileSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
@@ -11,8 +12,8 @@ const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
-async function directory() {
-  const path = await mkdtemp("/var/tmp/kiteline-metadata-test-");
+async function directory(): Promise<string> {
+  const path = await mkdtemp(join(tmpdir(), "kiteline-metadata-test-"));
   cleanups.push(() => rm(path, { recursive: true, force: true }));
   return path;
 }
@@ -66,7 +67,9 @@ test("an unreachable old workspace does not block a valid new registration", asy
   await rm(old, { recursive: true });
   await symlink("old", old);
   expect(await metadata.add(next)).toMatchObject({ path: next });
-  await expect(metadata.add(old)).rejects.toMatchObject({ code: "ELOOP" });
+  await expect(metadata.add(old)).rejects.toMatchObject({
+    code: process.platform === "win32" ? "conflict" : "ELOOP",
+  });
 });
 
 test("environment counts towards hello before metadata is committed", async () => {

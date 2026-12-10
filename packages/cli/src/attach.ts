@@ -7,7 +7,7 @@ import type { TtyInput } from "@kiteline/shared/protocol/ipc";
 import { connectServerSocket } from "@kiteline/shared/node/network";
 import { target, type Credentials } from "./config.js";
 import { client, remote } from "./client.js";
-import type { AttachPlan } from "./options.js";
+import { commandVerification, reportFailure, type AttachPlan } from "@kiteline/shared/node/cli";
 import { terminalReset } from "./terminal-reset.js";
 
 async function output(fd: number, data: Buffer) {
@@ -30,8 +30,24 @@ export async function attach(
   plan: AttachPlan,
   api: ReturnType<typeof client>,
   credentials: Credentials,
-) {
-  const { deviceId, workspaceId, sessionId } = await target(plan.target);
+): Promise<void> {
+  const selected = await target(plan.target);
+  try {
+    return await attachSelected(api, credentials, selected);
+  } catch (error) {
+    return reportFailure(error, { ...commandVerification("remote", plan, selected) });
+  }
+}
+
+async function attachSelected(
+  api: ReturnType<typeof client>,
+  credentials: Credentials,
+  {
+    deviceId,
+    workspaceId,
+    sessionId,
+  }: { deviceId: string; workspaceId: string; sessionId: string },
+): Promise<void> {
   const ready = await remote(
     api.openChannel(deviceId, "terminal.attach", {
       mode: "tty",

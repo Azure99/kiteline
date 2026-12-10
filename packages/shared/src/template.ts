@@ -6,4 +6,6 @@ export function renderValues(template: string, values: Record<string, string>) {
 }
 
 export const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
-export const powershellQuote = (value: string) => `'${value.replaceAll("'", "''")}'`;
+// PowerShell also treats these typographic marks as single-quote delimiters.
+export const powershellQuote = (value: string): string =>
+  `'${value.replaceAll(/['\u2018-\u201b]/g, "$&$&")}'`;

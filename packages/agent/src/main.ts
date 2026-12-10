@@ -1,22 +1,29 @@
-import { AppError, appVersion, asError, OperationError } from "@kiteline/shared/protocol";
-import { agentConfig, privateDirectory, readIdentity } from "./config.js";
+import {
+  help,
+  guide,
+  parse,
+  reportFailure,
+  jsonRequested,
+  writeResult,
+  CliInputError,
+} from "@kiteline/shared/node/cli";
+import { AppError, appVersion } from "@kiteline/shared/protocol";
+import { agentConfig, privateDirectory, readIdentity, type AgentConfig } from "./config.js";
 import type { Agent } from "./agent.js";
 import { checkPrerequisites, checkWindowsShell } from "./prerequisites.js";
 import { lockAgentRuntime, lockAgentState } from "./state-lock.js";
 
-const commands = `check | bind --server HTTP_OR_HTTPS_ORIGIN [--if-unbound] | run | doctor | terminal | workspace | schedule`;
-const usage =
-  process.platform === "win32"
-    ? `Usage: kiteline-agent ${commands}
-Windows maintenance (PowerShell):
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -File NEW_PACKAGE\\bin\\kiteline-agent.ps1 install --user USER
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -File NEW_PACKAGE\\bin\\kiteline-agent.ps1 upgrade --archive RELEASE.zip
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'kiteline-agent/kiteline-agent.ps1') uninstall`
-    : `Usage: kiteline-agent install --user USER | upgrade --archive RELEASE.tar.gz | uninstall | ${commands}`;
+async function cliConfig(): Promise<AgentConfig> {
+  try {
+    return await agentConfig();
+  } catch (error) {
+    throw CliInputError.from(error);
+  }
+}
 
 // Load command modules on demand so frequent local commands skip the agent runtime.
 // Write each dynamic import target as a string literal; scripts/verify-modules.mjs loads them all.
-async function runAgent() {
+async function runAgent(): Promise<void> {
   let stopping = false;
   let agent: Agent | undefined;
   let releaseState: (() => Promise<void>) | undefined;
@@ -46,7 +53,7 @@ async function runAgent() {
   for (const signal of signals) process.on(signal, stop);
   const initialization = (async () => {
     const { Agent } = await import("./agent.js");
-    const config = await agentConfig();
+    const config = await cliConfig();
     if (stopping) return;
     if (process.platform === "win32") {
       await checkWindowsShell(config.shell);
@@ -80,7 +87,7 @@ async function runAgent() {
     throw error;
   }
 }
-async function main() {
+async function main(): Promise<void | boolean> {
   const args = process.argv.slice(2);
   const command = args[0];
   if (command === "bind") {
@@ -88,58 +95,9 @@ async function main() {
     await bindCli(args.slice(1));
     return;
   }
-  if (command === "workspace" || command === "terminal") {
-    const { terminalCli, TerminalUsageError } = await import("./cli/terminal.js");
-    try {
-      await terminalCli(agentConfig, args);
-    } catch (error) {
-      const detail = asError(error);
-      const optionEnd = args.indexOf("--");
-      const optionArgs = args.slice(0, optionEnd === -1 ? undefined : optionEnd);
-      const result =
-        error instanceof OperationError
-          ? (error.result as { sessionId?: string } | undefined)
-          : undefined;
-      if (
-        command === "terminal" &&
-        ["snapshot", "send", "wait"].includes(args[1] ?? "") &&
-        optionArgs.includes("--json")
-      )
-        process.stdout.write(
-          JSON.stringify({
-            outcome: error instanceof OperationError ? error.outcome : "failed",
-            error: detail,
-            ...(error instanceof OperationError && error.result !== undefined
-              ? { result: error.result }
-              : {}),
-          }) + "\n",
-        );
-      else
-        console.error(
-          `${detail.code}: ${detail.message}${result?.sessionId ? ` (sessionId=${result.sessionId})` : ""}`,
-        );
-      process.exitCode =
-        error instanceof OperationError && error.outcome === "unknown"
-          ? 3
-          : error instanceof TerminalUsageError
-            ? 2
-            : 1;
-    }
-    return;
-  }
-  if (command === "--version" && args.length === 1) {
-    console.log(appVersion);
-    return;
-  }
   if (command === "schedule") {
     const { scheduleCli } = await import("./cli/tasks.js");
     await scheduleCli(args.slice(1));
-    return;
-  }
-  if (args.length === 0 || (args.length === 1 && (command === "--help" || command === "-h"))) {
-    console.log(
-      `${usage}\nTerminals: kiteline-agent terminal --help\nScheduled Tasks: kiteline-agent schedule --help`,
-    );
     return;
   }
   if (command === "install" || command === "upgrade" || command === "uninstall") {
@@ -147,30 +105,46 @@ async function main() {
     await installCli(command, args.slice(1));
     return;
   }
-  if (args.length === 1) {
-    if (command === "check") {
-      await checkPrerequisites();
-      return;
-    }
-    if (command === "run") {
-      await runAgent();
-      return;
-    }
-    if (command === "doctor") {
-      const { doctorCli } = await import("./cli/doctor.js");
-      await doctorCli();
-      return;
-    }
+  const plan = parse(args, "local");
+  if (plan.command === "help") return process.stdout.write(help(plan.requestedCommand, "local"));
+  if (plan.command === "version") return process.stdout.write(appVersion + "\n");
+  if (plan.command === "guide") return process.stdout.write(guide({ json: plan.json }));
+  if (plan.route === "terminal" || plan.route === "metadata" || plan.route === "workspace") {
+    const { terminalCli } = await import("./cli/terminal.js");
+    return terminalCli(agentConfig, plan);
   }
-  console.error(usage);
-  process.exitCode = 1;
+  if (plan.command === "check")
+    return writeResult(await checkPrerequisites(await cliConfig()), "Setup checks passed.", {
+      json: plan.json,
+    });
+  if (plan.command === "run") {
+    try {
+      await runAgent();
+    } catch (error) {
+      const code = error instanceof Error && "code" in error ? error.code : undefined;
+      const failure =
+        !(error instanceof AppError) && error instanceof Error && typeof code === "string"
+          ? new AppError("io_error", error.message, { code })
+          : error;
+      reportFailure(failure, {});
+    }
+    return;
+  }
+  if (plan.command === "doctor") {
+    const { doctorCli } = await import("./cli/doctor.js");
+    return doctorCli({ json: plan.json });
+  }
+  throw new AppError("invalid_argument", "Unknown command. Use --help.");
 }
 main().catch((error: unknown) => {
-  const code = (error as NodeJS.ErrnoException | undefined)?.code;
-  if (typeof code === "string" && code.startsWith("ERR_PARSE_ARGS_"))
-    console.error(`${(error as Error).message}\n${usage}`);
-  else if (error instanceof AppError && error.code === "invalid_argument")
-    console.error(`${error.code}: ${error.message}`);
-  else console.error(error);
-  process.exitCode ||= 1;
+  if (
+    error instanceof Error &&
+    "code" in error &&
+    typeof error.code === "string" &&
+    error.code.startsWith("ERR_PARSE_ARGS_")
+  )
+    error = new CliInputError("invalid_argument", error.message);
+  reportFailure(error, {
+    json: jsonRequested(process.argv.slice(2)),
+  });
 });

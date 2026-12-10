@@ -10,6 +10,10 @@ import { peerErrorCode } from "./validation.js";
 
 export const recorderStartupCheckFailed = peerErrorCode("recorder_startup_check_failed");
 
+export interface LocalMetadata {
+  device: { id: string };
+  snapshot: Metadata;
+}
 
 export interface RecorderConfig {
   terminalInputBytes: number;

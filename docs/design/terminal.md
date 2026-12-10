@@ -194,6 +194,8 @@ recorder 在当前记录之外保存有限的出现 FIFO，容量见[限额](../
 
 淘汰某批的任一出现后，`retainedAfter` 推进到该批位置。查询先返回仍保留的最新匹配；没有匹配且 `after` 早于该边界时才返回 `gap`，等于边界时可查其后的完整批次。其他 epoch 返回 `reset`。历史检查和结果快照在同一有序任务内完成，`gap`、`reset` 也返回当前画面。
 
+CLI 的退出等待在本机或远程命令层循环，只持有一个总期限，并按现有单次请求上限分段。每次根状态等待都携带请求的终屏投影选项，结束回执到达就输出，不再补读；中途 matched、gap、reset 只推进位置，继续等实际退出。记录不可用时等本段结束后再观察，总期限末仍不可用才报告错误，不触发恢复或重发写操作。文本匹配先读取即时 snapshot，以调用方 signal 限制这次读取，不额外等待输出安静，也不为 agent 的 snapshot 增加自身期限。实现见 [CLI 观察](../../packages/shared/src/node/cli/terminal-observe.ts)，默认时限与核查命令见[参考](../guide/reference.md#终端与工作区)。
+
 CLI 的 state 长等待仅在分段 `timeout` 后以结果的 `snapshot.position` 作为下一段 `after`，`matched`、`gap`、`reset` 直接返回。长等待和文本匹配的使用见[用短命令操作终端](../guide/cli.md#用短命令操作终端)。
 
 活会话观察结果超过 `controlMessageBytes` 时返回 `failed/limit_exceeded`，保留终端运行；不截屏、不自动调整尺寸。记录故障造成的 model 关闭以 `recording_unavailable` 结束。显式 `sessions.recover` 后的新 model 使用新 epoch；等待携带旧 epoch 时返回 reset，快照直接返回当前完整画面，不要求先返回错误再抓屏。

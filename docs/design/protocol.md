@@ -37,7 +37,7 @@ RPC、文件写入和本机 IPC 返回 `Reply`，字段定义见 `packages/share
 - 包含 agent 成功结果的完整 `rpc.result` JSON 信封超过 `controlMessageBytes`：agent 返回 `unknown` 和 `limit_exceeded`，不返回结果正文；`sessions.snapshot` 和 `sessions.wait` 是例外，超限时返回 `failed` 和 `limit_exceeded`。包含非成功结果的完整信封超限时，agent 保留该结果的 `outcome`，同样返回 `limit_exceeded`。
 - 文件写入在 server 开始发送 `end` 后、尚未收到 agent 的 `result` 时通道失败；开始发送之前失败为 `failed`。收到 `result` 时保留其中的 `Reply`。
 - recorder 请求超时；recorder 退出时尚未结束的请求也是结果未确认，但 `snapshot` 和 `wait` 以 `failed` 结束。
-- HTTP RPC 没有收到可解析的响应（网络中断、反向代理返回非 JSON 错误页）时，`rpcTraits.responseLoss` 为 `unknown` 的方法记为 `io_error` 和 `unknown`。其他非 GET、非 HEAD 请求也按此处理；打开数据通道的 POST 仅预约通道，不按此处理。本机命令行还要求请求已经触发 `finish`，发送前失败保留原传输错误。
+- HTTP RPC 没有收到可解析的响应（网络中断、反向代理返回非 JSON 错误页）时，`rpcTraits.responseLoss` 为 `unknown` 的方法记为 `io_error` 和 `unknown`。其他非 GET、非 HEAD 请求也按此处理；打开数据通道的 POST 仅预约通道，不按此处理。本机命令行还要求请求已经触发 `finish`；发送前的连接失败不记为结果未确认。命令行错误分类见[终端与工作区参考](../guide/reference.md#终端与工作区)。
 - 文件写入收到 2xx 但回执不完整时，记为 `io_error` 和 `unknown`；HTTP RPC 收到的回复信封不完整时，`rpcTraits.responseLoss` 为 `unknown` 的方法记为 `io_error` 和 `unknown`，其他方法记为 `io_error` 和 `failed`。判定见 [`client.ts`](../../packages/shared/src/protocol/client.ts)。
 
 **不自动重放。** server、agent、工作台和命令行都不会自动重发写请求：结果为 `failed` 或 `unknown` 时不重发，连接恢复后也不补发。正确的处理是先重新读取实际状态，再由拥有者决定是否重试。读取请求可以重试：工作台把读取遇到的网络错误和 502、503、504，以及 server 在转发前以 502、503、504 拒绝的请求，标为可重试（`ApiError.retryable`）。
@@ -286,7 +286,8 @@ Agent 根据 `rpcTraits.deadline` 选择 `rpcTimeout`、`searchTimeout` 或 `git
 
 允许的本机操作以 `packages/agent/src/agent.ts` 的 `handleLocal()` 为准；它只开放本机诊断、工作区和终端管理及定时任务操作，不是全部远端 RPC 的镜像。
 
-- 其他方法返回 `unsupported`，agent 正在停止时返回 `cancelled`。`sessions.end` 不需要 `workspaceId`。
+- 其他方法返回 `unsupported`，agent 正在停止时返回 `cancelled`。终端会话方法使用 workspaceId 和 sessionId 共同选择目标。
+- `metadata.get` 返回当前设备 ID 及 agent 内存中的元数据，结果类型为 `shared/protocol/ipc.ts` 的 LocalMetadata；不包含 server 持有的设备名称或连接状态。
 - `doctor` 的本机请求失败时，以当前 CLI 环境生成离线检查结果；运行态检查范围及提示见 [check 与 doctor](agent-lifecycle.md#check-与-doctor)。
 - `kiteline-agent bind` 不使用本机 IPC，它只在 agent 停止时写入凭据，见[绑定与连接](agent-lifecycle.md#绑定与连接)。
 

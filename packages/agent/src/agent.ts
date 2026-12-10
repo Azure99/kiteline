@@ -1,3 +1,4 @@
+import type { LocalMetadata } from "@kiteline/shared/protocol/ipc";
 import { WebSocket } from "ws";
 import type { IncomingMessage } from "node:http";
 import { controlWritable, heartbeat } from "@kiteline/shared/protocol/ws";
@@ -52,6 +53,9 @@ import { isScheduleMethod, scheduleRpc } from "./tasks/rpc.js";
 const localSessionMethods = new Set<string>([
   "sessions.list",
   "sessions.create",
+  "sessions.end",
+  "workspaces.add",
+  "workspaces.remove",
   "sessions.snapshot",
   "sessions.send",
   "sessions.wait",
@@ -193,8 +197,11 @@ export class Agent {
       });
     if (method === "workspaces.list")
       return Promise.resolve({ workspaces: this.metadata.value.workspaces });
-    if (method === "sessions.end")
-      return this.sessions.end({ sessionId: string(params.sessionId) });
+    if (method === "metadata.get")
+      return Promise.resolve({
+        device: { id: this.identity.deviceId },
+        snapshot: this.metadata.value,
+      } satisfies LocalMetadata);
     if (!localSessionMethods.has(method) && !isScheduleMethod(method))
       throw new AppError("unsupported", "Unsupported local operation");
     return this.dispatch(method, params, signal);
@@ -294,7 +301,7 @@ export class Agent {
       this.scheduleReconnect();
     });
   }
-  private handleControlMessage(socket: WebSocket, message: Record<string, unknown>) {
+  private handleControlMessage(socket: WebSocket, message: Record<string, unknown>): void {
     if (message.type === "welcome") {
       this.serverVersion = string(message.serverVersion);
       this.connectionId = string(message.connectionId);

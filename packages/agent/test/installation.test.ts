@@ -1,3 +1,4 @@
+import { tmpdir } from "node:os";
 import { afterEach, expect, test } from "vitest";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -30,8 +31,8 @@ const installedPaths = {
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
-async function directory() {
-  const root = await mkdtemp("/var/tmp/kiteline-install-test-");
+async function directory(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "kiteline-install-test-"));
   cleanups.push(() => rm(root, { recursive: true, force: true }));
   return root;
 }
@@ -69,7 +70,8 @@ async function launcher(root: string, main: string) {
   return { ...paths, path };
 }
 
-test.each(["portable", "installed"] as const)(
+// These are Linux launcher scripts with POSIX symlinks and executable modes.
+test.skipIf(process.platform !== "linux").each(["portable", "installed"] as const)(
   "linux %s launcher preserves paths and arguments through relative links",
   async (mode) => {
     const root = await directory();
@@ -121,15 +123,20 @@ async function unresolvedLauncher(root: string) {
   return { script: agentLauncher(undefined, paths, "linux"), loop };
 }
 
-test("portable launcher stops when its entry cannot be resolved", async () => {
-  const root = await directory();
-  const entry = await unresolvedLauncher(root);
-  const running = child("sh", ["-c", entry.script, entry.loop, "--version"], process.env, root);
-  expect((await running.closed)[0]).not.toBe(0);
-  expect(running.output()).not.toContain("CWD_RUNTIME_EXECUTED");
-});
+// The POSIX launcher resolves Unix links before executing a shebang program.
+test.skipIf(process.platform === "win32")(
+  "portable launcher stops when its entry cannot be resolved",
+  async () => {
+    const root = await directory();
+    const entry = await unresolvedLauncher(root);
+    const running = child("sh", ["-c", entry.script, entry.loop, "--version"], process.env, root);
+    expect((await running.closed)[0]).not.toBe(0);
+    expect(running.output()).not.toContain("CWD_RUNTIME_EXECUTED");
+  },
+);
 
-test.runIf(process.getuid?.() === 0)(
+// The maintenance launcher requires Linux root ownership and flock descriptors.
+test.skipIf(process.platform !== "linux" || process.getuid?.() !== 0)(
   "portable install stops before creating management paths when its entry cannot be resolved",
   async () => {
     const root = await directory();
@@ -145,7 +152,9 @@ test("application state excludes another owner until cleanup releases it", async
   const root = await directory();
   const release = await lockAgentState(root);
   try {
-    await expect(lockAgentState(root)).rejects.toMatchObject({ code: "ELOCKED" });
+    await expect(lockAgentState(root)).rejects.toMatchObject(
+      process.platform === "win32" ? { cause: { win32Code: 33 } } : { code: "ELOCKED" },
+    );
   } finally {
     await release();
   }
@@ -154,27 +163,32 @@ test("application state excludes another owner until cleanup releases it", async
   )();
 });
 
-test("every installed command holds a shared lock before loading program files", async () => {
-  const root = await directory();
-  const entry = await launcher(root, 'console.log("loaded"); setInterval(() => {}, 1000);');
-  const running = child(entry.path, ["run"]);
-  await expect.poll(running.output).toContain("loaded");
-  expect(spawnSync("flock", ["--exclusive", "--nonblock", entry.use, "true"]).status).toBe(1);
-  running.process.kill("SIGTERM");
-  await running.closed;
-  const lock = await open(entry.use, "r");
-  try {
-    await lockFileDescriptor(lock.fd);
-    const blocked = child(entry.path, ["--version"]);
-    expect((await blocked.closed)[0]).toBe(1);
-    expect(blocked.output()).not.toContain("loaded");
-    expect(blocked.output()).toContain("installation is being changed");
-  } finally {
-    await lock.close();
-  }
-});
+// The Linux installed launcher inherits flock descriptors across exec.
+test.skipIf(process.platform !== "linux")(
+  "every installed command holds a shared lock before loading program files",
+  async () => {
+    const root = await directory();
+    const entry = await launcher(root, 'console.log("loaded"); setInterval(() => {}, 1000);');
+    const running = child(entry.path, ["run"]);
+    await expect.poll(running.output).toContain("loaded");
+    expect(spawnSync("flock", ["--exclusive", "--nonblock", entry.use, "true"]).status).toBe(1);
+    running.process.kill("SIGTERM");
+    await running.closed;
+    const lock = await open(entry.use, "r");
+    try {
+      await lockFileDescriptor(lock.fd);
+      const blocked = child(entry.path, ["--version"]);
+      expect((await blocked.closed)[0]).toBe(1);
+      expect(blocked.output()).not.toContain("loaded");
+      expect(blocked.output()).toContain("installation is being changed");
+    } finally {
+      await lock.close();
+    }
+  },
+);
 
-test.runIf(process.getuid?.() === 0).each([false, true])(
+// The maintenance launcher requires Linux root ownership and flock descriptors.
+test.skipIf(process.platform !== "linux" || process.getuid?.() !== 0).each([false, true])(
   "maintenance waits outside a removed launcher and retains its lock (interrupted=%s)",
   async (interrupt) => {
     const root = await directory();
@@ -261,21 +275,24 @@ test("program rollback restores the old tree when launcher publication fails", a
   await expect(access(previous)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
-test("launcher publication failure preserves the existing file identity, contents and executable mode", async () => {
-  const root = await directory();
-  const launcher = join(root, "launcher");
-  const contents = "#!/bin/sh\nprintf 'old launcher\\n'\n";
-  await writeFile(launcher, contents, { mode: 0o755 });
-  const before = await lstat(launcher);
-  if (process.getuid?.() === 0) {
-    // The unprivileged writer can create its pending file but cannot replace this root-owned entry.
-    await chmod(root, 0o1777);
-    const result = spawnSync(
-      process.execPath,
-      [
-        "--input-type=module",
-        "-e",
-        `
+// The fixture requires POSIX directory permissions, uid changes and shebang execution.
+test.skipIf(process.platform === "win32")(
+  "launcher publication failure preserves the existing file identity, contents and executable mode",
+  async () => {
+    const root = await directory();
+    const launcher = join(root, "launcher");
+    const contents = "#!/bin/sh\nprintf 'old launcher\\n'\n";
+    await writeFile(launcher, contents, { mode: 0o755 });
+    const before = await lstat(launcher);
+    if (process.getuid?.() === 0) {
+      // The unprivileged writer can create its pending file but cannot replace this root-owned entry.
+      await chmod(root, 0o1777);
+      const result = spawnSync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          `
           import assert from "node:assert/strict";
           const { writeLauncher } = await import(process.argv[1]);
           process.setgid(65534);
@@ -286,32 +303,33 @@ test("launcher publication failure preserves the existing file identity, content
             dest: process.argv[2],
           });
         `,
-        new URL("../dist/install/commands.js", import.meta.url).href,
-        launcher,
-      ],
-      { encoding: "utf8" },
-    );
-    expect(result.error).toBeUndefined();
-    expect(result.status, result.stderr).toBe(0);
-  } else {
-    await chmod(root, 0o555);
-    try {
-      await expect(writeLauncher(launcher, "new launcher")).rejects.toMatchObject({
-        code: "EACCES",
-        syscall: "open",
-      });
-    } finally {
-      await chmod(root, 0o700);
+          new URL("../dist/install/commands.js", import.meta.url).href,
+          launcher,
+        ],
+        { encoding: "utf8" },
+      );
+      expect(result.error).toBeUndefined();
+      expect(result.status, result.stderr).toBe(0);
+    } else {
+      await chmod(root, 0o555);
+      try {
+        await expect(writeLauncher(launcher, "new launcher")).rejects.toMatchObject({
+          code: "EACCES",
+          syscall: "open",
+        });
+      } finally {
+        await chmod(root, 0o700);
+      }
     }
-  }
-  const after = await lstat(launcher);
-  expect({ dev: after.dev, ino: after.ino, mode: after.mode }).toEqual({
-    dev: before.dev,
-    ino: before.ino,
-    mode: before.mode,
-  });
-  expect(await readFile(launcher, "utf8")).toBe(contents);
-  const executed = spawnSync(launcher, { encoding: "utf8" });
-  expect(executed.status, executed.stderr).toBe(0);
-  expect(executed.stdout).toBe("old launcher\n");
-});
+    const after = await lstat(launcher);
+    expect({ dev: after.dev, ino: after.ino, mode: after.mode }).toEqual({
+      dev: before.dev,
+      ino: before.ino,
+      mode: before.mode,
+    });
+    expect(await readFile(launcher, "utf8")).toBe(contents);
+    const executed = spawnSync(launcher, { encoding: "utf8" });
+    expect(executed.status, executed.stderr).toBe(0);
+    expect(executed.stdout).toBe("old launcher\n");
+  },
+);

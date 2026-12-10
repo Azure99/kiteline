@@ -16,7 +16,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
-import { AppError } from "@kiteline/shared/protocol";
+import { CliInputError } from "@kiteline/shared/node/cli";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseArgs, promisify } from "node:util";
@@ -460,11 +460,20 @@ async function uninstall({
   return `Uninstalled; state retained. External manager configuration was not changed. Application directory configuration was not removed: ${unixInstallationLayout.environmentFile}. Stable installation lock files were not removed: ${unixInstallationLayout.useFile}, ${unixInstallationLayout.managementFile}.`;
 }
 
-function parseMaintenanceArguments(action: string, args: string[]) {
+function parseMaintenanceArguments(
+  action: string,
+  args: string[],
+):
+  | { action: "install"; user: string }
+  | { action: "upgrade"; archive: string; yes: boolean }
+  | { action: "uninstall"; purge: boolean; yes: boolean } {
   if (action === "install") {
     const { values } = parseArgs({ args, options: { user: { type: "string" } } });
     if (!values.user)
-      throw new AppError("invalid_argument", "Usage: kiteline-agent install --user PROJECT_USER");
+      throw new CliInputError(
+        "invalid_argument",
+        "Usage: kiteline-agent install --user PROJECT_USER",
+      );
     return { action: "install" as const, user: values.user };
   }
   if (action === "upgrade") {
@@ -473,7 +482,7 @@ function parseMaintenanceArguments(action: string, args: string[]) {
       options: { archive: { type: "string" }, yes: { type: "boolean" } },
     });
     if (!values.archive)
-      throw new AppError(
+      throw new CliInputError(
         "invalid_argument",
         "Usage: kiteline-agent upgrade --archive RELEASE.tar.gz [--yes]",
       );

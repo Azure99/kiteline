@@ -6,7 +6,11 @@ import { fileURLToPath } from "node:url";
 import { asError, type TaskRun } from "@kiteline/shared/protocol";
 import { stopGroup, waitForGroup } from "../process-group.js";
 import { JobChild, spawnJob } from "@kiteline/shared/windows/job";
-import { internalNodeEnvironment, nodeEnvironmentKeys } from "@kiteline/shared/terminal/node";
+import {
+  internalNodeEnvironment,
+  nodeEnvironmentKeys,
+  terminalIdentityEnvironmentNames,
+} from "@kiteline/shared/terminal/node";
 import type { TaskOutputs } from "./outputs.js";
 
 function diagnostic(error: unknown) {
@@ -27,7 +31,20 @@ export class TaskProcess {
   private lifecycleDiagnostic?: string;
   private stopping?: Promise<void>;
 
-  static async start(shell: string, run: TaskRun, outputs: ReturnType<TaskOutputs["forRun"]>) {
+  static async start(
+    shell: string,
+    run: TaskRun,
+    outputs: ReturnType<TaskOutputs["forRun"]>,
+  ): Promise<TaskProcess> {
+    let environment: NodeJS.ProcessEnv = { ...process.env };
+    if (process.platform === "win32") environment = internalNodeEnvironment();
+    for (const key of Object.keys(environment)) {
+      const name = process.platform === "win32" ? key.toUpperCase() : key;
+      const terminalIdentity = Object.values(terminalIdentityEnvironmentNames).some(
+        (identityName) => identityName === name,
+      );
+      if (terminalIdentity) delete environment[key];
+    }
     const child =
       process.platform === "win32"
         ? await spawnJob(
@@ -49,7 +66,7 @@ export class TaskProcess {
             ],
             {
               cwd: run.parameters.cwd,
-              env: internalNodeEnvironment(),
+              env: environment,
               stdio: ["ignore", "pipe", "pipe"],
               privateConsole: true,
             },
@@ -58,6 +75,7 @@ export class TaskProcess {
             cwd: run.parameters.cwd,
             detached: true,
             stdio: ["ignore", "pipe", "pipe"],
+            env: environment,
           });
     return new TaskProcess(child, outputs);
   }

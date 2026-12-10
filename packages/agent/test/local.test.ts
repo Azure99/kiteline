@@ -1,19 +1,15 @@
-import { expect, test } from "vitest";
-import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { onTestFinished, expect, test } from "vitest";
 import { OperationError } from "@kiteline/shared/protocol";
-import { windowsNative } from "@kiteline/shared/windows/native";
+import { ApiError } from "@kiteline/shared/protocol/client";
 import { testConfig } from "./support/config.js";
 import { LocalServer, localRequest } from "../src/local.js";
+import {
+  terminalDirectory,
+  removeTerminalDirectory,
+} from "../../terminal-recorder/test/support/terminal.js";
 
 test("local HTTP returns results and closing preserves unknown writes until sockets close", async () => {
-  const root =
-    process.platform === "win32"
-      ? join(tmpdir(), `kiteline-local-${randomUUID()}`)
-      : await mkdtemp("/var/tmp/kiteline-local-");
-  if (process.platform === "win32") windowsNative().privateDirectory(root);
+  const root = await terminalDirectory();
   const config = testConfig(root, { runDir: root, shell: "unused" });
   let accepted!: () => void;
   const writing = new Promise<void>((resolve) => {
@@ -30,38 +26,43 @@ test("local HTTP returns results and closing preserves unknown writes until sock
       });
     });
   });
-  try {
-    const connectionError = await localRequest(config, "workspaces.add", {}).catch(
-      (error: unknown) => error,
-    );
-    expect(connectionError).toBeInstanceOf(Error);
-    expect(connectionError).not.toBeInstanceOf(OperationError);
-    expect(connectionError).not.toHaveProperty("outcome");
-    await local.start();
-    expect(await localRequest(config, "doctor", { value: "hello" })).toEqual({ value: "hello" });
-    const result = expect(localRequest(config, "workspaces.add", {})).rejects.toMatchObject({
-      outcome: "unknown",
-    });
-    await writing;
-    const closing = local.close();
-    expect(local.close()).toBe(closing);
-    await closing;
-    await result;
-    expect(aborted).toBe(true);
-  } finally {
+  onTestFinished(async () => {
     await local.close();
-    await rm(root, { recursive: true, force: true });
-  }
+    await removeTerminalDirectory(root);
+  }, 30000);
+
+  const connectionError = await localRequest(config, "workspaces.add", {}).catch(
+    (error: unknown) => error,
+  );
+  expect(connectionError).toBeInstanceOf(Error);
+  expect(connectionError).toBeInstanceOf(ApiError);
+  expect(connectionError).toMatchObject({
+    code: "offline",
+    category: "connection",
+    message: "Local agent connection is unavailable. Start the agent.",
+  });
+  expect(connectionError).not.toBeInstanceOf(OperationError);
+  expect(connectionError).toHaveProperty("outcome", undefined);
+  await local.start();
+  expect(await localRequest(config, "doctor", { value: "hello" })).toEqual({ value: "hello" });
+  const result = expect(localRequest(config, "workspaces.add", {})).rejects.toMatchObject({
+    code: "offline",
+    category: "connection",
+    message: "Local agent connection is unavailable. Start the agent.",
+    outcome: "unknown",
+  });
+  await writing;
+  const closing = local.close();
+  expect(local.close()).toBe(closing);
+  await closing;
+  await result;
+  expect(aborted).toBe(true);
 });
 
 test.each(["directories.list", "toString", "constructor"])(
   "a received local %s request keeps its transport error when the server closes",
   async (method) => {
-    const root =
-      process.platform === "win32"
-        ? join(tmpdir(), `kiteline-local-${randomUUID()}`)
-        : await mkdtemp("/var/tmp/kiteline-local-");
-    if (process.platform === "win32") windowsNative().privateDirectory(root);
+    const root = await terminalDirectory();
     const config = testConfig(root, { runDir: root, shell: "unused" });
     let accepted!: () => void;
     const received = new Promise<void>((resolve) => {
@@ -74,19 +75,62 @@ test.each(["directories.list", "toString", "constructor"])(
         signal.addEventListener("abort", () => reject(signal.reason), { once: true });
       });
     });
-    try {
-      await local.start();
-      const pending = localRequest(config, method, {}).catch((error: unknown) => error);
-      await received;
+    onTestFinished(async () => {
       await local.close();
-      const error = await pending;
-      expect(error).toBeInstanceOf(Error);
-      expect(error).toMatchObject({ code: "ECONNRESET" });
-      expect(error).not.toBeInstanceOf(OperationError);
-      expect(error).not.toHaveProperty("outcome");
-    } finally {
-      await local.close();
-      await rm(root, { recursive: true, force: true });
-    }
+      await removeTerminalDirectory(root);
+    }, 30000);
+
+    await local.start();
+    const pending = localRequest(config, method, {}).catch((error: unknown) => error);
+    await received;
+    await local.close();
+    const error = await pending;
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toMatchObject({ code: "offline", category: "connection" });
+    expect(error).not.toBeInstanceOf(OperationError);
+    expect(error).toHaveProperty("outcome", undefined);
   },
 );
+
+test("a caller signal releases one local observation and leaves the server usable", async () => {
+  const root = await terminalDirectory();
+  const config = testConfig(root, { runDir: root, shell: "unused" });
+  const controller = new AbortController();
+  let accepted!: () => void;
+  const received = new Promise<void>((resolve) => {
+    accepted = resolve;
+  });
+  let cancelled = false;
+  const local = new LocalServer(config, async (method, params, signal) => {
+    if (method !== "sessions.snapshot") return params;
+    accepted();
+    await new Promise<void>((_resolve, reject) => {
+      signal.addEventListener(
+        "abort",
+        () => {
+          cancelled = true;
+          reject(signal.reason);
+        },
+        { once: true },
+      );
+    });
+  });
+  onTestFinished(async () => {
+    controller.abort();
+    await local.close();
+    await removeTerminalDirectory(root);
+  }, 30000);
+  await local.start();
+  const pending = localRequest(config, "sessions.snapshot", {}, controller.signal).catch(
+    (error: unknown) => error,
+  );
+  await received;
+  controller.abort();
+  const error = await pending;
+  expect(error).toMatchObject({ code: "ABORT_ERR" });
+  expect(error).not.toBeInstanceOf(OperationError);
+  await expect.poll(() => cancelled).toBe(true);
+  expect(await localRequest(config, "doctor", { value: "still alive" })).toEqual({
+    value: "still alive",
+  });
+});

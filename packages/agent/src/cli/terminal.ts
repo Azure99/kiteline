@@ -1,170 +1,130 @@
-import { parseArgs } from "node:util";
+import { resolve } from "node:path";
 import {
-  AppError,
-  asError,
-  optionalString,
   string,
-  type Session,
+  rpcTraits,
   type Workspace,
+  type RpcMethod,
+  type RpcResult,
 } from "@kiteline/shared/protocol";
-// Release packages keep agent and cli as siblings; see scripts/package.mjs.
-import { help, parse } from "../../../cli/dist/options.js";
+import type { LocalMetadata } from "@kiteline/shared/protocol/ipc";
 import {
-  observeTerminalCommand,
-  type TerminalObserverRpc,
-} from "../../../cli/dist/terminal-observe.js";
+  CliInputError,
+  cliRequestFailure,
+  writeResult,
+  workspaceLines,
+  reportFailure,
+  executeTerminalCommand,
+  executeMetadataCommand,
+  commandVerification,
+  type CommandPlan,
+  type SessionSelection,
+  type WorkspaceSelection,
+  type SelectedTarget,
+} from "@kiteline/shared/node/cli";
 import type { AgentConfig } from "../config.js";
 import { localRequest } from "../local.js";
 
-const terminalUsage = "terminal list/new/end/snapshot/send/wait";
-
-export class TerminalUsageError extends AppError {
-  constructor(error: unknown) {
-    const detail = asError(error);
-    super("invalid_argument", detail.message, detail.details);
-  }
-}
-
-function parseUsage<T>(read: () => T): T {
+type LocalCommand = Extract<CommandPlan, { route: "metadata" | "workspace" | "terminal" }>;
+function workspaceTarget(selection: WorkspaceSelection): { workspaceId: string } {
   try {
-    return read();
+    return {
+      workspaceId: string(
+        selection.workspace ?? process.env.KITELINE_WORKSPACE_ID,
+        "workspace: use --workspace or KITELINE_WORKSPACE_ID",
+      ),
+    };
   } catch (error) {
-    throw new TerminalUsageError(error);
+    throw CliInputError.from(error);
+  }
+}
+function sessionTarget(selection: SessionSelection): { workspaceId: string; sessionId: string } {
+  try {
+    const workspace = workspaceTarget({ ...selection, kind: "workspace" });
+    return {
+      ...workspace,
+      sessionId: string(
+        selection.session ?? process.env.KITELINE_SESSION_ID,
+        "session: use --session or KITELINE_SESSION_ID",
+      ),
+    };
+  } catch (error) {
+    throw CliInputError.from(error);
   }
 }
 
-function parseLocalCommand(args: string[]) {
-  if (args[0] === "workspace") {
-    if (
-      (args.length === 2 && args[1] === "--help") ||
-      (args.length === 3 && args[1] === "list" && args[2] === "--help")
-    )
-      return { command: "help" as const, text: help("", "local") };
-    if (args[1] !== "list")
-      throw new Error(`Usage: kiteline-agent workspace list | ${terminalUsage}`);
-    parseArgs({ args: args.slice(2) });
-    return { command: "workspace list" as const };
+export async function terminalCli(
+  loadConfig: () => Promise<AgentConfig>,
+  plan: LocalCommand,
+): Promise<void> {
+  let config: AgentConfig;
+  try {
+    config = await loadConfig();
+  } catch (error) {
+    throw CliInputError.from(error);
   }
-  if (args.includes("--help")) {
-    const plan = parse(args);
-    if (plan.command === "help")
-      return { command: "help" as const, text: help(plan.requestedCommand, "local") };
-  }
-  switch (args[1]) {
-    case "list": {
-      const { values } = parseArgs({
-        args: args.slice(2),
-        options: { workspace: { type: "string" } },
-      });
-      return {
-        command: "terminal list" as const,
-        workspaceId: optionalString(values.workspace, "workspace"),
-      };
+  async function request<T>(
+    method: RpcMethod | "metadata.get" | "workspaces.list",
+    params: Record<string, unknown> = {},
+    signal?: AbortSignal,
+  ): Promise<T> {
+    try {
+      return await localRequest<T>(config, method, params, signal);
+    } catch (error) {
+      throw cliRequestFailure(
+        error,
+        "local",
+        method === "metadata.get" || method === "workspaces.list"
+          ? "read-error"
+          : rpcTraits[method].responseLoss,
+      );
     }
-    case "new": {
-      const { values } = parseArgs({
-        args: args.slice(2),
-        options: {
-          workspace: { type: "string" },
-          shortcut: { type: "string" },
+  }
+  if (plan.route === "terminal") {
+    return executeTerminalCommand(plan, {
+      entry: "local",
+      workspace: async (selection) => workspaceTarget(selection),
+      session: async (selection) => sessionTarget(selection),
+      request: (_selected, ...[method, params, signal]) => request(method, { ...params }, signal),
+    });
+  }
+  const selected: SelectedTarget =
+    plan.command === "workspace remove" ? workspaceTarget(plan.target) : {};
+  try {
+    if (
+      plan.command === "targets" ||
+      plan.command === "workspace list" ||
+      plan.command === "shortcuts list"
+    )
+      return await executeMetadataCommand(plan, {
+        targets: async () => {
+          const reply = await request<LocalMetadata>("metadata.get");
+          return { devices: [{ id: reply.device.id, workspaces: reply.snapshot.workspaces }] };
+        },
+        workspaces: () => request<{ workspaces: Workspace[] }>("workspaces.list"),
+        shortcuts: async () => {
+          const reply = await request<LocalMetadata>("metadata.get");
+          return { shortcuts: reply.snapshot.shortcuts };
         },
       });
-      const workspaceId = string(
-        values.workspace ?? process.env.KITELINE_WORKSPACE_ID,
-        "workspace",
-      );
-      const shortcutId = optionalString(values.shortcut, "shortcut");
-      return {
-        command: "terminal new" as const,
-        workspaceId,
-        shortcutId,
-      };
+    switch (plan.command) {
+      case "workspace add": {
+        const reply = await request<Workspace>("workspaces.add", {
+          absolutePath: resolve(plan.path ?? process.cwd()),
+          name: plan.name,
+        });
+        return writeResult(reply, workspaceLines([reply]), plan);
+      }
+      case "workspace remove": {
+        const reply = await request<RpcResult<"workspaces.remove">>("workspaces.remove", {
+          ...selected,
+        });
+        return writeResult(reply, `Workspace ${selected.workspaceId} removed.`, plan);
+      }
     }
-    case "end": {
-      const { positionals } = parseArgs({ args: args.slice(2), allowPositionals: true });
-      if (positionals.length !== 1)
-        throw new Error("Usage: kiteline-agent terminal end SESSION_ID");
-      return {
-        command: "terminal end" as const,
-        sessionId: string(positionals[0], "session id"),
-      };
-    }
-    case "snapshot":
-    case "send":
-    case "wait": {
-      const plan = parse(args);
-      if (
-        plan.command !== "terminal snapshot" &&
-        plan.command !== "terminal send" &&
-        plan.command !== "terminal wait"
-      )
-        throw new Error(`Usage: kiteline-agent ${terminalUsage}`);
-      if (plan.target.device !== undefined)
-        throw new AppError("invalid_argument", "Local terminal commands do not accept --device");
-      const workspaceId = plan.target.workspace ?? process.env.KITELINE_WORKSPACE_ID;
-      if (workspaceId === undefined)
-        throw new AppError(
-          "invalid_argument",
-          "A workspace is required. Use --workspace or KITELINE_WORKSPACE_ID.",
-        );
-      if (plan.command === "terminal send" && plan.target.session === undefined)
-        throw new AppError("invalid_argument", "Send requires an explicit --session.");
-      const sessionId = plan.target.session ?? process.env.KITELINE_SESSION_ID;
-      if (sessionId === undefined)
-        throw new AppError(
-          "invalid_argument",
-          "A session is required. Use --session or KITELINE_SESSION_ID.",
-        );
-      const target = {
-        workspaceId: string(workspaceId, "workspace"),
-        sessionId: string(sessionId, "session"),
-      };
-      return { command: "observation" as const, observation: plan, target };
-    }
-    default:
-      throw new Error(`Usage: kiteline-agent ${terminalUsage}`);
-  }
-}
-
-export async function terminalCli(loadConfig: () => Promise<AgentConfig>, args: string[]) {
-  const plan = parseUsage(() => parseLocalCommand(args));
-  if (plan.command === "help") {
-    process.stdout.write(plan.text);
-    return;
-  }
-  const config = await loadConfig();
-  switch (plan.command) {
-    case "workspace list": {
-      const result = await localRequest<{ workspaces: Workspace[] }>(config, "workspaces.list");
-      for (const item of result.workspaces) console.log(`${item.id}\t${item.name}\t${item.path}`);
-      return;
-    }
-    case "terminal list": {
-      const reply = await localRequest<{ sessions: Session[] }>(config, "sessions.list", {
-        workspaceId: plan.workspaceId,
-      });
-      for (const item of reply.sessions)
-        console.log(`${item.id}\t${item.workspaceId}\t${item.state}\t${item.name}`);
-      return;
-    }
-    case "terminal new": {
-      const session = await localRequest<Session>(config, "sessions.create", {
-        workspaceId: plan.workspaceId,
-        shortcutId: plan.shortcutId,
-      });
-      console.log(session.id);
-      return;
-    }
-    case "terminal end":
-      await localRequest(config, "sessions.end", { sessionId: plan.sessionId });
-      return;
-    case "observation": {
-      const rpc: TerminalObserverRpc = {
-        snapshot: (params) => localRequest(config, "sessions.snapshot", { ...params }),
-        send: (params) => localRequest(config, "sessions.send", { ...params }),
-        wait: (params) => localRequest(config, "sessions.wait", { ...params }),
-      };
-      return observeTerminalCommand(plan.observation, plan.target, rpc);
-    }
+  } catch (error) {
+    return reportFailure(error, {
+      json: plan.json,
+      ...commandVerification("local", plan, selected),
+    });
   }
 }

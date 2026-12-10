@@ -3,18 +3,27 @@ import { hostname } from "node:os";
 import { resolve } from "node:path";
 import { lstat } from "node:fs/promises";
 import { parseArgs } from "node:util";
-import { AppError, limits, peerErrorCode, record, string } from "@kiteline/shared/protocol";
+import {
+  AppError,
+  OperationError,
+  asError,
+  limits,
+  peerErrorCode,
+  record,
+  string,
+} from "@kiteline/shared/protocol";
 import { atomicJson } from "@kiteline/shared/node/files";
 import { fetchServerJson } from "@kiteline/shared/node/network";
-import { agentConfig, privateDirectory, stateFiles } from "../config.js";
+import { CliInputError } from "@kiteline/shared/node/cli";
+import { agentConfig, privateDirectory, stateFiles, type Identity } from "../config.js";
 import { lockAgentState } from "../state-lock.js";
 
-async function input(prompt: string) {
+async function input(prompt: string): Promise<string> {
   if (!process.stdin.isTTY) {
     let result = "";
     for await (const part of process.stdin) {
       result += part.toString();
-      if (result.length > 4096) throw new Error("Input is too long");
+      if (result.length > 4096) throw new CliInputError("invalid_argument", "Input is too long");
     }
     return result.trim();
   }
@@ -26,21 +35,25 @@ async function input(prompt: string) {
   }
 }
 
-export async function bindCli(args: string[]) {
+export async function bindCli(args: string[]): Promise<void> {
   const { values } = parseArgs({
     args,
     options: { server: { type: "string" }, "if-unbound": { type: "boolean" } },
   });
-  const serverValue = string(values.server, "server");
   let server: URL;
   try {
-    server = new URL(serverValue);
-  } catch {
-    throw new AppError("invalid_argument", "server must be a valid HTTP or HTTPS URL");
+    server = new URL(string(values.server, "server"));
+  } catch (error) {
+    throw new CliInputError(
+      "invalid_argument",
+      error instanceof AppError ? error.message : "server must be a valid HTTP or HTTPS URL",
+    );
   }
   if (server.protocol !== "http:" && server.protocol !== "https:")
-    throw new AppError("invalid_argument", "server must use HTTP or HTTPS");
-  const config = await agentConfig();
+    throw new CliInputError("invalid_argument", "server must use HTTP or HTTPS");
+  const config = await agentConfig().catch((error: unknown) => {
+    throw CliInputError.from(error);
+  });
   let releaseState: (() => Promise<void>) | undefined;
   try {
     await privateDirectory(config.dataDir);
@@ -59,7 +72,7 @@ export async function bindCli(args: string[]) {
         );
     }
     const code = await input("Binding code: ");
-    let value: Record<string, unknown>;
+    let result: { identity: Identity } | { error: AppError };
     try {
       const response = await fetchServerJson(new URL("/api/agent/bind", server), {
         method: "POST",
@@ -67,30 +80,42 @@ export async function bindCli(args: string[]) {
         body: JSON.stringify({ code, name: hostname() }),
         signal: AbortSignal.timeout(limits.interactionTimeout),
       });
-      value = record(response.body);
-      if (!response.ok)
-        throw new AppError(
-          peerErrorCode(String(record(value.error).code)),
-          String(record(value.error).message),
-        );
+      const value = record(response.body);
+      if (response.ok)
+        result = {
+          identity: {
+            deviceId: string(value.deviceId),
+            deviceToken: string(value.deviceToken),
+            server: server.origin,
+          },
+        };
+      else {
+        const error = record(value.error);
+        result = {
+          error: new AppError(peerErrorCode(string(error.code)), string(error.message)),
+        };
+      }
     } catch (error) {
-      if (error instanceof AppError) throw error;
-      throw new Error(
+      const failure = new OperationError(
+        "io_error",
         "Binding result is unknown. Sign in to the web app and check this binding. If the code was consumed but no credentials were saved locally, delete the device and bind again with a new code.",
-        { cause: error },
+        "unknown",
       );
+      failure.cause = error;
+      throw failure;
     }
-    const identity = {
-      deviceId: string(value.deviceId),
-      deviceToken: string(value.deviceToken),
-      server: server.origin,
-    };
+    if ("error" in result) throw result.error;
+    const identity = result.identity;
     try {
       await atomicJson(resolve(config.dataDir, stateFiles.connection), identity);
     } catch (error) {
-      throw new Error(
+      const detail = asError(error);
+      throw new OperationError(
+        detail.code,
         `Device ${identity.deviceId} was registered but its credentials were not saved; delete it in the web app and bind again.`,
-        { cause: error },
+        "partial",
+        { deviceId: identity.deviceId },
+        detail,
       );
     }
     console.log(`Device bound: ${identity.deviceId}`);

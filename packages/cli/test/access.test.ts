@@ -1,4 +1,5 @@
-import { afterEach, expect, test } from "vitest";
+import { tmpdir } from "node:os";
+import { afterEach, expect, test, vi } from "vitest";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
@@ -9,14 +10,19 @@ import { join, resolve } from "node:path";
 import { appVersion, limits, type Device } from "@kiteline/shared/protocol";
 import { ptyBridgeBinary } from "@kiteline/shared/terminal/node";
 import { terminalScreen } from "./support/terminal-screen.js";
+import { parse } from "@kiteline/shared/node/cli";
+import { client } from "../src/client.js";
+import { terminal } from "../src/terminal.js";
+
+const remoteLauncher = process.platform === "win32" ? "kiteline.ps1" : "kiteline";
 
 const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-async function directory() {
-  const root = await mkdtemp("/var/tmp/kiteline-cli-access-");
+async function directory(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "kiteline-cli-access-"));
   cleanups.push(() => rm(root, { recursive: true, force: true }));
   return root;
 }
@@ -176,7 +182,7 @@ test("attach help is offline and JSON or redirected terminals fail before connec
   expect(redirected.stderr).toContain("requires stdin and stdout TTYs");
 });
 
-test.runIf(process.platform === "linux")(
+test.skipIf(process.platform !== "linux")(
   "CLI attach reserves the selected session from a real TTY and reports rejection through main",
   async () => {
     const root = await directory();
@@ -239,15 +245,15 @@ test.runIf(process.platform === "linux")(
   },
 );
 
-test("prototype property names are unknown commands and fall back to general help", async () => {
+test("prototype property names remain unknown even when help is requested", async () => {
   const root = await directory();
   for (const name of ["toString", "__proto__", "constructor"]) {
     const rejected = await cli(root, [name]);
     expect(rejected.code, rejected.stderr).toBe(2);
     expect(rejected.stderr).toContain(`Unknown command: ${name}`);
     const help = await cli(root, [name, "--help"]);
-    expect(help.code, help.stderr).toBe(0);
-    expect(help.stdout).toContain("Kiteline — remote access to shared workspaces");
+    expect(help.code, help.stderr).toBe(2);
+    expect(help.stderr).toContain(`Unknown command: ${name}`);
     expect(help.stdout).not.toContain("[native code]");
   }
 });
@@ -259,6 +265,7 @@ test("help and version work offline with no credentials and a corrupt cwd target
     ["--help"],
     ["targets", "--help"],
     ["--version"],
+    ["--version", "--session", "s"],
     ["--version", "--tail", "1e2", "--json"],
   ]) {
     const reply = await cli(root, args);
@@ -313,6 +320,32 @@ test("non-TTY login without explicit stdin permission exits while its input stay
   expect(server.requests).toEqual([]);
   expect(existsSync(join(root, "credentials"))).toBe(false);
 });
+
+test.each(["", " \t\r\n"].flatMap((input) => [true, false].map((json) => ({ input, json }))))(
+  "empty stdin login input=$input json=$json is a local usage error before any request",
+  async ({ input, json: structured }) => {
+    const root = await directory();
+    const server = await fixture((_request, response) => json(response, access));
+    const reply = await cli(
+      root,
+      ["auth", "login", "--server", server.url, "--token-stdin", ...(structured ? ["--json"] : [])],
+      { input },
+    );
+    expect(reply.code).toBe(2);
+    if (structured) {
+      expect(JSON.parse(reply.stdout)).toEqual({
+        outcome: "failed",
+        error: { code: "invalid_argument", message: "Invalid token" },
+      });
+      expect(reply.stderr).toBe("");
+    } else {
+      expect(reply.stdout).toBe("");
+      expect(reply.stderr).toBe("failed [invalid_argument] Invalid token\n");
+    }
+    expect(server.requests).toEqual([]);
+    expect(existsSync(join(root, "credentials"))).toBe(false);
+  },
+);
 
 test("explicit stdin verifies the token before saving private credentials", async () => {
   const root = await directory();
@@ -486,7 +519,6 @@ test("targets preserves full IDs, paths, offline state, and snapshot provenance"
           id: "device-full-id",
           status: "offline",
           workspaceSource: "device_snapshot",
-          snapshotRevision: 12,
           workspaces: devices[0]!.snapshot!.workspaces,
         },
         { id: "other-device-full-id", status: "online" },
@@ -517,32 +549,32 @@ test("cwd target defaults are overridden per field for one call and ignore defau
     ["terminal", "list", "--device", "overridden-device"],
     ["terminal", "list", "--workspace", "overridden-workspace"],
     ["terminal", "list"],
-    ["inspect"],
   ]) {
     const reply = await cli(root, [...args, "--json"]);
     expect(reply.code, reply.stdout + reply.stderr).toBe(0);
     expect(await readFile(path, "utf8")).toBe(original);
   }
   const calls = server.requests.filter((request) => request.path.endsWith("/rpc"));
-  expect(calls.map((request) => request.origin)).toEqual(Array(4).fill(server.url));
+  expect(calls.map((request) => request.origin)).toEqual(Array(3).fill(server.url));
   expect(calls.map((request) => [request.path, JSON.parse(request.body).params])).toEqual([
     ["/api/devices/overridden-device/rpc", { workspaceId: "workspace-full-id" }],
     ["/api/devices/device-full-id/rpc", { workspaceId: "overridden-workspace" }],
-    ["/api/devices/device-full-id/rpc", { workspaceId: "workspace-full-id" }],
     ["/api/devices/device-full-id/rpc", { workspaceId: "workspace-full-id" }],
   ]);
   expect(calls.map((request) => JSON.parse(request.body).method)).toEqual([
     "sessions.list",
     "sessions.list",
     "sessions.list",
-    "sessions.list",
   ]);
-  for (const args of [["terminal", "list"], ["inspect"]]) {
+  for (const args of [
+    ["terminal", "list"],
+    ["workspace", "list"],
+  ]) {
     const reply = await cli(root, [...args, "--session", "explicit-session", "--json"]);
     expect(reply.code).toBe(2);
     expect(JSON.parse(reply.stdout)).toMatchObject({ error: { code: "invalid_argument" } });
   }
-  expect(server.requests).toHaveLength(5);
+  expect(server.requests).toHaveLength(3);
 });
 
 test("create ignores a saved session but rejects an explicit session before requesting", async () => {
@@ -717,7 +749,16 @@ test("RPC failed, partial, and unknown results preserve their outcome, error, an
       "--json",
     ]);
     expect(reply.code, reply.stderr).toBe(code);
-    expect(JSON.parse(reply.stdout)).toEqual({ outcome: value, error: failure, result });
+    expect(JSON.parse(reply.stdout)).toEqual({
+      outcome: value,
+      error: failure,
+      result,
+      ...(value !== "failed"
+        ? {
+            verification: `${remoteLauncher} terminal list --device device-full-id --workspace workspace-full-id --json`,
+          }
+        : {}),
+    });
     expect(reply.stderr).toBe("");
   }
 });
@@ -725,6 +766,8 @@ test("RPC failed, partial, and unknown results preserve their outcome, error, an
 test.each([
   ["read", ["list"], 1, "failed"],
   ["write", ["resize", "--cols", "80", "--rows", "24"], 3, "unknown"],
+  ["success read without result", ["list"], 1, "failed"],
+  ["success write without result", ["end", "--session", "s"], 3, "unknown"],
 ] as const)(
   "an incomplete %s RPC envelope reports its response-loss outcome",
   async (_name, args, code, outcome) => {
@@ -733,7 +776,9 @@ test.each([
       join(root, ".kiteline.json"),
       JSON.stringify({ device: "d", workspace: "w", session: "s" }),
     );
-    const server = await fixture((_request, response) => json(response, {}));
+    const server = await fixture((_request, response) =>
+      json(response, _name.startsWith("success") ? { outcome: "succeeded" } : {}),
+    );
     await save(root, server.url);
     const reply = await cli(root, ["terminal", ...args, "--json"]);
     expect(reply.code, reply.stdout + reply.stderr).toBe(code);
@@ -742,6 +787,11 @@ test.each([
     expect(JSON.parse(reply.stdout)).toEqual({
       outcome,
       error: { code: "io_error", message: "The RPC reply is incomplete" },
+      ...(outcome === "unknown"
+        ? {
+            verification: `${remoteLauncher} terminal snapshot --device d --workspace w --session s --json`,
+          }
+        : {}),
     });
     expect(server.requests).toHaveLength(1);
   },
@@ -792,7 +842,6 @@ test("terminal argument errors are local, finite, and do not consume stdin", asy
     ["wait", "--mode", "change"],
     ["wait", "--after", "epoch:1"],
     ["wait", "--mode", "change", "--after", "epoch:1", "--quiet-ms", "1"],
-    ["snapshot", "--if-changed", '{"epoch":"e","seq":1}'],
     ["resize", "--cols", "80"],
   ]) {
     const reply = await cli(root, ["terminal", ...args, "--json"], { keepStdinOpen: true });
@@ -809,7 +858,7 @@ test("terminal condition epochs use 128 UTF-16 units before any HTTP request", a
     JSON.stringify({ device: "d", workspace: "w", session: "s" }),
   );
   const screen = {
-    position: { epoch: "current", seq: 1, tail: null, attrs: false },
+    position: { epoch: "current", seq: 1 },
     input: { epoch: "current", inputSeq: 0 },
     cols: 80,
     rows: 24,
@@ -817,6 +866,7 @@ test("terminal condition epochs use 128 UTF-16 units before any HTTP request", a
     cursor: { x: 0, y: 0, visible: true },
     historyGap: false,
     synchronizedOutput: false,
+    programStatus: [],
     screen: [],
   };
   let rejectRemote = false;
@@ -828,8 +878,7 @@ test("terminal condition epochs use 128 UTF-16 units before any HTTP request", a
         error: { code: "invalid_argument", message: "Rejected by device" },
       });
     let result: unknown;
-    if (method === "sessions.snapshot")
-      result = { reason: "unchanged", position: screen.position, input: screen.input };
+    if (method === "sessions.snapshot") result = { ...screen, reason: "full" };
     else if (method === "sessions.send")
       result = { before: { epoch: "current", seq: 1 }, input: screen.input };
     else if (method === "sessions.resize") result = { cols: 80, rows: 24 };
@@ -841,15 +890,14 @@ test("terminal condition epochs use 128 UTF-16 units before any HTTP request", a
   const cases = [
     {
       args: (epoch: string) => [
-        "snapshot",
-        "--if-changed",
-        JSON.stringify({ epoch, seq: 0, tail: null, attrs: false }),
+        "send",
+        "--session",
+        "s",
+        "--text",
+        "Enter",
+        "--if-input",
+        `${epoch}:0002`,
       ],
-      method: "sessions.snapshot",
-      condition: "ifChanged",
-    },
-    {
-      args: (epoch: string) => ["send", "--text", "Enter", "--if-input", `${epoch}:0002`],
       method: "sessions.send",
       condition: "ifInput",
     },
@@ -904,7 +952,6 @@ test("terminal condition epochs use 128 UTF-16 units before any HTTP request", a
     ["snapshot", "--tail", "1e2"],
     ["send", "--text", "x", "--if-input", "epoch:+1"],
     ["wait", "--mode", "change", "--after", "with:colon:1"],
-    ["snapshot", "--if-changed", "not-json"],
   ]) {
     const reply = await cli(root, ["terminal", ...args, "--json"]);
     expect(reply.code, reply.stdout + reply.stderr).toBe(2);
@@ -924,13 +971,7 @@ test("terminal condition epochs use 128 UTF-16 units before any HTTP request", a
   expect(server.requests).toHaveLength(count);
 
   rejectRemote = true;
-  const remote = await cli(root, [
-    "terminal",
-    "snapshot",
-    "--if-changed",
-    JSON.stringify({ epoch, seq: 0, tail: null, attrs: false }),
-    "--json",
-  ]);
+  const remote = await cli(root, ["terminal", "snapshot", "--json"]);
   expect(remote.code).toBe(1);
   expect(JSON.parse(remote.stdout)).toMatchObject({
     outcome: "failed",
@@ -948,7 +989,7 @@ test("wait preserves omitted defaults and maps quiet options with a session over
   const result = {
     reason: "quiet",
     snapshot: {
-      position: { epoch: "e", seq: 1, tail: null, attrs: false },
+      position: { epoch: "e", seq: 1 },
       input: { epoch: "e", inputSeq: 0 },
       cols: 80,
       rows: 24,
@@ -956,6 +997,7 @@ test("wait preserves omitted defaults and maps quiet options with a session over
       cursor: { x: 0, y: 0, visible: true },
       historyGap: false,
       synchronizedOutput: false,
+      programStatus: [],
       screen: [],
     },
   };
@@ -964,7 +1006,7 @@ test("wait preserves omitted defaults and maps quiet options with a session over
   );
   await save(root, server.url);
   for (const args of [
-    [],
+    ["--mode", "quiet"],
     [
       "--session",
       "chosen-session",
@@ -989,7 +1031,10 @@ test("wait preserves omitted defaults and maps quiet options with a session over
       return { method, params };
     }),
   ).toEqual([
-    { method: "sessions.wait", params: { workspaceId: "w", sessionId: "saved-session" } },
+    {
+      method: "sessions.wait",
+      params: { workspaceId: "w", sessionId: "saved-session", mode: "quiet" },
+    },
     {
       method: "sessions.wait",
       params: {
@@ -1005,6 +1050,168 @@ test("wait preserves omitted defaults and maps quiet options with a session over
   ]);
 });
 
+test("contains bounds its initial remote snapshot without claiming a recording failure", async () => {
+  const root = await directory();
+  let disconnected = false;
+  const server = await fixture((_request, response) => {
+    response.once("close", () => {
+      disconnected = true;
+    });
+  });
+  await save(root, server.url);
+  const reply = await cli(root, [
+    "terminal",
+    "wait",
+    "--device",
+    "d",
+    "--workspace",
+    "w",
+    "--session",
+    "s",
+    "--contains",
+    "MATCH",
+    "--timeout-ms",
+    "500",
+    "--json",
+  ]);
+  expect(reply.code, reply.stdout + reply.stderr).toBe(1);
+  expect(reply.signal).toBeNull();
+  const value = JSON.parse(reply.stdout);
+  expect(value).toMatchObject({ outcome: "failed", error: { code: "io_error" } });
+  expect(value).not.toHaveProperty("verification");
+  expect(server.requests).toHaveLength(1);
+  expect(JSON.parse(server.requests[0]!.body).method).toBe("sessions.snapshot");
+  await expect.poll(() => disconnected).toBe(true);
+});
+
+test("remote contains accepts a long total budget without overflowing its initial request", async () => {
+  const timeoutMs = Number.MAX_SAFE_INTEGER;
+  const root = await directory();
+  const server = await fixture((_request, response) => {
+    setTimeout(
+      () =>
+        json(response, {
+          outcome: "succeeded",
+          result: {
+            reason: "full",
+            ...terminalScreen(1, { screen: [{ text: "MATCH", wrapped: false }] }),
+          },
+        }),
+      20,
+    );
+  });
+  await save(root, server.url);
+  const reply = await cli(root, [
+    "terminal",
+    "wait",
+    "--device",
+    "d",
+    "--workspace",
+    "w",
+    "--session",
+    "s",
+    "--contains",
+    "MATCH",
+    "--timeout-ms",
+    String(timeoutMs),
+    "--json",
+  ]);
+  expect(reply.code, reply.stdout + reply.stderr).toBe(0);
+  expect(JSON.parse(reply.stdout)).toMatchObject({
+    outcome: "succeeded",
+    result: { reason: "matched" },
+  });
+  expect(reply.stderr).toBe("");
+});
+
+test(
+  "a long contains budget preserves the existing request deadline",
+  async () => {
+    let disconnected = false;
+    const server = await fixture((request, response) => {
+      if (request.path === "/ready") return json(response, { ready: true });
+      response.once("close", () => {
+        disconnected = !response.writableEnded;
+      });
+    });
+    const api = client({ server: server.url, token: "request-deadline-test" });
+    await api.api("/ready");
+    const plan = parse([
+      "terminal",
+      "wait",
+      "--device",
+      "d",
+      "--workspace",
+      "w",
+      "--session",
+      "s",
+      "--contains",
+      "MATCH",
+      "--timeout-ms",
+      String(Number.MAX_SAFE_INTEGER),
+      "--json",
+    ]);
+    if (plan.command !== "terminal wait") throw new Error("Expected a terminal wait plan");
+    const originalExitCode = process.exitCode;
+    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    try {
+      await terminal(plan, api);
+      expect(process.exitCode).toBe(1);
+      expect(JSON.parse(String(output.mock.calls[0]?.[0]))).toMatchObject({
+        outcome: "failed",
+        error: { code: "io_error" },
+      });
+      await expect.poll(() => disconnected).toBe(true);
+      expect(server.requests.map((request) => request.path)).toEqual([
+        "/ready",
+        "/api/devices/d/rpc",
+      ]);
+    } finally {
+      process.exitCode = originalExitCode;
+      output.mockRestore();
+    }
+  },
+  limits.interactionTimeout + 5000,
+);
+
+test.each(["rejected", "disconnected"])(
+  "contains preserves an initial remote snapshot failure when it is %s",
+  async (failure) => {
+    const root = await directory();
+    const server = await fixture((_request, response) => {
+      if (failure === "disconnected") return response.destroy();
+      json(response, {
+        outcome: "failed",
+        error: { code: "permission_denied", message: "Screen access denied" },
+      });
+    });
+    await save(root, server.url);
+    const reply = await cli(root, [
+      "terminal",
+      "wait",
+      "--device",
+      "d",
+      "--workspace",
+      "w",
+      "--session",
+      "s",
+      "--contains",
+      "MATCH",
+      "--timeout-ms",
+      "1000",
+      "--json",
+    ]);
+    expect(reply.code, reply.stdout + reply.stderr).toBe(1);
+    const value = JSON.parse(reply.stdout);
+    expect(value).toMatchObject({
+      outcome: "failed",
+      error: { code: failure === "disconnected" ? "io_error" : "permission_denied" },
+    });
+    expect(value).not.toHaveProperty("verification");
+    expect(server.requests).toHaveLength(1);
+  },
+);
+
 test("terminal text preserves physical lines and keeps attrs outside the body", async () => {
   const root = await directory();
   await writeFile(
@@ -1013,7 +1220,7 @@ test("terminal text preserves physical lines and keeps attrs outside the body", 
   );
   const value = {
     reason: "full",
-    position: { epoch: "e", seq: 1, tail: 4, attrs: true },
+    position: { epoch: "e", seq: 1 },
     input: { epoch: "e", inputSeq: 2 },
     cols: 20,
     rows: 4,
@@ -1021,6 +1228,7 @@ test("terminal text preserves physical lines and keeps attrs outside the body", 
     cursor: { x: 2, y: 2, visible: false },
     historyGap: false,
     synchronizedOutput: false,
+    programStatus: [],
     tail: {
       buffer: "normal",
       omitted: 7,
@@ -1047,32 +1255,21 @@ test("terminal text preserves physical lines and keeps attrs outside the body", 
   expect(human.stderr).toContain("screen=4 printed=3");
   expect(human.stderr).toContain("tail=2 printed=2 omitted=7");
   expect(human.stderr).toContain("screen.wrapped=[2]");
+  expect(human.stderr).toContain("tail.attrs=[]");
+  expect(human.stderr).toContain(
+    'screen.attrs=[{"line":2,"attrs":[{"start":0,"end":6,"inverse":true}]}]',
+  );
   expect(human.stderr).toContain('"inverse":true');
   const structured = await cli(root, ["terminal", "snapshot", "--tail", "4", "--attrs", "--json"]);
   expect(structured.stderr).toBe("");
   expect(JSON.parse(structured.stdout)).toEqual({ outcome: "succeeded", result: value });
-  responseValue = {
-    reason: "unchanged",
-    position: value.position,
-    input: { epoch: "e", inputSeq: 3 },
-  };
-  const unchanged = await cli(root, [
-    "terminal",
-    "snapshot",
-    "--tail",
-    "4",
-    "--attrs",
-    "--if-changed",
-    JSON.stringify(value.position),
-  ]);
-  expect(unchanged.stdout).toBe("");
-  expect(unchanged.stderr).toContain("input=e:3");
   responseValue = { ...value, tail: undefined, screen: [{ text: "\u00a0", wrapped: false }] };
   const whitespace = await cli(root, ["terminal", "snapshot"]);
   expect(whitespace.stdout).toBe("\u00a0\n");
-  expect(server.requests).toHaveLength(4);
+  expect(whitespace.stderr).not.toContain(".attrs=");
+  expect(server.requests).toHaveLength(3);
   expect(server.requests.map((r) => JSON.parse(r.body).method)).toEqual(
-    Array(4).fill("sessions.snapshot"),
+    Array(3).fill("sessions.snapshot"),
   );
 });
 
@@ -1087,6 +1284,8 @@ test("literal text has one send RPC and unknown input is never retried", async (
   const reply = await cli(root, [
     "terminal",
     "send",
+    "--session",
+    "s",
     "--text",
     "Enter",
     "--enter",
@@ -1097,7 +1296,8 @@ test("literal text has one send RPC and unknown input is never retried", async (
   expect(reply.code).toBe(3);
   expect(JSON.parse(reply.stdout)).toMatchObject({
     outcome: "unknown",
-    error: { code: "io_error" },
+    error: { code: "io_error", message: "No operation result was received" },
+    verification: `${remoteLauncher} terminal snapshot --device d --workspace w --session s --json`,
   });
   expect(server.requests).toHaveLength(1);
   expect(JSON.parse(server.requests[0]!.body)).toMatchObject({
@@ -1110,6 +1310,98 @@ test("literal text has one send RPC and unknown input is never retried", async (
     },
   });
 });
+
+test.each(["server connection lost", "device offline"])(
+  "confirmed remote creation stays partial when observing fails with %s",
+  async (failure) => {
+    const root = await directory();
+    const session = {
+      id: "created",
+      workspaceId: "w",
+      name: "Build",
+      createdAt: "2026-12-10T00:00:00.000Z",
+      historyLines: 1000,
+      state: "running",
+      webStatus: "available",
+      historyGap: false,
+    };
+    const server = await fixture((request, response) => {
+      const { method } = JSON.parse(request.body);
+      if (method === "sessions.create")
+        return json(response, { outcome: "succeeded", result: session });
+      if (failure === "server connection lost") return response.destroy();
+      json(response, {
+        outcome: "unknown",
+        error: { code: "offline", message: "Device connection lost; operation outcome is unknown" },
+      });
+    });
+    await save(root, server.url);
+    const reply = await cli(root, [
+      "terminal",
+      "create",
+      "--device",
+      "d",
+      "--workspace",
+      "w",
+      "--command",
+      "exit 7",
+      "--wait",
+      "--timeout-ms",
+      "1000",
+      "--tail",
+      "40",
+      "--attrs",
+      "--json",
+    ]);
+    expect(reply.code, reply.stdout + reply.stderr).toBe(1);
+    expect(JSON.parse(reply.stdout)).toMatchObject({
+      outcome: "partial",
+      error: { code: failure === "server connection lost" ? "io_error" : "offline" },
+      result: { sessionId: "created", session },
+      verification: `${remoteLauncher} terminal wait --device d --workspace w --session created --timeout-ms 1000 --tail 40 --attrs --json`,
+    });
+    expect(reply.stderr).toBe("sessionId=created\n");
+    expect(server.requests.map((request) => JSON.parse(request.body).method)).toEqual([
+      "sessions.create",
+      "sessions.wait",
+    ]);
+  },
+);
+
+test.each(["snapshot", "wait", "send", "end"])(
+  "remote %s keeps read and write outcomes distinct after the device disconnects",
+  async (command) => {
+    const root = await directory();
+    const server = await fixture((_request, response) =>
+      json(response, {
+        outcome: "unknown",
+        error: { code: "offline", message: "Device connection lost; operation outcome is unknown" },
+      }),
+    );
+    await save(root, server.url);
+    const args = [
+      "terminal",
+      command,
+      "--device",
+      "d",
+      "--workspace",
+      "w",
+      "--session",
+      "s",
+      "--json",
+    ];
+    if (command === "send") args.push("--text", "x");
+    const reply = await cli(root, args);
+    const writes = command === "send" || command === "end";
+    expect(reply.code, reply.stdout + reply.stderr).toBe(writes ? 3 : 1);
+    expect(JSON.parse(reply.stdout)).toMatchObject({
+      outcome: writes ? "unknown" : "failed",
+      error: { code: "offline" },
+      verification: expect.stringContaining(`${remoteLauncher} terminal`),
+    });
+    expect(server.requests).toHaveLength(1);
+  },
+);
 
 test("terminal Web URL checks the selected workspace instead of guessing another session", async () => {
   const root = await directory();
@@ -1222,3 +1514,156 @@ test("remote state waits preserve states, default root filtering and history gap
     timeoutMs: expect.any(Number),
   });
 });
+
+test("remote shared management lists metadata and sends an explicitly targeted end", async () => {
+  const root = await directory();
+  await writeFile(
+    join(root, ".kiteline.json"),
+    JSON.stringify({
+      device: "device-full-id",
+      workspace: "workspace-full-id",
+      session: "saved-session",
+    }),
+  );
+  const server = await fixture((request, response) =>
+    json(
+      response,
+      request.path === "/api/devices"
+        ? { devices }
+        : { outcome: "succeeded", result: { ended: true } },
+    ),
+  );
+  await save(root, server.url);
+  expect((await cli(root, ["workspace", "list", "--json"])).code).toBe(0);
+  expect((await cli(root, ["shortcuts", "list", "--json"])).code).toBe(0);
+  const rejected = await cli(root, ["terminal", "end", "--json"]);
+  expect(rejected.code).toBe(2);
+  expect(server.requests).toHaveLength(2);
+  const ended = await cli(root, ["terminal", "end", "--session", "chosen", "--json"]);
+  expect(ended.code).toBe(0);
+  expect(JSON.parse(server.requests.at(-1)!.body)).toMatchObject({
+    method: "sessions.end",
+    params: { workspaceId: "workspace-full-id", sessionId: "chosen" },
+  });
+});
+
+test("remote create wait preserves its command and reports ended without conflating snapshot diagnostics", async () => {
+  const root = await directory();
+  await writeFile(join(root, ".kiteline.json"), JSON.stringify({ device: "d", workspace: "w" }));
+  const ended = {
+    reason: "ended",
+    exitCode: 7,
+    explicit: false,
+    snapshotError: { code: "io_error", message: "Final snapshot unavailable" },
+  };
+  const command = "printf '中文 $variable'\nexit 7";
+  const server = await fixture((request, response) => {
+    const { method } = JSON.parse(request.body);
+    json(response, {
+      outcome: "succeeded",
+      result:
+        method === "sessions.create"
+          ? {
+              id: "created",
+              workspaceId: "w",
+              name: "Check",
+              state: "running",
+              webStatus: "available",
+            }
+          : ended,
+    });
+  });
+  await save(root, server.url);
+  const reply = await cli(root, ["terminal", "create", "--command", command, "--wait", "--json"]);
+  expect(reply.code, reply.stdout + reply.stderr).toBe(0);
+  expect(JSON.parse(reply.stdout)).toMatchObject({
+    outcome: "succeeded",
+    result: { sessionId: "created", ...ended },
+  });
+  expect(JSON.parse(server.requests[0]!.body)).toMatchObject({
+    method: "sessions.create",
+    params: { command },
+  });
+  expect(server.requests.map((request) => JSON.parse(request.body).method)).toEqual([
+    "sessions.create",
+    "sessions.wait",
+  ]);
+});
+
+test.each(
+  (["create", "wait"] as const).flatMap((command) =>
+    (["initial", "wait"] as const).flatMap((source) =>
+      [false, true].map((attrs) => ({ command, source, attrs })),
+    ),
+  ),
+)(
+  "remote $command preserves $source confirmed exit when attrs=$attrs and later reads disconnect",
+  async ({ command, source, attrs }) => {
+    for (const structured of [true, false]) {
+      const root = await directory();
+      const ended = {
+        reason: "ended",
+        exitCode: 7,
+        explicit: false,
+        snapshot: terminalScreen(2, { screen: [{ text: "CONFIRMED", wrapped: false }] }),
+      };
+      let delivered = false;
+      const server = await fixture((request, response) => {
+        const { method, params } = JSON.parse(request.body);
+        if (delivered) return response.destroy();
+        if (method === "sessions.create")
+          return json(response, {
+            outcome: "succeeded",
+            result: {
+              id: "created",
+              workspaceId: "w",
+              state: "running",
+              webStatus: "available",
+            },
+          });
+        if (source === "wait" && params.mode === "state" && params.after === undefined)
+          return json(response, {
+            outcome: "succeeded",
+            result: {
+              reason: "matched",
+              record: { id: "", state: "done", appearanceSeq: 1 },
+              snapshot: terminalScreen(1),
+            },
+          });
+        delivered = true;
+        json(response, { outcome: "succeeded", result: ended });
+      });
+      await save(root, server.url);
+      const reply = await cli(root, [
+        "terminal",
+        command,
+        "--device",
+        "d",
+        "--workspace",
+        "w",
+        ...(command === "create" ? ["--command", "exit 7", "--wait"] : ["--session", "s"]),
+        "--tail",
+        "40",
+        ...(attrs ? ["--attrs"] : []),
+        ...(structured ? ["--json"] : []),
+      ]);
+      expect(reply.code, reply.stderr + reply.stdout).toBe(0);
+      if (structured) {
+        const value = JSON.parse(reply.stdout);
+        expect(value).toMatchObject({
+          outcome: "succeeded",
+          result: { reason: "ended", exitCode: 7, explicit: false },
+        });
+        expect(value.result).not.toHaveProperty("session");
+        expect(value.result.snapshot.screen[0].text).toBe("CONFIRMED");
+        expect(value.result).not.toHaveProperty("snapshotError");
+      } else {
+        expect(reply.stderr).toContain("reason=ended");
+        expect(reply.stderr).toContain("exitCode=7");
+        expect(reply.stdout).toContain("CONFIRMED");
+        expect(reply.stderr).not.toContain("snapshot=unavailable");
+      }
+      expect(delivered).toBe(true);
+    }
+  },
+);

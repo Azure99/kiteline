@@ -5,6 +5,7 @@ import type { Socket } from "node:net";
 import { join } from "node:path";
 import { PrivatePipe, connectPrivatePipe } from "@kiteline/shared/windows/pipe";
 import { windowsNative } from "@kiteline/shared/windows/native";
+import { ApiError } from "@kiteline/shared/protocol/client";
 import {
   AppError,
   OperationError,
@@ -143,20 +144,30 @@ export async function localRequest<T>(
   config: Pick<AgentConfig, "runDir"> & { limits: Pick<AgentConfig["limits"], "rpcTimeout"> },
   method: string,
   params: Record<string, unknown> = {},
+  requestSignal?: AbortSignal,
 ): Promise<T> {
-  const signal = AbortSignal.timeout(config.limits.rpcTimeout + agentLimits.localClientGraceMs);
-  const endpoint = await localEndpoint(config.runDir);
+  const rpcTimeout = AbortSignal.timeout(config.limits.rpcTimeout + agentLimits.localClientGraceMs);
+  const signal = requestSignal ? AbortSignal.any([rpcTimeout, requestSignal]) : rpcTimeout;
+  let endpoint: string;
+  try {
+    endpoint = await localEndpoint(config.runDir);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT")
+      throw localConnectionFailure(error);
+    throw error;
+  }
   const socket =
-    process.platform === "win32" ? await connectPrivatePipe(endpoint, signal) : undefined;
-  return new Promise((resolve, reject) => {
+    process.platform === "win32"
+      ? await connectPrivatePipe(endpoint, signal).catch((error: unknown) => {
+          if (signal.aborted) throw error;
+          throw localConnectionFailure(error);
+        })
+      : undefined;
+  return new Promise<T>((resolve, reject) => {
     let sent = false;
     const fail = (error: unknown) => {
       const detail = asError(error);
-      reject(
-        sent && isRpcMethod(method) && rpcTraits[method].responseLoss === "unknown"
-          ? OperationError.from(detail, "unknown")
-          : error,
-      );
+      reject(sent && writesUnknown(method) ? OperationError.from(detail, "unknown") : error);
     };
     const client = request(
       {
@@ -172,16 +183,32 @@ export async function localRequest<T>(
         let bytes = 0;
         response.on("data", (chunk: Buffer) => {
           bytes += chunk.length;
-          if (bytes > limits.controlMessageBytes)
-            response.destroy(new Error("Local result is too large"));
-          else chunks.push(chunk);
+          if (bytes > limits.controlMessageBytes) {
+            fail(new Error("Local result is too large"));
+            response.destroy();
+          } else chunks.push(chunk);
         });
-        response.on("error", fail);
+        response.on("error", (error: Error) => {
+          if (signal.aborted) fail(error);
+          else
+            reject(
+              localConnectionFailure(error, sent && writesUnknown(method) ? "unknown" : undefined),
+            );
+        });
         response.on("end", () => {
           try {
             const reply = JSON.parse(Buffer.concat(chunks).toString()) as Reply<T>;
-            if (reply.outcome === "succeeded") resolve(reply.result);
-            else reject(OperationError.from(reply.error, reply.outcome, reply.result));
+            if (reply.outcome === "succeeded") {
+              if (!Object.hasOwn(reply, "result"))
+                throw new OperationError(
+                  "io_error",
+                  "The RPC reply is incomplete",
+                  isRpcMethod(method) && rpcTraits[method].responseLoss === "unknown"
+                    ? "unknown"
+                    : "failed",
+                );
+              resolve(reply.result);
+            } else reject(OperationError.from(reply.error, reply.outcome, reply.result));
           } catch (error) {
             fail(error);
           }
@@ -191,7 +218,28 @@ export async function localRequest<T>(
     client.on("finish", () => {
       sent = true;
     });
-    client.on("error", fail);
+    client.on("error", (error: Error) => {
+      if (signal.aborted) fail(error);
+      else
+        reject(
+          localConnectionFailure(error, sent && writesUnknown(method) ? "unknown" : undefined),
+        );
+    });
     client.end(JSON.stringify({ method, params }));
   });
+}
+
+function writesUnknown(method: string): boolean {
+  return isRpcMethod(method) && rpcTraits[method].responseLoss === "unknown";
+}
+
+function localConnectionFailure(error: unknown, outcome?: "unknown"): ApiError {
+  const failure = new ApiError(
+    "offline",
+    "Local agent connection is unavailable. Start the agent.",
+    outcome,
+  );
+  failure.category = "connection";
+  failure.cause = error;
+  return failure;
 }

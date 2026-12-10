@@ -1,3 +1,4 @@
+import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -68,7 +69,7 @@ let originalExitCode: typeof process.exitCode;
 const originalTty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
 
 beforeEach(async () => {
-  root = await mkdtemp("/var/tmp/kiteline-maintenance-test-");
+  root = await mkdtemp(join(tmpdir(), "kiteline-maintenance-test-"));
   boundary.source = join(root, "package with spaces");
   Object.assign(boundary.layout, {
     directory: join(root, "program"),
@@ -147,7 +148,8 @@ async function archiveFixture() {
   return archive;
 }
 
-test.runIf(process.platform !== "win32").each([
+// This fixture tests the Unix installer and its inherited management file descriptor.
+test.skipIf(process.platform === "win32").each([
   ["install", [], "Usage: kiteline-agent install"],
   ["install", ["--yes"], "Unknown option '--yes'"],
   ["upgrade", [], "Usage: kiteline-agent upgrade"],
@@ -161,7 +163,7 @@ test.runIf(process.platform !== "win32").each([
   },
 );
 
-const unixActionTest = test.runIf(process.platform === "linux" && process.getuid?.() === 0);
+const unixActionTest = test.skipIf(process.platform !== "linux" || process.getuid?.() !== 0);
 
 unixActionTest(
   "install discards large checksum output and accepts a package path containing spaces",

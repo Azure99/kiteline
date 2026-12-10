@@ -263,7 +263,7 @@ To reset the password, replace `setup-token` in the middle command with `reset-p
 
 ## Backup and restore
 
-The server data directory stores the owner password, login sessions, CLI credentials, device registrations and scheduled-task summaries. Device binding credentials, workspace registrations and scheduled tasks are in each device's agent data directory (see [File locations](reference.en.md#file-locations)); back these up separately on the device. Back up project files using your existing process.
+The server data directory stores the owner password, login sessions, CLI credentials and device registrations. Device binding credentials, workspace registrations and scheduled tasks are in each device's agent data directory (see [File locations](reference.en.md#file-locations)); back these up separately on the device. Back up project files using your existing process.
 
 Stop the server and back up the entire data directory for a consistent copy.
 

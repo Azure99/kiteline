@@ -41,25 +41,29 @@ Linux 和 macOS 的命令入口是 `/usr/local/bin/kiteline-agent`；用 `sudo` 
 
 需要捕获、管道或重定向时用上面的完整调用。
 
-不带参数执行 `kiteline-agent`，或单独使用 `--help`、`-h`，会打印子命令概要；单独使用 `--version` 打印版本号。未知根命令，以及根帮助/版本选项或 `check`、`run`、`doctor` 的多余参数，都会报错并以非零状态退出。`schedule`、`terminal` 及其子命令，以及 `workspace` 和 `workspace list`，提供离线 `--help`；其他子命令的参数以下表为准。
+不带参数执行 `kiteline-agent`，或单独使用 `--help`、`-h`，会打印子命令概要；单独使用 `--version` 打印版本号。未知命令或不支持的参数退出 2。`check`、`doctor`、`run` 及工作区、终端、定时任务命令均提供离线 `--help`，check 和 doctor 还接受 `--json`；维护命令的参数以下表为准。
 
-| 命令                      | 选项                                                                                                                                                                                         | 执行者        | agent 进程   |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- | ------------ |
-| `install`                 | `--user PROJECT_USER`；Windows 另有 `--data-dir PATH`、`--run-dir PATH`                                                                                                                      | root 或管理员 | 无关         |
-| `upgrade`                 | `--archive FILE`（必填）、`--yes`                                                                                                                                                            | root 或管理员 | 必须全部停止 |
-| `uninstall`               | `--purge`、`--yes`                                                                                                                                                                           | root 或管理员 | 必须全部停止 |
-| `check`                   | 无                                                                                                                                                                                           | 项目用户      | 无关         |
-| `bind`                    | `--server URL`（必填）、`--if-unbound`                                                                                                                                                       | 项目用户      | 必须停止     |
-| `run`                     | 无                                                                                                                                                                                           | 项目用户      | 由它启动     |
-| `doctor`                  | 无                                                                                                                                                                                           | 项目用户      | 可选         |
-| `workspace list`          | 无                                                                                                                                                                                           | 项目用户      | 必须运行     |
-| `terminal list`           | `--workspace WORKSPACE_ID`                                                                                                                                                                   | 项目用户      | 必须运行     |
-| `terminal new`            | `--workspace WORKSPACE_ID`、`--shortcut SHORTCUT_ID`                                                                                                                                         | 项目用户      | 必须运行     |
-| `terminal end SESSION_ID` | 无                                                                                                                                                                                           | 项目用户      | 必须运行     |
-| `terminal snapshot`       | `--workspace`、`--session`、`--tail N`、`--attrs`、`--if-changed JSON`、`--json`                                                                                                             | 项目用户      | 必须运行     |
-| `terminal send`           | `--workspace`、显式 `--session`、`--text`/`--paste`/`--key` 三选一、`--enter`、`--if-input EPOCH:INPUTSEQ`、`--timeout-ms N`、`--json`                                                       | 项目用户      | 必须运行     |
-| `terminal wait`           | `--workspace`、`--session`、`--mode MODE`、`--contains TEXT` 或 `--state STATES` 及 `--record-id ID`、`--after EPOCH:SEQ`、`--quiet-ms N`、`--timeout-ms N`、`--tail N`、`--attrs`、`--json` | 项目用户      | 必须运行     |
-| `schedule …`              | 见[定时任务的命令行](scheduled-tasks.md#命令行)                                                                                                                                              | 项目用户      | 必须运行     |
+| 命令                         | 选项                                                                                                                                                                     | 执行者        | agent 进程   |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------- | ------------ |
+| `install`                    | `--user PROJECT_USER`；Windows 另有 `--data-dir PATH`、`--run-dir PATH`                                                                                                  | root 或管理员 | 无关         |
+| `upgrade`                    | `--archive FILE`（必填）、`--yes`                                                                                                                                        | root 或管理员 | 必须全部停止 |
+| `uninstall`                  | `--purge`、`--yes`                                                                                                                                                       | root 或管理员 | 必须全部停止 |
+| `check`                      | `--help`, `--json`                                                                                                                                                       | 项目用户      | 无关         |
+| `bind`                       | `--server URL`（必填）、`--if-unbound`                                                                                                                                   | 项目用户      | 必须停止     |
+| `run`                        | `--help`                                                                                                                                                                 | 项目用户      | 由它启动     |
+| `doctor`                     | `--help`, `--json`                                                                                                                                                       | 项目用户      | 可选         |
+| `guide`                      | `--json`                                                                                                                                                                 | 项目用户      | 无关         |
+| `targets` / `shortcuts list` | `--json`                                                                                                                                                                 | 项目用户      | 必须运行     |
+| `workspace add [PATH]`       | `--name NAME`, `--json`                                                                                                                                                  | 项目用户      | 必须运行     |
+| `workspace remove`           | `--workspace ID`, `--json`                                                                                                                                               | 项目用户      | 必须运行     |
+| `workspace list`             | `--json`                                                                                                                                                                 | 项目用户      | 必须运行     |
+| `terminal list`              | `--workspace WORKSPACE_ID`, `--json`                                                                                                                                     | 项目用户      | 必须运行     |
+| `terminal create`            | `--workspace`, `--name`, `--shortcut` / `--command`, `--wait`, `--timeout-ms`, `--tail`, `--attrs`, `--json`                                                             | 项目用户      | 必须运行     |
+| `terminal end`               | `--workspace`, `--session`, `--json`                                                                                                                                     | 项目用户      | 必须运行     |
+| `terminal snapshot`          | `--workspace`、`--session`、`--tail N`、`--attrs`、`--json`                                                                                                              | 项目用户      | 必须运行     |
+| `terminal send`              | `--workspace`、显式 `--session`、`--text`/`--paste`/`--key` 三选一、`--enter`、`--if-input EPOCH:INPUTSEQ`、`--timeout-ms N`、`--json`                                   | 项目用户      | 必须运行     |
+| `terminal wait`              | `--workspace`、`--session`、`--mode MODE`、`--contains TEXT` 或 `--state STATES`、`--after EPOCH:SEQ`、`--quiet-ms N`、`--timeout-ms N`、`--tail N`、`--attrs`、`--json` | 项目用户      | 必须运行     |
+| `schedule …`                 | 见[定时任务的命令行](scheduled-tasks.md#命令行)                                                                                                                          | 项目用户      | 必须运行     |
 
 表中的项目用户指安装时记录的账户。安装后以其他账户执行会报错 `Use project user PROJECT_USER to run this command`。
 
@@ -76,20 +80,21 @@ Linux 和 macOS 的命令入口是 `/usr/local/bin/kiteline-agent`；用 `sudo` 
 
 ### 终端与工作区
 
-- `workspace list` 每行输出 `WORKSPACE_ID`、名称和路径，以 Tab 分隔。工作区只能在网页中添加或移除。
-- `terminal list` 每行输出 `SESSION_ID`、`WORKSPACE_ID`、状态和名称；`--workspace` 只列出该工作区的会话。
-- `terminal new` 创建会话，打印 `SESSION_ID` 后退出，不要求交互终端。`--shortcut` 用快捷方式启动：新设备预置的快捷方式 ID 是 `claude`、`codex` 和 `opencode`；在“终端设置”中新增的快捷方式使用随机 ID，可在 agent 数据目录的 `agent.json` 的 `shortcuts` 中查到。
-- `terminal end SESSION_ID` 不经确认直接结束会话及其中的程序。
+- `workspace list` 列出工作区 ID、名称和路径。`workspace add [PATH]` 登记已有目录，省略路径时使用当前目录；`workspace remove --workspace ID` 撤销登记，保留文件。有会话时返回 `busy`。
+- `targets` 列出本机设备 ID 及工作区。`shortcuts list` 列出快捷方式 ID、名称和命令；新设备预置 `claude`、`codex` 和 `opencode`。
+- `terminal list` 列出会话与工作区 ID、名称、进程和记录状态，以及程序上报的状态。本机不带 `--workspace` 时列出全部工作区。没有上报时文本明确写 `no status reported`，JSON 为 `programStatus: null`。
+- `terminal create` 创建会话，不要求交互终端。`--command STRING` 将字符串原样交给配置的登录 Shell，与 `--shortcut` 互斥。使用目标 agent 的环境，不传递调用方变量；登录脚本输出与命令输出在同一屏。
+- `terminal create --wait` 建好会话后采用不带筛选条件的 `terminal wait`。会话 ID 会立即以 `sessionId=ID` 写到 stderr，文本和 JSON 都写；stdout 只放最后一份结果，合并 stderr 后不能当 JSON 解析。结束结果保留 sessionId 与真实退出信息，不附创建时的旧会话状态；超时和 `partial` 仍附已确认的会话信息。创建已确认、尚未确认结束时，观察失败返回 `partial`、ID、原始错误和核查命令，不要重新创建同一命令。
+- `terminal wait` 不带 `--mode`、`--state`、`--contains` 时等到程序退出，默认总时限 60 秒；`--timeout-ms` 可指定更长的正安全整数毫秒值。程序报告状态、位置 reset/gap 都不结束等待；recorder 不可用时继续等自然退出，到时限仍不可用才报 `recording_unavailable`。超时返回当前画面、程序状态和核查命令。核查命令位于 JSON 信封顶层 `verification`，文本以 `Verification command:` 写到 stderr；原样执行会保留等待种类、调用选项与目标。
+- 安静等待要显式写 `--mode quiet`，它和 `--mode change` 默认总时限仍为 1 秒；`--state`、`--contains` 的默认总时限为 60 秒。安静、状态或文字匹配都不能证明程序退出。
+- `terminal end --workspace W --session S` 不经确认直接结束指定会话及其中的程序。两个入口的 send/end 均要求显式 `--session`。
+- `guide` 打印与二进制同版本的英文 agent 工作流指南，远程 CLI 也可使用。
 
-Kiteline 新建的终端带有环境变量 `KITELINE_WORKSPACE_ID` 和 `KITELINE_SESSION_ID`，显式选项优先。`new` 默认使用所在终端的工作区，没有默认时必须给 `--workspace`。`snapshot` 和 `wait` 默认使用两项 ID。`send` 始终要求显式 `--session`，只默认工作区。远程 `kiteline` 使用当前目录 `.kiteline.json` 中的默认目标。
+Kiteline 终端带有 `KITELINE_WORKSPACE_ID` 和 `KITELINE_SESSION_ID`，显式选项优先。本机 create 和会话操作默认使用工作区，snapshot/wait 还默认使用会话；远程 `kiteline` 从当前目录 `.kiteline.json` 读取默认目标，见 [CLI 指南](cli.md#选择目标)。
 
-`wait` 默认安静窗口 300 ms，quiet/change 默认超时 1,000 ms，state/contains 默认总超时 10,000 ms；quiet/change 和 send 的 timeout 接受 1–10,000 ms。state/contains 的总超时可以超过 10,000 ms。用法见[用短命令操作终端](cli.md#用短命令操作终端)，参数规则见 `terminal COMMAND --help`。
+会话已确认结束后，wait/snapshot 可返回 `ended`，包含 `exitCode`（未知时为 null）、`explicit`，以及可选的终屏和 `snapshotError` 诊断。显式结束的终屏可能缺少录制停止后写出的最后输出；正常显式结束不带 `snapshotError`。`explicit=true` 表示程序仍在运行时被明确结束，`false` 表示未确认是运行中被明确结束，包括自然退出和结束原因未知；不能根据退出码是否为空推断。没有终屏时文本在 stderr 标记 `snapshot=unavailable`。agent 在内存保留最多 64 条结果，没有期限，重启丢失；每条 UTF-8 JSON 上限为 512 KiB。画面过大时从顶部丢弃整行，以 `screenOmitted` 表示行数。只保留终屏，不保留滚屏；有效 `--tail` 不改变结果，`--attrs` 请求保留的样式。终屏按同一份带样式结果的大小裁剪，不带 `--attrs` 也只返回已保留的行。要完整输出，请让命令写入工作区文件。`not_found` 不证明底层程序已经退出。
 
-这些本机命令成功时退出 0，用法错误退出 2，结果未确认（`unknown`）时退出 3，其他失败退出 1。录制器在请求期间退出时，`snapshot`、`wait` 返回 `failed`，`send` 返回 `unknown`；未收到请求应答而超时时也返回 `unknown`。
-
-snapshot/send/wait 使用 `--json` 时，失败也在 stdout 返回 `{outcome, error}`，回复有结果时包含 `result`。其余失败诊断写入 stderr，格式为 `code: message`；回复已有 `sessionId` 时追加 ` (sessionId=...)`。
-
-`new`/`end` 结果未确认时，用 `terminal list` 核查；`send` 结果未确认时，用 `terminal snapshot` 查看输入位置和画面，再决定是否重发。退出 1 也不保证操作没有执行。`recording_unavailable` 的处理见[记录不可用时](cli.md#记录不可用时)。
+管理调用成功退出 0，设备端失败（包括 `invalid_argument`）和部分结果退出 1，本地用法或配置错误退出 2，结果未确认退出 3。子命令的 `exitCode` 是结果数据，不是 CLI 的退出码。`--json` 在 stdout 输出 `{outcome,result}` 或 `{outcome,error,result?}`；文本错误在 stderr 使用 `outcome [code] message`。server 明确报告设备离线时，`terminal` 的读取和等待命令返回 `failed [offline]`、退出 1，并附核查命令。本机 IPC 连接失败也按 `offline` 报告。远程 CLI 与 server 之间的网络 I/O 故障保留原 I/O 错误；写请求已经发出但失去回执时仍返回 `unknown`、退出 3。创建已确认后的观察失败仍返回 `partial` 和会话信息。未确认结果附核查命令，先观察再决定是否重复。`recording_unavailable` 的处理见[记录不可用时](cli.md#记录不可用时)。
 
 ## server 环境变量
 
@@ -364,40 +369,40 @@ agent 正在运行时，`kiteline-agent doctor` 会显示 server 连接状态和
 
 报错原文是英文；表中引用的是其中的关键部分。
 
-| 现象或报错                                                                           | 原因                                                                                          | 处理                                                                             |
-| ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| 设备显示“版本不匹配”；agent 日志 `HTTP 426. agent version … does not match server …` | agent 与 server 版本不同                                                                      | [升级 agent](devices.md#升级-agent)                                              |
-| 网页提示“Web … / Server …：远程操作已暂停。”                                         | server 升级后，打开中的页面还是旧版本                                                         | 复制未保存的内容后点“刷新页面”                                                   |
-| 初始化或登录时提示“该请求未获允许。” `[forbidden] Origin mismatch`                   | 未设置 `KITELINE_TRUST_PROXY_PROTO=1`，或反向代理改写了 `Host`                                | 改正后重启 server，见 [HTTPS 与反向代理](server.md#https-与反向代理)             |
-| 400 `Invalid X-Forwarded-Proto`                                                      | 反向代理追加而非覆盖该头，或值不是单个 `http` 或 `https`                                      | 让反向代理用 `https` 覆盖该头，见 [HTTPS 与反向代理](server.md#https-与反向代理) |
-| 网页能打开，但终端无法连接、设备一直离线                                             | 反向代理没有转发 WebSocket Upgrade                                                            | 开启 WebSocket 转发，见 [HTTPS 与反向代理](server.md#https-与反向代理)           |
-| 下载或开发服务页面长时间无响应、大文件上传失败                                       | 反向代理缓冲了响应或请求，或限制了上传大小                                                    | 关闭缓冲、放开上传大小，见 [HTTPS 与反向代理](server.md#https-与反向代理)        |
-| 400 `Invalid Host header`                                                            | 请求有多个 Host 头，或 Host 含非法字符                                                        | 检查反向代理的 Host 设置                                                         |
-| `Setup credentials are invalid or expired`                                           | token 输错或已过期                                                                            | 生成新 token，见[重置初始化 token 与密码](server.md#重置初始化-token-与密码)     |
-| `Already initialized`                                                                | 已设置拥有者密码，`setup-token` 只能在此之前使用                                              | 用 `reset-password`                                                              |
-| `Lock file is already being held`                                                    | 同一数据目录上已有 server 或 agent 在运行                                                     | 先停止正在运行的进程                                                             |
-| `Agent … directory is already locked`（Windows）                                     | 同一数据目录或运行目录上已有 agent 在运行                                                     | 先停止正在运行的进程                                                             |
-| 429 `Too many attempts; try again later`                                             | 一分钟内尝试次数超限                                                                          | 等待一分钟后重试                                                                 |
-| 400 `Expected one valid X-Real-IP from the trusted proxy`                            | 可信直接代理没有覆盖一个有效的客户端 IP                                                       | 按[反代配置](server.md#https-与反向代理)覆盖 `X-Real-IP`                         |
-| `Binding code is invalid, expired, or already used`                                  | 绑定码已过期或已被使用                                                                        | 在网页重新生成命令，见[用网页命令接入](devices.md#用网页命令接入)                |
-| `This installation is already bound`                                                 | 接入命令带 `--if-unbound`，而设备已经绑定                                                     | 直接 `kiteline-agent run`；要重新绑定见[重新绑定](devices.md#重新绑定)           |
-| `Binding result is unknown`                                                          | 绑定请求发出后连接中断                                                                        | 在网页核对设备列表，见[重新绑定](devices.md#重新绑定)                            |
-| `Device is not bound; run kiteline-agent bind`                                       | agent 数据目录中没有 `connection.json`                                                        | 绑定，或检查 `KITELINE_AGENT_HOME` 是否指向原目录                                |
-| agent 日志 `HTTP 401. Invalid device credentials`，随后 `Remote connection stopped`  | 设备已在网页删除，或凭据属于另一个 server                                                     | [重新绑定](devices.md#重新绑定)                                                  |
-| `Remote connection stopped: … (4003: device_deleted)`                                | 设备在网页中被删除                                                                            | [重新绑定](devices.md#重新绑定)                                                  |
-| `Remote connection stopped: … (4001: connection_replaced)`                           | 另一个使用相同凭据的 agent 连上了 server，常见于复制了数据目录的机器或容器                    | 见[重新绑定](devices.md#重新绑定)                                                |
-| `UTF-8 locale: Character map is …`                                                   | 启动环境的 locale 不是 UTF-8                                                                  | 设置已安装的 UTF-8 locale，见[支持的系统与准备](devices.md#支持的系统与准备)     |
-| `git: spawn git ENOENT`                                                              | 启动环境的 `PATH` 中没有 Git                                                                  | 安装 Git 或修正 `PATH`，见[支持的系统与准备](devices.md#支持的系统与准备)        |
-| `git: Native executable not found in the current PATH: git`                          | Windows 上启动环境的 `PATH` 中没有 Git                                                        | 安装 Git 或修正 `PATH`                                                           |
-| `Agent installation is busy`；Windows 上为 `Installation is busy`                    | 升级或卸载时仍有 `kiteline-agent` 进程在使用这份安装                                          | 停止 `run` 和服务，等待其他命令结束后重试，见[升级 agent](devices.md#升级-agent) |
-| `Agent installation is being changed`                                                | 这份安装正在升级或卸载                                                                        | 等维护命令结束后重试                                                             |
-| `Another installation operation is running`                                          | 另一条安装、升级或卸载命令正在运行                                                            | 等它结束后重试                                                                   |
-| `Installation lock changed; invoke the current launcher again`                       | 命令启动期间这份安装被完整卸载或重装                                                          | 重新执行命令                                                                     |
-| `… uses the installation configuration`                                              | 执行接入命令的 Shell 中设置了 `KITELINE_AGENT_HOME` 或 `KITELINE_AGENT_RUN_DIR`               | 取消这两个变量；自定义目录的设置方法见 [agent 环境变量](#agent-环境变量)         |
-| 本机命令报 `connect ENOENT …/agent.sock` 或 `connect ECONNREFUSED …/agent.sock`      | agent 未运行（ECONNREFUSED 表示 agent 异常退出后留下了旧 socket），或命令解析到不同的运行目录 | 启动 agent；确认用户和目录与 `run` 一致                                          |
-| `Device channel limit reached`                                                       | 该设备上同时打开的终端显示、文件传输和开发服务请求达到上限                                    | 关闭不用的终端显示和页面                                                         |
-| agent 异常退出后留下终端会话                                                         | agent 被强制结束或崩溃时不清理终端会话                                                        | 见[清理遗留的终端会话](#清理遗留的终端会话)                                      |
-| “此设备的任务存储不可用。”                                                           | agent 无法读取 `tasks/` 中的文件                                                              | 见 [agent 重启后的核查](scheduled-tasks.md#agent-重启后的核查)                   |
+| 现象或报错                                                                           | 原因                                                                            | 处理                                                                                           |
+| ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| 设备显示“版本不匹配”；agent 日志 `HTTP 426. agent version … does not match server …` | agent 与 server 版本不同                                                        | [升级 agent](devices.md#升级-agent)                                                            |
+| 网页提示“Web … / Server …：远程操作已暂停。”                                         | server 升级后，打开中的页面还是旧版本                                           | 复制未保存的内容后点“刷新页面”                                                                 |
+| 初始化或登录时提示“该请求未获允许。” `[forbidden] Origin mismatch`                   | 未设置 `KITELINE_TRUST_PROXY_PROTO=1`，或反向代理改写了 `Host`                  | 改正后重启 server，见 [HTTPS 与反向代理](server.md#https-与反向代理)                           |
+| 400 `Invalid X-Forwarded-Proto`                                                      | 反向代理追加而非覆盖该头，或值不是单个 `http` 或 `https`                        | 让反向代理用 `https` 覆盖该头，见 [HTTPS 与反向代理](server.md#https-与反向代理)               |
+| 网页能打开，但终端无法连接、设备一直离线                                             | 反向代理没有转发 WebSocket Upgrade                                              | 开启 WebSocket 转发，见 [HTTPS 与反向代理](server.md#https-与反向代理)                         |
+| 下载或开发服务页面长时间无响应、大文件上传失败                                       | 反向代理缓冲了响应或请求，或限制了上传大小                                      | 关闭缓冲、放开上传大小，见 [HTTPS 与反向代理](server.md#https-与反向代理)                      |
+| 400 `Invalid Host header`                                                            | 请求有多个 Host 头，或 Host 含非法字符                                          | 检查反向代理的 Host 设置                                                                       |
+| `Setup credentials are invalid or expired`                                           | token 输错或已过期                                                              | 生成新 token，见[重置初始化 token 与密码](server.md#重置初始化-token-与密码)                   |
+| `Already initialized`                                                                | 已设置拥有者密码，`setup-token` 只能在此之前使用                                | 用 `reset-password`                                                                            |
+| `Lock file is already being held`                                                    | 同一数据目录上已有 server 或 agent 在运行                                       | 先停止正在运行的进程                                                                           |
+| `Agent … directory is already locked`（Windows）                                     | 同一数据目录或运行目录上已有 agent 在运行                                       | 先停止正在运行的进程                                                                           |
+| 429 `Too many attempts; try again later`                                             | 一分钟内尝试次数超限                                                            | 等待一分钟后重试                                                                               |
+| 400 `Expected one valid X-Real-IP from the trusted proxy`                            | 可信直接代理没有覆盖一个有效的客户端 IP                                         | 按[反代配置](server.md#https-与反向代理)覆盖 `X-Real-IP`                                       |
+| `Binding code is invalid, expired, or already used`                                  | 绑定码已过期或已被使用                                                          | 在网页重新生成命令，见[用网页命令接入](devices.md#用网页命令接入)                              |
+| `This installation is already bound`                                                 | 接入命令带 `--if-unbound`，而设备已经绑定                                       | 直接 `kiteline-agent run`；要重新绑定见[重新绑定](devices.md#重新绑定)                         |
+| `Binding result is unknown`                                                          | 绑定请求发出后连接中断                                                          | 在网页核对设备列表，见[重新绑定](devices.md#重新绑定)                                          |
+| `Device is not bound; run kiteline-agent bind`                                       | agent 数据目录中没有 `connection.json`                                          | 绑定，或检查 `KITELINE_AGENT_HOME` 是否指向原目录                                              |
+| agent 日志 `HTTP 401. Invalid device credentials`，随后 `Remote connection stopped`  | 设备已在网页删除，或凭据属于另一个 server                                       | [重新绑定](devices.md#重新绑定)                                                                |
+| `Remote connection stopped: … (4003: device_deleted)`                                | 设备在网页中被删除                                                              | [重新绑定](devices.md#重新绑定)                                                                |
+| `Remote connection stopped: … (4001: connection_replaced)`                           | 另一个使用相同凭据的 agent 连上了 server，常见于复制了数据目录的机器或容器      | 见[重新绑定](devices.md#重新绑定)                                                              |
+| `UTF-8 locale: Character map is …`                                                   | 启动环境的 locale 不是 UTF-8                                                    | 设置已安装的 UTF-8 locale，见[支持的系统与准备](devices.md#支持的系统与准备)                   |
+| `git: spawn git ENOENT`                                                              | 启动环境的 `PATH` 中没有 Git                                                    | 安装 Git 或修正 `PATH`，见[支持的系统与准备](devices.md#支持的系统与准备)                      |
+| `git: Native executable not found in the current PATH: git`                          | Windows 上启动环境的 `PATH` 中没有 Git                                          | 安装 Git 或修正 `PATH`                                                                         |
+| `Agent installation is busy`；Windows 上为 `Installation is busy`                    | 升级或卸载时仍有 `kiteline-agent` 进程在使用这份安装                            | 停止 `run` 和服务，等待其他命令结束后重试，见[升级 agent](devices.md#升级-agent)               |
+| `Agent installation is being changed`                                                | 这份安装正在升级或卸载                                                          | 等维护命令结束后重试                                                                           |
+| `Another installation operation is running`                                          | 另一条安装、升级或卸载命令正在运行                                              | 等它结束后重试                                                                                 |
+| `Installation lock changed; invoke the current launcher again`                       | 命令启动期间这份安装被完整卸载或重装                                            | 重新执行命令                                                                                   |
+| `… uses the installation configuration`                                              | 执行接入命令的 Shell 中设置了 `KITELINE_AGENT_HOME` 或 `KITELINE_AGENT_RUN_DIR` | 取消这两个变量；自定义目录的设置方法见 [agent 环境变量](#agent-环境变量)                       |
+| 本机读取命令报 `failed [offline]`                                                    | 本机 agent 连接不可用，可能未运行或用户、运行目录不一致                         | 核对用户和[目录](#agent-环境变量)，未运行时启动 agent；输出含义见[终端与工作区](#终端与工作区) |
+| `Device channel limit reached`                                                       | 该设备上同时打开的终端显示、文件传输和开发服务请求达到上限                      | 关闭不用的终端显示和页面                                                                       |
+| agent 异常退出后留下终端会话                                                         | agent 被强制结束或崩溃时不清理终端会话                                          | 见[清理遗留的终端会话](#清理遗留的终端会话)                                                    |
+| “此设备的任务存储不可用。”                                                           | agent 无法读取 `tasks/` 中的文件                                                | 见 [agent 重启后的核查](scheduled-tasks.md#agent-重启后的核查)                                 |
 
 ### 清理遗留的终端会话
 
@@ -406,7 +411,7 @@ agent 被强制结束或崩溃时（Windows 上包括直接关闭前台 agent �
 - Linux 和 macOS：会话中的程序继续运行，新启动的 agent 不接管它们。使用示例 systemd 单元或以 agent 为主进程的容器（如[在容器中运行](devices-advanced.md#在容器中运行)中的示例）时，它们随 agent 一起结束；前台运行或使用 launchd 时会留下来。
 - Windows：会话中的程序随 agent 一起结束，但会话目录留在运行目录中。其中的 `pane.json` 保存了 agent 的完整环境变量，可能含有令牌等敏感信息。
 
-清理前先确认没有 agent 在使用这个运行目录：`kiteline-agent terminal list` 报 `connect ENOENT` 或 `connect ECONNREFUSED`。
+以运行 agent 的项目用户操作，先核对实际使用的[数据和运行目录](#agent-环境变量)。清理前按[后台运行](devices.md#后台运行)中的相应运行方式停止 agent 及对应服务，并确认该 agent 进程已经退出。本机命令的 `offline` 只说明连接不可用，不能作为进程退出的证明。
 
 Linux 和 macOS 上以项目用户执行：
 

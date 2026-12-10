@@ -111,11 +111,11 @@ kiteline terminal attach
 
 ```sh
 kiteline targets
-kiteline inspect --device DEVICE_ID --workspace WORKSPACE_ID
+kiteline workspace list --device DEVICE_ID
 kiteline terminal list --device DEVICE_ID --workspace WORKSPACE_ID
 ```
 
-`targets` lists full device and workspace IDs, names, online status and paths. Workspace paths for offline devices come from the last snapshot. `inspect` also lists the workspace's current terminal sessions and requires an online device. Distinguish identical names by full IDs; the CLI does not guess by name.
+`targets` lists full device and workspace IDs, names, online status and paths. Workspace paths for offline devices come from the last snapshot. `workspace list` lists one device's workspace metadata; `terminal list` requires an online device. Distinguish identical names by full IDs; the CLI does not guess by name.
 
 Put `.kiteline.json` in the current directory to avoid repeating targets:
 
@@ -133,26 +133,28 @@ The CLI reads this file only in the current directory, without searching parents
 kiteline terminal create --name work
 # Put the returned session ID in cwd .kiteline.json, then:
 kiteline terminal snapshot
-kiteline terminal send --text 'pwd; git status --short' --enter
-kiteline terminal wait
+kiteline terminal send --session SESSION_ID --text 'pwd; git status --short' --enter
+kiteline terminal wait --mode quiet
 kiteline terminal snapshot --tail 40
 kiteline web url
 ```
 
-Each call is a separate short command; terminal and shell state remain on the device.
+Each call is a separate short command; terminal and shell state remain on the device. Target rules are in the [reference](reference.en.md#terminals-and-workspaces).
+
+For a finite command, use `kiteline terminal create --command './ci-check.sh' --wait --json`. Read the returned child `exitCode`; See the [reference](reference.en.md#terminals-and-workspaces) for management call exit codes. If observation fails after creation but before confirmed exit, keep the `partial` result's session ID and observe it instead of starting another command.
 
 - `terminal send` success confirms only that input was delivered, not command completion. Observe with `snapshot` or `wait` before deciding what to do next. The CLI does not resend input automatically.
-- `terminal wait` returns the current screen after output becomes quiet or the wait times out. Quiet does not mean task completion.
+- `terminal wait` waits for process exit by default. On timeout, execute the printed verification command unchanged until ended. Use explicit `--mode quiet` only to wait for output to stop; quiet does not prove completion.
 - `terminal resize` changes the shared terminal size for every client.
 - The CLI has no Git or scheduled-task commands; use native tools in the terminal.
 - `kiteline web url` returns the same terminal's workbench link. `web url --path PATH` returns a file link without checking existence.
 
-For conditional input (`--if-input`), incremental observation (`--if-changed`), style intervals (`--attrs`) and deadlines, see `kiteline terminal <command> --help`. The mechanisms are described in [Remote observation (Chinese)](../design/terminal.md#远程观察).
+For conditional input (`--if-input`), style intervals (`--attrs`) and deadlines, see `kiteline terminal <command> --help`. The mechanisms are described in [Remote observation (Chinese)](../design/terminal.md#远程观察).
 
 To wait for a reported completion, waiting for input, or error after an observed position:
 
 ```sh
-kiteline terminal wait --state done,blocked,error --after EPOCH:SEQ --timeout-ms 60000 --json
+kiteline terminal wait --state blocked,done,error,idle --after EPOCH:SEQ --timeout-ms 60000 --json
 ```
 
 Build `EPOCH:SEQ` from `result.position` in a previous JSON snapshot reply, or `result.before` in a send reply. Without `--after`, the wait checks current reports first and waits for new reports if none match.
@@ -160,11 +162,12 @@ Build `EPOCH:SEQ` from `result.position` in a previous JSON snapshot reply, or `
 Read `result.reason` to decide what to do next:
 
 - `matched`: the matching report is in `result.record`. Read the terminal output to judge the result; a reported done state does not prove task success.
-- `timeout`: no report matched within the timeout. You can continue waiting if needed.
+- `timeout`: no report matched within the timeout. To continue, execute the printed [verification command](reference.en.md#terminals-and-workspaces) unchanged.
+- `ended`: the session ended. Inspect `exitCode` and the retained end result. See [retained results](reference.en.md#terminals-and-workspaces).
 - `gap`: some report history after the starting position is no longer retained.
 - `reset`: terminal recording has reset. For `gap` or `reset`, inspect the returned screen before deciding whether to continue from the new position.
 
-To continue, build the next `--after` from `result.snapshot.position`, keeping the same target. State selection and parameter rules are in `terminal wait --help`; history and batch boundaries are described in [Remote observation (Chinese)](../design/terminal.md#远程观察).
+State selection and parameter rules are in `terminal wait --help`; history and batch boundaries are described in [Remote observation (Chinese)](../design/terminal.md#远程观察).
 
 ### Local terminal commands
 
@@ -176,13 +179,13 @@ kiteline-agent terminal send --workspace WORKSPACE_ID --session SESSION_ID --tex
 kiteline-agent terminal wait --workspace WORKSPACE_ID --session SESSION_ID --contains 'kiteline-ready' --timeout-ms 30000 --json
 ```
 
-All three commands select the same workspace and session. `kiteline-agent terminal --help` does not need a running agent. Target defaults, output and timeout limits are listed in [the reference](reference.en.md#terminals-and-workspaces). To start a shortcut, use remote `terminal create --shortcut ID` or local `terminal new --shortcut ID`.
+All three commands select the same workspace and session. `kiteline-agent terminal --help` does not need a running agent. Target defaults, output and timeout limits are listed in [the reference](reference.en.md#terminals-and-workspaces). Use `terminal create --shortcut ID` with either entry to start a shortcut.
 
 ### When recording is unavailable
 
-When a command returns `recording_unavailable`, the terminal program is usually still running and attach remains available. To use short-command or workbench observation, check the status with the remote `kiteline terminal list` command, then run `kiteline terminal recover`. Recovery does not restart the program, but discards the old web history and may briefly resize the terminal for a redraw. A `recovering` reply means only that the request was accepted; use `kiteline terminal snapshot` to check availability afterward. There is no local `recover` command.
+The default exit wait keeps waiting while recording is unavailable; see the [reference](reference.en.md#terminals-and-workspaces). When another observation command returns `recording_unavailable`, the terminal program is usually still running and attach remains available. To use short-command or workbench observation, check the status with the remote `kiteline terminal list` command, then run `kiteline terminal recover`. Recovery does not restart the program, but discards the old web history and may briefly resize the terminal for a redraw. A `recovering` reply means only that the request was accepted; use `kiteline terminal snapshot` to check availability afterward. There is no local `recover` command.
 
-Observations over 1 MiB return `limit_exceeded` while the terminal keeps running. Retry with less `--tail`, without `--attrs`, or with a smaller terminal size.
+Live-session observations over 1 MiB return `limit_exceeded` while the terminal keeps running. Retry with less `--tail`, without `--attrs`, or with a smaller terminal size. For retained results of ended sessions, see the [reference](reference.en.md#terminals-and-workspaces).
 
 ## Transfer files
 
@@ -200,15 +203,4 @@ kiteline web url --path 'notes/design copy.md'
 
 ## Output and exit codes
 
-Default output is readable text. With `--json`, stdout contains a structured reply with `outcome`, `result`, or `error.code`. Prompts and diagnostics use stderr. The CLI does not retry automatically.
-
-| Exit | Meaning                                                                                                                                        |
-| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0    | The operation or observation succeeded.                                                                                                        |
-| 1    | A remote failure (including `invalid_argument`), partial failure, or read transport failure; partial results and diagnostics remain available. |
-| 2    | A local error, such as an argument, configuration, default-target, or local file I/O error.                                                    |
-| 3    | The request may have taken effect, but its result is unknown. Observe before deciding what to do next.                                         |
-
-An unknown result always exits 3, such as a local read failure during upload that leaves the write outcome uncertain. Missing or invalid local target configuration exits 2; a target not found on the device exits 1.
-
-JSON requests wait at most 30 seconds. File transfers end after 120 consecutive seconds without progress. `--help` and `--version` do not require a server connection.
+See the [terminal and workspace reference](reference.en.md#terminals-and-workspaces) for management call exit codes, explicit targets, ended results, and verification command fields. File transfers end after 120 consecutive seconds without progress. Help and version checks do not require a server connection.

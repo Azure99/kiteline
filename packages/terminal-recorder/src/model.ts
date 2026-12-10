@@ -519,7 +519,7 @@ export class Model {
           let matched: ObservedProgramStatusRecord | undefined;
           if (options.mode === "state") {
             const matches = (record: ProgramStatusRecord) =>
-              record.id === (options.recordId ?? "") && options.states.includes(record.state);
+              record.id === "" && options.states.includes(record.state);
             if (stateAfter === undefined) matched = this.programStatus.find(matches);
             else if (position.epoch !== stateAfter.epoch) reason = "reset";
             else {

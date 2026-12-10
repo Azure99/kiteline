@@ -1,7 +1,10 @@
+import { promisify } from "node:util";
+import { powershellQuote, shellQuote } from "@kiteline/shared/template";
+import { tmpdir } from "node:os";
 import { afterEach, expect, test } from "vitest";
-import { spawn } from "node:child_process";
+import { spawn, execFile } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingHttpHeaders, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
@@ -11,8 +14,8 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-async function directory() {
-  const root = await mkdtemp("/var/tmp/kiteline-cli-files-");
+async function directory(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "kiteline-cli-files-"));
   cleanups.push(() => rm(root, { recursive: true, force: true }));
   await writeFile(
     join(root, ".kiteline.json"),
@@ -96,6 +99,9 @@ function cli(root: string, server: string, args: string[], keepStdinOpen = false
 const binary = Buffer.from(Array.from({ length: 150_017 }, (_, index) => index % 256));
 const remotePath = "目录/file name.bin";
 const uploaded = { path: remotePath, size: binary.length };
+const verification = `${process.platform === "win32" ? "kiteline.ps1" : "kiteline"} web url --device device-id --workspace workspace-id --path ${(process.platform === "win32" ? powershellQuote : shellQuote)(remotePath)} --json`;
+const verificationNote =
+  "Open the returned URL and inspect the actual file before repeating the upload.";
 const conflict = {
   code: "conflict",
   message: "Target already exists",
@@ -244,7 +250,7 @@ test("HTTP errors and truncated download bodies report failed with the incomplet
       outcome: "failed",
       error: { code: value ? "io_error" : "conflict" },
     });
-    expect(result.error.message).toContain(output);
+    expect(result.error.message).toContain(JSON.stringify(output));
     expect(result.error.message).toContain("did not complete");
     if (!value) expect(result.error.details).toEqual(conflict.details);
     expect(await readFile(output)).toEqual(value ? prefix : Buffer.alloc(0));
@@ -383,7 +389,12 @@ test("explicit replacement maps the version and preserves HTTP 200 failed and un
     ]);
     expect(reply.code, reply.stdout + reply.stderr).toBe(code);
     expect(reply.stderr).toBe("");
-    expect(JSON.parse(reply.stdout)).toEqual({ outcome: value, error: conflict, result: uploaded });
+    expect(JSON.parse(reply.stdout)).toEqual({
+      outcome: value,
+      error: conflict,
+      result: uploaded,
+      ...(value === "unknown" ? { verification, verificationNote } : {}),
+    });
     expect(JSON.parse(server.requests.at(-2)!.body.toString()).params).toEqual({
       workspaceId: "workspace-id",
       path: remotePath,
@@ -421,6 +432,8 @@ test.each([
   expect(JSON.parse(reply.stdout)).toEqual({
     outcome: "unknown",
     error: { code: "io_error", message: "The file write result is incomplete" },
+    verification,
+    verificationNote,
   });
 });
 
@@ -532,3 +545,56 @@ test("file Web links validate the selected workspace and ignore its default sess
     params: { workspaceId: "other-workspace" },
   });
 });
+
+test
+  .skipIf(process.platform === "win32")
+  .each(["目录/quote ' and spaces.bin", "--help", "-folder/file.bin"])(
+  "unknown upload verification executes unchanged for path %s",
+  async (path) => {
+    const root = await directory();
+    const input = join(root, "input.bin");
+    await writeFile(input, binary);
+    const server = await fixture((request, response) => {
+      if (request.url.pathname.endsWith("/rpc"))
+        return json(response, { outcome: "succeeded", result: { sessions: [] } });
+      json(
+        response,
+        request.method === "POST"
+          ? { channelId: "upload-channel" }
+          : { outcome: "unknown", error: conflict },
+      );
+    });
+    const reply = await cli(root, server.url, [
+      "files",
+      "upload",
+      "--file",
+      input,
+      "--json",
+      "--",
+      path,
+    ]);
+    const unknown = JSON.parse(reply.stdout);
+    expect(reply.code).toBe(3);
+    expect(unknown.verificationNote).toBe(verificationNote);
+    const bin = join(root, "bin");
+    await mkdir(bin);
+    await writeFile(
+      join(bin, "kiteline"),
+      `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(resolve("packages/cli/dist/main.js"))} "$@"\n`,
+      { mode: 0o755 },
+    );
+    const opened = await promisify(execFile)("/bin/sh", ["-c", unknown.verification], {
+      cwd: root,
+      env: {
+        ...process.env,
+        PATH: bin + ":" + process.env.PATH,
+        KITELINE_URL: server.url,
+        KITELINE_TOKEN: "file-test-token",
+        NO_PROXY: "127.0.0.1",
+        no_proxy: "127.0.0.1",
+      },
+    });
+    expect(new URL(JSON.parse(opened.stdout).result.url).searchParams.get("file")).toBe(path);
+    expect(server.requests.map((request) => request.method)).toEqual(["POST", "PUT", "POST"]);
+  },
+);

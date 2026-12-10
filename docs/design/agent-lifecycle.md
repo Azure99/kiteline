@@ -93,8 +93,8 @@ Windows 的 `uninstall --purge` 可能在移除 PATH 或删除部分数据之后
 
 退出码：
 
-- Linux 和 macOS：正常停止为 0，启动失败或清理失败为 1。
-- Windows 经命令入口：Ctrl-C 停止为 130，Ctrl-Break 为 131，出错为 1。Node 退出后其进程集合中仍有进程时，入口结束这些进程并报告错误；入口自身无法管理进程集合时为 125。
+- Linux 和 macOS：正常停止为 0，清理失败为 1；命令及配置错误按[参考](../guide/reference.md#终端与工作区)分类。
+- Windows 经命令入口：Ctrl-C 停止为 130，Ctrl-Break 为 131。未中断且入口无错误时，保留 Node 的命令退出码，分类见[参考](../guide/reference.md#终端与工作区)；入口或进程清理失败为 1。Node 退出后其进程集合中仍有进程时，入口结束这些进程并报告错误；入口自身无法管理进程集合时为 125。
 
 服务管理器必须用上述信号（Windows 为控制台 Ctrl 事件）停止 agent，并留出足够的停止时间（示例服务配置为 45 秒；agent 等 recorder 退出最多 30 秒）；强制结束会跳过清理，后果见[资源与清理](terminal.md#资源与清理)。配置方法见[接入设备](../guide/devices.md#后台运行)。
 

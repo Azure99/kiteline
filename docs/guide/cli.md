@@ -111,11 +111,11 @@ kiteline terminal attach
 
 ```sh
 kiteline targets
-kiteline inspect --device DEVICE_ID --workspace WORKSPACE_ID
+kiteline workspace list --device DEVICE_ID
 kiteline terminal list --device DEVICE_ID --workspace WORKSPACE_ID
 ```
 
-`targets` 列出设备和工作区的完整 ID、名称、在线状态和路径；离线设备的工作区路径来自最后一次快照。`inspect` 另外列出该工作区当前的终端会话，需要设备在线。名称相同时用完整 ID 区分，CLI 不按名称猜测。
+`targets` 列出设备和工作区的完整 ID、名称、在线状态和路径；离线设备的工作区路径来自最后一次快照。`workspace list` 列出一个设备的工作区元数据；`terminal list` 需要设备在线。名称相同时用完整 ID 区分，CLI 不按名称猜测。
 
 在当前目录放一个 `.kiteline.json`，可以省去反复输入目标：
 
@@ -133,26 +133,28 @@ CLI 只读取当前目录中的这个文件，不向上级目录查找。命令�
 kiteline terminal create --name work
 # 把返回的会话 ID 写入当前目录的 .kiteline.json 后：
 kiteline terminal snapshot
-kiteline terminal send --text 'pwd; git status --short' --enter
-kiteline terminal wait
+kiteline terminal send --session SESSION_ID --text 'pwd; git status --short' --enter
+kiteline terminal wait --mode quiet
 kiteline terminal snapshot --tail 40
 kiteline web url
 ```
 
-每次调用都是独立的短命令，终端和 Shell 状态保留在设备上。
+每次调用都是独立的短命令，终端和 Shell 状态保留在设备上。目标规则见[参考](reference.md#终端与工作区)。
+
+一次性命令可用 `kiteline terminal create --command './ci-check.sh' --wait --json`。检查结果中的子命令 `exitCode`；管理调用退出码规则见[参考](reference.md#终端与工作区)。创建成功、尚未确认结束时观察失败，应保留 `partial` 结果中的会话 ID 并继续观察，不要重新启动同一命令。
 
 - `terminal send` 成功只表示输入已经送达，不表示命令执行完毕；用 `snapshot` 或 `wait` 观察结果后再决定下一步。CLI 不会自动重发输入。
-- `terminal wait` 在输出安静或超时后返回当前画面；安静不代表任务已经完成。
+- `terminal wait` 默认等程序退出；总时限到后，原样执行打印的核查命令直到 `ended`。只想等输出停下来时显式写 `--mode quiet`，安静不代表任务完成。
 - `terminal resize` 会改变所有客户端共享的终端尺寸。
 - CLI 不提供 Git、定时任务等命令，在终端中使用原生工具完成。
 - `kiteline web url` 返回同一终端在工作台中的链接，`web url --path PATH` 返回文件链接（不检查文件是否存在）。
 
-条件输入（`--if-input`）、增量观察（`--if-changed`）、样式区间（`--attrs`）和各项期限见 `kiteline terminal <命令> --help`，机制见[远程观察](../design/terminal.md#远程观察)。
+条件输入（`--if-input`）、样式区间（`--attrs`）和各项期限见 `kiteline terminal <命令> --help`，机制见[远程观察](../design/terminal.md#远程观察)。
 
 要等待某次观察位置之后的完成、等待输入或错误报告，可运行：
 
 ```sh
-kiteline terminal wait --state done,blocked,error --after EPOCH:SEQ --timeout-ms 60000 --json
+kiteline terminal wait --state blocked,done,error,idle --after EPOCH:SEQ --timeout-ms 60000 --json
 ```
 
 用先前 snapshot 的 JSON 结果 `result.position`，或 send 的 `result.before`，按 `epoch:seq` 拼出 `EPOCH:SEQ`。不带 `--after` 时先检查当前报告，没有匹配才等待新报告。
@@ -160,11 +162,12 @@ kiteline terminal wait --state done,blocked,error --after EPOCH:SEQ --timeout-ms
 根据 `result.reason` 判断下一步：
 
 - `matched`：匹配报告在 `result.record` 中。结合终端输出判断结果，程序报告 done 不证明任务成功。
-- `timeout`：期限内没有匹配报告，需要时可以继续等待。
+- `timeout`：期限内没有匹配报告，需要继续时，原样执行打印的[核查命令](reference.md#终端与工作区)。
+- `ended`：会话已结束。检查 `exitCode` 和结束结果，见[结束结果保留规则](reference.md#终端与工作区)。
 - `gap`：起点之后的部分报告历史已不在保留范围内。
 - `reset`：终端记录已重置。遇到 `gap` 或 `reset` 时，先查看返回的画面，再决定是否从新位置继续。
 
-继续等待时，用 `result.snapshot.position` 拼出下一次的 `--after`，并保持目标不变。状态选择和参数规则见 `terminal wait --help`，历史与批次边界见[远程观察](../design/terminal.md#远程观察)。
+状态选择和参数规则见 `terminal wait --help`，历史与批次边界见[远程观察](../design/terminal.md#远程观察)。
 
 ### 本机终端命令
 
@@ -176,13 +179,13 @@ kiteline-agent terminal send --workspace WORKSPACE_ID --session SESSION_ID --tex
 kiteline-agent terminal wait --workspace WORKSPACE_ID --session SESSION_ID --contains 'kiteline-ready' --timeout-ms 30000 --json
 ```
 
-三条命令均选择同一工作区和会话。`kiteline-agent terminal --help` 不需要 agent 运行。目标默认值、输出与期限见[参考](reference.md#终端与工作区)。用快捷方式新建终端时，远程命令是 `terminal create --shortcut ID`，本机命令是 `terminal new --shortcut ID`。
+三条命令均选择同一工作区和会话。`kiteline-agent terminal --help` 不需要 agent 运行。目标默认值、输出与期限见[参考](reference.md#终端与工作区)。用快捷方式新建终端时，两入口都使用 `terminal create --shortcut ID`。
 
 ### 记录不可用时
 
-命令返回 `recording_unavailable` 时，终端程序通常仍在运行，attach 照常可用。需要短命令或工作台观察时，先用远程 `kiteline terminal list` 确认状态，再执行 `kiteline terminal recover`。恢复不重启程序，但会丢弃之前的网页历史，并可能短暂改变尺寸让程序重绘；返回 `recovering` 只表示已受理，之后用 `kiteline terminal snapshot` 确认记录可用。本机 CLI 没有 `recover` 子命令。
+默认的退出等待遇到记录不可用会继续等，规则见[参考](reference.md#终端与工作区)。其他观察命令返回 `recording_unavailable` 时，终端程序通常仍在运行，attach 照常可用。需要短命令或工作台观察时，先用远程 `kiteline terminal list` 确认状态，再执行 `kiteline terminal recover`。恢复不重启程序，但会丢弃之前的网页历史，并可能短暂改变尺寸让程序重绘；返回 `recovering` 只表示已受理，之后用 `kiteline terminal snapshot` 确认记录可用。本机 CLI 没有 `recover` 子命令。
 
-超过 1 MiB 的观察返回 `limit_exceeded`，终端继续运行；减少 `--tail`、去掉 `--attrs` 或缩小终端后再试。
+活会话超过 1 MiB 的观察返回 `limit_exceeded`，终端继续运行；减少 `--tail`、去掉 `--attrs` 或缩小终端后再试。已结束会话的保留结果规则见[参考](reference.md#终端与工作区)。
 
 ## 传输文件
 
@@ -200,15 +203,4 @@ kiteline web url --path 'notes/设计副本.md'
 
 ## 输出与退出码
 
-默认输出供阅读；`--json` 在 stdout 输出带 `outcome`、`result` 或 `error.code` 的结构化结果。提示和诊断写到 stderr。CLI 不自动重试。
-
-| 退出码 | 含义                                                                                          |
-| ------ | --------------------------------------------------------------------------------------------- |
-| 0      | 操作或观察成功。                                                                              |
-| 1      | 远端失败（包括 `invalid_argument`）、部分失败，或读取请求的传输失败；部分结果和诊断仍会输出。 |
-| 2      | 本地错误，例如参数、配置、默认目标或本地文件读写错误。                                        |
-| 3      | 请求可能已经生效，但没有得到确定结果。先观察，再决定下一步。                                  |
-
-结果未确认时总是退出 3，例如上传中本地读取失败、写入结果不确定。本地缺少或配置了无效的默认目标退出 2；设备上查不到目标退出 1。
-
-JSON 请求最多等待 30 秒；文件传输连续 120 秒没有进展时结束。`--help` 和 `--version` 不需要连接 server。
+管理调用的退出码、显式目标规则、结束结果和核查命令字段见[终端与工作区参考](reference.md#终端与工作区)。文件传输连续 120 秒没有进展时结束。`--help` 和 `--version` 不需要连接 server。

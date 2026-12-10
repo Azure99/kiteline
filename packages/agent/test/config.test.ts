@@ -1,14 +1,15 @@
+import { tmpdir } from "node:os";
 import { afterEach, expect, test, vi } from "vitest";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { agentConfig, agentPaths } from "../src/config.js";
-import { sessionFiles } from "@kiteline/shared/terminal/node";
+import { msysPath, sessionFiles } from "@kiteline/shared/terminal/node";
 import { checkRunDir, sessionIdBytes } from "../src/terminal/paths.js";
 
 afterEach(() => vi.unstubAllEnvs());
 
 test("paths use environment directories without reading Shell configuration", async () => {
-  const root = await mkdtemp("/var/tmp/kiteline-config-paths-");
+  const root = await mkdtemp(join(tmpdir(), "kiteline-config-paths-"));
   vi.stubEnv("KITELINE_AGENT_HOME", root);
   vi.stubEnv("KITELINE_AGENT_RUN_DIR", join(root, "other"));
   try {
@@ -21,11 +22,14 @@ test("paths use environment directories without reading Shell configuration", as
 
 test("the full runtime socket path accepts 103 UTF-8 bytes and rejects 104", () => {
   const id = "0".repeat(sessionIdBytes * 2);
-  for (const prefix of ["/runtime", "/运行目录😀"]) {
-    const overhead = Buffer.byteLength(sessionFiles(join(prefix, id)).socket);
+  for (const name of ["runtime", "运行目录😀"]) {
+    const prefix = join(tmpdir(), name);
+    const socketBytes = (path: string) =>
+      Buffer.byteLength(process.platform === "win32" ? msysPath(path) : path);
+    const overhead = socketBytes(sessionFiles(join(prefix, id)).socket);
     const runDir = prefix + "a".repeat(103 - overhead);
     const socket = sessionFiles(join(runDir, id)).socket;
-    expect(Buffer.byteLength(socket)).toBe(103);
+    expect(socketBytes(socket)).toBe(103);
     expect(() => checkRunDir(runDir)).not.toThrow();
     expect(() => checkRunDir(runDir + "a")).toThrowError(
       "KITELINE_AGENT_RUN_DIR is too long; configure a shorter user-writable directory",
@@ -34,7 +38,7 @@ test("the full runtime socket path accepts 103 UTF-8 bytes and rejects 104", () 
 });
 
 test("configuration bounds timers and task capacity without limiting transfer bytes", async () => {
-  const root = await mkdtemp("/var/tmp/kiteline-timer-config-");
+  const root = await mkdtemp(join(tmpdir(), "kiteline-timer-config-"));
   vi.stubEnv("KITELINE_AGENT_HOME", root);
   vi.stubEnv("KITELINE_AGENT_RUN_DIR", join(root, "run"));
   try {

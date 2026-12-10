@@ -1,3 +1,5 @@
+import { taskOutputReadBytes } from "@kiteline/shared/protocol";
+
 export const agentLimits = {
   maxTimerDelay: 2_147_483_647,
   localClientGraceMs: 1000,
@@ -20,7 +22,7 @@ export const agentLimits = {
 export const taskLimits = {
   // Recheck the chosen wall-clock deadline after system sleep.
   timerCheckMs: 1000,
-  outputReadBytes: 32 * 1024,
+  outputReadBytes: taskOutputReadBytes,
   diagnosticBytes: 2048,
   pageEntries: 50,
   lateToleranceMs: 5000,

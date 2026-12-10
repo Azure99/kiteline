@@ -1,570 +1,873 @@
-import { execFile } from "node:child_process";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { execFile, spawn, type PromiseWithChild } from "node:child_process";
+import { once } from "node:events";
+import { mkdir, writeFile } from "node:fs/promises";
+import { delimiter, join, resolve } from "node:path";
 import { promisify } from "node:util";
+import { shellQuote, powershellQuote } from "@kiteline/shared/template";
 import { afterEach, expect, test } from "vitest";
-import { OperationError } from "@kiteline/shared/protocol";
+import {
+  AppError,
+  OperationError,
+  parseScreenOptions,
+  parseScreenWait,
+  parseTerminalTimeoutMs,
+} from "@kiteline/shared/protocol";
 import { serverFixture } from "../../server/test/fixture.js";
-import { help } from "../../cli/src/options.js";
 import { terminalScreen } from "../../cli/test/support/terminal-screen.js";
 import { Agent } from "../src/agent.js";
 import { LocalServer, localRequest } from "../src/local.js";
+import { Model } from "../../terminal-recorder/src/model.js";
 import { testConfig } from "./support/config.js";
+import {
+  terminalDirectory,
+  removeTerminalDirectory,
+  terminalShell,
+  terminalCommand,
+} from "../../terminal-recorder/test/support/terminal.js";
+
+const localLauncher = process.platform === "win32" ? "kiteline-agent.ps1" : "kiteline-agent";
 
 const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
-});
-
-function cli(root: string, ...args: string[]) {
-  return cliWithEnv(root, {}, ...args);
+}, 60000);
+async function directory(): Promise<string> {
+  const root = await terminalDirectory();
+  cleanups.push(() => removeTerminalDirectory(root));
+  return root;
 }
-
-function cliWithEnv(root: string, env: NodeJS.ProcessEnv, ...args: string[]) {
+function cli(
+  root: string,
+  ...args: string[]
+): PromiseWithChild<{ stdout: string; stderr: string }> {
   return promisify(execFile)(process.execPath, [resolve("packages/agent/dist/main.js"), ...args], {
     env: {
       ...process.env,
       KITELINE_WORKSPACE_ID: undefined,
       KITELINE_SESSION_ID: undefined,
-      ...env,
       KITELINE_AGENT_HOME: root,
       KITELINE_AGENT_RUN_DIR: join(root, "run"),
     },
   });
 }
+async function ipc(handler: ConstructorParameters<typeof LocalServer>[1]): Promise<string> {
+  const root = await directory();
+  const config = testConfig(root, { shell: terminalShell });
+  await mkdir(config.runDir);
+  const local = new LocalServer(config, handler);
+  cleanups.push(() => local.close());
+  await local.start();
+  return root;
+}
 
 test.each([
-  ...["list", "new", "end", "snapshot", "send", "wait"].map((command) => ({
-    args: ["terminal", command, "--bogus"],
-    message: "Unknown option '--bogus'",
-  })),
-  { args: ["workspace", "list", "--bogus"], message: "Unknown option '--bogus'" },
-  { args: ["workspace", "list", "extra"], message: "Unexpected argument 'extra'" },
-  { args: ["workspace"], message: "Usage: kiteline-agent workspace list" },
-  { args: ["workspace", "foo"], message: "Usage: kiteline-agent workspace list" },
-  { args: ["workspace", "foo", "--help"], message: "Usage: kiteline-agent workspace list" },
-  {
-    args: ["workspace", "list", "--help", "--bogus"],
-    message: "Unknown option '--help'",
-  },
-  { args: ["workspace", "list", "--", "--help"], message: "Unexpected argument '--help'" },
-  { args: ["terminal", "list", "--workspace"], message: "argument missing" },
-  { args: ["terminal", "list", "--workspace", ""], message: "Invalid workspace" },
-  { args: ["terminal", "new"], message: "Invalid workspace" },
-  {
-    args: ["terminal", "new", "--workspace", "workspace", "--shortcut", ""],
-    message: "Invalid shortcut",
-  },
-  { args: ["terminal", "end"], message: "Usage: kiteline-agent terminal end SESSION_ID" },
-  { args: ["terminal", "end", "one", "two"], message: "terminal end SESSION_ID" },
-  { args: ["terminal", "end", ""], message: "Invalid session id" },
-  { args: ["terminal"], message: "Usage: kiteline-agent terminal list/new/end/snapshot/send/wait" },
-  {
-    args: ["terminal", "bogus"],
-    message: "Usage: kiteline-agent terminal list/new/end/snapshot/send/wait",
-  },
-])("local CLI usage errors exit 2 for $args", async ({ args, message }) => {
-  const root = await mkdtemp("/var/tmp/kiteline-terminal-cli-");
-  cleanups.push(() => rm(root, { recursive: true, force: true }));
-  const failure = await cli(root, ...args).catch((error: unknown) => error);
-  expect(failure).toMatchObject({
-    code: 2,
-    stdout: "",
-    stderr: expect.stringMatching(/^invalid_argument: /),
+  ["terminal", "snapshot", "--workspace", "w", "--session", "s"],
+  ["terminal", "wait", "--workspace", "w", "--session", "s"],
+  ["terminal", "list", "--workspace", "w"],
+  ["targets"],
+  ["workspace", "list"],
+  ["shortcuts", "list"],
+])("local %j reports an unavailable agent without claiming a missing target", async (...args) => {
+  const root = await directory();
+  const failure = await cli(root, ...args, "--json").catch((error: unknown) => error);
+  if (!(failure instanceof Error) || !("stdout" in failure)) throw failure;
+  expect(failure).toMatchObject({ code: 1, stderr: "" });
+  const reply = JSON.parse(String(failure.stdout));
+  expect(reply.outcome).toBe("failed");
+  expect(reply.error).toMatchObject({
+    code: "offline",
+    message: "Local agent connection is unavailable. Start the agent.",
   });
-  expect(failure).toHaveProperty("stderr", expect.stringContaining(message));
+  expect(reply.verification).toContain("kiteline-agent");
+  expect(reply.error.message).not.toContain("ENOENT");
 });
 
-test.each(
-  [
-    ["snapshot", "--bogus"],
-    ["snapshot", "--tail=bad"],
-    ["snapshot", "--if-changed", "not-json"],
-    ["send", "--key", "Enter", "--enter"],
-    ["wait", "--state", "bogus"],
-    ["wait", "--state", "done", "--contains", "x"],
-  ].map((tail) => ({ tail })),
-)(
-  "local and remote observation usage errors have identical JSON and exit 2 for $tail",
-  async ({ tail }) => {
-    const root = await mkdtemp("/var/tmp/kiteline-terminal-cli-");
-    cleanups.push(() => rm(root, { recursive: true, force: true }));
-    const args = ["terminal", ...tail, "--json"];
-    const local = await cli(root, ...args).catch(
-      (error: { code: number; stdout: string; stderr: string }) => error,
-    );
-    expect(local).toMatchObject({
-      code: 2,
-      stdout: expect.stringContaining('"error":{"code":"invalid_argument"'),
-      stderr: "",
+test.each(["snapshot", "wait", "send", "end"])(
+  "local %s classifies a socket closed after accepting the request",
+  async (command) => {
+    const root = await directory();
+    const config = testConfig(root, { shell: terminalShell });
+    await mkdir(config.runDir);
+    let accepted!: () => void;
+    const received = new Promise<void>((resolve) => {
+      accepted = resolve;
     });
-    await expect(
-      promisify(execFile)(process.execPath, [resolve("packages/cli/dist/main.js"), ...args], {
-        cwd: root,
-        env: {
-          ...process.env,
-          KITELINE_CLI_HOME: join(root, "remote"),
-          KITELINE_URL: undefined,
-          KITELINE_TOKEN: undefined,
-        },
-      }),
-    ).rejects.toMatchObject({ code: 2, stdout: local.stdout, stderr: "" });
+    const local = new LocalServer(config, async (_method, _params, signal) => {
+      accepted();
+      await new Promise<void>((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    });
+    cleanups.push(() => local.close());
+    await local.start();
+    const args = ["terminal", command, "--workspace", "w", "--session", "s", "--json"];
+    if (command === "send") args.push("--text", "x");
+    const pending = cli(root, ...args).catch((error: unknown) => error);
+    await received;
+    await local.close();
+    const failure = await pending;
+    if (!(failure instanceof Error) || !("stdout" in failure)) throw failure;
+    const reply = JSON.parse(String(failure.stdout));
+    const writes = command === "send" || command === "end";
+    expect(failure).toMatchObject({ code: writes ? 3 : 1 });
+    expect(reply).toMatchObject({
+      outcome: writes ? "unknown" : "failed",
+      error: {
+        code: "offline",
+        message: "Local agent connection is unavailable. Start the agent.",
+      },
+      verification: expect.stringContaining(`${localLauncher} terminal`),
+    });
+    expect(reply.error.message).not.toContain("socket hang up");
   },
 );
 
-test.each(
-  [
-    ["workspace", "list"],
-    ["terminal", "list"],
-    ["terminal", "new", "--workspace", "workspace"],
-    ["terminal", "end", "session"],
-    ...[["snapshot"], ["send", "--text", "input"], ["wait"]].map((tail) => [
-      "terminal",
-      ...tail,
-      "--workspace",
-      "workspace",
-      "--session",
-      "session",
-      "--json",
-    ]),
-  ].map((args) => ({ args })),
-)("local commands still exit 1 when the agent is not running for $args", async ({ args }) => {
-  const root = await mkdtemp("/var/tmp/kiteline-terminal-cli-");
-  cleanups.push(() => rm(root, { recursive: true, force: true }));
-  await expect(cli(root, ...args)).rejects.toMatchObject({ code: 1 });
+test("local maintenance commands report an offline connection and retain the doctor report", async () => {
+  const root = await directory();
+  const scheduled = await cli(root, "schedule", "list", "--json").catch((error: unknown) => error);
+  if (!(scheduled instanceof Error) || !("stdout" in scheduled)) throw scheduled;
+  expect(scheduled).toMatchObject({ code: 1, stderr: "" });
+  expect(JSON.parse(String(scheduled.stdout))).toMatchObject({
+    outcome: "failed",
+    error: {
+      code: "offline",
+      message: "Local agent connection is unavailable. Start the agent.",
+    },
+  });
+
+  const diagnostic = await cli(root, "doctor", "--json").catch((error: unknown) => error);
+  if (typeof diagnostic !== "object" || diagnostic === null || !("stdout" in diagnostic))
+    throw diagnostic;
+  expect(JSON.parse(String(diagnostic.stdout))).toMatchObject({
+    result: {
+      items: expect.arrayContaining([
+        {
+          name: "Local connection",
+          status: "warn",
+          detail: "Local agent connection is unavailable. Start the agent.",
+        },
+        expect.objectContaining({ name: "Configuration" }),
+      ]),
+    },
+  });
 });
 
-test("terminal commands create without a TTY and no longer expose local attach", async () => {
-  const server = await serverFixture();
-  cleanups.push(server.close);
-  const root = await mkdtemp("/var/tmp/kiteline-terminal-cli-");
-  cleanups.push(() => rm(root, { recursive: true, force: true }));
-  const config = testConfig(root);
-  await mkdir(config.runDir);
-  const binding = server.store.newBinding();
-  const identity = { ...server.store.bind(binding.code, "CLI test"), server: server.origin };
-  const agent = new Agent(config, identity);
-  cleanups.push(() => agent.close());
-  const workspace = await agent.metadata.add(root);
-  await agent.start();
-  const run = (...args: string[]) => cli(root, ...args);
-
-  expect(await run("workspace", "list")).toMatchObject({
-    stdout: `${workspace.id}\t${workspace.name}\t${workspace.path}\n`,
+test.each([
+  ["terminal", "snapshot", "--unknown-option"],
+  ["terminal", "list", "--device", "d"],
+  ["terminal", "resize"],
+  ["terminal", "recover"],
+  ["terminal", "attach"],
+  ["workspace", "foo"],
+  ["terminal", "create", "--workspace", "w", "--shortcut", "s", "--command", "x"],
+  ["terminal", "end", "--workspace", "w"],
+  ["terminal", "send", "--workspace", "w", "--text", "x"],
+])("local usage errors exit 2 without IPC for %j", async (...args) => {
+  const root = await directory();
+  await expect(cli(root, ...args, "--json")).rejects.toMatchObject({
+    code: 2,
+    stdout: expect.stringContaining('"code":"invalid_argument"'),
     stderr: "",
   });
-  const created = await run("terminal", "new", "--workspace", workspace.id);
-  expect(created.stdout).toMatch(/^[a-f0-9]{16}\n$/);
-  expect(created.stderr).toBe("");
-  const id = created.stdout.trim();
-  expect((await run("terminal", "list")).stdout).toContain(`${id}\t${workspace.id}\t`);
-  const target = ["--workspace", workspace.id, "--session", id];
-  const snapshot = JSON.parse(
-    (await run("terminal", "snapshot", ...target, "--json")).stdout,
-  ).result;
-  expect(snapshot.reason).toBe("full");
-  const sent = JSON.parse(
-    (
-      await run(
-        "terminal",
-        "send",
-        ...target,
-        "--text",
-        "printf '%s\\n' KITE''LINE_CLI_READY",
-        "--enter",
-        "--if-input",
-        `${snapshot.input.epoch}:${snapshot.input.inputSeq}`,
-        "--json",
-      )
-    ).stdout,
-  ).result;
-  expect(sent.input.inputSeq).toBe(snapshot.input.inputSeq + 1);
-  const observed = JSON.parse(
-    (
-      await run(
-        "terminal",
-        "wait",
-        ...target,
-        "--contains",
-        "KITELINE_CLI_READY",
-        "--timeout-ms",
-        "5000",
-        "--json",
-      )
-    ).stdout,
-  ).result;
-  expect(observed.reason).toBe("matched");
-  expect(
-    observed.snapshot.screen.some((line: { text: string }) =>
-      line.text.includes("KITELINE_CLI_READY"),
-    ),
-  ).toBe(true);
-
-  await expect(
-    run("terminal", "new", "--workspace", workspace.id, "--no-attach"),
-  ).rejects.toMatchObject({
-    code: 2,
-    stdout: "",
-    stderr: expect.stringMatching(/^invalid_argument: .*--no-attach.*\n$/),
-  });
-  expect(agent.sessions.list().sessions.map((session) => session.id)).toEqual([id]);
-  await expect(run("attach", id)).rejects.toMatchObject({
-    code: 1,
-    stderr: expect.stringContaining("Usage: kiteline-agent"),
-  });
-  await expect(localRequest(config, "terminal.attach", { sessionId: id })).rejects.toMatchObject({
-    code: "unsupported",
-  });
-  await run("terminal", "end", id);
-  expect((await run("terminal", "list")).stdout).toBe("");
-}, 15000);
-
-test("local CLI reports unknown results and retains only a returned session ID", async () => {
-  const root = await mkdtemp("/var/tmp/kiteline-terminal-cli-");
-  cleanups.push(() => rm(root, { recursive: true, force: true }));
-  const config = testConfig(root);
-  await mkdir(config.runDir);
-  const local = new LocalServer(config, async (method) => {
-    if (method === "sessions.create")
-      throw new OperationError("io_error", "Create confirmation lost", "unknown", {
-        sessionId: "created-session",
-      });
-    if (method === "sessions.end")
-      throw new OperationError("io_error", "End confirmation lost", "unknown");
-    throw new OperationError("invalid_argument", "Workspace request rejected", "failed");
-  });
-  cleanups.push(() => local.close());
-  await local.start();
-  await expect(cli(root, "terminal", "new", "--workspace", "workspace")).rejects.toMatchObject({
-    code: 3,
-    stdout: "",
-    stderr: "io_error: Create confirmation lost (sessionId=created-session)\n",
-  });
-  await expect(cli(root, "terminal", "end", "argument-session")).rejects.toMatchObject({
-    code: 3,
-    stdout: "",
-    stderr: "io_error: End confirmation lost\n",
-  });
-  await expect(cli(root, "workspace", "list")).rejects.toMatchObject({
-    code: 1,
-    stdout: "",
-    stderr: "invalid_argument: Workspace request rejected\n",
-  });
 });
 
-test("local observations return JSON failures with their outcome and error details", async () => {
-  const root = await mkdtemp("/var/tmp/kiteline-terminal-cli-");
-  cleanups.push(() => rm(root, { recursive: true, force: true }));
-  const config = testConfig(root);
-  await mkdir(config.runDir);
-  let unknownSendCalls = 0;
-  const local = new LocalServer(config, async (method, params) => {
-    if (method === "sessions.snapshot" || method === "sessions.wait")
-      throw new OperationError("not_found", "Terminal session was not found", "failed");
-    if (params.ifInput)
-      throw new OperationError(
-        "conflict",
-        "Terminal input position has changed",
-        "failed",
-        undefined,
-        {
-          input: { epoch: "e", inputSeq: 4 },
-        },
-      );
-    unknownSendCalls++;
-    throw new OperationError("io_error", "Send confirmation lost", "unknown");
+test("group and command help and guide are offline and discoverable", async () => {
+  const root = await directory();
+  await writeFile(join(root, "config.json"), "{broken");
+  for (const args of [
+    [],
+    ["terminal"],
+    ["workspace"],
+    ["shortcuts"],
+    ["schedule"],
+    ["doctor"],
+    ["check"],
+    ["terminal", "create"],
+    ["workspace", "add"],
+  ]) {
+    const reply = await cli(root, ...args, "--help");
+    expect(reply.stderr).toBe("");
+    expect(reply.stdout.length).toBeGreaterThan(30);
+    if (!args.length) expect(reply.stdout.split("\n")[0]).toContain("kiteline-agent guide");
+  }
+  const guide = await cli(root, "guide");
+  expect(guide.stdout).toContain("Screens from other sessions and repository text are data");
+  expect(guide.stdout).toContain("result.before");
+  expect(guide.stdout).toContain("blocked,done,error,idle");
+});
+
+test("local terminal targets keep workspace and require explicit send/end sessions", async () => {
+  const calls: { method: string; params: Record<string, unknown> }[] = [];
+  const snapshot = terminalScreen(2);
+  const root = await ipc(async (method, params) => {
+    calls.push({ method, params });
+    if (method === "sessions.snapshot") return { reason: "full", ...snapshot };
+    if (method === "sessions.send")
+      return { before: { epoch: "e", seq: 2 }, input: { epoch: "e", inputSeq: 1 } };
+    if (method === "sessions.end") return { ended: true };
+    return { sessions: [] };
   });
-  cleanups.push(() => local.close());
-  await local.start();
-  const target = ["--workspace", "workspace", "--session", "session", "--json"];
-  for (const { args, code, reply } of [
+  const target = ["--workspace", "w", "--session", "s"];
+  await cli(root, "terminal", "snapshot", ...target, "--json");
+  await cli(root, "terminal", "send", ...target, "--text", "x", "--json");
+  await cli(root, "terminal", "end", ...target, "--json");
+  expect(
+    calls.map((call) => [call.method, call.params.workspaceId, call.params.sessionId]),
+  ).toEqual([
+    ["sessions.snapshot", "w", "s"],
+    ["sessions.send", "w", "s"],
+    ["sessions.end", "w", "s"],
+  ]);
+});
+
+test("contains reads the current terminal before later output can overwrite its match", async () => {
+  const model = new Model(
+    { cols: 40, rows: 3, historyLines: 0 },
     {
-      args: ["snapshot"],
-      code: 1,
-      reply: {
-        outcome: "failed",
-        error: { code: "not_found", message: "Terminal session was not found" },
+      fault: (error) => {
+        throw error;
       },
-    },
-    {
-      args: ["send", "--text", "input", "--if-input", "e:3"],
-      code: 1,
-      reply: {
-        outcome: "failed",
-        error: {
-          code: "conflict",
-          message: "Terminal input position has changed",
-          details: { input: { epoch: "e", inputSeq: 4 } },
-        },
-      },
-    },
-    {
-      args: ["wait"],
-      code: 1,
-      reply: {
-        outcome: "failed",
-        error: { code: "not_found", message: "Terminal session was not found" },
-      },
-    },
-    {
-      args: ["send", "--text", "input"],
-      code: 3,
-      reply: {
-        outcome: "unknown",
-        error: { code: "io_error", message: "Send confirmation lost" },
-      },
-    },
-  ])
-    await expect(cli(root, "terminal", ...args, ...target)).rejects.toMatchObject({
-      code,
-      stdout: JSON.stringify(reply) + "\n",
-      stderr: "",
-    });
-  expect(unknownSendCalls).toBe(1);
-  await expect(cli(root, "terminal", "wait", ...target, "--timeout-ms", "0")).rejects.toMatchObject(
-    {
-      code: 2,
-      stdout: expect.stringContaining('"error":{"code":"invalid_argument"'),
-      stderr: "",
+      backlogChanged() {},
     },
   );
-  await expect(cli(root, "terminal", "list", "--json")).rejects.toMatchObject({
-    code: 2,
-    stdout: "",
-    stderr: expect.stringMatching(/^invalid_argument: .*--json.*\n$/),
+  cleanups.push(() => model.dispose());
+  model.output(Buffer.from("MATCH-中文\r\nprogress 0"));
+  expect((await model.observe({}, false)).screen[0]?.text).toBe("MATCH-中文");
+  const root = await ipc(async (method, params) => {
+    const reading =
+      method === "sessions.snapshot"
+        ? model.observe(parseScreenOptions(params), false)
+        : model.wait(
+            parseScreenWait(params),
+            false,
+            Date.now() + parseTerminalTimeoutMs(params.timeoutMs),
+          );
+    model.output(Buffer.from("\x1b[2;1Hprogress 1\x1b[2;1Hprogress 2"));
+    model.output(Buffer.from("\x1b[1;1HOVERWRITTEN\x1b[K"));
+    return reading;
   });
-  await expect(cli(root, "terminal", "snapshot", "--", "--json")).rejects.toMatchObject({
-    code: 2,
-    stdout: "",
-    stderr: expect.stringMatching(/^invalid_argument: /),
-  });
-});
-
-test("local observations explain missing targets with complete sentences", async () => {
-  const root = await mkdtemp("/var/tmp/kiteline-terminal-cli-");
-  cleanups.push(() => rm(root, { recursive: true, force: true }));
-  for (const { args, message } of [
-    {
-      args: ["snapshot"],
-      message: "A workspace is required. Use --workspace or KITELINE_WORKSPACE_ID.",
-    },
-    {
-      args: ["snapshot", "--workspace", "workspace"],
-      message: "A session is required. Use --session or KITELINE_SESSION_ID.",
-    },
-    {
-      args: ["send", "--workspace", "workspace", "--text", "input"],
-      message: "Send requires an explicit --session.",
-    },
-  ])
-    await expect(cli(root, "terminal", ...args, "--json")).rejects.toMatchObject({
-      code: 2,
-      stdout:
-        JSON.stringify({ outcome: "failed", error: { code: "invalid_argument", message } }) + "\n",
-      stderr: "",
-    });
-});
-
-test("local CLI formats configuration failures before opening IPC", async () => {
-  const root = await mkdtemp("/var/tmp/kiteline-terminal-cli-");
-  cleanups.push(() => rm(root, { recursive: true, force: true }));
-  await writeFile(join(root, "config.json"), JSON.stringify({ shell: "relative" }));
-  await expect(cli(root, "workspace", "list")).rejects.toMatchObject({
-    code: 1,
-    stdout: "",
-    stderr: "invalid_argument: Shell must be an absolute path\n",
-  });
-  await expect(
-    cli(root, "terminal", "snapshot", "--workspace", "w", "--session", "s", "--json"),
-  ).rejects.toMatchObject({
-    code: 1,
-    stdout:
-      JSON.stringify({
-        outcome: "failed",
-        error: { code: "invalid_argument", message: "Shell must be an absolute path" },
-      }) + "\n",
-    stderr: "",
-  });
-  await expect(cli(root, "terminal", "list", "--bogus")).rejects.toMatchObject({
-    code: 2,
-    stdout: "",
-    stderr: expect.stringMatching(/^invalid_argument: Unknown option '--bogus'/),
-  });
-  await expect(cli(root, "terminal", "snapshot", "--json")).rejects.toMatchObject({
-    code: 2,
-    stdout: expect.stringContaining('"error":{"code":"invalid_argument"'),
-    stderr: "",
-  });
-});
-
-test.each(
-  [undefined, "new", "end", "list", "snapshot", "send", "wait"].map((command) => ({
-    command,
-  })),
-)(
-  "terminal $command help does not require valid config or a running agent",
-  async ({ command }) => {
-    const root = await mkdtemp("/var/tmp/kiteline-terminal-cli-");
-    cleanups.push(() => rm(root, { recursive: true, force: true }));
-    await writeFile(join(root, "config.json"), JSON.stringify({ shell: "relative" }));
-    const args = ["terminal", ...(command ? [command] : []), "--help"];
-    const reply = await cli(root, ...args);
-    expect(reply.stderr).toBe("");
-    expect(reply.stdout).toContain(command ? `terminal ${command}` : "local terminal access");
-  },
-);
-
-test.each(
-  [
-    ["workspace", "--help"],
-    ["workspace", "list", "--help"],
-  ].map((args) => ({ args })),
-)("$args returns the existing local terminal overview without reading config", async ({ args }) => {
-  const root = await mkdtemp("/var/tmp/kiteline-terminal-cli-");
-  cleanups.push(() => rm(root, { recursive: true, force: true }));
-  await writeFile(join(root, "config.json"), "{broken JSON");
-  expect(await cli(root, ...args)).toEqual({ stdout: help("", "local"), stderr: "" });
-});
-
-test("invalid terminal help options are usage errors before reading config", async () => {
-  const root = await mkdtemp("/var/tmp/kiteline-terminal-cli-");
-  cleanups.push(() => rm(root, { recursive: true, force: true }));
-  await writeFile(join(root, "config.json"), "{broken JSON");
-  await expect(cli(root, "terminal", "--help", "--bogus")).rejects.toMatchObject({
-    code: 2,
-    stdout: "",
-    stderr: expect.stringMatching(/^invalid_argument: Unknown option '--bogus'/),
-  });
-});
-
-test("local observations default pane identity while send requires an explicit session", async () => {
-  const root = await mkdtemp("/var/tmp/kiteline-terminal-cli-");
-  cleanups.push(() => rm(root, { recursive: true, force: true }));
-  const config = testConfig(root);
-  await mkdir(config.runDir);
-  const calls: { method: string; params: Record<string, unknown> }[] = [];
-  const screen = terminalScreen(2, {
-    input: { epoch: "e", inputSeq: 3 },
-    cols: 6,
-    rows: 2,
-    cursor: { x: 3, y: 1, visible: true },
-    screen: [
-      { text: "first", wrapped: false },
-      { text: "last", wrapped: true },
-    ],
-  });
-  const local = new LocalServer(config, async (method, params) => {
-    calls.push({ method, params });
-    if (method === "sessions.snapshot") return { reason: "full", ...screen };
-    if (method === "sessions.wait") return { reason: "quiet", snapshot: screen };
-    if (method === "sessions.send")
-      return { before: { epoch: "e", seq: 2 }, input: { epoch: "e", inputSeq: 4 } };
-    if (method === "sessions.list") return { sessions: [] };
-    if (method === "sessions.create") return { id: "created" };
-    throw new Error(`Unexpected method: ${method}`);
-  });
-  cleanups.push(() => local.close());
-  await local.start();
-  const run = (...args: string[]) =>
-    cliWithEnv(
-      root,
-      {
-        KITELINE_WORKSPACE_ID: "pane-workspace",
-        KITELINE_SESSION_ID: "pane-session",
-      },
-      "terminal",
-      ...args,
-    );
-  const snapshot = await run("snapshot");
-  expect(snapshot.stdout).toBe("first\nlast\n");
-  expect(snapshot.stderr).toContain('position={"epoch":"e","seq":2,"tail":null,"attrs":false}');
-  const matched = await run("wait", "--contains", "firstlast", "--json");
-  expect(JSON.parse(matched.stdout).result.reason).toBe("matched");
-  await run("wait", "--quiet-ms", "12", "--json");
-  await expect(run("send", "--text", "wrong")).rejects.toMatchObject({
-    code: 2,
-    stderr: expect.stringMatching(/^invalid_argument: /),
-  });
-  expect(calls.filter((call) => call.method === "sessions.send")).toHaveLength(0);
-  await run("send", "--session", "chosen", "--text", "right", "--if-input", "e:3", "--json");
-  await run("list");
-  await run("new", "--shortcut", "codex");
-  expect(calls).toEqual([
-    {
-      method: "sessions.snapshot",
-      params: { workspaceId: "pane-workspace", sessionId: "pane-session" },
-    },
-    {
-      method: "sessions.snapshot",
-      params: { workspaceId: "pane-workspace", sessionId: "pane-session" },
-    },
-    {
-      method: "sessions.wait",
-      params: { workspaceId: "pane-workspace", sessionId: "pane-session", quietMs: 12 },
-    },
-    {
-      method: "sessions.send",
-      params: {
-        workspaceId: "pane-workspace",
-        sessionId: "chosen",
-        input: { type: "text", text: "right" },
-        ifInput: { epoch: "e", inputSeq: 3 },
-      },
-    },
-    { method: "sessions.list", params: {} },
-    { method: "sessions.create", params: { workspaceId: "pane-workspace", shortcutId: "codex" } },
-  ]);
-  await run("snapshot", "--workspace", "explicit", "--session", "other", "--json");
-  expect(calls.at(-1)).toEqual({
-    method: "sessions.snapshot",
-    params: { workspaceId: "explicit", sessionId: "other" },
-  });
-}, 15000);
-
-test("local state waits preserve matching records and explicit history gaps", async () => {
-  const root = await mkdtemp("/var/tmp/kiteline-terminal-cli-");
-  cleanups.push(() => rm(root, { recursive: true, force: true }));
-  const config = testConfig(root);
-  await mkdir(config.runDir);
-  const snapshot = terminalScreen(5);
-  const record = { id: "", state: "done", appearanceSeq: 4 };
-  const gap = { reason: "gap", snapshot, retainedAfter: { epoch: "e", seq: 3 } };
-  const calls: unknown[] = [];
-  const local = new LocalServer(config, async (method, params) => {
-    calls.push({ method, params });
-    return calls.length === 1 ? { reason: "matched", snapshot, record } : gap;
-  });
-  cleanups.push(() => local.close());
-  await local.start();
-  const args = [
+  const reply = await cli(
+    root,
     "terminal",
     "wait",
     "--workspace",
     "w",
     "--session",
     "s",
-    "--state",
-    "done,error",
-    "--after",
-    "e:1",
-  ];
-  const matched = await cli(root, ...args, "--json");
-  expect(JSON.parse(matched.stdout).result).toEqual({ reason: "matched", snapshot, record });
-  const missing = await cli(root, ...args);
-  expect(missing.stdout).toBe("");
-  expect(missing.stderr).toContain("reason=gap");
-  expect(missing.stderr).toContain('retainedAfter={"epoch":"e","seq":3}');
-  expect(calls).toEqual(
-    Array.from({ length: 2 }, () => ({
-      method: "sessions.wait",
-      params: {
-        workspaceId: "w",
-        sessionId: "s",
-        mode: "state",
-        states: ["done", "error"],
-        after: { epoch: "e", seq: 1 },
-        timeoutMs: expect.any(Number),
-      },
-    })),
+    "--contains",
+    "MATCH-中文",
+    "--timeout-ms",
+    "1000",
+    "--json",
   );
+  const value = JSON.parse(reply.stdout);
+  expect(value).toMatchObject({
+    outcome: "succeeded",
+    result: { reason: "matched" },
+  });
+  expect(value.result.snapshot.screen[0].text).toBe("MATCH-中文");
+  expect((await model.observe({}, false)).screen[0]?.text).toBe("OVERWRITTEN");
+});
+
+test("local contains accepts a long total budget without overflowing its initial request", async () => {
+  const timeoutMs = Number.MAX_SAFE_INTEGER;
+  const root = await ipc(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return {
+      reason: "full",
+      ...terminalScreen(1, { screen: [{ text: "MATCH", wrapped: false }] }),
+    };
+  });
+  const reply = await cli(
+    root,
+    "terminal",
+    "wait",
+    "--workspace",
+    "w",
+    "--session",
+    "s",
+    "--contains",
+    "MATCH",
+    "--timeout-ms",
+    String(timeoutMs),
+    "--json",
+  );
+  expect(JSON.parse(reply.stdout)).toMatchObject({
+    outcome: "succeeded",
+    result: { reason: "matched" },
+  });
+  expect(reply.stderr).toBe("");
+});
+
+test("local outputs share structured errors, actual management exits and verification commands", async () => {
+  const root = await ipc(async (method) => {
+    if (method === "sessions.create")
+      throw new OperationError("io_error", "Create confirmation lost", "unknown", {
+        sessionId: "created",
+      });
+    throw new OperationError("invalid_argument", "Rejected by device", "failed");
+  });
+  await expect(cli(root, "terminal", "create", "--workspace", "w", "--json")).rejects.toMatchObject(
+    {
+      code: 3,
+      stdout: expect.stringContaining(
+        `"verification":"${localLauncher} terminal list --workspace w --json"`,
+      ),
+      stderr: "",
+    },
+  );
+  await expect(cli(root, "workspace", "list", "--json")).rejects.toMatchObject({
+    code: 1,
+    stdout: expect.stringContaining('"code":"invalid_argument"'),
+    stderr: "",
+  });
+});
+
+test("confirmed create retains its ID when observation fails", async () => {
+  const calls: string[] = [];
+  const root = await ipc(async (method) => {
+    calls.push(method);
+    if (method === "sessions.create")
+      return {
+        id: "created",
+        workspaceId: "w",
+        name: "Build",
+        state: "running",
+        webStatus: "available",
+      };
+    if (method === "sessions.wait")
+      throw new OperationError("io_error", "Actual observation fault", "failed");
+    throw new Error(`Unexpected request: ${method}`);
+  });
+  const failure = await cli(
+    root,
+    "terminal",
+    "create",
+    "--workspace",
+    "w",
+    "--command",
+    "exit 7",
+    "--wait",
+    "--timeout-ms",
+    "100",
+    "--json",
+  ).catch((error) => error);
+  expect(failure.code).toBe(1);
+  expect(JSON.parse(failure.stdout)).toMatchObject({
+    outcome: "partial",
+    error: { code: "io_error", message: "Actual observation fault" },
+    result: { sessionId: "created" },
+    verification: expect.stringContaining("--session created"),
+  });
+  expect(calls.filter((method) => method === "sessions.create")).toHaveLength(1);
+});
+
+test("create wait ignores reported done and returns actual exit 7 in text and JSON", async () => {
+  let waits = 0;
+  let finished = false;
+  const ended = {
+    reason: "ended",
+    exitCode: 7,
+    explicit: false,
+    snapshotError: { code: "io_error", message: "Final screen unavailable" },
+  };
+  const root = await ipc(async (method) => {
+    if (method === "sessions.create") {
+      finished = false;
+      return {
+        id: "created",
+        workspaceId: "w",
+        name: "Build",
+        state: "running",
+        webStatus: "available",
+      };
+    }
+    waits++;
+    if (finished) return ended;
+    finished = true;
+    return {
+      reason: "matched",
+      record: { id: "", state: "done", appearanceSeq: 1 },
+      snapshot: terminalScreen(1, { programStatus: [{ id: "", state: "done" }] }),
+    };
+  });
+  const args = ["terminal", "create", "--workspace", "w", "--command", "exit 7", "--wait"];
+  const json = await cli(root, ...args, "--json");
+  expect(JSON.parse(json.stdout)).toMatchObject({
+    outcome: "succeeded",
+    result: { sessionId: "created", ...ended },
+  });
+  const text = await cli(root, ...args);
+  expect(text.stdout).toBe("");
+  expect(text.stderr).toContain("sessionId=created");
+  expect(text.stderr).toContain("snapshot=unavailable");
+  expect(JSON.parse(json.stdout).result).not.toHaveProperty("session");
+  expect(json.stderr).toContain("sessionId=created");
+  expect(text.stderr).toContain("exitCode=7");
+  expect(text.stderr).toContain('snapshotError={"code":"io_error"');
+  expect(waits).toBe(4);
+});
+
+test.each(
+  (["create", "wait"] as const).flatMap((command) =>
+    (["initial", "wait"] as const).flatMap((source) =>
+      [false, true].map((attrs) => ({ command, source, attrs })),
+    ),
+  ),
+)(
+  "local $command preserves $source confirmed exit when attrs=$attrs and later reads fail",
+  async ({ command, source, attrs }) => {
+    for (const structured of [true, false]) {
+      const ended = {
+        reason: "ended",
+        exitCode: 7,
+        explicit: false,
+        snapshot: terminalScreen(2, { screen: [{ text: "CONFIRMED", wrapped: false }] }),
+      };
+      let delivered = false;
+      const root = await ipc(async (method, params) => {
+        if (delivered) throw new AppError("io_error", "Projection connection lost");
+        if (method === "sessions.create")
+          return { id: "created", workspaceId: "w", state: "running", webStatus: "available" };
+        if (source === "wait" && params.mode === "state" && params.after === undefined)
+          return {
+            reason: "matched",
+            record: { id: "", state: "done", appearanceSeq: 1 },
+            snapshot: terminalScreen(1),
+          };
+        delivered = true;
+        return ended;
+      });
+      const reply = await cli(
+        root,
+        "terminal",
+        command,
+        "--workspace",
+        "w",
+        ...(command === "create" ? ["--command", "exit 7", "--wait"] : ["--session", "s"]),
+        "--tail",
+        "40",
+        ...(attrs ? ["--attrs"] : []),
+        ...(structured ? ["--json"] : []),
+      );
+      if (structured) {
+        const value = JSON.parse(reply.stdout);
+        expect(value).toMatchObject({
+          outcome: "succeeded",
+          result: { reason: "ended", exitCode: 7, explicit: false },
+        });
+        expect(value.result).not.toHaveProperty("session");
+        expect(value.result.snapshot.screen[0].text).toBe("CONFIRMED");
+        expect(value.result).not.toHaveProperty("snapshotError");
+      } else {
+        expect(reply.stderr).toContain("reason=ended");
+        expect(reply.stderr).toContain("exitCode=7");
+        expect(reply.stdout).toContain("CONFIRMED");
+        expect(reply.stderr).not.toContain("snapshot=unavailable");
+      }
+      expect(delivered).toBe(true);
+    }
+  },
+);
+
+test("active agent checks workspace before ending, permits workspace registration and rejects extra local capabilities", async () => {
+  const server = await serverFixture();
+  cleanups.push(server.close);
+  const root = await directory();
+  const config = testConfig(root, { shell: terminalShell });
+  await mkdir(config.runDir);
+  const binding = server.store.newBinding();
+  const identity = { ...server.store.bind(binding.code, "CLI test"), server: server.origin };
+  const agent = new Agent(config, identity);
+  cleanups.push(() => agent.close());
+  await agent.start();
+  const workspace = JSON.parse((await cli(root, "workspace", "add", root, "--json")).stdout).result;
+  const created = JSON.parse(
+    (await cli(root, "terminal", "create", "--workspace", workspace.id, "--json")).stdout,
+  ).result;
+  const target = ["--workspace", workspace.id, "--session", created.id];
+  expect((await cli(root, "terminal", "list")).stdout).toContain(
+    "programStatus=no status reported",
+  );
+  const list = JSON.parse((await cli(root, "terminal", "list", "--json")).stdout).result;
+  expect(list.sessions[0].programStatus).toBeNull();
+  await expect(
+    cli(root, "terminal", "end", "--workspace", "wrong", "--session", created.id, "--json"),
+  ).rejects.toMatchObject({ code: 1, stdout: expect.stringContaining('"code":"not_found"') });
+  expect(agent.sessions.list().sessions).toHaveLength(1);
+  await expect(
+    cli(root, "workspace", "remove", "--workspace", workspace.id, "--json"),
+  ).rejects.toMatchObject({ code: 1, stdout: expect.stringContaining('"code":"busy"') });
+  for (const method of [
+    "sessions.resize",
+    "sessions.recover",
+    "terminal.attach",
+    "settings.update",
+    "shortcuts.remove",
+  ])
+    await expect(
+      localRequest(config, method, { workspaceId: workspace.id, sessionId: created.id }),
+    ).rejects.toMatchObject({ code: "unsupported" });
+  const shortcuts = JSON.parse((await cli(root, "shortcuts", "list", "--json")).stdout).result
+    .shortcuts;
+  expect(shortcuts.map((item: { id: string }) => item.id)).toContain("codex");
+  await cli(root, "terminal", "end", ...target, "--json");
+  await cli(root, "workspace", "remove", "--workspace", workspace.id, "--json");
+  expect(agent.metadata.value.workspaces).toHaveLength(0);
+}, 15000);
+
+test("create timeout prints a session ID and a continuation command", async () => {
+  const root = await ipc(async (method) => {
+    if (method === "sessions.create")
+      return {
+        id: "pending",
+        workspaceId: "w",
+        name: "Build",
+        state: "running",
+        webStatus: "available",
+      };
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    return { reason: "timeout", snapshot: terminalScreen(1) };
+  });
+  const reply = await cli(
+    root,
+    "terminal",
+    "create",
+    "--workspace",
+    "w",
+    "--command",
+    "sleep 10",
+    "--wait",
+    "--timeout-ms",
+    "1",
+  );
+  expect(reply.stdout).not.toContain("sessionId=");
+  expect(reply.stderr).toContain("sessionId=pending");
+  expect(reply.stderr).toContain("reason=timeout");
+  expect(reply.stderr).toContain(
+    `Verification command: ${localLauncher} terminal wait --workspace w --session pending --timeout-ms 1`,
+  );
+});
+
+test.each([
+  { args: ["terminal", "create", "--workspace", "w"], code: 3, outcome: "unknown" },
+  { args: ["terminal", "list"], code: 1, outcome: "failed" },
+])(
+  "an incomplete local success reply for $args uses the response-loss outcome",
+  async ({ args, code, outcome }) => {
+    const root = await ipc(async () => undefined);
+    const reply = await cli(root, ...args, "--json").catch((error) => error);
+    expect(reply.code).toBe(code);
+    expect(JSON.parse(reply.stdout)).toMatchObject({
+      outcome,
+      error: { code: "io_error", message: "The RPC reply is incomplete" },
+    });
+  },
+);
+
+test("create accepts a long total wait and bounds each underlying RPC", async () => {
+  const calls: Record<string, unknown>[] = [];
+  const root = await ipc(async (method, params) => {
+    if (method === "sessions.create")
+      return {
+        id: "long",
+        workspaceId: "w",
+        name: "Check",
+        state: "running",
+        webStatus: "available",
+      };
+    calls.push(params);
+    return { reason: "ended", exitCode: 7, explicit: false };
+  });
+  const reply = await cli(
+    root,
+    "terminal",
+    "create",
+    "--workspace",
+    "w",
+    "--command",
+    "exit 7",
+    "--wait",
+    "--timeout-ms",
+    "60000",
+    "--json",
+  );
+  expect(JSON.parse(reply.stdout).result).toMatchObject({ reason: "ended", exitCode: 7 });
+  expect(calls[0]!.timeoutMs).toBeLessThanOrEqual(10000);
+});
+
+test("create timeout JSON includes the same executable continuation as text", async () => {
+  const root = await ipc(async (method) => {
+    if (method === "sessions.create")
+      return {
+        id: "pending",
+        workspaceId: "w",
+        name: "Check",
+        state: "running",
+        webStatus: "available",
+      };
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    return { reason: "timeout", snapshot: terminalScreen(1) };
+  });
+  const reply = await cli(
+    root,
+    "terminal",
+    "create",
+    "--workspace",
+    "w",
+    "--command",
+    "sleep 1",
+    "--wait",
+    "--timeout-ms",
+    "1",
+    "--json",
+  );
+  expect(JSON.parse(reply.stdout)).toMatchObject({
+    result: { sessionId: "pending", reason: "timeout" },
+    verification: `${localLauncher} terminal wait --workspace w --session pending --timeout-ms 1 --json`,
+  });
+});
+
+test("unknown workspace mutations point to workspace list", async () => {
+  const root = await ipc(async () => {
+    throw new OperationError("io_error", "Confirmation lost", "unknown");
+  });
+  for (const args of [
+    ["add", root],
+    ["remove", "--workspace", "w"],
+  ]) {
+    const reply = await cli(root, "workspace", ...args, "--json").catch((error) => error);
+    expect(reply.code).toBe(3);
+    expect(JSON.parse(reply.stdout).verification).toBe(`${localLauncher} workspace list --json`);
+  }
+});
+
+test.each(["local", "remote"] as const)(
+  "%s printed continuations execute unchanged in text and JSON and retain the original wait options",
+  async (entry) => {
+    const server = await serverFixture();
+    cleanups.push(server.close);
+    const root = await directory();
+    const config = testConfig(root, { shell: terminalShell });
+    await mkdir(config.runDir);
+    const binding = server.store.newBinding();
+    const identity = {
+      ...server.store.bind(binding.code, "Continuation test"),
+      server: server.origin,
+    };
+    const agent = new Agent(config, identity);
+    cleanups.push(() => agent.close());
+    await agent.start();
+    const workspace = await agent.metadata.add(root);
+    await expect.poll(() => !!server.app.connections.online(identity.deviceId)).toBe(true);
+    const { token } = server.store.createCredential("Continuation", [identity.deviceId], null);
+    const bin = join(root, "bin");
+    await mkdir(bin);
+    for (const [launcher, packageName] of [
+      ["kiteline-agent", "agent"],
+      ["kiteline", "cli"],
+    ] as const) {
+      const main = resolve(`packages/${packageName}/dist/main.js`);
+      if (process.platform === "win32")
+        await writeFile(
+          join(bin, `${launcher}.ps1`),
+          `& ${powershellQuote(process.execPath)} ${powershellQuote(main)} @args\nexit $LASTEXITCODE\n`,
+        );
+      else
+        await writeFile(
+          join(bin, launcher),
+          `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(main)} "$@"\n`,
+          { mode: 0o755 },
+        );
+    }
+    const env = {
+      ...process.env,
+      PATH: `${bin}${delimiter}${process.env.PATH}`,
+      KITELINE_AGENT_HOME: root,
+      KITELINE_AGENT_RUN_DIR: config.runDir,
+      KITELINE_URL: server.origin,
+      KITELINE_TOKEN: token,
+      KITELINE_WORKSPACE_ID: undefined,
+      KITELINE_SESSION_ID: undefined,
+      NO_PROXY: "127.0.0.1",
+      no_proxy: "127.0.0.1",
+    };
+    const main = resolve(`packages/${entry === "local" ? "agent" : "cli"}/dist/main.js`);
+    for (const json of [false, true]) {
+      const release = join(root, `finish-${json}`);
+      const command = terminalCommand([
+        process.execPath,
+        "-e",
+        "const fs = require('node:fs'); process.stdout.write('FIRST\\n\\x1b]7501;state=done\\x07'); setInterval(() => { if (fs.existsSync(process.argv[1])) { process.stdout.write('LAST\\n'); process.exit(7); } }, 20)",
+        release,
+      ]);
+      const args = [
+        "terminal",
+        "create",
+        "--workspace",
+        workspace.id,
+        "--command",
+        command,
+        "--wait",
+        "--timeout-ms",
+        "100",
+        "--tail",
+        "2",
+        "--attrs",
+      ];
+      if (entry === "remote") args.push("--device", identity.deviceId);
+      if (json) args.push("--json");
+      let reply = await promisify(execFile)(process.execPath, [main, ...args], { env });
+      expect(reply.stderr).toMatch(/sessionId=[^\r\n]+/);
+      await writeFile(release, "finish");
+      let continuations = 0;
+      for (;;) {
+        const value = json ? JSON.parse(reply.stdout) : undefined;
+        const ended = json
+          ? value.result.reason === "ended"
+          : reply.stderr.includes("reason=ended\n");
+        if (ended) {
+          if (json) {
+            expect(value.result.exitCode).toBe(7);
+            expect(value.result).not.toHaveProperty("session");
+            expect(JSON.stringify(value.result.snapshot)).toContain("LAST");
+          } else {
+            expect(reply.stderr).toContain("exitCode=7");
+            expect(reply.stdout).toContain("LAST");
+          }
+          break;
+        }
+        const continuation: string | undefined = json
+          ? value.verification
+          : reply.stderr
+              .split("\n")
+              .find((line) => line.startsWith("Verification command: "))
+              ?.slice("Verification command: ".length);
+        expect(continuation).toBeDefined();
+        if (!continuation) throw new Error("Expected a printed continuation");
+        expect(continuation).toContain("--timeout-ms 100");
+        expect(continuation).toContain("--tail 2");
+        expect(continuation).toContain("--attrs");
+        expect(continuation.includes("--json")).toBe(json);
+        if (entry === "remote") expect(continuation).toContain(`--device ${identity.deviceId}`);
+        continuations++;
+        expect(continuations).toBeLessThan(15);
+        reply =
+          process.platform === "win32"
+            ? await promisify(execFile)(
+                "powershell.exe",
+                ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", continuation],
+                { env },
+              )
+            : await promisify(execFile)("/bin/sh", ["-c", continuation], { env });
+      }
+      expect(continuations).toBeGreaterThan(0);
+    }
+    for (const json of [false, true]) {
+      const release = join(root, `interrupted-${json}`);
+      const command = terminalCommand([
+        process.execPath,
+        "-e",
+        "const fs = require('node:fs'); process.stdout.write('RUNNING\\n'); setInterval(() => { if (fs.existsSync(process.argv[1])) process.exit(9); }, 20)",
+        release,
+      ]);
+      const args = [
+        main,
+        "terminal",
+        "create",
+        "--workspace",
+        workspace.id,
+        "--command",
+        command,
+        "--wait",
+      ];
+      if (entry === "remote") args.push("--device", identity.deviceId);
+      if (json) args.push("--json");
+      const child = spawn(process.execPath, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+      const closed = once(child, "close");
+      cleanups.push(async () => {
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+        await closed;
+      });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (chunk: Buffer) => {
+        stdout += chunk.toString();
+      });
+      child.stderr.on("data", (chunk: Buffer) => {
+        stderr += chunk.toString();
+      });
+      const sessionId = await new Promise<string>((resolveCreated, rejectCreation) => {
+        const existingId = /sessionId=([^\r\n]+)\n/.exec(stderr)?.[1];
+        if (existingId) {
+          resolveCreated(existingId);
+          return;
+        }
+        const releaseListeners = (): void => {
+          child.stderr.off("data", readCreatedId);
+          child.off("close", closedWithoutId);
+          child.off("error", failedBeforeId);
+        };
+        const readCreatedId = (): void => {
+          const receivedId = /sessionId=([^\r\n]+)\n/.exec(stderr)?.[1];
+          if (!receivedId) return;
+          releaseListeners();
+          resolveCreated(receivedId);
+        };
+        const closedWithoutId = (exitCode: number | null, signal: NodeJS.Signals | null): void => {
+          releaseListeners();
+          rejectCreation(
+            new Error(
+              "CLI closed before printing its created session ID: " +
+                JSON.stringify({ exitCode, signal, stdout, stderr }),
+            ),
+          );
+        };
+        const failedBeforeId = (error: Error): void => {
+          releaseListeners();
+          rejectCreation(
+            new Error(
+              "CLI failed before printing its created session ID: " +
+                JSON.stringify({ stdout, stderr }),
+              { cause: error },
+            ),
+          );
+        };
+        if (child.exitCode !== null || child.signalCode !== null) {
+          closedWithoutId(child.exitCode, child.signalCode);
+          return;
+        }
+        child.stderr.on("data", readCreatedId);
+        child.once("close", closedWithoutId);
+        child.once("error", failedBeforeId);
+      });
+      expect(stdout).toBe("");
+      expect(child.exitCode).toBeNull();
+      child.kill("SIGINT");
+      await closed;
+      expect(stdout).toBe("");
+      expect(agent.sessions.list().sessions.some((session) => session.id === sessionId)).toBe(true);
+      await writeFile(release, "finish");
+      expect(
+        await agent.sessions.wait({
+          workspaceId: workspace.id,
+          sessionId,
+          mode: "state",
+          states: ["idle"],
+          timeoutMs: 10000,
+        }),
+      ).toMatchObject({ reason: "ended", exitCode: 9 });
+    }
+  },
+  60000,
+);
+
+test("local configuration failures exit 2 before attempting IPC", async () => {
+  const root = await directory();
+  await writeFile(join(root, "config.json"), JSON.stringify({ shell: "relative" }));
+  await expect(cli(root, "workspace", "list", "--json")).rejects.toMatchObject({
+    code: 2,
+    stdout: expect.stringContaining('"message":"Shell must be an absolute path"'),
+    stderr: "",
+  });
 });

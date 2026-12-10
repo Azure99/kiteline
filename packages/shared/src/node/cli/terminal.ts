@@ -1,0 +1,126 @@
+import type { RpcArguments, RpcParams, RpcResult } from "../../protocol/index.js";
+import type { TerminalPlan, Transport, WorkspaceSelection, SessionSelection } from "./options.js";
+import { writeResult, sessionResult, sessionLines, reportFailure } from "./output.js";
+import { createTerminalCommand } from "./create.js";
+import { observeTerminalCommand, type TerminalObserverRpc } from "./terminal-observe.js";
+import { commandVerification, waitContinuation, type SelectedTarget } from "./verification.js";
+
+type TerminalMethod =
+  | "sessions.list"
+  | "sessions.create"
+  | "sessions.end"
+  | "sessions.snapshot"
+  | "sessions.send"
+  | "sessions.wait"
+  | "sessions.resize"
+  | "sessions.recover";
+type TerminalArguments = Extract<
+  RpcArguments,
+  [method: TerminalMethod, params: RpcParams<TerminalMethod>, signal?: AbortSignal]
+>;
+interface WorkspaceTarget {
+  workspaceId: string;
+  deviceId?: string;
+}
+interface SessionTarget extends WorkspaceTarget {
+  sessionId: string;
+}
+export interface TerminalCommandAccess {
+  entry: Transport;
+  workspace(selection: WorkspaceSelection): Promise<WorkspaceTarget>;
+  session(selection: SessionSelection): Promise<SessionTarget>;
+  request<A extends TerminalArguments>(
+    target: SelectedTarget,
+    ...args: A
+  ): Promise<RpcResult<A[0]>>;
+}
+
+export async function executeTerminalCommand(
+  plan: TerminalPlan,
+  access: TerminalCommandAccess,
+): Promise<void> {
+  if (plan.command === "terminal list") {
+    const selected: SelectedTarget =
+      plan.target.kind === "allLocal" ? {} : await access.workspace(plan.target);
+    try {
+      const reply = await access.request(selected, "sessions.list", {
+        workspaceId: selected.workspaceId,
+      });
+      return writeResult(sessionResult(reply.sessions), sessionLines(reply.sessions), plan);
+    } catch (error) {
+      return reportFailure(error, {
+        json: plan.json,
+        ...commandVerification(access.entry, plan, selected),
+      });
+    }
+  }
+  if (plan.command === "terminal create") {
+    const selected = await access.workspace(plan.target);
+    try {
+      return await createTerminalCommand(
+        plan,
+        selected.workspaceId,
+        {
+          create: (params) => access.request(selected, "sessions.create", params),
+          wait: (params) => access.request(selected, "sessions.wait", params),
+        },
+        { entry: access.entry, target: selected },
+      );
+    } catch (error) {
+      return reportFailure(error, {
+        json: plan.json,
+        ...commandVerification(access.entry, plan, selected),
+      });
+    }
+  }
+  const selected = await access.session(plan.target);
+  const target = { workspaceId: selected.workspaceId, sessionId: selected.sessionId };
+  const continuation =
+    plan.command === "terminal wait"
+      ? waitContinuation(access.entry, selected, plan.params, plan.json)
+      : undefined;
+  try {
+    switch (plan.command) {
+      case "terminal end": {
+        const reply = await access.request(selected, "sessions.end", target);
+        return writeResult(reply, `Terminal ${target.sessionId} ended.`, plan);
+      }
+      case "terminal snapshot":
+      case "terminal send":
+      case "terminal wait": {
+        const rpc: TerminalObserverRpc = {
+          snapshot: (params, signal) =>
+            access.request(selected, "sessions.snapshot", params, signal),
+          send: (params) => access.request(selected, "sessions.send", params),
+          wait: (params) => access.request(selected, "sessions.wait", params),
+        };
+        return await observeTerminalCommand(plan, target, rpc, {
+          entry: access.entry,
+          continuation,
+        });
+      }
+      case "terminal resize": {
+        const reply = await access.request(selected, "sessions.resize", {
+          ...target,
+          ...plan.params,
+        });
+        return writeResult(reply, `Shared terminal resized to ${reply.cols}x${reply.rows}.`, plan);
+      }
+      case "terminal recover": {
+        const reply = await access.request(selected, "sessions.recover", target);
+        return writeResult(
+          reply,
+          `${sessionLines([reply])}\nUse terminal list or snapshot to observe recovery.`,
+          plan,
+        );
+      }
+    }
+  } catch (error) {
+    return reportFailure(error, {
+      json: plan.json,
+      ...(continuation
+        ? { verification: continuation }
+        : commandVerification(access.entry, plan, selected)),
+    });
+  }
+}

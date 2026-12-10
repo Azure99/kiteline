@@ -2,6 +2,7 @@ export const taskTextLimits = {
   nameBytes: 256,
   commandBytes: 16 * 1024,
 } as const;
+export const taskOutputReadBytes = 32 * 1024;
 
 type TaskValues = {
   state: "active" | "paused";

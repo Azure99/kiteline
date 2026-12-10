@@ -65,12 +65,19 @@ export function internalNodeEnvironment() {
     if (nodeEnvironmentKeys.includes(key.toUpperCase())) delete environment[key];
   return environment;
 }
+export const terminalIdentityEnvironmentNames = {
+  workspaceId: "KITELINE_WORKSPACE_ID",
+  sessionId: "KITELINE_SESSION_ID",
+} as const;
+type TerminalIdentityEnvironmentName =
+  (typeof terminalIdentityEnvironmentNames)[keyof typeof terminalIdentityEnvironmentNames];
+
 export function terminalIdentityEnvironment(
   options: Pick<CreateTerminal, "workspaceId" | "sessionId">,
-) {
+): Record<TerminalIdentityEnvironmentName, string> {
   return {
-    KITELINE_WORKSPACE_ID: options.workspaceId,
-    KITELINE_SESSION_ID: options.sessionId,
+    [terminalIdentityEnvironmentNames.workspaceId]: options.workspaceId,
+    [terminalIdentityEnvironmentNames.sessionId]: options.sessionId,
   };
 }
 export function tmuxEnvironment() {

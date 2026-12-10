@@ -123,7 +123,10 @@ interface RpcMethods extends GitWriteMethods {
   "workspaces.rename": Contract<WorkspaceParams & { name: string }, Workspace>;
   "workspaces.remove": Contract<WorkspaceParams, { removed: boolean }>;
   "sessions.list": Contract<{ workspaceId?: string }, { sessions: Session[] }>;
-  "sessions.create": Contract<WorkspaceParams & { name?: string; shortcutId?: string }, Session>;
+  "sessions.create": Contract<
+    WorkspaceParams & { name?: string; shortcutId?: string; command?: string },
+    Session
+  >;
   "sessions.rename": Contract<SessionParams & { name: string }, Session>;
   "sessions.end": Contract<SessionParams, { ended: boolean }>;
   "sessions.recover": Contract<SessionParams, Session>;

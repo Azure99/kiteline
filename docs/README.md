@@ -14,6 +14,8 @@ Kiteline 的文档分为三组：使用与部署、开发与发布、架构与�
 | [远程 CLI](guide/cli.md) · [English](guide/cli.en.md)                                     | 下载、签发凭据与登录、接续终端、选择目标、短命令、文件传输、退出码 |
 | [参考](guide/reference.md) · [English](guide/reference.en.md)                             | 命令、环境变量、配置文件、限额、文件位置、常见问题                 |
 
+[未发布的升级说明](release-notes.md) · [English](release-notes.en.md)
+
 ## 开发与发布
 
 | 文档                                 | 内容                                                   |

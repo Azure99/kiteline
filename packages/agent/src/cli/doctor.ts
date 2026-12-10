@@ -1,9 +1,10 @@
-import { asError } from "@kiteline/shared/protocol";
+import { reportFailure, writeResult } from "@kiteline/shared/node/cli";
+import { AppError, asError } from "@kiteline/shared/protocol";
 import { agentConfig, agentPaths, defaultAgentLimits } from "../config.js";
 import { diagnose, type DoctorReport } from "../doctor.js";
 import { localRequest } from "../local.js";
 
-export async function doctorCli() {
+export async function doctorCli({ json }: { json?: boolean } = {}): Promise<void> {
   const config = { ...(await agentPaths()), limits: defaultAgentLimits };
   let report: DoctorReport;
   try {
@@ -25,6 +26,14 @@ export async function doctorCli() {
       detail: asError(error).message,
     });
   }
-  for (const item of report.items) console.log(`[${item.status}] ${item.name}: ${item.detail}`);
-  if (report.items.some((item) => item.status === "error")) process.exitCode = 1;
+  const failed = report.items.some((item) => item.status === "error");
+  const text = report.items
+    .map((item) => `[${item.status}] ${item.name}: ${item.detail}`)
+    .join("\n");
+  if (failed) {
+    if (!json) process.stdout.write(text + "\n");
+    reportFailure(new AppError("io_error", "Doctor checks failed"), { json, result: report });
+    return;
+  }
+  writeResult(report, text, { json });
 }

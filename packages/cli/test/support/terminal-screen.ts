@@ -5,7 +5,7 @@ export function terminalScreen(
   overrides: Partial<TerminalScreen> = {},
 ): TerminalScreen {
   return {
-    position: { epoch: "e", seq, tail: null, attrs: false },
+    position: { epoch: "e", seq },
     input: { epoch: "e", inputSeq: 0 },
     cols: 80,
     rows: 24,

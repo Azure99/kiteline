@@ -1,55 +1,38 @@
+import { string, rpcTraits } from "@kiteline/shared/protocol";
 import { ApiError } from "@kiteline/shared/protocol/client";
 import { workspacePath } from "@kiteline/shared/protocol/navigation";
 import { target } from "./config.js";
 import { client, remote } from "./client.js";
-import { result, sessionLines } from "./output.js";
-import { observeTerminalCommand } from "./terminal-observe.js";
-import type { TerminalPlan, WebUrlPlan } from "./options.js";
+import { writeResult, executeTerminalCommand, cliRequestFailure } from "@kiteline/shared/node/cli";
+import type { TerminalPlan, WebUrlPlan } from "@kiteline/shared/node/cli";
 
-export async function terminal(plan: TerminalPlan, api: ReturnType<typeof client>) {
-  if (plan.command === "terminal list" || plan.command === "terminal create") {
-    const { deviceId, ...params } = await target(plan.target);
-    if (plan.command === "terminal list") {
-      const reply = await remote(api.rpc(deviceId, "sessions.list", params));
-      return result(reply, sessionLines(reply.sessions), plan.json);
-    }
-    const reply = await remote(api.rpc(deviceId, "sessions.create", { ...params, ...plan.params }));
-    return result(reply, sessionLines([reply]), plan.json);
-  }
-  const { deviceId, ...params } = await target(plan.target);
-  switch (plan.command) {
-    case "terminal snapshot":
-    case "terminal send":
-    case "terminal wait":
-      return observeTerminalCommand(plan, params, {
-        snapshot: (values) => remote(api.rpc(deviceId, "sessions.snapshot", values)),
-        send: (values) => remote(api.rpc(deviceId, "sessions.send", values)),
-        wait: (values) => remote(api.rpc(deviceId, "sessions.wait", values)),
-      });
-    case "terminal resize": {
-      const reply = await remote(
-        api.rpc(deviceId, "sessions.resize", { ...params, ...plan.params }),
-      );
-      return result(reply, `Shared terminal resized to ${reply.cols}x${reply.rows}.`, plan.json);
-    }
-    case "terminal recover": {
-      const reply = await remote(api.rpc(deviceId, "sessions.recover", params));
-      return result(
-        reply,
-        `${sessionLines([reply])}\nUse terminal list or snapshot to observe recovery.`,
-        plan.json,
-      );
-    }
-  }
+export async function terminal(plan: TerminalPlan, api: ReturnType<typeof client>): Promise<void> {
+  return executeTerminalCommand(plan, {
+    entry: "remote",
+    workspace: target,
+    session: target,
+    request: async (selected, ...args) => {
+      try {
+        return await remote(api.rpc<typeof args>(string(selected.deviceId, "device"), ...args));
+      } catch (error) {
+        const [method] = args;
+        throw cliRequestFailure(error, "remote", rpcTraits[method].responseLoss);
+      }
+    },
+  });
 }
 
-export async function webUrl(plan: WebUrlPlan, api: ReturnType<typeof client>, server: string) {
-  if (plan.path !== undefined) {
+export async function webUrl(
+  plan: WebUrlPlan,
+  api: ReturnType<typeof client>,
+  server: string,
+): Promise<void> {
+  if (plan.target.kind === "workspace") {
     const { deviceId, workspaceId } = await target(plan.target);
     await remote(api.rpc(deviceId, "sessions.list", { workspaceId }));
     const url = new URL(workspacePath(deviceId, workspaceId, "files", { file: plan.path }), server)
       .href;
-    return result({ url }, url, plan.json);
+    return writeResult({ url }, url, { json: plan.json });
   }
   const { deviceId, workspaceId, sessionId } = await target(plan.target);
   const reply = await remote(api.rpc(deviceId, "sessions.list", { workspaceId }));
@@ -63,5 +46,5 @@ export async function webUrl(plan: WebUrlPlan, api: ReturnType<typeof client>, s
     workspacePath(deviceId, workspaceId, "terminal", { session: sessionId }),
     server,
   ).href;
-  return result({ url }, url, plan.json);
+  return writeResult({ url }, url, { json: plan.json });
 }

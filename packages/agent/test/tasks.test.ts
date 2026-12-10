@@ -1,7 +1,10 @@
+import "../../../scripts/test-support/task-process.ts";
+import { tmpdir } from "node:os";
+import { nodeCommand } from "./support/command.js";
 import { expect, test, vi } from "vitest";
-import { spawn } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { createServer } from "node:http";
+import { ServerResponse } from "node:http";
 import { mkdirSync, renameSync } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
 import {
@@ -16,11 +19,11 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
+import { promisify } from "node:util";
 import { setImmediate } from "node:timers/promises";
 import {
   OperationError,
-  errorReply,
   limits,
   taskRunActive,
   type ScheduledTask,
@@ -29,7 +32,8 @@ import {
   type TaskSnapshot,
 } from "@kiteline/shared/protocol";
 import { ptyBridgeBinary } from "@kiteline/shared/terminal/node";
-import { privateDirectory } from "../src/config.js";
+import { powershellQuote, shellQuote } from "@kiteline/shared/template";
+import { privateDirectory, type AgentConfig } from "../src/config.js";
 import { taskLimits } from "../src/limits.js";
 import { testConfig } from "./support/config.js";
 import { ScheduledTasks } from "../src/tasks/index.js";
@@ -39,7 +43,12 @@ import {
   nextOccurrence,
   previewSchedule,
 } from "../src/tasks/schedule.js";
-import { scheduleMethods, scheduleRpc, type ScheduleMethod } from "../src/tasks/rpc.js";
+import {
+  isScheduleMethod,
+  scheduleMethods,
+  scheduleRpc,
+  type ScheduleMethod,
+} from "../src/tasks/rpc.js";
 import { LocalServer } from "../src/local.js";
 import { Agent } from "../src/agent.js";
 import { localRequest } from "../src/local.js";
@@ -48,7 +57,10 @@ import { diagnose, type DoctorReport } from "../src/doctor.js";
 const signal = new AbortController().signal;
 // Linux limits each argv/env string to 32 pages; x64/arm64 pages are at most 64 KiB.
 const oversizedLinuxEnvironmentBytes = 64 * 1024 * 32 + 1;
-const input = (cwd: string, command = "printf '你好'; printf error >&2") => ({
+const input = (
+  cwd: string,
+  command = nodeCommand("process.stdout.write('你好'); process.stderr.write('error')"),
+) => ({
   name: "Daily",
   command,
   cwd,
@@ -56,9 +68,14 @@ const input = (cwd: string, command = "printf '你好'; printf error >&2") => ({
   schedule: { kind: "cron", expression: "0 9 * * *" },
 });
 
-async function fixture(limits = {}, onChange: (snapshot: TaskSnapshot) => void = () => {}) {
-  const root = await mkdtemp("/var/tmp/kiteline-schedule-test-");
-  const config = testConfig(root, { shell: "/bin/bash", limits });
+async function fixture(
+  limits = {},
+  onChange: (snapshot: TaskSnapshot) => void = () => {},
+): Promise<{ root: string; config: AgentConfig; tasks: ScheduledTasks; close(): Promise<void> }> {
+  const scratch = await mkdtemp(join(tmpdir(), "kiteline-schedule-test-"));
+  const root = join(scratch, "data");
+  await privateDirectory(root);
+  const config = testConfig(root, { limits });
   const tasks = new ScheduledTasks(config, onChange);
   await tasks.load();
   return {
@@ -67,7 +84,7 @@ async function fixture(limits = {}, onChange: (snapshot: TaskSnapshot) => void =
     tasks,
     async close() {
       await tasks.close().catch(() => {});
-      await rm(root, { recursive: true, force: true });
+      await rm(scratch, { recursive: true, force: true });
     },
   };
 }
@@ -77,10 +94,43 @@ async function finished(tasks: ScheduledTasks, id: string, timeout = 8000) {
   return tasks.getRun(id);
 }
 
+const blockedFileErrorCode = process.platform === "win32" ? "EPERM" : "EISDIR";
+
 function blockFile(path: string) {
   renameSync(path, path + ".saved");
   mkdirSync(path);
 }
+
+test("scheduled commands drop terminal target IDs while retaining the user's environment", async () => {
+  const f = await fixture();
+  const workspaceKey =
+    process.platform === "win32" ? "kiteline_workspace_id" : "KITELINE_WORKSPACE_ID";
+  vi.stubEnv(workspaceKey, "stale-workspace");
+  vi.stubEnv("KITELINE_SESSION_ID", "stale-session");
+  vi.stubEnv("KITELINE_TASK_ENV_TEST", "retain-this");
+  vi.stubEnv("NODE_OPTIONS", "--no-warnings");
+  const expected = {
+    home: process.env.HOME,
+    path: process.env.PATH,
+    custom: "retain-this",
+    node: "--no-warnings",
+  };
+  try {
+    const command = nodeCommand(
+      `process.stdout.write(JSON.stringify({workspace:process.env.KITELINE_WORKSPACE_ID,session:process.env.KITELINE_SESSION_ID,home:process.env.HOME,path:process.env.PATH,custom:process.env.KITELINE_TASK_ENV_TEST,node:process.env.NODE_OPTIONS}))`,
+    );
+    const task = await f.tasks.create("environment", input(f.root, command), signal);
+    const run = await f.tasks.start(task.id, "env-run", signal);
+    expect(await finished(f.tasks, run.id)).toMatchObject({ state: "succeeded", exitCode: 0 });
+    const output = await f.tasks.output(run.id, "stdout", 0, 16384, signal);
+    expect(JSON.parse(output.text)).toEqual(expected);
+    expect(process.env[workspaceKey]).toBe("stale-workspace");
+    expect(process.env.KITELINE_SESSION_ID).toBe("stale-session");
+  } finally {
+    vi.unstubAllEnvs();
+    await f.close();
+  }
+});
 
 async function restoreFile(path: string) {
   await rm(path, { recursive: true });
@@ -109,7 +159,11 @@ test("case-equivalent identities are rejected while original IDs survive restart
   const f = await fixture();
   let restored: ScheduledTasks | undefined;
   try {
-    await f.tasks.create("ReviewTask", input(f.root, "printf result"), signal);
+    await f.tasks.create(
+      "ReviewTask",
+      input(f.root, nodeCommand("process.stdout.write('result')")),
+      signal,
+    );
     const path = join(f.root, "tasks", "ReviewTask.json");
     const before = await readFile(path, "utf8");
     await expect(f.tasks.create("reviewtask", input(f.root), signal)).rejects.toMatchObject({
@@ -147,7 +201,16 @@ test("scheduled command admission, pause, immutable parameters, revision and bou
   try {
     const task = await f.tasks.create(
       "task",
-      input(f.root, "sleep .3; printf '你好'; printf error >&2; exit 7"),
+      input(
+        f.root,
+        nodeCommand(
+          `setTimeout(() => {
+          process.stdout.write("你好");
+          process.stderr.write("error");
+          process.exitCode = 7;
+        }, 300);`,
+        ),
+      ),
       signal,
     );
     const abort = new AbortController();
@@ -161,7 +224,12 @@ test("scheduled command admission, pause, immutable parameters, revision and bou
     await expect(
       f.tasks.update(task.id, task.revision, { name: "stale" }, signal),
     ).rejects.toMatchObject({ code: "conflict" });
-    await f.tasks.update(task.id, paused.revision, { command: "printf second" }, signal);
+    await f.tasks.update(
+      task.id,
+      paused.revision,
+      { command: nodeCommand("process.stdout.write('second')") },
+      signal,
+    );
     const result = await finished(f.tasks, run.id);
     expect(result).toMatchObject({
       state: "failed",
@@ -185,7 +253,12 @@ test("scheduled command admission, pause, immutable parameters, revision and bou
     await expect.poll(() => f.tasks.listRuns(task.id).total).toBe(2);
     expect(() => f.tasks.getRun("first")).toThrow("does not exist or has been cleaned up");
     expect(f.tasks.get(task.id).state).toBe("paused");
-    await f.tasks.update(task.id, f.tasks.get(task.id).revision, { command: "true" }, signal);
+    await f.tasks.update(
+      task.id,
+      f.tasks.get(task.id).revision,
+      { command: nodeCommand("process.exitCode = 0") },
+      signal,
+    );
     for (const id of ["empty-first", "empty-second", "empty-third"]) {
       await f.tasks.start(task.id, id, signal);
       await finished(f.tasks, id);
@@ -204,7 +277,18 @@ test("RPC updates preserve every input field and runs keep the full acceptance s
   const f = await fixture();
   try {
     const originalInput: Required<ScheduledTaskInput> = {
-      ...input(f.root, "while [ ! -e release ]; do sleep .02; done; printf old"),
+      ...input(
+        f.root,
+        nodeCommand(
+          `const fs = require("node:fs");
+          const timer = setInterval(() => {
+            if (fs.existsSync("release")) {
+              clearInterval(timer);
+              process.stdout.write("old");
+            }
+          }, 20);`,
+        ),
+      ),
       schedule: { kind: "cron", expression: "0 0 1 1 *" },
       timezone: "America/New_York",
     };
@@ -216,7 +300,7 @@ test("RPC updates preserve every input field and runs keep the full acceptance s
     let revision = task.revision;
     const changes: Partial<ScheduledTaskInput>[] = [
       { name: "Changed" },
-      { command: "printf new" },
+      { command: nodeCommand("process.stdout.write('new')") },
       { cwd },
       { timezone: checkTimezone() === "Asia/Tokyo" ? "Asia/Shanghai" : "Asia/Tokyo" },
       { schedule: { kind: "cron", expression: "30 12 1 1 *" } },
@@ -286,8 +370,16 @@ test("cancellation rejects a queued start but does not undo a published starting
     }
   });
   try {
-    await f.tasks.create("accepted", input(f.root, "printf accepted > accepted.marker"), signal);
-    await f.tasks.create("queued", input(f.root, "printf queued > queued.marker"), signal);
+    await f.tasks.create(
+      "accepted",
+      input(f.root, nodeCommand("require('node:fs').writeFileSync('accepted.marker', 'accepted')")),
+      signal,
+    );
+    await f.tasks.create(
+      "queued",
+      input(f.root, nodeCommand("require('node:fs').writeFileSync('queued.marker', 'queued')")),
+      signal,
+    );
 
     const starting = f.tasks.start("accepted", "accepted-run", accepted.signal);
     const rejected = expect(f.tasks.start("queued", "queued-run", queued.signal)).rejects.toBe(
@@ -309,7 +401,7 @@ test("stored task results retain full Windows DWORD process IDs and exit codes",
   const f = await fixture();
   let reloaded: ScheduledTasks | undefined;
   try {
-    await f.tasks.create("wide", input(f.root, "exit 0"), signal);
+    await f.tasks.create("wide", input(f.root, nodeCommand("process.exitCode = 0")), signal);
     await f.tasks.start("wide", "wide-run", signal);
     await finished(f.tasks, "wide-run");
     await f.tasks.close();
@@ -337,7 +429,10 @@ test("one-shot timers skip overlaps and persist consumption independently of man
     const at = new Date(Date.now() + 500).toISOString();
     const task = await f.tasks.create(
       "once",
-      { ...input(f.root, "sleep 1; printf done"), schedule: { kind: "once", at } },
+      {
+        ...input(f.root, nodeCommand("setTimeout(() => process.stdout.write('done'), 1000)")),
+        schedule: { kind: "once", at },
+      },
       signal,
     );
     await f.tasks.start(task.id, "manual", signal);
@@ -388,12 +483,19 @@ test("scheduled capacity skips consume the occurrence without starting a command
   const f = await fixture({ taskRunsPerDevice: 1 });
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   try {
-    await f.tasks.create("active", input(f.root, "sleep 60"), signal);
+    await f.tasks.create(
+      "active",
+      input(f.root, nodeCommand("setTimeout(() => {}, 60000)")),
+      signal,
+    );
     await f.tasks.start("active", "occupied", signal);
     const at = new Date(Date.now() + 250).toISOString();
     await f.tasks.create(
       "scheduled",
-      { ...input(f.root, "printf ran > capacity.marker"), schedule: { kind: "once", at } },
+      {
+        ...input(f.root, nodeCommand("require('node:fs').writeFileSync('capacity.marker', 'ran')")),
+        schedule: { kind: "once", at },
+      },
       signal,
     );
     await vi.advanceTimersByTimeAsync(250);
@@ -418,7 +520,10 @@ test("scheduled lateness takes precedence over overlap and capacity", async () =
     const at = new Date(Date.now() + 250).toISOString();
     await f.tasks.create(
       "late",
-      { ...input(f.root, "sleep 60"), schedule: { kind: "once", at } },
+      {
+        ...input(f.root, nodeCommand("setTimeout(() => {}, 60000)")),
+        schedule: { kind: "once", at },
+      },
       signal,
     );
     await f.tasks.start("late", "manual", signal);
@@ -458,7 +563,13 @@ test.each(["before starting", "after starting"] as const)(
       const at = new Date(Date.now() + 300).toISOString();
       await f.tasks.create(
         "scheduled",
-        { ...input(f.root, "printf done > scheduled.marker"), schedule: { kind: "once", at } },
+        {
+          ...input(
+            f.root,
+            nodeCommand("require('node:fs').writeFileSync('scheduled.marker', 'done')"),
+          ),
+          schedule: { kind: "once", at },
+        },
         signal,
       );
       if (phase === "before starting") {
@@ -516,7 +627,7 @@ test("failed cron admission advances to the next occurrence without inventing a 
     const task = await f.tasks.create(
       "cron",
       {
-        ...input(f.root, "printf ran > cron.marker"),
+        ...input(f.root, nodeCommand("require('node:fs').writeFileSync('cron.marker', 'ran')")),
         schedule: { kind: "cron", expression: "* * * * *" },
       },
       signal,
@@ -557,7 +668,10 @@ test("a failed overlap write retains consumed once status and skipped history af
     const at = new Date(Date.now() + 1000).toISOString();
     await f.tasks.create(
       "task",
-      { ...input(f.root, "sleep 60"), schedule: { kind: "once", at } },
+      {
+        ...input(f.root, nodeCommand("setTimeout(() => {}, 60000)")),
+        schedule: { kind: "once", at },
+      },
       signal,
     );
     await f.tasks.start("task", "manual", signal);
@@ -659,7 +773,10 @@ test("manual admission does not erase an already-due timer callback", async () =
     const at = new Date(Date.now() + 100).toISOString();
     await f.tasks.create(
       "due",
-      { ...input(f.root, "sleep .4"), schedule: { kind: "once", at } },
+      {
+        ...input(f.root, nodeCommand("setTimeout(() => {}, 400)")),
+        schedule: { kind: "once", at },
+      },
       signal,
     );
     // Advance wall time without firing the timer, then accept the manual run first.
@@ -683,7 +800,12 @@ test("output shares a finite budget across streams, drains after truncation and 
   try {
     await f.tasks.create(
       "output",
-      input(f.root, "head -c 1000000 /dev/zero; head -c 1000000 /dev/zero >&2"),
+      input(
+        f.root,
+        nodeCommand(
+          "process.stdout.write(Buffer.alloc(1000000)); process.stderr.write(Buffer.alloc(1000000))",
+        ),
+      ),
       signal,
     );
     await f.tasks.start("output", "large", signal);
@@ -731,13 +853,24 @@ test("pending writes across streams and runs share both output budgets", async (
       "first",
       input(
         f.root,
-        `printf '${streamOutput}'; printf '${streamOutput}' >&2; while [ ! -e release-first ]; do sleep .01; done`,
+        nodeCommand(
+          `process.stdout.write('${streamOutput}');
+          process.stderr.write('${streamOutput}');
+          const timer = setInterval(() => {
+            if (require("node:fs").existsSync("release-first")) clearInterval(timer);
+          }, 10);`,
+        ),
       ),
       signal,
     );
     await f.tasks.create(
       "second",
-      input(f.root, `printf '${streamOutput}'; printf '${streamOutput}' >&2`),
+      input(
+        f.root,
+        nodeCommand(
+          `process.stdout.write('${streamOutput}'); process.stderr.write('${streamOutput}')`,
+        ),
+      ),
       signal,
     );
     await f.tasks.start("first", "first", signal);
@@ -799,10 +932,22 @@ test("a failed short write releases only unwritten bytes for another active run"
   try {
     await f.tasks.create(
       "first",
-      input(f.root, `printf '${firstOutput}'; while [ ! -e release-first ]; do sleep .01; done`),
+      input(
+        f.root,
+        nodeCommand(
+          `process.stdout.write('${firstOutput}');
+          const timer = setInterval(() => {
+            if (require("node:fs").existsSync("release-first")) clearInterval(timer);
+          }, 10);`,
+        ),
+      ),
       signal,
     );
-    await f.tasks.create("second", input(f.root, `printf '${secondOutput}'`), signal);
+    await f.tasks.create(
+      "second",
+      input(f.root, nodeCommand(`process.stdout.write('${secondOutput}')`)),
+      signal,
+    );
     await f.tasks.start("first", "short", signal);
     await expect.poll(() => f.tasks.getRun("short").output.error).toBe(failure.message);
     expect(f.tasks.getRun("short")).toMatchObject({
@@ -832,85 +977,103 @@ test("a failed short write releases only unwritten bytes for another active run"
   }
 });
 
-test("explicit stop kills a TERM-ignoring foreground child before releasing the task slot", async () => {
-  const f = await fixture({ taskRunsPerDevice: 1 });
-  try {
-    await f.tasks.create("stop", input(f.root, "trap '' TERM; sleep 60 & echo $!; wait"), signal);
-    await f.tasks.create("other", input(f.root), signal);
-    await f.tasks.start("stop", "running", signal);
-    await expect
-      .poll(async () => (await f.tasks.output("running", "stdout", 0, 128, signal)).text)
-      .toMatch(/\d+/);
-    await expect(f.tasks.start("other", "capacity", signal)).rejects.toMatchObject({
-      code: "busy",
-    });
-    await f.tasks.stop("running", signal);
-    expect(f.tasks.getRun("running").state).toBe("stopping");
-    await expect(f.tasks.start("stop", "before-cleanup", signal)).rejects.toMatchObject({
-      code: "busy",
-    });
-    expect(await finished(f.tasks, "running")).toMatchObject({
-      state: "stopped",
-      reasonCode: "requested_stop",
-      signal: "SIGKILL",
-    });
-    await f.tasks.start("other", "after-cleanup", signal);
-    expect((await finished(f.tasks, "after-cleanup")).state).toBe("succeeded");
-  } finally {
-    await f.close();
-  }
-}, 15000);
+// This fixture uses a POSIX TERM trap and inspects foreground process-group signals.
+test.skipIf(process.platform === "win32")(
+  "explicit stop kills a TERM-ignoring foreground child before releasing the task slot",
+  async () => {
+    const f = await fixture({ taskRunsPerDevice: 1 });
+    try {
+      await f.tasks.create("stop", input(f.root, "trap '' TERM; sleep 60 & echo $!; wait"), signal);
+      await f.tasks.create("other", input(f.root), signal);
+      await f.tasks.start("stop", "running", signal);
+      await expect
+        .poll(async () => (await f.tasks.output("running", "stdout", 0, 128, signal)).text)
+        .toMatch(/\d+/);
+      await expect(f.tasks.start("other", "capacity", signal)).rejects.toMatchObject({
+        code: "busy",
+      });
+      await f.tasks.stop("running", signal);
+      expect(f.tasks.getRun("running").state).toBe("stopping");
+      await expect(f.tasks.start("stop", "before-cleanup", signal)).rejects.toMatchObject({
+        code: "busy",
+      });
+      expect(await finished(f.tasks, "running")).toMatchObject({
+        state: "stopped",
+        reasonCode: "requested_stop",
+        signal: "SIGKILL",
+      });
+      await f.tasks.start("other", "after-cleanup", signal);
+      expect((await finished(f.tasks, "after-cleanup")).state).toBe("succeeded");
+    } finally {
+      await f.close();
+    }
+  },
+  15000,
+);
 
-test("a crashed Shell does not release a still-running foreground process group", async () => {
-  const f = await fixture();
-  try {
-    await f.tasks.create(
-      "group",
-      input(f.root, "sleep 60 >/dev/null 2>&1 & echo $!; wait"),
-      signal,
-    );
-    const run = await f.tasks.start("group", "leader", signal);
-    await expect
-      .poll(async () => (await f.tasks.output(run.id, "stdout", 0, 128, signal)).text)
-      .toMatch(/\d+/);
-    process.kill(run.pid!, "SIGKILL");
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    expect(taskRunActive(f.tasks.getRun(run.id).state)).toBe(true);
-    await expect(f.tasks.start("group", "blocked", signal)).rejects.toMatchObject({ code: "busy" });
-    await f.tasks.stop(run.id, signal);
-    expect((await finished(f.tasks, run.id)).state).toBe("stopped");
-  } finally {
-    await f.close();
-  }
-});
+// This fixture kills a POSIX shell while preserving its process group.
+test.skipIf(process.platform === "win32")(
+  "a crashed Shell does not release a still-running foreground process group",
+  async () => {
+    const f = await fixture();
+    try {
+      await f.tasks.create(
+        "group",
+        input(f.root, "sleep 60 >/dev/null 2>&1 & echo $!; wait"),
+        signal,
+      );
+      const run = await f.tasks.start("group", "leader", signal);
+      await expect
+        .poll(async () => (await f.tasks.output(run.id, "stdout", 0, 128, signal)).text)
+        .toMatch(/\d+/);
+      process.kill(run.pid!, "SIGKILL");
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(taskRunActive(f.tasks.getRun(run.id).state)).toBe(true);
+      await expect(f.tasks.start("group", "blocked", signal)).rejects.toMatchObject({
+        code: "busy",
+      });
+      await f.tasks.stop(run.id, signal);
+      expect((await finished(f.tasks, run.id)).state).toBe("stopped");
+    } finally {
+      await f.close();
+    }
+  },
+);
 
-test("escaped descendants do not hold task output open indefinitely", async () => {
-  const f = await fixture();
-  let escaped: number | undefined;
-  try {
-    await f.tasks.create(
-      "escape",
-      input(f.root, "setsid sh -c 'echo $$ > escaped.pid; exec sleep 30' &"),
-      signal,
-    );
-    await f.tasks.start("escape", "escaped", signal);
-    await expect
-      .poll(async () => {
-        escaped = Number(await readFile(join(f.root, "escaped.pid"), "utf8"));
-        return escaped;
-      })
-      .toBeGreaterThan(0);
-    expect(await finished(f.tasks, "escaped", 4000)).toMatchObject({
-      state: "succeeded",
-      exitCode: 0,
-      output: { error: expect.stringContaining("pipes did not close") },
-    });
-    expect(process.kill(escaped!, 0)).toBe(true);
-  } finally {
-    if (escaped) process.kill(-escaped, "SIGKILL");
-    await f.close();
-  }
-});
+// This fixture requires setsid in PATH and POSIX process-group cleanup.
+const setsidAvailable =
+  process.platform !== "win32" &&
+  spawnSync("setsid", ["--version"], { stdio: "ignore" }).status === 0;
+test.skipIf(!setsidAvailable)(
+  "escaped descendants do not hold task output open indefinitely",
+  async () => {
+    const f = await fixture();
+    let escaped: number | undefined;
+    try {
+      await f.tasks.create(
+        "escape",
+        input(f.root, "setsid sh -c 'echo $$ > escaped.pid; exec sleep 30' &"),
+        signal,
+      );
+      await f.tasks.start("escape", "escaped", signal);
+      await expect
+        .poll(async () => {
+          escaped = Number(await readFile(join(f.root, "escaped.pid"), "utf8"));
+          return escaped;
+        })
+        .toBeGreaterThan(0);
+      expect(await finished(f.tasks, "escaped", 4000)).toMatchObject({
+        state: "succeeded",
+        exitCode: 0,
+        output: { error: expect.stringContaining("pipes did not close") },
+      });
+      expect(process.kill(escaped!, 0)).toBe(true);
+    } finally {
+      if (escaped) process.kill(-escaped, "SIGKILL");
+      await f.close();
+    }
+  },
+);
 
 test("spawn failure has no command exit code or start time", async () => {
   const f = await fixture();
@@ -928,7 +1091,7 @@ test("spawn failure has no command exit code or start time", async () => {
   }
 });
 
-test.runIf(process.platform === "linux" && ["x64", "arm64"].includes(process.arch))(
+test.skipIf(process.platform !== "linux" || !["x64", "arm64"].includes(process.arch))(
   "synchronous spawn failure publishes its state with the revision and prunes before returning",
   async () => {
     const previousEnvironment = process.env.KITELINE_TASK_TEST_OVERSIZED_ENV;
@@ -1026,7 +1189,7 @@ test.runIf(process.platform === "linux" && ["x64", "arm64"].includes(process.arc
   },
 );
 
-test.runIf(process.platform === "linux" && ["x64", "arm64"].includes(process.arch))(
+test.skipIf(process.platform !== "linux" || !["x64", "arm64"].includes(process.arch))(
   "synchronous spawn failure stays known when saving facts and pruning history both fail",
   async () => {
     const previousEnvironment = process.env.KITELINE_TASK_TEST_OVERSIZED_ENV;
@@ -1120,7 +1283,11 @@ test("stop queued by the terminal notification cannot change a completed run bac
 test("lowered byte limits preserve old output; actual shortening resets reads", async () => {
   const f = await fixture({ taskOutputBytes: 64, taskOutputTotalBytes: 128 });
   try {
-    await f.tasks.create("limits", input(f.root, "head -c 64 /dev/zero"), signal);
+    await f.tasks.create(
+      "limits",
+      input(f.root, nodeCommand("process.stdout.write(Buffer.alloc(64))")),
+      signal,
+    );
     await f.tasks.start("limits", "one", signal);
     await finished(f.tasks, "one");
     expect(f.tasks.getRun("one").output.truncated).toBe(false);
@@ -1176,7 +1343,11 @@ test("lowered task count preserves existing management and prevents new definiti
   let restored: ScheduledTasks | undefined;
   try {
     await f.tasks.create("good", input(f.root), signal);
-    await f.tasks.create("existing", input(f.root, "printf retained"), signal);
+    await f.tasks.create(
+      "existing",
+      input(f.root, nodeCommand("process.stdout.write('retained')")),
+      signal,
+    );
     await f.tasks.start("existing", "retained", signal);
     await finished(f.tasks, "retained");
     await f.tasks.close();
@@ -1213,9 +1384,24 @@ test("lowered task count preserves existing management and prevents new definiti
 test("active output prevents eviction that cannot reclaim a full run budget", async () => {
   const f = await fixture({ taskOutputBytes: 64, taskOutputTotalBytes: 100 });
   try {
-    await f.tasks.create("history", input(f.root, "head -c 20 /dev/zero"), signal);
-    await f.tasks.create("active", input(f.root, "head -c 64 /dev/zero; sleep 30"), signal);
-    await f.tasks.create("next", input(f.root, "head -c 64 /dev/zero"), signal);
+    await f.tasks.create(
+      "history",
+      input(f.root, nodeCommand("process.stdout.write(Buffer.alloc(20))")),
+      signal,
+    );
+    await f.tasks.create(
+      "active",
+      input(
+        f.root,
+        nodeCommand("process.stdout.write(Buffer.alloc(64)); setTimeout(() => {}, 30000)"),
+      ),
+      signal,
+    );
+    await f.tasks.create(
+      "next",
+      input(f.root, nodeCommand("process.stdout.write(Buffer.alloc(64))")),
+      signal,
+    );
     await f.tasks.start("history", "old", signal);
     const old = await finished(f.tasks, "old");
     await f.tasks.start("active", "running", signal);
@@ -1312,7 +1498,7 @@ test.each(["broken JSON", "invalid schedule"])(
             expect(result.json()).toMatchObject({
               error: { code: "io_error", message: "Scheduled task storage is unavailable" },
             });
-            expect(result.stdout).not.toContain(f.root);
+            expect(result.stdout).not.toContain(JSON.stringify(f.root).slice(1, -1));
           }
         await agent.close();
         agent = undefined;
@@ -1445,11 +1631,18 @@ test("an unchanged missing cwd remains editable and a failed starting write neve
     await f.tasks.create("task", input(cwd), signal);
     await rm(cwd, { recursive: true });
     await f.tasks.update("task", 1, { name: "Changed", cwd }, signal);
-    await f.tasks.update("task", 2, { cwd: f.root, command: "printf ran > marker" }, signal);
+    await f.tasks.update(
+      "task",
+      2,
+      { cwd: f.root, command: nodeCommand("require('node:fs').writeFileSync('marker', 'ran')") },
+      signal,
+    );
     const path = join(f.root, "tasks", "task.json");
     blockFile(path);
     await expect(f.tasks.start("task", "failed-write", signal)).rejects.toMatchObject({
-      code: "EISDIR",
+      code: blockedFileErrorCode,
+      syscall: "rename",
+      dest: path,
     });
     expect(f.tasks.listRuns("task").total).toBe(0);
     expect(f.tasks.status().active).toBe(0);
@@ -1480,7 +1673,12 @@ test.each(["starting", "running"] as const)(
     try {
       await f.tasks.create(
         "task",
-        input(f.root, phase === "starting" ? "sleep 60" : "sleep .15; printf done"),
+        input(
+          f.root,
+          phase === "starting"
+            ? nodeCommand("setTimeout(() => {}, 60000)")
+            : nodeCommand("setTimeout(() => process.stdout.write('done'), 150)"),
+        ),
         signal,
       );
       await f.tasks.create("other", input(f.root), signal);
@@ -1526,18 +1724,30 @@ test("cross-task save failures stay with the reclaimed task until it is saved or
     },
   );
   const path = join(f.root, "tasks", "old.json");
-  const retentionFailure = expect.stringMatching(/^old retention failed: .*EISDIR/);
+  const retentionFailure = expect.stringMatching(
+    new RegExp(`^old retention failed: .*${blockedFileErrorCode}`),
+  );
   let blocked = false;
   try {
-    await f.tasks.create("old", input(f.root, `printf '${"x".repeat(64)}'`), signal);
-    await f.tasks.create("manual", input(f.root, "printf ran > manual.marker"), signal);
+    await f.tasks.create(
+      "old",
+      input(f.root, nodeCommand("process.stdout.write('x'.repeat(64))")),
+      signal,
+    );
+    await f.tasks.create(
+      "manual",
+      input(f.root, nodeCommand("require('node:fs').writeFileSync('manual.marker', 'ran')")),
+      signal,
+    );
     await f.tasks.start("old", "old-run", signal);
     await expect.poll(() => f.tasks.status().active).toBe(0);
     expect(f.tasks.getRun("old-run").output.stdoutBytes).toBe(64);
     blockFile(path);
     blocked = true;
     for (const id of ["attempt-one", "attempt-two"]) {
-      await expect(f.tasks.start("manual", id, signal)).rejects.toMatchObject({ code: "EISDIR" });
+      await expect(f.tasks.start("manual", id, signal)).rejects.toMatchObject({
+        code: blockedFileErrorCode,
+      });
       expect(f.tasks.status()).toMatchObject({
         loadError: undefined,
         failures: [retentionFailure],
@@ -1552,7 +1762,10 @@ test("cross-task save failures stay with the reclaimed task until it is saved or
     await f.tasks.create(
       "scheduled",
       {
-        ...input(f.root, "printf ran > scheduled.marker"),
+        ...input(
+          f.root,
+          nodeCommand("require('node:fs').writeFileSync('scheduled.marker', 'ran')"),
+        ),
         schedule: { kind: "once", at },
       },
       signal,
@@ -1596,7 +1809,7 @@ test("cross-task save failures stay with the reclaimed task until it is saved or
     blockFile(path);
     blocked = true;
     await expect(f.tasks.start("manual", "before-delete", signal)).rejects.toMatchObject({
-      code: "EISDIR",
+      code: blockedFileErrorCode,
     });
     await expect(f.tasks.delete("old", undefined, signal)).rejects.toMatchObject({
       code: "ERR_FS_EISDIR",
@@ -1735,7 +1948,7 @@ test("retention save failures belong to the task until its next successful save"
     expect(f.tasks.status().failures).toContainEqual(
       expect.stringContaining("task retention failed"),
     );
-    expect(f.tasks.status().failures).toContainEqual(expect.stringContaining("EISDIR"));
+    expect(f.tasks.status().failures).toContainEqual(expect.stringContaining(blockedFileErrorCode));
     expect(f.tasks.status().failures).not.toContainEqual(expect.stringContaining("not persisted"));
 
     await f.tasks.start("other", "other-run", signal);
@@ -1745,7 +1958,7 @@ test("retention save failures belong to the task until its next successful save"
       expect.stringContaining("task retention failed"),
     );
     await expect(f.tasks.start("task", "blocked", signal)).rejects.toMatchObject({
-      code: "EISDIR",
+      code: blockedFileErrorCode,
     });
     expect(f.tasks.status().failures).toContainEqual(
       expect.stringContaining("task retention failed"),
@@ -1805,15 +2018,26 @@ test("cross-task reclamation clears the saved task failure before later terminal
   );
   const path = join(f.root, "tasks", "task.json");
   try {
-    await f.tasks.create("task", input(f.root, `printf '${oldOutput}'`), signal);
-    await f.tasks.create("other", input(f.root, "true"), signal);
+    await f.tasks.create(
+      "task",
+      input(f.root, nodeCommand(`process.stdout.write('${oldOutput}')`)),
+      signal,
+    );
+    await f.tasks.create("other", input(f.root, nodeCommand("process.exitCode = 0")), signal);
     await f.tasks.start("task", "old", signal);
     await finished(f.tasks, "old");
     await expect.poll(() => f.tasks.status().active).toBe(0);
     await f.tasks.update(
       "task",
       f.tasks.get("task").revision,
-      { command: `printf '${activeOutput}'; while [ ! -f release ]; do sleep .02; done` },
+      {
+        command: nodeCommand(
+          `process.stdout.write('${activeOutput}');
+          const timer = setInterval(() => {
+            if (require("node:fs").existsSync("release")) clearInterval(timer);
+          }, 20);`,
+        ),
+      },
       signal,
     );
     await f.tasks.start("task", "active", signal);
@@ -1829,7 +2053,7 @@ test("cross-task reclamation clears the saved task failure before later terminal
     );
     await expect
       .poll(() => f.tasks.status().failures)
-      .toContainEqual(expect.stringContaining("EISDIR"));
+      .toContainEqual(expect.stringContaining(blockedFileErrorCode));
     expect(f.tasks.status().failures).not.toContainEqual(expect.stringContaining("not persisted"));
     expect(f.tasks.listRuns("task").total).toBe(3);
     injectFailure = false;
@@ -1871,7 +2095,7 @@ test("partial task deletion diagnoses only failed outputs and reserves every unr
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
   try {
     await f.tasks.create("task", input(f.root), signal);
-    await f.tasks.create("other", input(f.root, "true"), signal);
+    await f.tasks.create("other", input(f.root, nodeCommand("process.exitCode = 0")), signal);
     for (const id of ["First", "Second"]) {
       await f.tasks.start("task", id, signal);
       await finished(f.tasks, id);
@@ -1930,15 +2154,30 @@ test("partial output deletion releases the removed stream before a later retry s
   try {
     await f.tasks.create(
       "old",
-      input(f.root, `printf '${oldStdout}'; printf '${oldStderr}' >&2`),
+      input(
+        f.root,
+        nodeCommand(`process.stdout.write('${oldStdout}'); process.stderr.write('${oldStderr}')`),
+      ),
       signal,
     );
     await f.tasks.create(
       "active",
-      input(f.root, `printf '${nextOutput}'; while [ ! -e release-active ]; do sleep .01; done`),
+      input(
+        f.root,
+        nodeCommand(
+          `process.stdout.write('${nextOutput}');
+          const timer = setInterval(() => {
+            if (require("node:fs").existsSync("release-active")) clearInterval(timer);
+          }, 10);`,
+        ),
+      ),
       signal,
     );
-    await f.tasks.create("after", input(f.root, `printf '${nextOutput}'`), signal);
+    await f.tasks.create(
+      "after",
+      input(f.root, nodeCommand(`process.stdout.write('${nextOutput}')`)),
+      signal,
+    );
     await f.tasks.start("old", "OldRun", signal);
     expect(await finished(f.tasks, "OldRun")).toMatchObject({
       output: { stdoutBytes: oldStdout.length, stderrBytes: oldStderr.length, truncated: false },
@@ -2081,7 +2320,10 @@ test("doctor CLI exits according to report errors independently of host health",
       expect(result).toMatchObject({
         code: exitCode,
         stdout: `[${status}] Scheduled Tasks: Task diagnosis\n[warn] Host: Host warning\n`,
-        stderr: "",
+        stderr:
+          status === "error"
+            ? `failed [io_error] Doctor checks failed\nresult=${JSON.stringify(report)}\n`
+            : "",
       });
     }
   } finally {
@@ -2090,7 +2332,8 @@ test("doctor CLI exits according to report errors independently of host health",
   }
 });
 
-test.each([false, true])(
+// Cleanup addresses an orphaned POSIX process group by negative PID.
+test.skipIf(process.platform === "win32").each([false, true])(
   "abnormal owner exit (paused=%s) requires review and stays paused after acknowledgement",
   async (paused) => {
     const f = await fixture({ taskRunsPerDevice: 1, taskHistoryRuns: 1 });
@@ -2103,7 +2346,11 @@ test.each([false, true])(
         process.execPath,
         [
           resolve("packages/agent/test/support/task-crash-child.mjs"),
-          JSON.stringify({ config: f.config, input: input(f.root, "sleep 60"), paused }),
+          JSON.stringify({
+            config: f.config,
+            input: input(f.root, nodeCommand("setTimeout(() => {}, 60000)")),
+            paused,
+          }),
         ],
         { stdio: ["ignore", "pipe", "pipe"] },
       );
@@ -2135,7 +2382,7 @@ test.each([false, true])(
       await restored.update(
         "crash",
         restored.get("crash").revision,
-        { command: "printf after-review" },
+        { command: nodeCommand("process.stdout.write('after-review')") },
         signal,
       );
       expect(restored.getRun("unknown").state).toBe("unknown");
@@ -2177,10 +2424,13 @@ test.each([false, true])(
 test("state write failure does not prevent normal shutdown stopping real commands", async () => {
   const f = await fixture();
   try {
-    await f.tasks.create("active", input(f.root, "sleep 60"), signal);
+    await f.tasks.create(
+      "active",
+      input(f.root, nodeCommand("setTimeout(() => {}, 60000)")),
+      signal,
+    );
     const run = await f.tasks.start("active", "running", signal);
-    await rename(join(f.root, "tasks"), join(f.root, "saved"));
-    await writeFile(join(f.root, "tasks"), "not a directory");
+    blockFile(join(f.root, "tasks", "active.json"));
     await expect(f.tasks.setPaused("active", true, signal)).rejects.toThrow();
     await expect(f.tasks.start("active", "blocked", signal)).rejects.toMatchObject({
       code: "busy",
@@ -2212,6 +2462,40 @@ async function agentCli(root: string, args: string[]) {
   });
   const [code] = await once(child, "close");
   return { code, stdout, stderr, json: () => JSON.parse(stdout) };
+}
+
+async function printedCli(
+  root: string,
+  runDir: string,
+  command: string,
+): Promise<{ stdout: string; stderr: string }> {
+  const bin = join(root, "bin");
+  await mkdir(bin);
+  const main = resolve("packages/agent/dist/main.js");
+  if (process.platform === "win32")
+    await writeFile(
+      join(bin, "kiteline-agent.ps1"),
+      `& ${powershellQuote(process.execPath)} ${powershellQuote(main)} @args\nexit $LASTEXITCODE\n`,
+    );
+  else
+    await writeFile(
+      join(bin, "kiteline-agent"),
+      `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(main)} "$@"\n`,
+      { mode: 0o755 },
+    );
+  const env = {
+    ...process.env,
+    PATH: `${bin}${delimiter}${process.env.PATH}`,
+    KITELINE_AGENT_HOME: root,
+    KITELINE_AGENT_RUN_DIR: runDir,
+  };
+  return process.platform === "win32"
+    ? await promisify(execFile)(
+        "powershell.exe",
+        ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command],
+        { env },
+      )
+    : await promisify(execFile)("/bin/sh", ["-c", command], { env });
 }
 
 async function deleteInTerminal(root: string, taskId: string, answer: string) {
@@ -2288,7 +2572,9 @@ test("CLI help and usage precede config while execution errors retain generated 
       "delete",
     ])
       expect(commands).toContain(`kiteline-agent schedule ${command} `);
-    expect(help.stdout).toContain("On exit 3 query the printed taskId/runId");
+    expect(help.stdout).toContain(
+      "For partial or unknown outcomes, execute the printed verification command",
+    );
 
     const usage = await cli(f.root, ["run", "task", "--task-id", "wrong", "--json"]);
     expect(usage.code).toBe(2);
@@ -2306,10 +2592,10 @@ test("CLI help and usage precede config while execution errors retain generated 
       },
     });
     const confirmed = await cli(f.root, ["delete", "task", "--yes", "--json"]);
-    expect(confirmed.code).toBe(1);
+    expect(confirmed.code).toBe(2);
     expect(confirmed.json()).toEqual({
       outcome: "failed",
-      taskId: "task",
+      result: { taskId: "task" },
       error: { code: "io_error", message: expect.any(String) },
     });
     const creation = await cli(f.root, [
@@ -2317,23 +2603,22 @@ test("CLI help and usage precede config while execution errors retain generated 
       "--name",
       "CLI",
       "--command",
-      "true",
+      nodeCommand("process.exitCode = 0"),
       "--cron",
       "0 9 * * *",
       "--json",
     ]);
-    expect(creation.code).toBe(1);
+    expect(creation.code).toBe(2);
     expect(creation.json()).toEqual({
       outcome: "failed",
-      taskId: expect.stringMatching(/^[a-zA-Z0-9_-]+$/),
+      result: { taskId: expect.stringMatching(/^[a-zA-Z0-9_-]+$/) },
       error: { code: "io_error", message: expect.any(String) },
     });
     const run = await cli(f.root, ["run", "task", "--json"]);
-    expect(run.code).toBe(1);
+    expect(run.code).toBe(2);
     expect(run.json()).toEqual({
       outcome: "failed",
-      taskId: "task",
-      runId: expect.stringMatching(/^[a-zA-Z0-9_-]+$/),
+      result: { taskId: "task", runId: expect.stringMatching(/^[a-zA-Z0-9_-]+$/) },
       error: { code: "io_error", message: expect.any(String) },
     });
   } finally {
@@ -2341,44 +2626,48 @@ test("CLI help and usage precede config while execution errors retain generated 
   }
 });
 
-test("CLI deletion confirms in a real terminal before config and includes IDs only after confirmation", async () => {
-  const f = await fixture();
-  await mkdir(f.config.runDir);
-  const requests: string[] = [];
-  const local = new LocalServer(f.config, async (method, params, requestSignal) => {
-    requests.push(method);
-    return scheduleRpc(f.tasks, method as ScheduleMethod, params, requestSignal);
-  });
-  try {
-    await local.start();
-    await f.tasks.create("task", input(f.root), signal);
-    await writeFile(join(f.root, "config.json"), "{");
-    expect(await deleteInTerminal(f.root, "task", "n")).toEqual({
-      code: 1,
-      json: { outcome: "failed", error: { code: "cancelled", message: "Deletion cancelled" } },
+// This receiver invokes the POSIX PTY bridge argument protocol; the Windows bridge uses a different entry contract.
+test.skipIf(process.platform === "win32")(
+  "CLI deletion confirms in a real terminal before config and includes IDs only after confirmation",
+  async () => {
+    const f = await fixture();
+    await mkdir(f.config.runDir);
+    const requests: string[] = [];
+    const local = new LocalServer(f.config, async (method, params, requestSignal) => {
+      requests.push(method);
+      return scheduleRpc(f.tasks, method as ScheduleMethod, params, requestSignal);
     });
-    expect(requests).toEqual([]);
-    expect(await deleteInTerminal(f.root, "task", "y")).toEqual({
-      code: 1,
-      json: {
-        outcome: "failed",
-        error: { code: "io_error", message: expect.any(String) },
-        taskId: "task",
-      },
-    });
-    expect(requests).toEqual([]);
-    await rm(join(f.root, "config.json"));
-    expect(await deleteInTerminal(f.root, "task", "y")).toEqual({
-      code: 0,
-      json: { outcome: "succeeded", result: { removed: true } },
-    });
-    expect(requests).toEqual(["tasks.delete"]);
-    expect(f.tasks.list().total).toBe(0);
-  } finally {
-    await local.close();
-    await f.close();
-  }
-});
+    try {
+      await local.start();
+      await f.tasks.create("task", input(f.root), signal);
+      await writeFile(join(f.root, "config.json"), "{");
+      expect(await deleteInTerminal(f.root, "task", "n")).toEqual({
+        code: 1,
+        json: { outcome: "failed", error: { code: "cancelled", message: "Deletion cancelled" } },
+      });
+      expect(requests).toEqual([]);
+      expect(await deleteInTerminal(f.root, "task", "y")).toEqual({
+        code: 2,
+        json: {
+          outcome: "failed",
+          error: { code: "io_error", message: expect.any(String) },
+          result: { taskId: "task" },
+        },
+      });
+      expect(requests).toEqual([]);
+      await rm(join(f.root, "config.json"));
+      expect(await deleteInTerminal(f.root, "task", "y")).toEqual({
+        code: 0,
+        json: { outcome: "succeeded", result: { removed: true } },
+      });
+      expect(requests).toEqual(["tasks.delete"]);
+      expect(f.tasks.list().total).toBe(0);
+    } finally {
+      await local.close();
+      await f.close();
+    }
+  },
+);
 
 test("offline CLI help, usage and socket management share the same task and execution identities", async () => {
   const f = await fixture();
@@ -2402,7 +2691,7 @@ test("offline CLI help, usage and socket management share the same task and exec
       "--name",
       "CLI",
       "--command",
-      "printf '你好'",
+      nodeCommand("process.stdout.write('你好')"),
       "--cron",
       "0 9 * * *",
       "--cwd",
@@ -2420,7 +2709,7 @@ test("offline CLI help, usage and socket management share the same task and exec
         taskId: "cli",
         input: {
           name: "CLI",
-          command: "printf '你好'",
+          command: nodeCommand("process.stdout.write('你好')"),
           schedule: { kind: "cron", expression: "0 9 * * *" },
           cwd: f.root,
           timezone: "Etc/UTC",
@@ -2433,7 +2722,7 @@ test("offline CLI help, usage and socket management share the same task and exec
     expect(missing.json()).toMatchObject({
       outcome: "failed",
       error: { code: "not_found" },
-      taskId: "missing",
+      result: { taskId: "missing" },
     });
     expect(requests.slice(beforeMissing)).toEqual([
       { method: "tasks.get", params: { taskId: "missing" } },
@@ -2450,7 +2739,7 @@ test("offline CLI help, usage and socket management share the same task and exec
           "--json",
         ])
       ).code,
-    ).toBe(2);
+    ).toBe(1);
     expect(requests.at(-1)).toEqual({
       method: "tasks.update",
       params: { taskId: task.id, expectedRevision: 0, changes: { name: "Invalid" } },
@@ -2488,12 +2777,12 @@ test("offline CLI help, usage and socket management share the same task and exec
     const accepted = await cli(f.root, ["run", task.id, "--run-id", "cli-run", "--json"]);
     expect(accepted.code).toBe(0);
     await finished(f.tasks, "cli-run");
-    expect((await cli(f.root, ["output", "cli-run", "--stream", "banana", "--json"])).code).toBe(2);
+    expect((await cli(f.root, ["output", "cli-run", "--stream", "banana", "--json"])).code).toBe(1);
     expect(requests.at(-1)).toEqual({
       method: "runs.output",
       params: { runId: "cli-run", stream: "banana", offset: 0 },
     });
-    expect((await cli(f.root, ["output", "cli-run", "--limit", "0", "--json"])).code).toBe(2);
+    expect((await cli(f.root, ["output", "cli-run", "--limit", "0", "--json"])).code).toBe(1);
     expect(requests.at(-1)).toEqual({
       method: "runs.output",
       params: { runId: "cli-run", stream: "stdout", offset: 0, limit: 0 },
@@ -2514,28 +2803,34 @@ test("CLI can query actual create and run mutations after losing confirmation wi
   const f = await fixture();
   await mkdir(f.config.runDir);
   const requests: { method: ScheduleMethod; params: Record<string, unknown> }[] = [];
-  const server = createServer(async (request, response) => {
-    try {
-      const chunks: Buffer[] = [];
-      for await (const chunk of request) chunks.push(Buffer.from(chunk));
-      const body = JSON.parse(Buffer.concat(chunks).toString()) as (typeof requests)[number];
-      requests.push(body);
-      const result = await scheduleRpc(f.tasks, body.method, body.params, signal);
-      if (body.method === "tasks.create" || body.method === "tasks.run") request.socket.destroy();
-      else response.end(JSON.stringify({ id: "local", outcome: "succeeded", result }));
-    } catch (error) {
-      response.end(JSON.stringify(errorReply("local", error)));
-    }
+  let loseConfirmation = false;
+  const local = new LocalServer(f.config, async (method, params, requestSignal) => {
+    if (!isScheduleMethod(method)) throw new Error(`Unexpected schedule RPC method: ${method}`);
+    requests.push({ method, params });
+    const result = await scheduleRpc(f.tasks, method, params, requestSignal);
+    loseConfirmation = method === "tasks.create" || method === "tasks.run";
+    return result;
   });
-  server.listen(join(f.config.runDir, "agent.sock"));
-  await once(server, "listening");
+  const end = ServerResponse.prototype.end;
+  const replies = vi.spyOn(ServerResponse.prototype, "end").mockImplementation(function (
+    this: ServerResponse,
+    ...args: Parameters<typeof end>
+  ) {
+    if (loseConfirmation) {
+      loseConfirmation = false;
+      this.destroy();
+      return this;
+    }
+    return end.apply(this, args);
+  });
+  await local.start();
   try {
     const created = await cli(f.root, [
       "create",
       "--name",
       "Lost confirmation",
       "--command",
-      "printf recovered",
+      nodeCommand("process.stdout.write('recovered')"),
       "--cron",
       "0 9 * * *",
       "--cwd",
@@ -2543,8 +2838,11 @@ test("CLI can query actual create and run mutations after losing confirmation wi
       "--json",
     ]);
     expect(created.code).toBe(3);
-    expect(created.json()).toMatchObject({ outcome: "unknown", taskId: expect.any(String) });
-    const taskId = created.json().taskId as string;
+    expect(created.json()).toMatchObject({
+      outcome: "unknown",
+      result: { taskId: expect.any(String) },
+    });
+    const taskId = created.json().result.taskId as string;
     expect(requests.find((request) => request.method === "tasks.create")?.params.taskId).toBe(
       taskId,
     );
@@ -2557,8 +2855,11 @@ test("CLI can query actual create and run mutations after losing confirmation wi
 
     const run = await cli(f.root, ["run", taskId, "--json"]);
     expect(run.code).toBe(3);
-    expect(run.json()).toMatchObject({ outcome: "unknown", taskId, runId: expect.any(String) });
-    const runId = run.json().runId as string;
+    expect(run.json()).toMatchObject({
+      outcome: "unknown",
+      result: { taskId, runId: expect.any(String) },
+    });
+    const runId = run.json().result.runId as string;
     expect(requests.find((request) => request.method === "tasks.run")?.params).toEqual({
       taskId,
       runId,
@@ -2579,12 +2880,203 @@ test("CLI can query actual create and run mutations after losing confirmation wi
       "runs.output",
     ]);
   } finally {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    replies.mockRestore();
+    await local.close();
     await f.close();
   }
 });
 
-test("CLI preserves local error results and details with schedule-specific exit precedence", async () => {
+test.each([true, false])(
+  "acknowledge json=%s verification reads the changed task after losing confirmation",
+  async (structured) => {
+    const f = await fixture();
+    await mkdir(f.config.runDir);
+    let restored: ScheduledTasks | undefined;
+    let loseConfirmation = false;
+    const requests: string[] = [];
+    const local = new LocalServer(f.config, async (method, params, requestSignal) => {
+      if (!restored) throw new Error("Task recovery fixture has not loaded");
+      if (!isScheduleMethod(method)) throw new Error(`Unexpected schedule RPC method: ${method}`);
+      requests.push(method);
+      const result = await scheduleRpc(restored, method, params, requestSignal);
+      loseConfirmation = method === "tasks.acknowledge";
+      return result;
+    });
+    const end = ServerResponse.prototype.end;
+    const replies = vi.spyOn(ServerResponse.prototype, "end").mockImplementation(function (
+      this: ServerResponse,
+      ...args: Parameters<typeof end>
+    ) {
+      if (loseConfirmation) {
+        loseConfirmation = false;
+        this.destroy();
+        return this;
+      }
+      return end.apply(this, args);
+    });
+    try {
+      await f.tasks.create("task", input(f.root, nodeCommand("process.exitCode = 0")), signal);
+      await f.tasks.start("task", "run", signal);
+      await finished(f.tasks, "run");
+      await f.tasks.close();
+      const path = join(f.root, "tasks", "task.json");
+      const saved = JSON.parse(await readFile(path, "utf8")) as { runs: TaskRun[] };
+      // Reuse a real saved run as the active record left by an interrupted owner.
+      const run = saved.runs[0]!;
+      run.state = "running";
+      run.endedAt = undefined;
+      run.exitCode = undefined;
+      run.signal = undefined;
+      run.reasonCode = undefined;
+      await writeFile(path, JSON.stringify(saved));
+      restored = new ScheduledTasks(f.config, () => {});
+      await restored.load();
+      expect(restored.get("task")).toMatchObject({ state: "paused", reviewRunId: "run" });
+      const priorRun = structuredClone(restored.getRun("run"));
+      expect(priorRun.state).toBe("unknown");
+      await local.start();
+      const reply = await cli(f.root, [
+        "acknowledge",
+        "task",
+        "--run-id",
+        "run",
+        ...(structured ? ["--json"] : []),
+      ]);
+      expect(reply.code).toBe(3);
+      const command: string | undefined = structured
+        ? reply.json().verification
+        : reply.stderr
+            .split("\n")
+            .find((line) => line.startsWith("Verification command: "))
+            ?.slice("Verification command: ".length);
+      if (!command) throw new Error("Expected the printed verification command");
+      const observed = await printedCli(f.root, f.config.runDir, command);
+      const task = JSON.parse(observed.stdout);
+      expect(task).toMatchObject({ id: "task", state: "paused" });
+      expect(task).not.toHaveProperty("reviewRunId");
+      expect(restored.getRun("run")).toEqual(priorRun);
+      expect(requests).toEqual(["tasks.acknowledge", "tasks.get"]);
+      expect(observed.stderr).toBe("");
+    } finally {
+      replies.mockRestore();
+      await local.close();
+      await restored?.close();
+      await f.close();
+    }
+  },
+);
+
+test.each(["--help", "-h"])(
+  "printed schedule status queries the actual run ID %s through the entry",
+  async (runId) => {
+    const f = await fixture();
+    await mkdir(f.config.runDir);
+    const requests: string[] = [];
+    const local = new LocalServer(f.config, async (method, params, requestSignal) => {
+      if (!isScheduleMethod(method)) throw new Error(`Unexpected schedule RPC method: ${method}`);
+      requests.push(method);
+      const reply = await scheduleRpc(f.tasks, method, params, requestSignal);
+      if (method === "runs.stop")
+        throw new OperationError("io_error", "Confirmation lost", "unknown", { runId });
+      return reply;
+    });
+    try {
+      await f.tasks.create("task", input(f.root, nodeCommand("process.exitCode = 0")), signal);
+      await f.tasks.start("task", runId, signal);
+      await finished(f.tasks, runId);
+      await local.start();
+      const unknown = await cli(f.root, ["stop", "--json", "--", runId]);
+      expect(unknown.code).toBe(3);
+      const command = unknown.json().verification;
+      const positionalSeparator = process.platform === "win32" ? "'--'" : "--";
+      expect(command).toContain(`schedule status ${positionalSeparator} ${runId}`);
+      const observed = await printedCli(f.root, f.config.runDir, command);
+      expect(JSON.parse(observed.stdout)).toMatchObject({
+        id: runId,
+        state: "succeeded",
+        exitCode: 0,
+      });
+      expect(requests).toEqual(["runs.stop", "runs.get"]);
+      expect(observed.stderr).toBe("");
+    } finally {
+      await local.close();
+      await f.close();
+    }
+  },
+);
+
+test.each([true, false])(
+  "partial delete json=%s keeps the known task ID and actual removal result",
+  async (structured) => {
+    const f = await fixture();
+    await mkdir(f.config.runDir);
+    const local = new LocalServer(f.config, async (method, params, requestSignal) => {
+      if (!isScheduleMethod(method)) throw new Error(`Unexpected schedule RPC method: ${method}`);
+      return scheduleRpc(f.tasks, method, params, requestSignal);
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await f.tasks.create("task", input(f.root), signal);
+      await f.tasks.start("task", "run", signal);
+      await finished(f.tasks, "run");
+      await expect.poll(() => f.tasks.status().active).toBe(0);
+      blockFile(join(f.root, "tasks", "run.stdout"));
+      await local.start();
+      const reply = await cli(f.root, [
+        "delete",
+        "task",
+        "--yes",
+        ...(structured ? ["--json"] : []),
+      ]);
+      expect(reply.code).toBe(1);
+      if (structured) {
+        expect(reply.json()).toMatchObject({
+          outcome: "partial",
+          error: { code: "io_error" },
+          result: { taskId: "task", removed: true },
+        });
+        expect(reply.stderr).toBe("");
+      } else {
+        expect(reply.stdout).toBe("");
+        expect(reply.stderr).toContain("partial [");
+        const result = reply.stderr.split("\n").find((line) => line.startsWith("result="));
+        expect(result).toBeDefined();
+        expect(JSON.parse(result!.slice("result=".length))).toEqual({
+          taskId: "task",
+          removed: true,
+        });
+      }
+      expect(() => f.tasks.get("task")).toThrow("does not exist");
+    } finally {
+      log.mockRestore();
+      await local.close();
+      await f.close();
+    }
+  },
+);
+
+test.each([0, false, null, "retained", ["retained"]].map((payload) => ({ payload })))(
+  "schedule CLI preserves a non-object operation payload $payload",
+  async ({ payload }) => {
+    const f = await fixture();
+    await mkdir(f.config.runDir);
+    const local = new LocalServer(f.config, async () => {
+      throw new OperationError("io_error", "Retained operation result", "partial", payload);
+    });
+    try {
+      await local.start();
+      const reply = await cli(f.root, ["stop", "requested", "--json"]);
+      expect(reply.code).toBe(1);
+      expect(reply.json()).toMatchObject({ outcome: "partial", error: { code: "io_error" } });
+      expect(reply.json().result).toEqual(payload);
+    } finally {
+      await local.close();
+      await f.close();
+    }
+  },
+);
+
+test("CLI preserves local error results and details with shared management exit precedence", async () => {
   const f = await fixture();
   await mkdir(f.config.runDir);
   const local = new LocalServer(f.config, async (_method, params) => {
@@ -2612,16 +3104,18 @@ test("CLI preserves local error results and details with schedule-specific exit 
           message: "Reported operation failure",
           details: { reason: "retained diagnostic" },
         },
-        runId,
         result: { runId },
+        verification: `${process.platform === "win32" ? "kiteline-agent.ps1" : "kiteline-agent"} schedule status ${runId}`,
       });
-      expect(result.stderr).toBe(`${code}: Reported operation failure (runId=${runId})\n`);
+      expect(result.stderr).toBe("");
     }
     const plain = await cli(f.root, ["stop", "partial"]);
     expect(plain).toMatchObject({
       code: 1,
       stdout: "",
-      stderr: "io_error: Reported operation failure (runId=partial)\n",
+      stderr:
+        'partial [io_error] Reported operation failure\n{"reason":"retained diagnostic"}\nresult={"runId":"partial"}\n' +
+        `Verification command: ${process.platform === "win32" ? "kiteline-agent.ps1" : "kiteline-agent"} schedule status partial\n`,
     });
   } finally {
     await local.close();
@@ -2679,14 +3173,8 @@ test("preview, save, edit and restart agree on a real minute after a DST gap", a
 });
 
 // Move only wall time for sleep; fake timer/performance clocks retain their previous values.
-const sleepClocks = [
-  "Date",
-  "setTimeout",
-  "clearTimeout",
-  "setInterval",
-  "clearInterval",
-  "performance",
-] as const;
+// Windows JobChild needs its real interval to observe child exit while schedule clocks move.
+const sleepClocks = ["Date", "setTimeout", "clearTimeout", "performance"] as const;
 
 test.each(["once", "cron"] as const)(
   "a %s deadline armed before sleep still runs when future at wake",
@@ -2699,7 +3187,7 @@ test.each(["once", "cron"] as const)(
       await f.tasks.create(
         "future",
         {
-          ...input(f.root, "printf ran > future.marker"),
+          ...input(f.root, nodeCommand("require('node:fs').writeFileSync('future.marker', 'ran')")),
           schedule: kind === "once" ? { kind, at } : { kind, expression: "0 9 * * *" },
         },
         signal,
@@ -2730,7 +3218,10 @@ test("a deadline passed during sleep is missed without running its command", asy
   try {
     await f.tasks.create(
       "passed",
-      { ...input(f.root, "printf ran > missed.marker"), schedule: { kind: "once", at } },
+      {
+        ...input(f.root, nodeCommand("require('node:fs').writeFileSync('missed.marker', 'ran')")),
+        schedule: { kind: "once", at },
+      },
       signal,
     );
     await vi.advanceTimersByTimeAsync(1000);
@@ -2762,7 +3253,10 @@ test.each(["delete", "pause"] as const)(
       );
       await f.tasks.create(
         "later",
-        { ...input(f.root, "printf ran > later.marker"), schedule: { kind: "once", at: later } },
+        {
+          ...input(f.root, nodeCommand("require('node:fs').writeFileSync('later.marker', 'ran')")),
+          schedule: { kind: "once", at: later },
+        },
         signal,
       );
       if (action === "delete") await f.tasks.delete("first", undefined, signal);
