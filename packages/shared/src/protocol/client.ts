@@ -17,8 +17,10 @@ import {
   type UploadedFile,
 } from "./index.js";
 
+export type ApiErrorCategory = "response" | "gateway" | "connection";
+
 export class ApiError extends Error {
-  retryable = false;
+  category: ApiErrorCategory = "response";
   constructor(
     public code: string,
     message: string,
@@ -45,7 +47,7 @@ function isReply(value: unknown): value is Reply {
   return (
     !!reply &&
     typeof reply === "object" &&
-    (reply.outcome === "succeeded" ||
+    ((reply.outcome === "succeeded" && Object.hasOwn(reply, "result")) ||
       ((reply.outcome === "failed" || reply.outcome === "partial" || reply.outcome === "unknown") &&
         isKitelineError(reply.error)))
   );
@@ -55,7 +57,7 @@ function httpError(status: number, body: unknown): ApiError {
   const error = (body as { error?: unknown } | null)?.error;
   if (!isKitelineError(error)) throw new Error(`Invalid HTTP ${status} error response`);
   const failure = apiError(error);
-  failure.retryable = gatewayStatuses.has(status);
+  if (gatewayStatuses.has(status)) failure.category = "gateway";
   return failure;
 }
 
@@ -110,7 +112,38 @@ interface ClientHost {
   unauthenticated?(): void;
 }
 
-export function createApiClient(host: ClientHost) {
+export function createApiClient(host: ClientHost): {
+  responseError(status: number, body: unknown): ApiError;
+  request<T>(
+    path: string,
+    options: RequestInit,
+    consume: (response: Response) => Promise<T>,
+    responseLoss?: ResponseLoss,
+  ): Promise<T>;
+  api<T>(path: string, options?: RequestInit, responseLoss?: ResponseLoss): Promise<T>;
+  post<T>(
+    path: string,
+    value?: unknown,
+    signal?: AbortSignal,
+    responseLoss?: ResponseLoss,
+  ): Promise<T>;
+  openChannel<K extends keyof PublicChannelParams>(
+    deviceId: string,
+    kind: K,
+    params: PublicChannelParams[K],
+    signal?: AbortSignal,
+  ): Promise<ChannelReady<K extends "terminal.attach" ? TerminalMeta : FileMeta>>;
+  cancelChannel(channelId: string): Promise<{ found: boolean }>;
+  fileChannel<K extends "file.read" | "file.write">(
+    target: FileTarget,
+    kind: K,
+    params: ContentParams<Exclude<PublicChannelParams[K], { purpose: "attachment" }>>,
+    signal?: AbortSignal,
+  ): Promise<ChannelReady<FileMeta>>;
+  cancelRequest(deviceId: string, requestId: string): Promise<unknown>;
+  rpcReply<A extends RpcArguments>(deviceId: string, id: string, args: A): Promise<RpcReply<A[0]>>;
+  rpc<A extends RpcArguments>(deviceId: string, ...args: A): Promise<RpcResult<A[0]>>;
+} {
   function responseError(status: number, body: unknown): ApiError {
     const failure = httpError(status, body);
     if (status === 401) host.unauthenticated?.();
@@ -134,14 +167,22 @@ export function createApiClient(host: ClientHost) {
       });
     } catch (error) {
       if (error instanceof ApiError) throw error;
-      if (responseLoss === "unknown") throw new ApiError("io_error", noOperationResult, "unknown");
+      const serverUnreachable =
+        error instanceof TypeError || !!(response && gatewayStatuses.has(response.status));
+      if (responseLoss === "unknown") {
+        const failure = new ApiError("io_error", noOperationResult, "unknown");
+        if (serverUnreachable) failure.category = "connection";
+        throw failure;
+      }
       if (options.signal?.aborted) throw error;
-      if (response ? gatewayStatuses.has(response.status) : error instanceof TypeError) {
+      if (serverUnreachable) {
         const failure = new ApiError(
           "io_error",
-          response ? `HTTP ${response.status} ${response.statusText}` : (error as Error).message,
+          response && gatewayStatuses.has(response.status)
+            ? `HTTP ${response.status} ${response.statusText}`
+            : (error as Error).message,
         );
-        failure.retryable = true;
+        failure.category = "connection";
         throw failure;
       }
       throw error;
@@ -170,7 +211,7 @@ export function createApiClient(host: ClientHost) {
     value: unknown = {},
     signal?: AbortSignal,
     responseLoss?: ResponseLoss,
-  ) {
+  ): Promise<T> {
     return api<T>(path, { method: "POST", body: JSON.stringify(value), signal }, responseLoss);
   }
   function cancelRequest(deviceId: string, requestId: string) {

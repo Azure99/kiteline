@@ -785,3 +785,18 @@ test("oversized browser report is dropped without disconnecting the device; malf
   peer.socket.send(JSON.stringify({ ...event, notice: { title: "", body: 1, state: "blocked" } }));
   expect((await closed)[0]).toBe(1008);
 });
+
+test("browser ping receives pong without changing its watch", async () => {
+  const f = await fixture();
+  const login = f.store.createLogin(60_000);
+  const browser = new WebSocket(f.origin.replace("http:", "ws:") + webPath("/api/events"), {
+    headers: { cookie: `kiteline_session_http=${login.token}`, origin: f.origin },
+  });
+  cleanups.push(() => browser.close());
+  const messages: { type: string }[] = [];
+  browser.on("message", (data) => messages.push(JSON.parse(data.toString()) as { type: string }));
+  await once(browser, "open");
+  browser.send(JSON.stringify({ type: "ping" }));
+  await expect.poll(() => messages.some((message) => message.type === "pong")).toBe(true);
+  expect(browser.readyState).toBe(WebSocket.OPEN);
+});

@@ -1,9 +1,17 @@
-import { Component, useEffect, useState, type ComponentType, type ReactNode } from "react";
+import {
+  Component,
+  useEffect,
+  useState,
+  type ComponentType,
+  type ReactNode,
+  type ReactElement,
+} from "react";
 import { RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "./ui/button";
 import { ErrorNotice } from "./error-notice";
 import { ReleaseNotice } from "./release-notice";
+import { useResourceRetry } from "../lib/use-resource-retry";
 import { useWebCompatible } from "../lib/release";
 
 function Loading() {
@@ -18,23 +26,32 @@ function Failure({
   error,
   releaseNotice = false,
   actions,
+  onRetry,
+  loadingFailure = false,
 }: {
   error: unknown;
   releaseNotice?: boolean;
   actions?: ReactNode;
-}) {
+  onRetry?(): void;
+  loadingFailure?: boolean;
+}): ReactElement {
   const { t } = useTranslation();
   const compatible = useWebCompatible();
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto bg-background p-4">
       {releaseNotice && <ReleaseNotice />}
-      <ErrorNotice error={error} />
+      {loadingFailure ? (
+        <p role="alert">{t(($) => $.common.viewLoadFailed)}</p>
+      ) : (
+        <ErrorNotice error={error} />
+      )}
       {compatible && (
         <p className="text-sm text-muted-foreground">{t(($) => $.release.reloadDrafts)}</p>
       )}
       {(actions || compatible) && (
         <div className="flex flex-wrap gap-2">
           {actions}
+          {onRetry && <Button onClick={onRetry}>{t(($) => $.common.retry)}</Button>}
           {compatible && (
             <Button variant="outline" onClick={() => location.reload()}>
               <RefreshCw />
@@ -72,8 +89,10 @@ export function deferredView<P extends object>(
     active?: (props: P) => boolean;
     releaseNotice?: boolean;
   } = {},
-) {
+): (props: P) => ReactElement | null {
   return function DeferredView(props: P) {
+    const resourceRetry = useResourceRetry();
+    const [attempt, setAttempt] = useState(0);
     const visible = options.active?.(props) ?? true;
     const [opened, setOpened] = useState(visible);
     const [result, setResult] = useState<
@@ -84,12 +103,15 @@ export function deferredView<P extends object>(
     useEffect(() => {
       if (visible) setOpened(true);
     }, [visible]);
+    const ready = result.kind === "ready";
     useEffect(() => {
-      if (!opened) return;
+      if (!opened || ready) return;
       let current = true;
       void load().then(
         ({ default: View }) => {
-          if (current) setResult({ kind: "ready", View });
+          if (current) {
+            setResult({ kind: "ready", View });
+          }
         },
         (error: unknown) => {
           if (current) setResult({ kind: "failed", error });
@@ -98,14 +120,19 @@ export function deferredView<P extends object>(
       return () => {
         current = false;
       };
-    }, [opened]);
+    }, [opened, resourceRetry, attempt, ready]);
     if (!opened) return null;
     const content =
       result.kind === "ready" ? (
         <result.View {...props} />
       ) : visible ? (
         result.kind === "failed" ? (
-          <Failure error={result.error} releaseNotice={options.releaseNotice} />
+          <Failure
+            error={result.error}
+            releaseNotice={options.releaseNotice}
+            loadingFailure
+            onRetry={() => setAttempt((value) => value + 1)}
+          />
         ) : (
           <Loading />
         )

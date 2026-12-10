@@ -28,6 +28,7 @@ import {
 } from "@kiteline/shared/protocol";
 import type { LoginSession } from "./auth";
 import { apiError, errorMessage, post } from "./lib/api";
+import { responseNotice } from "./lib/read-failure";
 import { emit } from "./lib/events";
 import { ErrorDetails } from "./components/error-notice";
 import {
@@ -399,7 +400,11 @@ function SignedInWorkbench({
         sessionId,
       })
         .then(() => closeActivatedNotification(target))
-        .catch((cause: unknown) => setError({ cause }));
+        .catch((cause: unknown) => {
+          const notice = responseNotice(cause);
+          if (notice === undefined) terminalView.activations.retry(target);
+          else setError({ cause: notice });
+        });
     },
     [terminalView.activations, reports, setError],
   );

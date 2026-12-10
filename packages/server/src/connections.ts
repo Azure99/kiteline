@@ -393,6 +393,7 @@ export class Connections {
         if (binary) throw new Error("Expected JSON");
         const message = record(JSON.parse(data.toString()));
         if (socket.readyState !== WebSocket.OPEN) return;
+        if (message.type === "ping") return this.send(socket, { type: "pong" });
         if (message.type === "notices.sync") return this.syncReports(browser);
         if (
           message.type !== "watch.set" ||

@@ -4,7 +4,11 @@ import { newId } from "./id";
 
 type CursorArguments = RpcArguments<"directories.list" | "files.list" | "repos.discover">;
 
-export async function releaseCursor(deviceId: string, kind: "directory" | "repo", id?: string) {
+export async function releaseCursor(
+  deviceId: string,
+  kind: "directory" | "repo",
+  id?: string,
+): Promise<void> {
   if (id) await rpc(deviceId, "cursors.release", { kind, id }).catch(() => {});
 }
 
@@ -20,7 +24,7 @@ export async function cursorRpc<A extends CursorArguments>(
   };
   signal?.addEventListener("abort", cancel, { once: true });
   try {
-    // Keep the response alive so an abandoned first page can return its cursor.
+    // The controller stops waiting on cancellation; this receipt still owns its late cursor.
     args[2] = undefined;
     const reply = await rpcReply(deviceId, id, args);
     if (reply.outcome !== "succeeded") throw apiError(reply.error, reply.outcome, reply.result);

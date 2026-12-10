@@ -1,28 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { startWorkspaceRefresh } from "./workspace-refresh";
-export function useWorkspaceRefresh(
+import { useEffect, useState } from "react";
+import { watchWorkspaceChanges } from "./workspace-refresh";
+import type { ReadHandle } from "./read-controller";
+
+export function useWorkspaceChanges(
   deviceId: string,
   workspaceId: string,
   active: boolean,
-  refresh: (signal: AbortSignal) => unknown,
-) {
-  const callback = useRef(refresh);
-  callback.current = refresh;
-  const manual = useRef<() => void>(undefined);
+  handle: Pick<ReadHandle, "invalidate">,
+): void {
   useEffect(() => {
     if (!active) return;
-    const scheduler = startWorkspaceRefresh({
-      deviceId,
-      workspaceId,
-      run: (signal) => callback.current(signal),
-    });
-    manual.current = scheduler.manual;
-    return () => {
-      manual.current = undefined;
-      scheduler.stop();
-    };
-  }, [deviceId, workspaceId, active]);
-  return useCallback(() => manual.current?.(), []);
+    return watchWorkspaceChanges({ deviceId, workspaceId, invalidate: handle.invalidate });
+  }, [deviceId, workspaceId, active, handle]);
 }
 
 export function useWatchStatus(deviceId: string, workspaceId: string) {

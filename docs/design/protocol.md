@@ -11,7 +11,7 @@ JSON 字段使用 camelCase。ID 是不透明字符串。时间是 UTC 的 ISO 8
 
 ### 版本匹配
 
-server、agent、工作台和远程 CLI 使用同一个产品版本 `appVersion`，版本必须完全相同。
+server、agent、工作台和远程 CLI 使用同一个产品版本 `appVersion`，版本必须完全相同。未采用新旧版本共存，因为每次协议变更都会增加需要长期维护的兼容分支。
 
 - agent 连接控制 WebSocket 时带 `?appVersion=`。版本不同时，server 返回 HTTP 426 和 `version_mismatch`，`details` 为 `{component: "agent", clientVersion, serverVersion}`。agent 记录原因并按退避间隔继续重连；server 记下观察到的 agent 版本（`Device.release`），工作台据此提示[升级 agent](../guide/devices.md#升级-agent)。最近一次观察的版本不同时，发往该设备的 RPC 和数据通道返回 `version_mismatch`，不返回 `offline`。
 - 工作台的每个 `/api/` 请求、事件连接和终端连接都带 `?appVersion=`。版本检查之后的接口在版本不同时返回 426（`component: "web"`）；登录和升级引导用到的接口不检查版本，见 [HTTP 接口](#http-接口)。
@@ -19,6 +19,8 @@ server、agent、工作台和远程 CLI 使用同一个产品版本 `appVersion`
 - agent 的数据通道连接不检查版本，它属于已经通过检查的控制连接。
 
 ## 结果语义
+
+不为写操作设置离线队列：重放需要处理顺序和过期，还可能在用户不知情时执行旧操作；失败或结果未确认直接报告给调用方。
 
 RPC、文件写入和本机 IPC 返回 `Reply`，字段定义见 `packages/shared/src/protocol/index.ts`。调用方必须先按 `outcome` 区分以下结果，不能只根据是否收到错误判断有无副作用。
 
@@ -40,7 +42,7 @@ RPC、文件写入和本机 IPC 返回 `Reply`，字段定义见 `packages/share
 - HTTP RPC 没有收到可解析的响应（网络中断、反向代理返回非 JSON 错误页）时，`rpcTraits.responseLoss` 为 `unknown` 的方法记为 `io_error` 和 `unknown`。其他非 GET、非 HEAD 请求也按此处理；打开数据通道的 POST 仅预约通道，不按此处理。本机命令行还要求请求已经触发 `finish`；发送前的连接失败不记为结果未确认。命令行错误分类见[终端与工作区参考](../guide/reference.md#终端与工作区)。
 - 文件写入收到 2xx 但回执不完整时，记为 `io_error` 和 `unknown`；HTTP RPC 收到的回复信封不完整时，`rpcTraits.responseLoss` 为 `unknown` 的方法记为 `io_error` 和 `unknown`，其他方法记为 `io_error` 和 `failed`。判定见 [`client.ts`](../../packages/shared/src/protocol/client.ts)。
 
-**不自动重放。** server、agent、工作台和命令行都不会自动重发写请求：结果为 `failed` 或 `unknown` 时不重发，连接恢复后也不补发。正确的处理是先重新读取实际状态，再由拥有者决定是否重试。读取请求可以重试：工作台把读取遇到的网络错误和 502、503、504，以及 server 在转发前以 502、503、504 拒绝的请求，标为可重试（`ApiError.retryable`）。
+**不自动重放。** server、agent、工作台和命令行都不会自动重发写请求：结果为 `failed` 或 `unknown` 时不重发，连接恢复后也不补发。正确的处理是先重新读取实际状态，再由拥有者决定是否重试。客户端用失败来源决定读取是否可以重试，写入是否已确认仍由 `outcome` 表达；判定见 [`client.ts`](../../packages/shared/src/protocol/client.ts)。
 
 RPC 的 `id` 只用于关联回复和取消。server 拒绝与进行中的请求相同的 ID（`conflict`）；请求结束后 server 忘记这个 ID，再次发送同一请求会再次执行。server 不识别 `Idempotency-Key` 请求头，反向代理和 HTTP 客户端不能重试非 GET 请求，带这个头的请求也一样。定时任务的 `taskId` 和 `runId` 由调用方生成，留存期内重复时返回 `conflict`。
 
@@ -132,6 +134,22 @@ Web owner 在 `POST /api/credentials` 提交 `{name, deviceIds, expiresAt}`，�
 
 ## WebSocket 连接
 
+事件连接的拥有者统一发布连接状态、设备快照与入站帧，终端直接读取同一快照并请求探测；每个终端的自动重连资格由各自的恢复对象判断。工作台的事件连接与终端数据连接分别恢复。事件连接显式关闭不影响仍然打开的终端；事件探测判死才关闭本页全部终端数据连接。任意事件入站帧证明连接仍活着，但终端自动重连的资格只在该终端就绪后又收到 `pong` 时恢复。事件断开期间，设备快照保留，展示状态为“无法确认”（已知 agent 版本不匹配优先），操作仍按原设备数据判断。网页与 server 版本不兼容也算断开；首次连接尝试出结果前不算断开。设备显示规则由 `packages/web/src/devices/device-display-state.ts` 的纯函数统一给出。
+
+网页常驻服务器数据读取的取消、晚到结果、恢复补读和读取错误统一归[读取控制器](../../packages/web/src/lib/read-controller.ts)。每个读取是一个完整异步函数；功能持有数据、实际输入、选择、分页和写入结果，React 组件通过同一个 hook 登记读取，其他所有者直接使用同一个登记接口。订阅快照中的 `valid` 是唯一的结果有效性，渲染不读取快照之外的许可状态。渐进结果由当前读取同步交付，整轮成功才清除旧错误；局部失败后继续取得的结果不清除本轮错误。
+
+读取的业务前提失效会撤销结果有效性；仅隐藏视图时保留已接纳结果和未完成需求。仓库发现因此在文件树隐藏重开时保留确认，不重新扫描。前台生命周期只安排新增需求，不吞掉恢复时已经等待的补读。
+
+连接中断后的恢复先同步取消旧读取并撤销其结果有效性，再补读当前启用、可见的读取。事件连接拥有者区分首次成功连通和重连；首次连通时，依靠事件保持新鲜的读取补读，以覆盖 HTTP 初值取得至事件订阅建立之间的变化；完整独立读取可以沿用初值。HTTP 初值不等待事件连接建立。Git 内容读取必须先有当前有效的对应仓库确认，设备程序记录必须先有当前有效的设备会话列表；这两种依赖分别由当前工作区 Git 状态对象和设备会话表同步启闭，读取控制器不安排先后。一次同输入的读取失败不撤销已接纳的结果；完整发现结果确认仓库不再存在时，Git 状态对象撤销该仓库的确认。
+
+常驻读取收到 `offline` 或 `version_mismatch` 不提示；网络错误及非 JSON 的 502–504 等事件连接健康确认后才显示，实际断连时不先闪错误。其他 server 错误照常显示。一次性用户核查和通道建立不进入常驻读取控制器，共用连接恢复时中止的普通请求逻辑，失败照常交给原来的错误位置。写操作的前置检查和完成确认跟随原操作，不因恢复取消或重放。代码和语言资源的加载重试独立于服务器数据读取。
+
+未完成的分页目标供恢复继续，已显示页与访问记录只随有效结果同步提交；成功后从已显示页推导位置。目录游标的归还责任见[分页与游标](files.md#分页与游标)。
+
+写操作开始时取消同资源的在途常驻请求，保留此前已接纳结果的有效性；写完给当时仍启用的读取补读一次，不阻止写期间新发起的请求。文件资源按设备覆盖列表、正文和磁盘观察等受影响读取；设备会话表的资源与局部写回规则见[终端](terminal.md#网页附着)。
+
+终端只对传输断开、`offline` 和显示积压自动重连；显示积压使用 `limit_exceeded` 的 `details.reason: "slow_display"` 区别于其他容量限制。自动重连需要该终端正在显示、设备在线，并且出错后收到过事件帧；事件连接中途断开会作废此前收到过帧的事实，必须在重新连上后再收到帧。一次失败后由用户重试。终端恢复使用新显示，完成后才替换保留的旧屏。
+
 | 路径                                | 发起方       | 检查               |
 | ----------------------------------- | ------------ | ------------------ |
 | `/api/agent/control`                | agent        | Bearer，然后版本   |
@@ -163,7 +181,7 @@ Web owner 在 `POST /api/credentials` 提交 `{name, deviceIds, expiresAt}`，�
 
 ### 浏览器事件
 
-连接建立后，server 立即发送一次 `devices.changed`，再同步待处理终端报告。浏览器发送 `watch.set` 声明正在查看的设备和工作区，每次替换上一次的列表；发送 `notices.sync` 请求重新同步报告。消息定义见 `BrowserControlMessage`。watch 目标数超过 server 的上限或发送其他消息时，server 以 1008 `invalid_event_message` 关闭连接。
+连接建立后，server 立即发送一次 `devices.changed`，再同步待处理终端报告。浏览器发送 `watch.set` 声明正在查看的设备和工作区，每次替换上一次的列表；发送 `notices.sync` 请求重新同步报告。浏览器还可发送 `ping`，server 回 `pong`。消息定义见 `BrowserControlMessage`。watch 目标数超过 server 的上限或发送其他消息时，server 以 1008 `invalid_event_message` 关闭连接。
 
 | 事件                                            | 接收者                   |
 | ----------------------------------------------- | ------------------------ |
@@ -175,7 +193,7 @@ Web owner 在 `POST /api/credentials` 提交 `{name, deviceIds, expiresAt}`，�
 | `request.progress`                              | 发起请求的登录           |
 | `channel.failed`                                | 发起文件读取的登录       |
 
-连接关闭后，工作台等待 1.5 秒，读取设备列表后重新连接；读取失败时，3 秒后再试（`packages/web/src/devices/use-browser-control-connection.ts`）。重连和页面恢复时同步尚待处理的终端报告，其他断线期间的事件不补发。
+重连和页面恢复时同步尚待处理的终端报告，其他断线期间的事件不补发。
 
 ### 在线终端报告
 

@@ -1,15 +1,24 @@
-import { expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { setImmediate } from "node:timers/promises";
 import { appVersion } from "@kiteline/shared/protocol";
-import { createApiClient } from "@kiteline/shared/protocol/client";
+import { createApiClient, fileWriteReply } from "@kiteline/shared/protocol/client";
 import { api, cancelChannel, openChannel, rpc, rpcReply } from "../src/lib/api";
 import { cursorRpc } from "../src/lib/cursors";
 import { uploadFile } from "../src/files/content";
 import { observeServerVersion, webCompatible } from "../src/lib/release";
 
-test("HTTP failure sources keep retryable reads separate from unknown writes", async () => {
+beforeEach(() => vi.stubGlobal("window", new EventTarget()));
+afterEach(() => vi.unstubAllGlobals());
+
+test("attachments and ordinary uploads share the final relative-path receipt", () => {
+  const result = { path: ".kiteline-attachments/2026-01-02/image-2.png", size: 4 };
+  expect(fileWriteReply({ outcome: "succeeded", result }, "attachment")).toEqual(result);
+  expect(fileWriteReply({ outcome: "succeeded", result }, "upload")).toEqual(result);
+});
+
+test("HTTP failure categories keep connection reads separate from unknown writes", async () => {
   const reply = {
     id: "r",
     outcome: "partial",
@@ -58,10 +67,10 @@ test("HTTP failure sources keep retryable reads separate from unknown writes", a
   });
   try {
     for (const path of ["/network", "/502", "/503", "/504"]) {
-      await expect(api(path)).rejects.toMatchObject({ code: "io_error", retryable: true });
+      await expect(api(path)).rejects.toMatchObject({ code: "io_error", category: "connection" });
       await expect(api(path, { method: "POST" })).rejects.toMatchObject({
         outcome: "unknown",
-        retryable: false,
+        category: "connection",
       });
     }
     await expect(
@@ -69,21 +78,21 @@ test("HTTP failure sources keep retryable reads separate from unknown writes", a
     ).rejects.toMatchObject({
       code: "io_error",
       outcome: undefined,
-      retryable: true,
+      category: "connection",
     });
     await expect(
       rpc("lost", "files.delete", { workspaceId: "w", paths: ["file"] }),
     ).rejects.toMatchObject({
       outcome: "unknown",
-      retryable: false,
+      category: "connection",
     });
-    await expect(api("/500")).rejects.toMatchObject({ code: "io_error", retryable: false });
-    await expect(api("/404")).rejects.toMatchObject({ code: "not_found", retryable: false });
+    await expect(api("/500")).rejects.toMatchObject({ code: "io_error", category: "response" });
+    await expect(api("/404")).rejects.toMatchObject({ code: "not_found", category: "response" });
     await expect(api("/invalid-json")).rejects.toBeInstanceOf(SyntaxError);
     for (const path of ["/malformed", "/invalid-json"])
       await expect(api(path, { method: "POST" })).rejects.toMatchObject({
         outcome: "unknown",
-        retryable: false,
+        category: "response",
       });
     await expect(
       rpc("d", "files.delete", { workspaceId: "w", paths: ["file"] }),
@@ -91,7 +100,7 @@ test("HTTP failure sources keep retryable reads separate from unknown writes", a
       outcome: "partial",
       details: reply.error.details,
       result: reply.result,
-      retryable: false,
+      category: "response",
     });
     const abort = new AbortController();
     const pending = expect(api("/body-abort", { signal: abort.signal })).rejects.toMatchObject({
@@ -170,12 +179,12 @@ test("channel reservations keep read errors while cancellation encodes IDs and k
       await expect(openChannel(deviceId, "terminal.attach", params)).rejects.toMatchObject({
         code: "io_error",
         outcome: undefined,
-        retryable: true,
+        category: "connection",
       });
     await expect(openChannel("rejected", "terminal.attach", params)).rejects.toMatchObject({
       code: "conflict",
       outcome: undefined,
-      retryable: false,
+      category: "response",
     });
     const deviceId = "设备/a ?#%";
     await expect(openChannel(deviceId, "terminal.attach", params)).resolves.toEqual(ready);
@@ -194,7 +203,7 @@ test("channel reservations keep read errors while cancellation encodes IDs and k
     await expect(cancelChannel("lost")).rejects.toMatchObject({
       code: "io_error",
       outcome: "unknown",
-      retryable: false,
+      category: "connection",
     });
   } finally {
     fetch.mockRestore();
@@ -359,49 +368,51 @@ test.each(["request", "upload"] as const)(
     const perform = () =>
       transport === "request"
         ? api("/observe")
-        : uploadFile(
-            { deviceId: "device", workspaceId: "workspace", path: "a.txt" },
-            new File(["next"], "a.txt"),
-            undefined,
-            new AbortController().signal,
-            vi.fn(),
-            vi.fn(),
-          );
+        : uploadFile({
+            destination: {
+              purpose: "upload",
+              target: { deviceId: "device", workspaceId: "workspace", path: "a.txt" },
+            },
+            file: new File(["next"], "a.txt"),
+            signal: new AbortController().signal,
+            onProgress: vi.fn(),
+            onReady: vi.fn(),
+          });
     try {
       for (const row of [
         {
           status: 200,
           body: { outcome: "succeeded", result: { path: "a.txt", size: 4 } },
           code: undefined,
-          retryable: undefined,
+          category: undefined,
           unauthenticatedCalls: 0,
         },
         {
           status: 401,
           body: { error: { code: "unauthenticated", message: "Rejected" } },
           code: "unauthenticated",
-          retryable: false,
+          category: "response",
           unauthenticatedCalls: 1,
         },
         {
           status: 502,
           body: { error: { code: "io_error", message: "Rejected" } },
           code: "io_error",
-          retryable: true,
+          category: "gateway",
           unauthenticatedCalls: 0,
         },
         {
           status: 503,
           body: { error: { code: "io_error", message: "Rejected" } },
           code: "io_error",
-          retryable: true,
+          category: "gateway",
           unauthenticatedCalls: 0,
         },
         {
           status: 504,
           body: { error: { code: "io_error", message: "Rejected" } },
           code: "io_error",
-          retryable: true,
+          category: "gateway",
           unauthenticatedCalls: 0,
         },
       ]) {
@@ -415,7 +426,7 @@ test.each(["request", "upload"] as const)(
             code: row.code,
             outcome: undefined,
             result: undefined,
-            retryable: row.retryable,
+            category: row.category,
           });
         expect(webCompatible()).toBe(false);
         expect(unauthenticated).toHaveBeenCalledTimes(row.unauthenticatedCalls);
@@ -439,6 +450,7 @@ test.each([
   ["a missing envelope", null],
   ["a non-object envelope", "unexpected"],
   ["a missing outcome", {}],
+  ["a succeeded envelope without a result", { outcome: "succeeded" }],
   ["an invalid outcome", { outcome: "unexpected", error: { code: "io_error", message: "" } }],
   ["a missing failure error", { outcome: "failed" }],
   ["an incomplete partial error", { outcome: "partial", error: { code: "io_error" } }],
@@ -454,7 +466,7 @@ test.each([
         code: "io_error",
         outcome: "failed",
         message: "The RPC reply is incomplete",
-        retryable: false,
+        category: "response",
       });
     for (const call of [
       () => rpc("d", "sessions.resize", { workspaceId: "w", sessionId: "s", cols: 80, rows: 24 }),
@@ -468,15 +480,15 @@ test.each([
         code: "io_error",
         outcome: "unknown",
         message: "The RPC reply is incomplete",
-        retryable: false,
+        category: "response",
       });
   } finally {
     fetch.mockRestore();
   }
 });
 
-test("RPC envelope validation leaves a succeeded result to the caller", async () => {
-  const reply = { outcome: "succeeded" };
+test("RPC envelope validation leaves a present succeeded result to the caller", async () => {
+  const reply = { outcome: "succeeded", result: { cols: 80, rows: 24 } };
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json(reply));
   try {
     await expect(

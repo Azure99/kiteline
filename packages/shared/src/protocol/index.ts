@@ -365,12 +365,14 @@ export type ServerControlMessage =
     }
   | { type: "channel.cancel"; channelId: string };
 export type BrowserControlMessage =
+  | { type: "ping" }
   | { type: "notices.sync" }
   | {
       type: "watch.set";
       targets: { deviceId: string; workspaceId: string }[];
     };
 export type BrowserEvent =
+  | { type: "pong" }
   | { type: "devices.changed"; devices: Device[] }
   | { type: "tasks.changed"; deviceId: string }
   | (Exclude<AgentEvent, { type: "terminal.notice" }> & { deviceId: string })
