@@ -13,10 +13,12 @@ import {
   string,
   type AgentControlMessage,
   type ServerControlMessage,
+  type TaskSnapshot,
   type BrowserEvent,
   type BrowserControlMessage,
   type Metadata,
   type Device,
+  type DeviceTaskSummary,
   type Reply,
 } from "@kiteline/shared/protocol";
 import type { Login, Store } from "./store.js";
@@ -48,7 +50,7 @@ export interface AgentConnection {
   snapshot?: Metadata;
   editorBytes?: number;
   environment?: Device["environment"];
-  taskRevision?: number;
+  taskSnapshot?: TaskSnapshot;
 }
 type OnlineAgentConnection = AgentConnection &
   Required<Pick<AgentConnection, "snapshot" | "editorBytes" | "environment">>;
@@ -151,20 +153,22 @@ export class Connections {
         devices: devices.filter((device) => permitsDevice(browser.login, device.id)),
       });
   }
-  taskSummaries(login: Login, deviceId?: string) {
-    return this.store
-      .taskSummaries(deviceId)
-      .filter((item) => permitsDevice(login, item.deviceId))
-      .map((item) => ({
-        ...item,
-        current: this.agents.get(item.deviceId)?.taskRevision !== undefined,
-      }));
+  taskSummaries(login: Login, deviceId?: string): DeviceTaskSummary[] {
+    const summaries: DeviceTaskSummary[] = [];
+    for (const device of this.store.devices()) {
+      if (deviceId !== undefined && device.id !== deviceId) continue;
+      if (!permitsDevice(login, device.id)) continue;
+      const snapshot = this.agents.get(device.id)?.taskSnapshot;
+      if (snapshot) summaries.push({ deviceId: device.id, snapshot });
+    }
+    return summaries;
   }
+
   notify(loginId: string, event: BrowserEvent) {
     for (const browser of this.browsers)
       if (browser.login.id === loginId) this.send(browser.socket, event);
   }
-  acceptAgent(id: string, socket: WebSocket) {
+  acceptAgent(id: string, socket: WebSocket): void {
     const connection: AgentConnection = { id, connectionId: randomUUID(), socket };
     this.handshakes.add(connection);
     heartbeat(socket);
@@ -220,11 +224,10 @@ export class Connections {
           case "tasks.snapshot": {
             const snapshot = projectTaskSnapshot(message);
             if (
-              connection.taskRevision === undefined ||
-              snapshot.revision > connection.taskRevision
+              connection.taskSnapshot === undefined ||
+              snapshot.revision > connection.taskSnapshot.revision
             ) {
-              connection.taskRevision = snapshot.revision;
-              this.store.saveTaskSnapshot(id, snapshot);
+              connection.taskSnapshot = snapshot;
               for (const browser of this.browsers)
                 if (permitsDevice(browser.login, id))
                   this.send(browser.socket, {
@@ -379,7 +382,7 @@ export class Connections {
     };
     next();
   }
-  acceptBrowser(socket: WebSocket, login: Login) {
+  acceptBrowser(socket: WebSocket, login: Login): void {
     const browser: Browser = { socket, login, targets: [] };
     this.browsers.add(browser);
     heartbeat(socket);

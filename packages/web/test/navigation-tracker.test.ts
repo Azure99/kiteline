@@ -1,3 +1,5 @@
+import { readController, type ReadHandle, type ReadSnapshot } from "../src/lib/read-controller";
+import { deferred } from "./connection-transport";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { undo } from "@codemirror/commands";
 import { diff } from "@codemirror/merge";
@@ -10,8 +12,10 @@ import { syncTextTransactions } from "../src/files/editor-state";
 import { diskText } from "./disk-text";
 import { diffText } from "../src/files/text-diff";
 
+const readers = new Set<ReadHandle>();
 vi.mock("../src/files/text-diff", () => ({ diffText: vi.fn() }));
 beforeEach(() => {
+  vi.stubGlobal("document", Object.assign(new EventTarget(), { hidden: false }));
   vi.mocked(diffText).mockReset();
   vi.mocked(diffText).mockImplementation(async (before, after, signal) => {
     if (signal.aborted) throw new DOMException("Text comparison cancelled", "AbortError");
@@ -20,6 +24,28 @@ beforeEach(() => {
 });
 
 const target = { deviceId: "device", workspaceId: "workspace" };
+
+async function readNavigationResult(
+  tracker: NavigationTracker,
+  result: Parameters<NavigationTracker["readResultMappings"]>[0],
+  signal: AbortSignal,
+): Promise<ReadSnapshot> {
+  const reader = readController.register({
+    enabled: true,
+    read: (io) => tracker.readResultMappings(result, io),
+  });
+  readers.add(reader);
+  const cancel = (): void => reader.stop();
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    await reader.idle();
+    return reader.snapshot();
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    reader.detach();
+    readers.delete(reader);
+  }
+}
 
 function fixture(text: string, caret = text.indexOf("name"), dirtyPrefix = "") {
   vi.stubGlobal("window", new EventTarget());
@@ -67,13 +93,18 @@ function matches(text: string, path = "main.ts"): SearchMatch[] {
 }
 
 const repeated = "const name = 1;\nname(a);\nname(a);\nname(b);";
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  for (const reader of readers) reader.detach();
+  readers.clear();
+  vi.unstubAllGlobals();
+});
 
 test("deletion before rg completes never gives a duplicate the origin identity, including after Undo", async () => {
   const offset = repeated.indexOf("name(a)");
   const { store, draft, tracker } = fixture(repeated, offset);
   apply(store, draft, { changes: { from: offset, to: offset + 9 } });
-  await tracker.setResult(
+  await readNavigationResult(
+    tracker,
     { matches: matches(repeated), truncated: false },
     new AbortController().signal,
   );
@@ -93,7 +124,8 @@ test("deletion before rg completes never gives a duplicate the origin identity, 
 
 test("dirty initialization is mapped once, then edits preserve exact candidate identities", async () => {
   const { store, draft, tracker } = fixture(repeated, repeated.lastIndexOf("name"), "// dirty\n");
-  await tracker.setResult(
+  await readNavigationResult(
+    tracker,
     { matches: matches(repeated), truncated: false },
     new AbortController().signal,
   );
@@ -122,7 +154,8 @@ test("a fresh lookup after deletion and Undo uses the current dirty selection as
     context: inspectNavigation(draft.state!, "name"),
     origin: { ...request.origin, line: 5, column: 2 },
   });
-  await next.setResult(
+  await readNavigationResult(
+    next,
     { matches: matches(repeated), truncated: false },
     new AbortController().signal,
   );
@@ -163,7 +196,8 @@ test("an existing background draft is tracked while rg is pending, including par
   const other = open(store, "other.ts", "name();\nname();");
   const tracker = new NavigationTracker(store, target, request);
   apply(store, other, { changes: { from: 1, to: 2 } });
-  await tracker.setResult(
+  await readNavigationResult(
+    tracker,
     { matches: matches("name();\nname();", "other.ts"), truncated: false },
     new AbortController().signal,
   );
@@ -178,7 +212,8 @@ test("an existing background draft is tracked while rg is pending, including par
 
 test("a cold candidate binds on first draft load and retains its key through subsequent edits", async () => {
   const { store, tracker } = fixture("name();");
-  await tracker.setResult(
+  await readNavigationResult(
+    tracker,
     { matches: matches("name();", "other.ts"), truncated: false },
     new AbortController().signal,
   );
@@ -192,7 +227,8 @@ test("a cold candidate binds on first draft load and retains its key through sub
 
 test("candidate reading selection and both scroll offsets map without replacing its hit position", async () => {
   const { store, draft, tracker } = fixture("name();\n// context\n// reading");
-  await tracker.setResult(
+  await readNavigationResult(
+    tracker,
     { matches: matches("name();\n// context\n// reading"), truncated: false },
     new AbortController().signal,
   );
@@ -226,7 +262,8 @@ test("unmappable preexisting disk hits remain visible while a known deleted hit 
     context: inspectNavigation(draft.state!, "name"),
     origin: { ...request.origin, line: 2, column: 0 },
   });
-  await tracker.setResult(
+  await readNavigationResult(
+    tracker,
     { matches: matches("name();\nname();"), truncated: false },
     new AbortController().signal,
   );
@@ -246,7 +283,8 @@ test("unmappable preexisting disk hits remain visible while a known deleted hit 
     context: inspectNavigation(draft.state!, "name"),
     origin: { ...request.origin, line: 1, column: 1 },
   });
-  await fresh.setResult(
+  await readNavigationResult(
+    fresh,
     { matches: matches("name();\nname();"), truncated: false },
     new AbortController().signal,
   );
@@ -269,18 +307,21 @@ test("only matched dirty initial documents prepare once in sequence while real e
   const secondInitial = second.state!.doc.toString();
   const tracker = new NavigationTracker(store, target, request);
   expect(diffText).not.toHaveBeenCalled();
+  const started = deferred<void>();
   let finish!: () => void;
   vi.mocked(diffText).mockImplementationOnce(
     (before, after) =>
       new Promise((resolve) => {
         finish = () => resolve(diff(before, after));
+        started.resolve();
       }),
   );
   const result = {
     matches: [...matches("name();\nname();", first.path), ...matches("name();", second.path)],
     truncated: false,
   };
-  const pending = tracker.setResult(result, new AbortController().signal);
+  const pending = readNavigationResult(tracker, result, new AbortController().signal);
+  await started.promise;
   expect(vi.mocked(diffText).mock.calls.map(([before, after]) => [before, after])).toEqual([
     [first.baseText, firstInitial],
   ]);
@@ -300,7 +341,7 @@ test("only matched dirty initial documents prepare once in sequence while real e
   expect(tracker.snapshot().filter((entry) => entry.match.path === first.path)).toMatchObject([
     { match: { line: 3 } },
   ]);
-  await tracker.setResult(result, new AbortController().signal);
+  await readNavigationResult(tracker, result, new AbortController().signal);
   expect(diffText).toHaveBeenCalledTimes(2);
   tracker.dispose();
 });
@@ -308,27 +349,31 @@ test("only matched dirty initial documents prepare once in sequence while real e
 test("retry aborts the previous request before clearing and publishing its replacement", async () => {
   const { tracker } = fixture("name();", 0, "// dirty\n");
   const previous = new AbortController();
+  const started = deferred<void>();
   let finish!: () => void;
   vi.mocked(diffText).mockImplementationOnce(
     (before, after) =>
       new Promise((resolve) => {
         finish = () => resolve(diff(before, after));
+        started.resolve();
       }),
   );
-  const pending = tracker.setResult(
+  const pending = readNavigationResult(
+    tracker,
     { matches: [...matches("name();"), ...matches("name();", "late.ts")], truncated: false },
     previous.signal,
   );
-  const cancelled = expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  await started.promise;
   previous.abort();
   const next = new AbortController();
-  await tracker.setResult(undefined, next.signal);
-  await tracker.setResult(
+  await readNavigationResult(tracker, undefined, next.signal);
+  await readNavigationResult(
+    tracker,
     { matches: matches("name();", "next.ts"), truncated: false },
     next.signal,
   );
   finish();
-  await cancelled;
+  expect((await pending).error).toBeUndefined();
   expect(tracker.snapshot().some((entry) => entry.match.path === "late.ts")).toBe(false);
   expect(tracker.snapshot().some((entry) => entry.match.path === "next.ts")).toBe(true);
   tracker.dispose();
@@ -336,33 +381,37 @@ test("retry aborts the previous request before clearing and publishing its repla
 
 test("Workspace disposal rejects late publication independently of the hook's request signal", async () => {
   const { tracker } = fixture("name();", 0, "// dirty\n");
+  const started = deferred<void>();
   let finish!: () => void;
   vi.mocked(diffText).mockImplementationOnce(
     (before, after) =>
       new Promise((resolve) => {
         finish = () => resolve(diff(before, after));
+        started.resolve();
       }),
   );
-  const pending = tracker.setResult(
+  const pending = readNavigationResult(
+    tracker,
     { matches: matches("name();"), truncated: false },
     new AbortController().signal,
   );
+  await started.promise;
   tracker.dispose();
   finish();
   await pending;
   expect(tracker.snapshot()).toEqual([]);
 });
 
-test("a failed comparison rejects without publishing disk results", async () => {
+test("a failed comparison reports its error without publishing disk results", async () => {
   const { tracker } = fixture("name();", 0, "// dirty\n");
   const failure = new Error("Comparison failed");
   vi.mocked(diffText).mockRejectedValueOnce(failure);
-  await expect(
-    tracker.setResult(
-      { matches: [...matches("name();"), ...matches("name();", "other.ts")], truncated: false },
-      new AbortController().signal,
-    ),
-  ).rejects.toBe(failure);
+  const snapshot = await readNavigationResult(
+    tracker,
+    { matches: [...matches("name();"), ...matches("name();", "other.ts")], truncated: false },
+    new AbortController().signal,
+  );
+  expect(snapshot.error).toBe(failure);
   expect(tracker.snapshot().map((entry) => entry.match.path)).toEqual(["main.ts"]);
   tracker.dispose();
 });

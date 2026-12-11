@@ -24,8 +24,28 @@ interface Value {
   position: number;
 }
 
-export function createDirectoryAgent() {
+export function createDirectoryAgent(): {
+  log: string[];
+  offline: boolean;
+  set(path: string, names: string[]): void;
+  alias(path: string, canonical: string): void;
+  hold(at: string): () => void;
+  holdReply(at: string): () => void;
+  fail(at: string, error: unknown): void;
+  reply: (path: string, cursor?: string) => Promise<void> | undefined;
+  holdReleases(): () => void;
+  holdRelease(cursor: string): () => void;
+  live: () => string[];
+  expire: () => Promise<void>;
+  names: (path: string) => string[];
+  list(
+    params: { path: string; cursor?: string },
+    signal: AbortSignal,
+  ): Promise<FileListing & { resolvedPath: string }>;
+  release(id: string): Promise<void>;
+} {
   let releaseGate: Gate | undefined;
+  const heldReleases = new Map<string, Gate>();
   const table = new CursorTable<Value>(
     new CursorBudget(),
     async () => {
@@ -81,6 +101,14 @@ export function createDirectoryAgent() {
         held.open();
       };
     },
+    holdRelease(cursor: string): () => void {
+      const held = gate();
+      heldReleases.set(cursor, held);
+      return () => {
+        heldReleases.delete(cursor);
+        held.open();
+      };
+    },
     live: () => table.ids(),
     /** Models cursor expiry, e.g. after a release that never reached the device. */
     expire: () => table.close(),
@@ -124,7 +152,7 @@ export function createDirectoryAgent() {
           entries: { items, truncated: more, ...(more ? { nextCursor: page.id } : {}) },
         } satisfies FileListing;
       } catch (error) {
-        if (error instanceof AppError) throw new ApiError(error.code, error.message);
+        if (error instanceof AppError) throw new ApiError(error.code, error.message, "failed");
         throw error;
       }
     },
@@ -132,6 +160,7 @@ export function createDirectoryAgent() {
     async release(id: string) {
       agent.log.push("release");
       if (agent.offline) throw new ApiError("unavailable", "Device offline");
+      await heldReleases.get(id)?.promise;
       await table.release(id);
       agent.log.push("released");
     },

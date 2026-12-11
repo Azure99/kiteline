@@ -8,6 +8,7 @@ import {
   useMemo,
   useRef,
   type Ref,
+  type ReactElement,
 } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, Search, X } from "lucide-react";
@@ -16,7 +17,7 @@ import type { SearchMatch } from "@kiteline/shared/protocol";
 import { IconButton } from "../components/icon-button";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
-import { isMobile } from "../lib/use-mobile";
+import { isMobile, useMobile } from "../lib/use-mobile";
 import { ErrorNotice } from "../components/error-notice";
 import {
   navigationSearchEntries,
@@ -43,6 +44,7 @@ export function FileSearch({
   workspaceId,
   workspaceName,
   active,
+  contentVisible,
   disabled,
   onBack,
   onOpen,
@@ -59,6 +61,7 @@ export function FileSearch({
   workspaceId: string;
   workspaceName: string;
   active: boolean;
+  contentVisible: boolean;
   disabled: boolean;
   onBack(): void;
   onOpen: OpenSearchEntry;
@@ -67,12 +70,24 @@ export function FileSearch({
   onShowCandidates(): void;
   onShowContent(): void;
   onCloseNavigation(): void;
-}) {
+}): ReactElement {
   const { t } = useTranslation();
+  const mobile = useMobile();
   const input = useRef<HTMLInputElement>(null);
   const groupHeadings = useRef<Partial<Record<NavigationGroup, HTMLHeadingElement | null>>>({});
   const historical = useHistoricalFileLocation();
-  const search = useFileSearch({ memory, deviceId, workspaceId, store, onOpen, onShowContent });
+  const search = useFileSearch({
+    memory,
+    deviceId,
+    workspaceId,
+    store,
+    onOpen,
+    onShowContent,
+    active,
+    disabled,
+    contentVisible,
+    mobile,
+  });
   const {
     manual,
     nameSearch,
@@ -94,7 +109,7 @@ export function FileSearch({
     () => (navigation ? navigationEntries : navigationSearchEntries(manual.result)),
     [navigation, navigationEntries, manual.result],
   );
-  const { mode, query, includeIgnored, wholeWord } = manual;
+  const { mode, query, includeIgnored, wholeWord } = manual.input;
   const selection = nameSearch?.selection;
   const selectedIndex = selection
     ? navigationEntries.findIndex((entry) => entry.key === selection.entry.key)
@@ -221,6 +236,7 @@ export function FileSearch({
     <NavigationPeek
       deviceId={deviceId}
       workspaceId={workspaceId}
+      visible={contentVisible || mobile}
       store={store}
       query={navigation.context.query}
       origin={{
@@ -426,15 +442,6 @@ export function FileSearch({
                   <span className="shrink-0 text-muted-foreground">{group.count}</span>
                 </button>
               ))}
-              {result?.truncated && (
-                <span
-                  className="shrink-0 self-center px-1 text-[11px] text-muted-foreground"
-                  title={t(($) => $.files.navigationPartialMatches, { count: entries.length })}
-                  aria-label={t(($) => $.files.navigationPartialMatches, { count: entries.length })}
-                >
-                  {t(($) => $.files.navigationIncomplete)}
-                </span>
-              )}
             </div>
           </>
         )}

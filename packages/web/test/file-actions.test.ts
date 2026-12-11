@@ -376,7 +376,7 @@ test.each([
       signal: new AbortController().signal,
     });
     expect(result.items).toEqual(
-      ["a.txt", "b.txt"].map((path) => ({ path, targetPath: `moved/${path}`, outcome, error })),
+      ["a.txt", "b.txt"].map((path) => ({ path, targetPath: `moved/${path}`, outcome })),
     );
     expect(result.error).toMatchObject({ ...error, outcome });
     expect(inspected).toEqual(outcome === "failed" ? [] : ["a.txt", "b.txt"]);

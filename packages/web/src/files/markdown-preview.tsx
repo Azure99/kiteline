@@ -1,8 +1,14 @@
+import { useRead } from "../lib/use-read";
+import { useBrowserConnection } from "../devices/use-device-connection-status";
+import { deviceDisplayState } from "../devices/device-display-state";
+import { deviceFilesResource } from "./read-resource";
 import {
   Children,
   createElement,
+  createContext,
   isValidElement,
   useEffect,
+  useContext,
   useEffectEvent,
   useImperativeHandle,
   useLayoutEffect,
@@ -13,6 +19,7 @@ import {
   type HTMLAttributes,
   type ReactNode,
   type Ref,
+  type ReactElement,
 } from "react";
 import Markdown, { type Components, type ExtraProps } from "react-markdown";
 import { useTranslation } from "react-i18next";
@@ -21,7 +28,7 @@ import rehypeSlug from "rehype-slug";
 import { ErrorNotice } from "../components/error-notice";
 import { deferredView } from "../components/deferred-view";
 import { i18n } from "../i18n";
-import { readContent, type FileTarget } from "./content";
+import { readContent, type DiskImage, type FileTarget } from "./content";
 import { showFile } from "./navigation";
 import { parentPath } from "./paths";
 import { workspacePath } from "../lib/navigation";
@@ -84,7 +91,9 @@ function FileLink({
     </a>
   );
 }
-type Enqueue = (task: () => Promise<void>) => Promise<void>;
+const MarkdownVisible = createContext(false);
+
+type Enqueue = (task: () => Promise<DiskImage>) => Promise<DiskImage>;
 function LocalImage({
   target: { deviceId, workspaceId, path },
   alt,
@@ -93,40 +102,56 @@ function LocalImage({
   target: FileTarget;
   alt?: string;
   enqueue: Enqueue;
-}) {
+}): ReactElement {
   const { t } = useTranslation();
+  const visible = useContext(MarkdownVisible);
+  const connection = useBrowserConnection();
+  const device = connection.devices?.find((entry) => entry.id === deviceId);
+  const deviceState = deviceDisplayState(device, connection.status);
   const [url, setUrl] = useState<string>();
-  const [error, setError] = useState<unknown>();
-  useEffect(() => {
-    const controller = new AbortController();
-    let objectUrl: string | undefined;
-    void enqueue(async () => {
-      if (controller.signal.aborted) return;
-      const content = await readContent({ deviceId, workspaceId, path }, controller.signal);
-      if (controller.signal.aborted) return;
-      if (content.kind !== "image") throw new Error(i18n.t(($) => $.files.unsupportedPreviewImage));
-      objectUrl = URL.createObjectURL(content.value.blob);
-      setUrl(objectUrl);
-    }).catch((reason: unknown) => {
-      if (!controller.signal.aborted) setError(reason);
-    });
-    return () => {
-      controller.abort();
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [deviceId, workspaceId, path, enqueue]);
-  return error ? (
-    <span role="alert">
-      <ErrorNotice error={error} />
-    </span>
-  ) : url ? (
-    <img
-      src={url}
-      alt={alt}
-      onError={() => setError(new Error(t(($) => $.files.imageDecodeFailed)))}
-    />
-  ) : (
-    <span>{alt || path}…</span>
+  const [decodeError, setDecodeError] = useState<Error>();
+  const { error: readError } = useRead({
+    enabled: visible && deviceState.operable,
+    resource: deviceFilesResource(deviceId),
+    dependencies: [deviceId, workspaceId, path, enqueue, device?.lastSeenAt],
+    read: ({ signal }) =>
+      enqueue(async () => {
+        const content = await readContent({ deviceId, workspaceId, path }, signal);
+        if (content.kind !== "image")
+          throw new Error(i18n.t(($) => $.files.unsupportedPreviewImage));
+        return content.value;
+      }),
+    receive(image) {
+      setDecodeError(undefined);
+      setUrl(URL.createObjectURL(image.blob));
+    },
+  });
+  const error = readError ?? decodeError;
+  useEffect(
+    () => () => {
+      if (url) URL.revokeObjectURL(url);
+    },
+    [url],
+  );
+  return (
+    <>
+      {!!error && (
+        <span role="alert">
+          <ErrorNotice error={error} />
+        </span>
+      )}
+      {url ? (
+        <img
+          src={url}
+          alt={alt}
+          onError={() => setDecodeError(new Error(t(($) => $.files.imageDecodeFailed)))}
+        />
+      ) : deviceState.status !== "online" ? (
+        <span role="status">{t(($) => $.common[deviceState.text])}</span>
+      ) : (
+        <span>{alt || path}…</span>
+      )}
+    </>
   );
 }
 function SourceBlock({ node, ...props }: HTMLAttributes<HTMLElement> & ExtraProps) {
@@ -150,7 +175,7 @@ export function MarkdownPreview({
   view: Draft["view"];
   visible: boolean;
   ref?: Ref<MarkdownPreviewHandle>;
-}) {
+}): ReactElement {
   const { t } = useTranslation();
   const fontSize = useFileFontSize(useMobile());
   const articleRef = useRef<HTMLElement>(null);
@@ -210,7 +235,10 @@ export function MarkdownPreview({
     let pending = Promise.resolve();
     const enqueue: Enqueue = (task) => {
       const next = pending.then(task);
-      pending = next.catch(() => {});
+      pending = next.then(
+        () => undefined,
+        () => undefined,
+      );
       return next;
     };
     return {
@@ -274,17 +302,19 @@ export function MarkdownPreview({
       aria-label={t(($) => $.files.markdownPreview)}
       onScroll={rememberPosition}
     >
-      <Markdown
-        remarkPlugins={[remarkGfm]}
-        remarkRehypeOptions={{
-          footnoteLabel: t(($) => $.files.footnotes),
-          footnoteBackLabel: t(($) => $.files.backToReference),
-        }}
-        rehypePlugins={[[rehypeSlug, { prefix: "kiteline-md-" }]]}
-        components={components}
-      >
-        {text}
-      </Markdown>
+      <MarkdownVisible value={visible}>
+        <Markdown
+          remarkPlugins={[remarkGfm]}
+          remarkRehypeOptions={{
+            footnoteLabel: t(($) => $.files.footnotes),
+            footnoteBackLabel: t(($) => $.files.backToReference),
+          }}
+          rehypePlugins={[[rehypeSlug, { prefix: "kiteline-md-" }]]}
+          components={components}
+        >
+          {text}
+        </Markdown>
+      </MarkdownVisible>
     </article>
   );
 }

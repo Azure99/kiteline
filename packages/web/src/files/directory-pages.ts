@@ -1,17 +1,9 @@
 import type { Entry, FileListing } from "@kiteline/shared/protocol";
-import { ApiError } from "@kiteline/shared/protocol/client";
 import { cursorRpc, releaseCursor } from "../lib/cursors";
+import { classifyReadFailure } from "../lib/read-failure";
+import { readController, type ReadHandle, type ReadIO } from "../lib/read-controller";
 import { isWithin } from "./paths";
-
-// A device holds at most `cursorsPerDevice` cursors. A read of a path therefore waits until every
-// release started for that path has settled (failed releases included); otherwise a stop followed
-// by an activation refresh of several unfinished directories can exhaust the budget and fail with
-// busy.
-//
-// Each token has one owner: the request that received it until it is published, then the page,
-// then `releases` once closing starts. Ownership moves synchronously, so a token is never both
-// published and closing. `cursorRpc` releases tokens in responses it does not hand over; a
-// cancelled first page therefore stays in `releases` until its response settles.
+import { deviceFilesResource } from "./read-resource";
 
 type LoadedListing = Omit<FileListing, "entries"> & {
   entries: Omit<FileListing["entries"], "nextCursor">;
@@ -23,238 +15,323 @@ export interface DirectoryPage {
   busy: boolean;
   error?: unknown;
 }
+
 export type DirectoryReadMode = "refresh" | "append" | "background";
 
 interface ReadRequest {
-  path: string;
-  controller: AbortController;
-  /** The first page response, whose token is unknown until it arrives. */
-  firstPage?: Promise<unknown>;
+  firstPage?: Promise<FileListing>;
   cursor?: string;
+}
+
+interface DirectoryRead {
+  handle: ReadHandle;
+  request?: ReadRequest;
+  minimum?: number;
+  continuation?: string;
+  cleanup: Set<Promise<void>>;
 }
 
 export function createDirectoryPages({
   deviceId,
   workspaceId,
   onListed,
+  onResolved,
 }: {
   deviceId: string;
   workspaceId: string;
   onListed(listing: LoadedListing): void;
-}) {
+  onResolved?(requested: string, actual: string): void;
+}): {
+  snapshot(): Record<string, DirectoryPage>;
+  subscribe(listener: () => void): () => void;
+  load(path: string, mode: DirectoryReadMode, scope?: AbortSignal): Promise<void>;
+  forget(path: string): void;
+  setActive(active: boolean, paths?: readonly string[]): void;
+  refresh(): void;
+  queueRefresh(): void;
+  dispose(): void;
+} {
   let pages: Record<string, DirectoryPage> = {};
   let enabled = false;
   const listeners = new Set<() => void>();
-  const requests = new Map<string, ReadRequest>();
-  const queued = new Set<string>();
-  const releases = new Map<string, Set<Promise<void>>>();
+  const reads = new Map<string, DirectoryRead>();
 
-  function publish(next: Record<string, DirectoryPage>) {
+  function publish(next: Record<string, DirectoryPage>): void {
     pages = next;
     for (const listener of listeners) listener();
   }
 
-  function trackRelease(path: string, settled: Promise<unknown>) {
-    const pending = releases.get(path) ?? new Set<Promise<void>>();
-    const closing = settled.then(done, done);
-    function done() {
-      pending.delete(closing);
-      if (!pending.size && releases.get(path) === pending) releases.delete(path);
-    }
-    pending.add(closing);
-    releases.set(path, pending);
+  function trackCleanup(read: DirectoryRead, pending: Promise<unknown>): void {
+    const cleanup = read.cleanup;
+    const settled = pending.then(
+      () => undefined,
+      () => undefined,
+    );
+    cleanup.add(settled);
+    void settled.then(() => cleanup.delete(settled));
   }
 
-  function release(path: string, cursor: string | undefined) {
-    if (cursor) trackRelease(path, releaseCursor(deviceId, "directory", cursor));
+  function release(path: string, cursor: string | undefined): void {
+    const read = reads.get(path);
+    if (!cursor) return;
+    const closing = releaseCursor(deviceId, "directory", cursor);
+    if (read) trackCleanup(read, closing);
   }
 
-  async function waitForReleases(path: string, signal?: AbortSignal) {
-    let pending = releases.get(path);
-    while (pending && !signal?.aborted) {
-      await Promise.all(pending);
-      pending = releases.get(path);
-    }
-  }
-
-  /** Takes the cursors of the matching pages and starts closing them. */
-  function withoutCursors(match: (path: string) => boolean) {
-    const next = { ...pages };
-    for (const [path, page] of Object.entries(pages))
-      if (match(path) && page.cursor) {
-        release(path, page.cursor);
-        next[path] = { ...page, cursor: undefined };
-      }
-    return next;
-  }
-
-  function takeReadCursor(request: ReadRequest) {
+  function takeReadCursor(request: ReadRequest): string | undefined {
     const cursor = request.cursor;
     request.cursor = undefined;
     return cursor;
   }
 
-  function cancel(request: ReadRequest) {
-    if (request.firstPage) trackRelease(request.path, request.firstPage);
-    release(request.path, takeReadCursor(request));
-    request.controller.abort();
-  }
-
-  /** Hands a response token to the request, or releases it if the request was cancelled. */
-  function adopt(request: ReadRequest, cursor: string | undefined) {
-    if (request.controller.signal.aborted) {
-      release(request.path, cursor);
-      return false;
+  function withoutCursors(match: (path: string) => boolean): Record<string, DirectoryPage> {
+    const next = { ...pages };
+    for (const [path, page] of Object.entries(pages)) {
+      if (!match(path) || !page.cursor) continue;
+      release(path, page.cursor);
+      next[path] = { ...page, cursor: undefined };
     }
-    request.cursor = cursor;
-    return true;
+    return next;
   }
 
-  function list(request: ReadRequest, cursor: string | undefined) {
-    const { path, controller } = request;
-    return cursorRpc(deviceId, "files.list", { workspaceId, path, cursor }, controller.signal);
-  }
-
-  /** Reads from the first page until `minimum` entries are loaded; the request owns the cursor. */
-  async function readWindow(request: ReadRequest, minimum: number) {
-    const items: Entry[] = [];
-    let result: FileListing;
-    do {
-      try {
-        const page = list(request, request.cursor);
-        request.firstPage ??= page;
-        result = await page;
-      } catch (error) {
-        release(request.path, takeReadCursor(request));
-        throw error;
-      }
-      if (!adopt(request, result.entries.nextCursor)) return;
-      items.push(...result.entries.items);
-    } while (items.length < minimum && request.cursor);
-    return { result, items };
-  }
-
-  async function load(path: string, mode: DirectoryReadMode): Promise<LoadedListing | undefined> {
-    // Writes and operation events while inactive are covered by the next activation refresh.
-    if (!enabled) return;
-    const previousRequest = requests.get(path);
-    if (previousRequest) {
-      if (mode === "background") queued.add(path);
-      // The current read already covers More; a second continuation would skip a page.
-      if (mode !== "refresh") return;
-      cancel(previousRequest);
+  function cancelOwned(path: string, read: DirectoryRead): void {
+    const request = read.request;
+    read.request = undefined;
+    if (request) {
+      if (request.firstPage) trackCleanup(read, request.firstPage);
+      release(path, takeReadCursor(request));
     }
-    const request: ReadRequest = { path, controller: new AbortController() };
-    const { signal } = request.controller;
-    requests.set(path, request);
+    read.continuation = undefined;
+    const next = withoutCursors((entry) => entry === path);
+    if (next[path]) next[path] = { ...next[path], busy: false };
+    publish(next);
+  }
+
+  function updateDirectoryRead(
+    path: string,
+    read: DirectoryRead,
+    { enabled }: { enabled: boolean },
+  ): void {
+    read.handle.update({
+      enabled,
+      resource: deviceFilesResource(deviceId),
+      dependencies: [deviceId, workspaceId, path],
+      cancelled: () => cancelOwned(path, read),
+      read: (io) => readListing(path, read, io),
+    });
+  }
+
+  function getRead(path: string): DirectoryRead {
+    const existing = reads.get(path);
+    if (existing) return existing;
+    const read: DirectoryRead = {
+      handle: readController.register({
+        enabled: false,
+        read: (io) => readListing(path, read, io),
+      }),
+      cleanup: new Set(),
+    };
+    reads.set(path, read);
+    updateDirectoryRead(path, read, { enabled: false });
+    read.handle.subscribe(() => {
+      const state = read.handle.snapshot();
+      const page = pages[path];
+      if (!page || (page.busy === state.busy && page.error === state.error)) return;
+      publish({ ...pages, [path]: { ...page, busy: state.busy, error: state.error } });
+    });
+    return read;
+  }
+
+  async function waitForCleanup(read: DirectoryRead, signal: AbortSignal): Promise<void> {
+    while (read.cleanup.size) {
+      signal.throwIfAborted();
+      await Promise.all(read.cleanup);
+    }
+    signal.throwIfAborted();
+  }
+
+  function list(path: string, request: ReadRequest, signal: AbortSignal): Promise<FileListing> {
+    const page = cursorRpc(
+      deviceId,
+      "files.list",
+      { workspaceId, path, cursor: request.cursor },
+      signal,
+    );
+    if (!request.cursor) request.firstPage = page;
+    return page;
+  }
+
+  async function readListing(path: string, read: DirectoryRead, io: ReadIO): Promise<void> {
+    if (io.recovered) read.cleanup = new Set();
+    await waitForCleanup(read, io.signal);
+    const request: ReadRequest = {};
     const initialPages = pages;
     const previous = pages[path]?.listing;
-    let continued = false;
-    publish({ ...pages, [path]: { ...pages[path], busy: true, error: undefined } });
-    try {
-      await waitForReleases(path, signal);
-      if (signal.aborted) return;
-      const cursor = pages[path]?.cursor;
-      continued = mode === "append" && !!cursor;
-      let read: { result: FileListing; items: Entry[] } | undefined;
-      if (continued) {
-        // The page keeps owning a continued token, so an abort here needs no release.
-        const result = await list(request, cursor);
-        read = { result, items: [...(previous?.entries.items ?? []), ...result.entries.items] };
-      } else {
-        publish(withoutCursors((key) => key === path));
-        await waitForReleases(path, signal);
-        if (signal.aborted) return;
-        // More without a cursor rebuilds the shown window and reads at least one entry past it.
-        const shown = previous?.entries.items.length ?? 0;
-        read = await readWindow(request, shown + (mode === "append" ? 1 : 0));
+    const continuation = read.continuation;
+    read.continuation = undefined;
+    read.request = request;
+    let items: Entry[] = [];
+    let minimum = Math.max(previous?.entries.items.length ?? 0, read.minimum ?? 0);
+    let appending = !!continuation && pages[path]?.cursor === continuation;
+    if (appending) {
+      request.cursor = continuation;
+      items = previous?.entries.items.slice() ?? [];
+      publish({ ...pages, [path]: { ...pages[path]!, cursor: undefined } });
+    } else {
+      const next = withoutCursors((entry) => entry === path);
+      publish({
+        ...next,
+        [path]: { ...next[path], busy: true, error: read.handle.snapshot().error },
+      });
+      await waitForCleanup(read, io.signal);
+    }
+    let result: FileListing;
+    while (true) {
+      try {
+        result = await list(path, request, io.signal);
+        if (io.signal.aborted) {
+          release(path, result.entries.nextCursor);
+          io.signal.throwIfAborted();
+        }
+      } catch (error) {
+        if (io.signal.aborted) throw error;
+        const failure = classifyReadFailure(error);
+        if (appending && failure.cursor === "retain") {
+          const cursor = takeReadCursor(request);
+          read.request = undefined;
+          io.commit(() => publish({ ...pages, [path]: { ...pages[path]!, cursor } }));
+          throw error;
+        }
+        const cursor = takeReadCursor(request);
+        if (cursor && (failure.cursor === "release" || failure.cursor === "retain"))
+          release(path, cursor);
+        if (appending && failure.cursor === "restart") {
+          appending = false;
+          items = [];
+          minimum = previous?.entries.items.length ?? 0;
+          read.minimum = undefined;
+          continue;
+        }
+        read.request = undefined;
+        throw error;
       }
-      // Every await may resume after a synchronous cancel from another read's subscriber.
-      if (!read || signal.aborted) return;
-      const { result, items } = read;
-      items.sort(compareEntries);
-      const { nextCursor, ...entries } = result.entries;
-      const listing = { ...result, entries: { ...entries, items } };
-      if (result.path !== path) {
-        const initial = initialPages[result.path];
-        let replace = pages[result.path] === initial && !requests.has(result.path);
-        if (replace) {
-          publish(withoutCursors((key) => key === result.path));
-          await waitForReleases(result.path, signal);
-          if (signal.aborted) return;
-          // Decide after the last await: another alias may publish this path while we wait.
-          replace = !requests.has(result.path) && pages[result.path]?.listing === initial?.listing;
-        }
-        if (!replace) {
-          release(path, takeReadCursor(request));
-          const next = withoutCursors((key) => key === path);
-          delete next[path];
-          publish(next);
-          return listing;
-        }
+      request.cursor = result.entries.nextCursor;
+      items.push(...result.entries.items);
+      if (appending || items.length >= minimum || !request.cursor) break;
+    }
+    const listing: LoadedListing = {
+      ...result,
+      entries: { items: items.sort(compareEntries), truncated: result.entries.truncated },
+    };
+    const alias = result.path !== path;
+    const initial = initialPages[result.path];
+    const replace =
+      !alias || (pages[result.path] === initial && !reads.get(result.path)?.handle.snapshot().busy);
+    if (alias && replace) {
+      publish(withoutCursors((entry) => entry === result.path));
+      const canonical = reads.get(result.path);
+      if (canonical) await waitForCleanup(canonical, io.signal);
+    }
+    io.signal.throwIfAborted();
+    const cursor = takeReadCursor(request);
+    read.request = undefined;
+    io.commit(() => {
+      if (
+        alias &&
+        (!replace ||
+          reads.get(result.path)?.handle.snapshot().busy ||
+          pages[result.path]?.listing !== initial?.listing)
+      ) {
+        release(path, cursor);
+        const next = withoutCursors((entry) => entry === path);
+        delete next[path];
+        publish(next);
+        onResolved?.(path, result.path);
+        return;
       }
       const next = { ...pages };
       delete next[path];
-      // Transfer before publishing: a subscriber may cancel this request synchronously.
-      takeReadCursor(request);
-      publish({ ...next, [result.path]: { listing, cursor: nextCursor, busy: false } });
+      read.minimum = undefined;
+      if (alias) getRead(result.path);
+      publish({ ...next, [result.path]: { listing, cursor, busy: false } });
       onListed(listing);
-      return listing;
-    } catch (error) {
-      if (signal.aborted) return;
-      if (continued && error instanceof ApiError && error.code === "conflict")
-        return load(path, "refresh");
-      publish({ ...pages, [path]: { ...pages[path], busy: false, error } });
+      if (alias) onResolved?.(path, result.path);
+    });
+  }
+
+  async function load(path: string, mode: DirectoryReadMode, scope?: AbortSignal): Promise<void> {
+    if (!enabled || scope?.aborted) return;
+    const read = getRead(path);
+    if (mode === "append" && read.handle.snapshot().busy) return;
+    if (mode === "background" && read.handle.snapshot().busy) {
+      read.handle.invalidate();
+      return;
+    }
+    if (mode === "append") {
+      const page = pages[path];
+      read.minimum = (page?.listing?.entries.items.length ?? 0) + 1;
+      if (read.handle.enabled) read.continuation = page?.cursor;
+    } else if (mode === "refresh") read.minimum = undefined;
+    const stop = (): void => read.handle.stop();
+    scope?.addEventListener("abort", stop, { once: true });
+    try {
+      if (!read.handle.enabled) updateDirectoryRead(path, read, { enabled: true });
+      else await read.handle.refresh();
+      await read.handle.idle();
     } finally {
-      if (requests.get(path) === request) {
-        requests.delete(path);
-        if (queued.delete(path) && enabled && !document.hidden) void load(path, "background");
-      }
+      scope?.removeEventListener("abort", stop);
     }
   }
 
-  function setActive(active: boolean) {
-    if (enabled === active) return;
+  function setActive(active: boolean, paths: readonly string[] = []): void {
     enabled = active;
-    if (active) return;
-    for (const request of requests.values()) cancel(request);
-    requests.clear();
-    queued.clear();
-    const next = withoutCursors(() => true);
-    publish(
-      Object.fromEntries(
-        Object.entries(next).map(([key, page]) => [key, { ...page, busy: false }]),
-      ),
-    );
+    if (active) for (const path of paths) getRead(path);
+    for (const [path, read] of reads)
+      updateDirectoryRead(path, read, { enabled: active && paths.includes(path) });
+    if (!active && Object.values(pages).some((page) => page.cursor))
+      publish(withoutCursors(() => true));
   }
 
-  function forget(path: string) {
-    for (const [key, request] of requests)
-      if (isWithin(key, path)) {
-        cancel(request);
-        requests.delete(key);
-        queued.delete(key);
-      }
+  function forget(path: string): void {
+    for (const [key, read] of reads) {
+      if (!isWithin(key, path)) continue;
+      updateDirectoryRead(key, read, { enabled: false });
+      read.minimum = undefined;
+    }
     const next = withoutCursors((key) => isWithin(key, path));
     publish(Object.fromEntries(Object.entries(next).filter(([key]) => !isWithin(key, path))));
   }
 
   return {
     snapshot: () => pages,
-    subscribe(listener: () => void) {
+    subscribe(listener: () => void): () => void {
       listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
+      return () => listeners.delete(listener);
     },
     load,
     forget,
     setActive,
+    refresh(): void {
+      for (const read of reads.values()) {
+        if (!read.handle.enabled) continue;
+        read.minimum = undefined;
+        void read.handle.refresh();
+      }
+    },
+    invalidate(): void {
+      for (const read of reads.values()) read.handle.invalidate();
+    },
+    dispose(): void {
+      setActive(false);
+      for (const read of reads.values()) read.handle.dispose();
+      reads.clear();
+    },
   };
 }
 
-function compareEntries(a: Entry, b: Entry) {
+function compareEntries(left: Entry, right: Entry): number {
   return (
-    Number(b.kind === "directory") - Number(a.kind === "directory") || a.name.localeCompare(b.name)
+    Number(right.kind === "directory") - Number(left.kind === "directory") ||
+    left.name.localeCompare(right.name)
   );
 }

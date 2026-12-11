@@ -1,6 +1,6 @@
 import { ErrorNotice } from "../components/error-notice";
 import { useTranslation } from "react-i18next";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactElement } from "react";
 import { checkEntryName, type AgentEnvironment, type Entry } from "@kiteline/shared/protocol";
 import { rpc } from "../lib/api";
 import { Button } from "../components/ui/button";
@@ -13,6 +13,8 @@ import {
   DialogFooter,
 } from "../components/ui/dialog";
 import { childPath } from "./paths";
+import { readController } from "../lib/read-controller";
+import { deviceFilesResource } from "./read-resource";
 
 export type NameAction = { kind: "directory"; parent: string } | { kind: "rename"; entry: Entry };
 export function FileNameDialog({
@@ -33,7 +35,7 @@ export function FileNameDialog({
   rename: (path: string, name: string) => Promise<{ from: string; to: string }>;
   onClose: () => void;
   onDone: (result: { from?: string; to: string }) => void;
-}) {
+}): ReactElement {
   const { t } = useTranslation();
 
   const input = useRef<HTMLTextAreaElement>(null);
@@ -50,7 +52,7 @@ export function FileNameDialog({
   }, []);
   const title =
     action.kind === "rename" ? t(($) => $.common.rename) : t(($) => $.files.newDirectory);
-  async function submit(event: React.FormEvent) {
+  async function submit(event: React.FormEvent): Promise<void> {
     event.preventDefault();
     if (blocked) return;
     try {
@@ -63,6 +65,7 @@ export function FileNameDialog({
     setBusy(true);
     setError(undefined);
     setInvalid(false);
+    const finishReads = readController.beginWrite(deviceFilesResource(deviceId));
     try {
       const result =
         action.kind === "rename"
@@ -77,6 +80,7 @@ export function FileNameDialog({
       setError(error);
     } finally {
       setBusy(false);
+      void finishReads();
     }
   }
   return (

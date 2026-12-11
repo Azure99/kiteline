@@ -1,3 +1,4 @@
+import { i18n } from "../i18n";
 import type { Change } from "@codemirror/merge";
 
 export async function diffText(
@@ -26,11 +27,11 @@ export async function diffText(
     worker.onerror = (event) => {
       event.preventDefault();
       cleanup();
-      reject(event.error ?? new Error(event.message));
+      reject(new Error(i18n.t(($) => $.files.textComparisonUnavailable)));
     };
     worker.onmessageerror = () => {
       cleanup();
-      reject(new Error("Could not receive the text comparison result."));
+      reject(new Error(i18n.t(($) => $.files.textComparisonUnavailable)));
     };
     signal.addEventListener("abort", abort, { once: true });
     worker.postMessage([before, after]);

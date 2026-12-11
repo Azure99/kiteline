@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState, type ReactElement } from "react";
+import { useRead } from "../lib/use-read";
 import { useTranslation } from "react-i18next";
-import { ArrowLeft, Bot, CalendarClock, Plus, RefreshCw } from "lucide-react";
+import { ArrowLeft, CalendarClock, Plus, RefreshCw } from "lucide-react";
 import type { Device, DeviceTaskSummary, ScheduledTask } from "@kiteline/shared/protocol";
 import { api } from "../lib/api";
 import { currentPath, navigate, tasksPath, type TasksRoute } from "../lib/navigation";
@@ -12,82 +13,65 @@ import { scheduleSelectClass, TaskEditor } from "./task-editor";
 import { TaskDetail } from "./task-detail";
 import { RunDetail } from "./run-detail";
 import { taskTime } from "./form";
-import { TaskPrompt } from "./task-prompt";
+import {
+  useBrowserConnection,
+  useDeviceDisplayStates,
+} from "../devices/use-device-connection-status";
 
 export function TasksPage({
   devices,
-  connected,
+  devicesLoaded,
   route,
 }: {
   devices: Device[];
-  connected: boolean;
+  devicesLoaded: boolean;
   route: TasksRoute;
-}) {
+}): ReactElement {
   const { t, i18n } = useTranslation();
-  const [prompt, setPrompt] = useState(false);
-  const promptTrigger = useRef<HTMLButtonElement>(null);
   const serverVersion = useServerVersion();
+  const { status: connectionStatus } = useBrowserConnection();
+  const displayState = useDeviceDisplayStates();
   const [summaries, setSummaries] = useState<DeviceTaskSummary[]>();
-  const [error, setError] = useState<unknown>();
-  const [loading, setLoading] = useState(false);
-  const [fresh, setFresh] = useState(false);
   const [editor, setEditor] = useState<{
     deviceId?: string;
     task?: ScheduledTask;
     origin: string;
     filter?: string;
   }>();
-  const request = useRef<AbortController>(undefined);
-  const refresh = useCallback(async () => {
-    request.current?.abort();
-    if (!connected || document.hidden || !webCompatible()) return;
-    const abort = new AbortController();
-    request.current = abort;
-    setLoading(true);
-    try {
-      const next = await api<{ devices: DeviceTaskSummary[] }>("/api/tasks", {
-        signal: abort.signal,
-      });
-      if (!abort.signal.aborted) {
-        setSummaries(next.devices);
-        setFresh(true);
-        setError(undefined);
-      }
-    } catch (cause) {
-      if (!abort.signal.aborted) setError(cause);
-    } finally {
-      if (!abort.signal.aborted) setLoading(false);
-    }
-  }, [connected]);
+  const {
+    busy: loading,
+    error,
+    handle,
+    refresh,
+  } = useRead({
+    enabled: webCompatible(),
+    dependencies: [serverVersion],
+    read: ({ signal }) => api<{ devices: DeviceTaskSummary[] }>("/api/tasks", { signal }),
+    receive(next) {
+      setSummaries(next.devices);
+    },
+  });
   useEffect(() => {
-    setFresh(false);
     const changed = (event: WindowEventMap["kiteline:event"]) => {
       const message = event.detail;
-      if (message.type === "tasks.changed" || message.type === "devices.changed") void refresh();
+      if (message.type === "tasks.changed" || message.type === "devices.changed")
+        handle.invalidate();
     };
-    const visible = () => {
-      void refresh();
-    };
-    void refresh();
     window.addEventListener("kiteline:event", changed);
-    window.addEventListener("kiteline:connected", refresh);
-    document.addEventListener("visibilitychange", visible);
-    return () => {
-      request.current?.abort();
-      window.removeEventListener("kiteline:event", changed);
-      window.removeEventListener("kiteline:connected", refresh);
-      document.removeEventListener("visibilitychange", visible);
-    };
-  }, [refresh, serverVersion]);
+    return () => window.removeEventListener("kiteline:event", changed);
+  }, [handle]);
   const selected = devices.find((d) => d.id === route.deviceId);
-  const summary = summaries?.find((s) => s.deviceId === route.deviceId);
-  const available = connected && fresh && webCompatible();
+  const available = summaries !== undefined;
+  const summary =
+    available && selected && displayState(selected).operable
+      ? summaries.find((s) => s.deviceId === route.deviceId)
+      : undefined;
   const storageError = summary?.snapshot?.storageError;
-  const manageableIds = available
+  const manageableIds = webCompatible()
     ? devices
         .filter((device) => {
           const group = summaries?.find((item) => item.deviceId === device.id);
-          return device.status === "online" && group?.current && !group.snapshot?.storageError;
+          return displayState(device).operable && !group?.snapshot.storageError;
         })
         .map((device) => device.id)
     : [];
@@ -100,7 +84,15 @@ export function TasksPage({
   function selectRun(runId: string) {
     if (currentPath() === origin) select({ ...route, runId });
   }
-  const filtered = devices.filter((d) => !route.filter || d.id === route.filter);
+  const filter =
+    !devicesLoaded || devices.some((device) => device.id === route.filter)
+      ? route.filter
+      : undefined;
+  useEffect(() => {
+    if (devicesLoaded && route.filter && !filter)
+      navigate(tasksPath({ ...route, filter: undefined }));
+  }, [route, filter, devicesLoaded]);
+  const filtered = devices.filter((device) => !filter || device.id === filter);
   return (
     <section className="flex min-h-0 flex-1 flex-col" aria-label={t(($) => $.schedules.title)}>
       <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-4 py-2">
@@ -137,7 +129,7 @@ export function TasksPage({
             <select
               className={`${scheduleSelectClass} min-w-0 flex-1`}
               aria-label={t(($) => $.schedules.device)}
-              value={route.filter ?? ""}
+              value={filter ?? ""}
               onChange={(e) => select({ filter: e.target.value || undefined })}
             >
               <option value="">{t(($) => $.schedules.allDevices)}</option>
@@ -147,46 +139,40 @@ export function TasksPage({
                 </option>
               ))}
             </select>
-            <IconButton
-              ref={promptTrigger}
-              label={t(($) => $.schedules.agentPrompt)}
-              onClick={() => setPrompt(true)}
-            >
-              <Bot />
-            </IconButton>
           </div>
           <div className="scroll-area min-h-0 flex-1 overflow-auto">
-            {!summaries && !error && (
-              <p className="p-4 text-sm text-muted-foreground">{t(($) => $.common.loading)}</p>
+            {!available && !error && (!devicesLoaded || devices.length > 0) && (
+              <p className="p-4 text-sm text-muted-foreground">
+                {connectionStatus === "disconnected"
+                  ? t(($) => $.common.connectionUnknown)
+                  : t(($) => $.common.loading)}
+              </p>
             )}
-            {summaries && !filtered.length && (
-              <p className="p-4 text-sm text-muted-foreground">{t(($) => $.schedules.noTasks)}</p>
+            {devicesLoaded && !devices.length && (
+              <p className="p-4 text-sm text-muted-foreground">
+                {t(($) => $.credentials.noDevices)}
+              </p>
             )}
-            {summaries &&
+            {available &&
+              summaries &&
               filtered.map((device) => {
                 const group = summaries.find((s) => s.deviceId === device.id);
-                const current = available && device.status === "online" && group?.current;
                 return (
                   <div key={device.id} className="border-b border-border">
                     <div className="space-y-1 bg-muted px-3 py-2">
                       <p className="break-words text-xs font-medium">{device.name}</p>
-                      {!current && group?.snapshot && (
-                        <p className="text-xs text-muted-foreground">
-                          {group?.observedAt
-                            ? t(($) => $.schedules.stale, {
-                                time: taskTime(group.observedAt, i18n.resolvedLanguage),
-                              })
-                            : t(($) => $.schedules.unobserved)}
-                        </p>
-                      )}
                     </div>
-                    {!group?.snapshot ? (
+                    {!displayState(device).operable ? (
+                      <p className="p-3 text-sm text-muted-foreground">
+                        {t(($) => $.common[displayState(device).text])}
+                      </p>
+                    ) : !group?.snapshot ? (
                       <p className="p-3 text-sm text-muted-foreground">
                         {t(($) => $.schedules.unobserved)}
                       </p>
                     ) : group.snapshot.storageError ? (
                       <p role="status" className="p-3 text-sm text-destructive">
-                        {t(($) => $.schedules.storageError)} {t(($) => $.schedules.storageRecovery)}
+                        {t(($) => $.schedules.storageError)}
                       </p>
                     ) : !group.snapshot.items.length ? (
                       <p className="p-3 text-sm text-muted-foreground">
@@ -266,17 +252,17 @@ export function TasksPage({
                 </IconButton>
                 <span className="min-w-0 truncate text-sm">{selected?.name ?? route.deviceId}</span>
               </div>
-              {!online && !storageError && (
+              {selected && !displayState(selected).operable && !storageError && (
                 <p
                   role="status"
                   className="shrink-0 border-b border-border px-4 py-2 text-xs text-muted-foreground"
                 >
-                  {t(($) => $.schedules.disconnected)}
+                  {t(($) => $.common[displayState(selected).text])}
                 </p>
               )}
               {storageError ? (
                 <p role="status" className="p-4 text-sm text-destructive">
-                  {t(($) => $.schedules.storageError)} {t(($) => $.schedules.storageRecovery)}
+                  {t(($) => $.schedules.storageError)}
                 </p>
               ) : route.runId ? (
                 <RunDetail
@@ -304,13 +290,19 @@ export function TasksPage({
               )}
             </>
           ) : (
-            <p className="m-auto p-5 text-sm text-muted-foreground">
-              {t(($) => $.schedules.chooseTask)}
-            </p>
+            available &&
+            summaries?.some(
+              (group) =>
+                filtered.some((device) => device.id === group.deviceId) &&
+                group.snapshot.items.length,
+            ) && (
+              <p className="m-auto p-5 text-sm text-muted-foreground">
+                {t(($) => $.schedules.chooseTask)}
+              </p>
+            )
           )}
         </div>
       </div>
-      {prompt && <TaskPrompt trigger={promptTrigger} onClose={() => setPrompt(false)} />}
       {editor && (
         <TaskEditor
           devices={devices}
@@ -320,7 +312,7 @@ export function TasksPage({
           onClose={() => setEditor(undefined)}
           onSaved={(deviceId, taskId) => {
             setEditor(undefined);
-            void refresh();
+            handle.invalidate();
             if (currentPath() === editor.origin)
               select({ filter: editor.filter, deviceId, taskId });
           }}

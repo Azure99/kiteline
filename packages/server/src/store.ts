@@ -7,8 +7,6 @@ import {
   AppError,
   type Device,
   type Metadata,
-  type TaskSnapshot,
-  type DeviceTaskSummary,
   type CliCredential,
 } from "@kiteline/shared/protocol";
 
@@ -35,13 +33,14 @@ export class Store {
     const path = resolve(directory, "kiteline.sqlite");
     this.db = new DatabaseSync(path);
     try {
+      // The retired cache references devices; drop it before device deletion can encounter old rows.
       this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
       CREATE TABLE IF NOT EXISTS owner (id INTEGER PRIMARY KEY CHECK(id=1), password TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS setup (id INTEGER PRIMARY KEY CHECK(id=1), hash TEXT NOT NULL, expiresAt TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, expiresAt TEXT, name TEXT, deviceIds TEXT);
       CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, tokenHash TEXT UNIQUE NOT NULL, lastSeenAt TEXT, snapshot TEXT);
       CREATE TABLE IF NOT EXISTS bindings (id TEXT PRIMARY KEY, hash TEXT UNIQUE NOT NULL, expiresAt TEXT NOT NULL, consumedDeviceId TEXT REFERENCES devices(id));
-      CREATE TABLE IF NOT EXISTS taskSummaries (deviceId TEXT PRIMARY KEY REFERENCES devices(id), snapshot TEXT NOT NULL, observedAt TEXT NOT NULL);`);
+      DROP TABLE IF EXISTS taskSummaries;`);
       const columns = this.db.prepare("PRAGMA table_info(sessions)").all();
       if (!columns.some((column) => column.name === "deviceIds"))
         this.transaction(() => {
@@ -245,10 +244,9 @@ export class Store {
     if (!this.db.prepare("UPDATE devices SET name=? WHERE id=?").run(name, id).changes)
       throw new AppError("not_found", "Device not found");
   }
-  deleteDevice(id: string) {
+  deleteDevice(id: string): void {
     this.transaction(() => {
       this.db.prepare("DELETE FROM bindings WHERE consumedDeviceId=?").run(id);
-      this.db.prepare("DELETE FROM taskSummaries WHERE deviceId=?").run(id);
       if (!this.db.prepare("DELETE FROM devices WHERE id=?").run(id).changes)
         throw new AppError("not_found", "Device not found");
     });
@@ -258,30 +256,6 @@ export class Store {
   }
   recordConnectedAt(id: string) {
     this.db.prepare("UPDATE devices SET lastSeenAt=? WHERE id=?").run(new Date().toISOString(), id);
-  }
-  saveTaskSnapshot(id: string, snapshot: TaskSnapshot) {
-    this.db
-      .prepare(
-        "INSERT INTO taskSummaries(deviceId,snapshot,observedAt) VALUES(?,?,?) ON CONFLICT(deviceId) DO UPDATE SET snapshot=excluded.snapshot,observedAt=excluded.observedAt",
-      )
-      .run(id, JSON.stringify(snapshot), new Date().toISOString());
-  }
-  taskSummaries(deviceId?: string): Omit<DeviceTaskSummary, "current">[] {
-    const rows = this.db
-      .prepare(
-        `SELECT devices.id AS deviceId,taskSummaries.snapshot,taskSummaries.observedAt
-      FROM devices LEFT JOIN taskSummaries ON devices.id=taskSummaries.deviceId
-      ${deviceId === undefined ? "" : "WHERE devices.id=?"} ORDER BY devices.rowid`,
-      )
-      .all(...(deviceId === undefined ? [] : [deviceId])) as {
-      deviceId: string;
-      snapshot: string | null;
-      observedAt: string | null;
-    }[];
-    return rows.map((row) => ({
-      ...row,
-      snapshot: row.snapshot === null ? null : (JSON.parse(row.snapshot) as TaskSnapshot),
-    }));
   }
   close() {
     this.db.close();

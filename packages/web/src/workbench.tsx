@@ -540,7 +540,7 @@ function SignedInWorkbench({
         </div>
       );
     if (route.tasks)
-      return <TasksPage devices={devices} connected={connected} route={route.tasks} />;
+      return <TasksPage devices={devices} devicesLoaded={devicesLoaded} route={route.tasks} />;
     if (!route.deviceId)
       return (
         <Home
@@ -974,10 +974,10 @@ function SignedInWorkbench({
       )}
       {directoryDevice && (
         <DirectoryDialog
-          // Reconnect or environment changes restart browsing and release the old cursor.
-          key={`${directoryTarget?.id}:${directoryTarget?.lastSeenAt}:${JSON.stringify(directoryEnvironment)}`}
+          key={directoryDevice.device.id}
           deviceId={directoryDevice.device.id}
           environment={directoryEnvironment}
+          lastSeenAt={directoryTarget?.lastSeenAt}
           onClose={() => setDirectoryDevice(undefined)}
           onAdded={(w) => {
             const id = directoryDevice.device.id;

@@ -1,4 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useRead } from "../lib/use-read";
+import { useBrowserConnection } from "../devices/use-device-connection-status";
+import { deviceDisplayState } from "../devices/device-display-state";
+import { deviceFilesResource } from "./read-resource";
+import { useLayoutEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { ArrowLeft, ChevronLeft, ChevronRight, List, X } from "lucide-react";
 import type { Text } from "@codemirror/state";
 import type { TextLocation } from "./text-editor";
@@ -17,6 +21,7 @@ import { ReadOnlyReader, type ReadOnlyReaderHandle } from "./read-only-reader";
 export interface NavigationPeekProps {
   deviceId: string;
   workspaceId: string;
+  visible: boolean;
   store: DraftStore;
   query: string;
   origin: { path: string; line?: number };
@@ -186,38 +191,40 @@ function DiskPreview(
   props: NavigationPeekProps & {
     reader: React.RefObject<ReadOnlyReaderHandle | null>;
   },
-) {
+): ReactElement {
   const { t } = useTranslation();
   const { deviceId, workspaceId, selected } = props;
+  const connection = useBrowserConnection();
+  const device = connection.devices?.find((entry) => entry.id === deviceId);
+  const deviceState = deviceDisplayState(device, connection.status);
   const [loaded, setLoaded] = useState<DiskText>();
-  const [error, setError] = useState<unknown>();
-  useEffect(() => {
-    const request = new AbortController();
-    setLoaded(undefined);
-    setError(undefined);
-    void readText({ deviceId, workspaceId, path: selected.path }, request.signal).then(
-      (disk) => {
-        if (!request.signal.aborted) setLoaded(disk);
-      },
-      (failure) => {
-        if (!request.signal.aborted) setError(failure);
-      },
-    );
-    return () => request.abort();
-  }, [deviceId, workspaceId, selected.path]);
-  if (error)
-    return (
-      <div role="alert" className="min-h-0 flex-1 overflow-auto p-3 text-sm">
-        <ErrorNotice error={error} />
-      </div>
-    );
-  if (!loaded)
-    return (
-      <div role="status" className="flex min-h-0 flex-1 items-center justify-center text-sm">
-        {t(($) => $.common.loading)}
-      </div>
-    );
-  return <PreviewText {...props} text={loaded.text} raw={loaded.raw} />;
+  const { error } = useRead({
+    enabled: props.visible && deviceState.operable,
+    resource: deviceFilesResource(deviceId),
+    dependencies: [deviceId, workspaceId, selected.path, device?.lastSeenAt],
+    read: ({ signal }) => readText({ deviceId, workspaceId, path: selected.path }, signal),
+    receive(value) {
+      setLoaded(value);
+    },
+  });
+  return (
+    <>
+      {!!error && (
+        <div role="alert" className="shrink-0 p-3 text-sm">
+          <ErrorNotice error={error} />
+        </div>
+      )}
+      {loaded ? (
+        <PreviewText {...props} text={loaded.text} raw={loaded.raw} />
+      ) : !error ? (
+        <div role="status" className="flex min-h-0 flex-1 items-center justify-center text-sm">
+          {deviceState.status === "online"
+            ? t(($) => $.common.loading)
+            : t(($) => $.common[deviceState.text])}
+        </div>
+      ) : null}
+    </>
+  );
 }
 
 function PreviewText({

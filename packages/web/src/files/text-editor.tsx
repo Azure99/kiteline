@@ -1,3 +1,4 @@
+import { useResourceRetry } from "../lib/use-resource-retry";
 import { useTranslation } from "react-i18next";
 import {
   useCallback,
@@ -8,6 +9,7 @@ import {
   useRef,
   useState,
   type Ref,
+  type ReactElement,
 } from "react";
 import { EditorView } from "@codemirror/view";
 import { EditorSelection, EditorState, Text, Transaction } from "@codemirror/state";
@@ -121,12 +123,13 @@ export function TextEditor({
   onReadingLocation?(location: TextLocation): void;
   onLocationFinished(location: TextLocation, focusEditor?: () => void): void;
   ref?: Ref<TextEditorHandle>;
-}) {
+}): ReactElement {
   const { t, i18n } = useTranslation();
 
   const dark = useTheme() === "dark";
   const fontSize = useFileFontSize(useMobile());
   const [locationMissing, setLocationMissing] = useState(false);
+  const resourceRetry = useResourceRetry();
   const [languageError, setLanguageError] = useState<unknown>();
   const [locationStatus, setLocationStatus] = useState<
     { kind: "pending" } | { kind: "error"; error: unknown }
@@ -424,7 +427,7 @@ export function TextEditor({
     return () => {
       active = false;
     };
-  }, [draft, draft.path, draft.language]);
+  }, [draft, draft.path, draft.language, resourceRetry]);
   return (
     <>
       {locationMissing && (
@@ -443,7 +446,7 @@ export function TextEditor({
       )}
       {!!languageError && (
         <div role="status" className="px-4 py-2 text-xs text-muted-foreground">
-          {t(($) => $.common.syntaxUnavailable)}: <ErrorNotice error={languageError} />
+          {t(($) => $.common.syntaxUnavailable)}
         </div>
       )}
       <div

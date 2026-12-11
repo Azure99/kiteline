@@ -1,5 +1,14 @@
 import type { NavigationSearchEntry } from "../src/files/code-navigation";
-import type { OpenSearchEntry } from "../src/files/file-search-state";
+import type { FileSearchState, OpenSearchEntry } from "../src/files/file-search-state";
+
+export function checkSubmittedSearch(state: FileSearchState): void {
+  state.submission?.input.query.toUpperCase();
+  state.input.query.toUpperCase();
+  // @ts-expect-error editable parameters are replaced together, never mutated after submission
+  state.input.query = "changed";
+  // @ts-expect-error submitted query parameters remain immutable during an active read
+  if (state.submission) state.submission.input.wholeWord = false;
+}
 
 export function checkSearchEntryOpen(open: OpenSearchEntry, entry: NavigationSearchEntry) {
   open({ kind: "search", entry, query: "name", wholeWord: true, focusContent: true });

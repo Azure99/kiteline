@@ -1,13 +1,17 @@
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useRead } from "../lib/use-read";
+import { useDeviceDisplayStates } from "../devices/use-device-connection-status";
+import { useEffect, useRef, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, ChevronRight, Pause, Pencil, Play, RefreshCw, Trash2 } from "lucide-react";
-import type { ScheduledTask, TaskRunSummary } from "@kiteline/shared/protocol";
+import type { ScheduledTask } from "@kiteline/shared/protocol";
 import { ApiError, rpc } from "../lib/api";
 import { newId } from "../lib/id";
 import { Button } from "../components/ui/button";
 import { IconButton } from "../components/icon-button";
 import { ErrorNotice } from "../components/error-notice";
 import { taskTime } from "./form";
+import { taskResource } from "./read-resource";
+import { TaskHistory, type TaskHistoryResult } from "./task-history";
 
 export function TaskDetail({
   deviceId,
@@ -25,32 +29,37 @@ export function TaskDetail({
   onEdit: (task: ScheduledTask) => void;
   onRun: (runId: string) => void;
   onDelete: () => void;
-}) {
+}): ReactElement {
   const { t, i18n } = useTranslation();
+  const displayState = useDeviceDisplayStates()(deviceId);
   const [task, setTask] = useState<ScheduledTask>();
-  const [runs, setRuns] = useState<{ items: TaskRunSummary[]; total: number }>();
-  const [readError, setReadError] = useState<unknown>();
+  const [runs, setRuns] = useState<TaskHistoryResult>();
   const [actionError, setActionError] = useState<unknown>();
   const [uncertainRun, setUncertainRun] = useState<string>();
   const [busy, setBusy] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [refresh, setRefresh] = useState(0);
   const alive = useRef(true);
-  const readRequest = useRef<AbortController>(undefined);
-  const readHistory = useEffectEvent(async (signal: AbortSignal) => {
-    const loaded = runs?.items.length ?? 0;
-    const history = await rpc(deviceId, "runs.list", { taskId }, signal);
-    while (history.items.length < Math.min(loaded, history.total)) {
-      const page = await rpc(
-        deviceId,
-        "runs.list",
-        { taskId, offset: history.items.length },
-        signal,
-      );
-      history.items.push(...page.items);
-      history.total = page.total;
-    }
-    return history;
+  const [historyPages] = useState(() => new TaskHistory(deviceId, taskId));
+  const {
+    busy: loadingHistory,
+    error,
+    handle,
+    refresh,
+  } = useRead({
+    enabled: online,
+    resource: taskResource({ deviceId, taskId }),
+    dependencies: [deviceId, taskId, revision],
+    read: async ({ signal }) => {
+      const [definition, history] = await Promise.all([
+        rpc(deviceId, "tasks.get", { taskId }, signal),
+        historyPages.read(runs?.items.length ?? 0, signal),
+      ]);
+      return { definition, history };
+    },
+    receive({ definition, history }) {
+      historyPages.consumeMoreTarget();
+      setTask(definition);
+      setRuns(history);
+    },
   });
   useEffect(() => {
     alive.current = true;
@@ -58,55 +67,12 @@ export function TaskDetail({
       alive.current = false;
     };
   }, []);
-  useEffect(() => {
-    if (!online) return;
-    async function load() {
-      readRequest.current?.abort();
-      if (document.hidden) return;
-      const abort = new AbortController();
-      readRequest.current = abort;
-      try {
-        const [definition, history] = await Promise.all([
-          rpc(deviceId, "tasks.get", { taskId }, abort.signal),
-          readHistory(abort.signal),
-        ]);
-        if (abort.signal.aborted) return;
-        setTask(definition);
-        setRuns(history);
-        setReadError(undefined);
-      } catch (error) {
-        if (!abort.signal.aborted) setReadError(error);
-      }
-    }
-    void load();
-    document.addEventListener("visibilitychange", load);
-    return () => {
-      readRequest.current?.abort();
-      document.removeEventListener("visibilitychange", load);
-    };
-  }, [deviceId, taskId, online, revision, refresh]);
-  async function more() {
-    if (!runs || loadingMore) return;
-    readRequest.current?.abort();
-    const abort = new AbortController();
-    readRequest.current = abort;
-    setLoadingMore(true);
-    try {
-      const page = await rpc(
-        deviceId,
-        "runs.list",
-        { taskId, offset: runs.items.length },
-        abort.signal,
-      );
-      if (!abort.signal.aborted)
-        setRuns({ items: [...runs.items, ...page.items], total: page.total });
-    } catch (error) {
-      if (!abort.signal.aborted) setReadError(error);
-    } finally {
-      setLoadingMore(false);
-    }
+  function more(): void {
+    if (!task || !runs || loadingHistory) return;
+    historyPages.requestMore(runs.items.length);
+    void refresh();
   }
-  async function act(kind: "run" | "pause" | "resume" | "acknowledge" | "delete") {
+  async function act(kind: "run" | "pause" | "resume" | "acknowledge" | "delete"): Promise<void> {
     if (!task || busy || !online) return;
     const confirmation = [
       kind === "delete" ? t(($) => $.schedules.deleteConfirm, { name: task.name }) : "",
@@ -118,6 +84,7 @@ export function TaskDetail({
       .join("\n");
     if (confirmation && !window.confirm(confirmation)) return;
     const runId = kind === "run" ? newId() : undefined;
+    const finish = handle.beginWrite();
     setBusy(true);
     setActionError(undefined);
     try {
@@ -132,27 +99,35 @@ export function TaskDetail({
         await rpc(deviceId, "tasks.delete", { taskId, acknowledgeRunId: task.reviewRunId });
         if (alive.current) onDelete();
       }
-      setRefresh((n) => n + 1);
     } catch (error) {
       setActionError(error);
       if (runId && error instanceof ApiError && error.outcome === "unknown") setUncertainRun(runId);
     } finally {
       setBusy(false);
+      void finish();
     }
   }
   return (
     <div className="scroll-area min-h-0 flex-1 space-y-4 overflow-auto p-4">
-      {!!readError && (
+      {!!error && (
         <div role="alert" className="break-words text-sm text-destructive">
-          <ErrorNotice error={readError} />
-          <Button variant="outline" disabled={!online} onClick={() => setRefresh((n) => n + 1)}>
+          <ErrorNotice error={error} />
+          <Button
+            variant="outline"
+            disabled={!online || loadingHistory}
+            onClick={() => void refresh()}
+          >
             <RefreshCw />
             {t(($) => $.common.retry)}
           </Button>
         </div>
       )}
-      {!task && !readError && online && (
-        <p className="text-sm text-muted-foreground">{t(($) => $.common.loading)}</p>
+      {!task && !error && (
+        <p className="text-sm text-muted-foreground">
+          {displayState.status === "online"
+            ? t(($) => $.common.loading)
+            : t(($) => $.common[displayState.text])}
+        </p>
       )}
       {task && (
         <>
@@ -226,7 +201,7 @@ export function TaskDetail({
                     disabled={!online}
                     onClick={() => {
                       setActionError(undefined);
-                      setRefresh((n) => n + 1);
+                      void refresh();
                     }}
                   >
                     {t(($) => $.schedules.queryResult)}
@@ -320,7 +295,7 @@ export function TaskDetail({
                 </p>
                 <Button
                   variant="ghost"
-                  disabled={!online || loadingMore}
+                  disabled={!online || loadingHistory}
                   onClick={() => void more()}
                 >
                   {t(($) => $.common.more)}

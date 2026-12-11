@@ -1,7 +1,9 @@
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { submitAuth } from "../src/lib/auth-request";
 import { setLanguagePreference } from "../src/i18n";
 import { errorMessage } from "../src/lib/api";
+
+beforeEach(() => vi.stubGlobal("window", new EventTarget()));
 
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -39,7 +41,7 @@ test.each([
     status: 401,
     code: "unauthenticated",
     message: "Incorrect password",
-    summary: "请核对登录凭据。",
+    summary: "密码不正确。",
   },
   {
     status: 429,
@@ -54,5 +56,5 @@ test.each([
     Response.json({ error: { code, message } }, { status }),
   );
   const error = await submitAuth(true, credentials()).catch((error: unknown) => error);
-  expect(errorMessage(error, "login")).toBe(`${summary} [${code}] ${message}`);
+  expect(errorMessage(error, { context: "login" })).toBe(`${summary} [${code}] ${message}`);
 });

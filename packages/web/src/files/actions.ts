@@ -71,7 +71,6 @@ export async function operateFiles(
         path: item.path,
         targetPath: item.targetPath,
         outcome: reply.outcome,
-        ...(reply.outcome !== "succeeded" ? { error: reply.error } : {}),
       }));
     if (reply.outcome !== "succeeded") error = apiError(reply.error, reply.outcome, reply.result);
   } catch (reason) {

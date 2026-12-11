@@ -5,9 +5,12 @@ import type { AgentEnvironment, Device, TextFormat } from "@kiteline/shared/prot
 import { encodeText } from "@kiteline/shared/protocol/text";
 import { ApiError, rpc } from "../lib/api";
 import { emit } from "../lib/events";
+import { readController, type ReadIO } from "../lib/read-controller";
+import { requestOnRecovery } from "../lib/recovery-request";
 import { readText, writeText, type DiskText, type FileTarget } from "./content";
 import { syncTextTransactions, textState, type EditorScrollSnapshot } from "./editor-state";
 import { isWithin, movedPath } from "./paths";
+import { deviceFilesResource } from "./read-resource";
 
 type DraftNotice =
   | "loadingCapacity"
@@ -35,6 +38,10 @@ type CheckResult =
   | { kind: "confirmed-save"; disk: DiskText }
   | { kind: "failed"; error: unknown };
 
+export interface DraftRequest {
+  abort(): void;
+}
+
 // Draft and disk ownership: docs/design/files.md.
 export interface Draft extends FileTarget {
   id: string;
@@ -55,12 +62,12 @@ export interface Draft extends FileTarget {
     markdownPreview?: boolean;
     markdownPosition?: { line: number; offset: number };
   };
-  operation?: { request: AbortController } & (
-    | { kind: "loading" | "checking" }
+  operation?: { request: DraftRequest } & (
+    | { kind: "checking" }
     | { kind: "saving"; snapshot: SaveSnapshot }
   );
   error?: unknown; // Explicit operation failure, retained for the user's next action.
-  observationError?: unknown; // Background observation failure; does not replace an operation error.
+  observationError?: unknown; // Post-move source check failure; does not replace an operation error.
   notice?: DraftNotice;
   unknownSave?: SaveSnapshot; // Unconfirmed publication checked against its original target.
   missing?: boolean;
@@ -72,6 +79,10 @@ export interface Draft extends FileTarget {
 interface CapturedDraft {
   draft: Draft;
   source: { path: string; version: number };
+}
+
+interface ObservationSource extends CapturedDraft {
+  activity: number;
 }
 
 interface FileChange {
@@ -94,6 +105,13 @@ export function isDirty(draft: Draft) {
     dirtyCache.set(draft, cached);
   }
   return cached.dirty || draft.unknownSave !== undefined || draft.missing === true;
+}
+
+export function requiresSaveConfirmation(draft: Draft): boolean {
+  return (
+    draft.unknownSave !== undefined ||
+    (draft.error instanceof ApiError && draft.error.code === "conflict")
+  );
 }
 
 export class DraftStore {
@@ -150,7 +168,7 @@ export class DraftStore {
   has(draft: Draft) {
     return this.items.includes(draft);
   }
-  private finish(draft: Draft, request: AbortController) {
+  private finish(draft: Draft, request: DraftRequest): void {
     if (draft.operation?.request === request) {
       draft.diskActivity++;
       draft.operation = undefined;
@@ -237,7 +255,7 @@ export class DraftStore {
       folder?: string;
     },
     disk?: DiskText,
-  ) {
+  ): Draft {
     const existing = this.find(target);
     if (existing) return existing;
     const draft: Draft = {
@@ -268,7 +286,7 @@ export class DraftStore {
       };
       draft.state = textState("", draft.language, draft.phrases);
       this.changed();
-    } else void this.load(draft);
+    }
     return draft;
   }
   update(
@@ -349,100 +367,117 @@ export class DraftStore {
     draft.diskChanged = false;
     this.changed();
   }
-  async load(draft: Draft) {
-    if (!this.has(draft) || draft.operation) return;
-    draft.diskActivity++;
-    const request = new AbortController();
-    const path = draft.path;
-    draft.operation = { kind: "loading", request };
-    draft.error = undefined;
-    this.changed();
-    try {
-      const disk = await readText({ ...draft }, request.signal);
-      if (this.has(draft) && draft.operation?.request === request && draft.path === path)
-        this.replaceSource(draft, disk);
-    } catch (error) {
-      if (this.has(draft) && draft.operation?.request === request && draft.path === path)
-        draft.error = error;
-    } finally {
-      this.finish(draft, request);
-    }
-  }
   async save(draft: Draft, target?: SaveTarget): Promise<SaveResult> {
     if (!this.canSave(draft) || !this.has(draft)) return { kind: "ignored" };
-    if (!target && draft.unknownSave?.target.path === draft.path) {
-      const checked = await this.check(draft);
-      if (checked.kind === "ignored" || checked.kind === "failed") return checked;
-      if (checked.kind === "confirmed-save" && !isDirty(draft)) return { kind: "saved" };
-      if (!this.canSave(draft) || !this.has(draft)) return { kind: "ignored" };
-    }
-    target ??=
-      draft.path && draft.revision !== undefined
-        ? { kind: "overwrite", path: draft.path, revision: draft.revision }
-        : { kind: "create", path: draft.path };
-    const { path } = target;
-    const text = draft.state!.doc.toString();
-    const format =
-      !draft.path && this.devices.get(draft.deviceId)?.os === "windows" && /\.ps1$/i.test(path)
-        ? { ...draft.format, bom: true }
-        : draft.format;
-    const bytes = encodeText(text, format);
-    const capacity = this.capacityNotice(draft, bytes.length);
-    if (capacity) {
-      draft.notice = capacity;
-      const error = new ApiError(
-        "limit_exceeded",
-        "The text exceeds the available editor capacity",
-      );
-      draft.error = error;
+    const finishReads = readController.beginWrite(deviceFilesResource(draft.deviceId));
+    try {
+      if (!target && draft.unknownSave?.target.path === draft.path) {
+        const checked = await this.check(draft);
+        if (checked.kind === "ignored" || checked.kind === "failed") return checked;
+        if (checked.kind === "confirmed-save" && !isDirty(draft)) return { kind: "saved" };
+        if (!this.canSave(draft) || !this.has(draft)) return { kind: "ignored" };
+      }
+      target ??=
+        draft.path && draft.revision !== undefined
+          ? { kind: "overwrite", path: draft.path, revision: draft.revision }
+          : { kind: "create", path: draft.path };
+      const { path } = target;
+      const text = draft.state!.doc.toString();
+      const format =
+        !draft.path && this.devices.get(draft.deviceId)?.os === "windows" && /\.ps1$/i.test(path)
+          ? { ...draft.format, bom: true }
+          : draft.format;
+      const bytes = encodeText(text, format);
+      const capacity = this.capacityNotice(draft, bytes.length);
+      if (capacity) {
+        draft.notice = capacity;
+        const error = new ApiError(
+          "limit_exceeded",
+          "The text exceeds the available editor capacity",
+        );
+        draft.error = error;
+        this.changed();
+        return { kind: "failed", error };
+      }
+      draft.diskActivity++;
+      const raw = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
+      const request = new AbortController();
+      const pending: SaveSnapshot = {
+        target: { deviceId: draft.deviceId, workspaceId: draft.workspaceId, path },
+        raw,
+        replacesSource: path === draft.path && target.kind === "overwrite",
+      };
+      draft.operation = { kind: "saving", request, snapshot: pending };
+      draft.error = undefined;
       this.changed();
-      return { kind: "failed", error };
+      try {
+        const saved = await writeText(
+          { ...draft, path },
+          bytes,
+          target.kind === "overwrite" ? target.revision : undefined,
+          request.signal,
+          (path) => {
+            pending.target.path = path;
+          },
+        );
+        const savedPath = saved.path;
+        emit("kiteline:file-written", {
+          deviceId: draft.deviceId,
+          workspaceId: draft.workspaceId,
+          path: savedPath,
+        });
+        if (!this.has(draft) || draft.operation?.request !== request) return { kind: "ignored" };
+        this.updateSavedBaseline(draft, {
+          path: savedPath,
+          text,
+          raw,
+          format: { ...format, mixedLineEndings: false },
+          revision: saved.revision,
+          replacesSource: pending.replacesSource,
+        });
+        return { kind: "saved" };
+      } catch (error) {
+        if (!this.has(draft) || draft.operation?.request !== request) return { kind: "ignored" };
+        draft.error = error;
+        if (error instanceof ApiError && error.outcome === "unknown") draft.unknownSave = pending;
+        return {
+          kind: error instanceof ApiError && error.code === "conflict" ? "conflict" : "failed",
+          error,
+        };
+      } finally {
+        this.finish(draft, request);
+      }
+    } finally {
+      void finishReads();
     }
-    draft.diskActivity++;
-    const raw = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
-    const request = new AbortController();
-    const pending: SaveSnapshot = {
-      target: { deviceId: draft.deviceId, workspaceId: draft.workspaceId, path },
-      raw,
-      replacesSource: path === draft.path && target.kind === "overwrite",
+  }
+  async inspect(
+    draft: Draft,
+    request: AbortController = new AbortController(),
+  ): Promise<CheckResult> {
+    if (draft.operation || !this.has(draft) || requiresSaveConfirmation(draft))
+      return { kind: "ignored" };
+    const source: CapturedDraft = {
+      draft,
+      source: { path: draft.path, version: draft.sourceVersion },
     };
-    draft.operation = { kind: "saving", request, snapshot: pending };
-    draft.error = undefined;
+    const current = (): boolean => {
+      if (request.signal.aborted || draft.operation?.request !== request) return false;
+      return this.sourceCurrent(source) && !requiresSaveConfirmation(draft);
+    };
+    draft.diskActivity++;
+    draft.operation = { kind: "checking", request };
     this.changed();
     try {
-      const saved = await writeText(
-        { ...draft, path },
-        bytes,
-        target.kind === "overwrite" ? target.revision : undefined,
-        request.signal,
-        (path) => {
-          pending.target.path = path;
-        },
-      );
-      const savedPath = saved.path;
-      emit("kiteline:file-written", {
-        deviceId: draft.deviceId,
-        workspaceId: draft.workspaceId,
-        path: savedPath,
+      const disk = await requestOnRecovery({
+        signal: request.signal,
+        request: (signal) => readText({ ...draft, path: source.source.path }, signal),
       });
-      if (!this.has(draft) || draft.operation?.request !== request) return { kind: "ignored" };
-      this.updateSavedBaseline(draft, {
-        path: savedPath,
-        text,
-        raw,
-        format: { ...format, mixedLineEndings: false },
-        revision: saved.revision,
-        replacesSource: pending.replacesSource,
-      });
-      return { kind: "saved" };
+      if (!current()) return { kind: "ignored" };
+      return { kind: "read", disk, unconfirmedSave: false };
     } catch (error) {
-      if (!this.has(draft) || draft.operation?.request !== request) return { kind: "ignored" };
-      draft.error = error;
-      if (error instanceof ApiError && error.outcome === "unknown") draft.unknownSave = pending;
-      return {
-        kind: error instanceof ApiError && error.code === "conflict" ? "conflict" : "failed",
-        error,
-      };
+      if (!current()) return { kind: "ignored" };
+      return { kind: "failed", error };
     } finally {
       this.finish(draft, request);
     }
@@ -483,40 +518,43 @@ export class DraftStore {
       this.finish(draft, request);
     }
   }
-  async observe(draft: Draft, signal: AbortSignal) {
-    if (!draft.path || draft.operation || !draft.state || !this.has(draft)) return;
-    const activity = draft.diskActivity,
-      path = draft.path;
-    try {
-      const disk = await readText({ ...draft }, signal);
-      if (
-        signal.aborted ||
-        !this.has(draft) ||
-        draft.diskActivity !== activity ||
-        draft.path !== path
-      )
-        return;
-      if (disk.meta.revision !== draft.revision && !isDirty(draft)) {
-        this.applyObserved(draft, disk);
-        return;
-      }
-      draft.diskChanged = disk.meta.revision !== draft.revision;
-      draft.observationError = undefined;
-      draft.missing = false;
-      if (draft.notice === "deletedDraft" || draft.notice === "missingDraft")
-        draft.notice = undefined;
+  async observe(draft: Draft, { signal, commit }: ReadIO): Promise<void> {
+    if (!draft.path || !this.has(draft) || draft.operation) return;
+    const source: ObservationSource = {
+      draft,
+      source: { path: draft.path, version: draft.sourceVersion },
+      activity: draft.diskActivity,
+    };
+    const current = (): boolean =>
+      !signal.aborted && this.sourceCurrent(source) && draft.diskActivity === source.activity;
+    if (!draft.state) {
+      draft.error = undefined;
       this.changed();
+    }
+    try {
+      const disk = await readText({ ...draft, path: source.source.path }, signal);
+      if (!current()) return;
+      commit(() => {
+        if (!draft.state) {
+          this.replaceSource(draft, disk);
+          return;
+        }
+        if (disk.meta.revision !== draft.revision && !isDirty(draft)) {
+          this.applyObserved(draft, disk);
+          return;
+        }
+        draft.diskChanged = disk.meta.revision !== draft.revision;
+        draft.observationError = undefined;
+        draft.missing = false;
+        if (draft.notice === "deletedDraft" || draft.notice === "missingDraft")
+          draft.notice = undefined;
+        this.changed();
+      });
     } catch (error) {
-      if (
-        signal.aborted ||
-        !this.has(draft) ||
-        draft.diskActivity !== activity ||
-        draft.path !== path
-      )
-        return;
-      draft.observationError = error;
+      if (!current()) return;
       if (error instanceof ApiError && error.code === "not_found") draft.missing = true;
       this.changed();
+      throw error;
     }
   }
   private updateSavedBaseline(

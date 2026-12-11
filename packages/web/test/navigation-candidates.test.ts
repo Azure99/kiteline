@@ -81,6 +81,50 @@ test("unknown languages retain text candidates without syntax priority", () => {
 });
 
 test.each([
+  ["sample.py", "def target():\n    pass\ntarget()", 1, 4],
+  ["sample.go", "package main\nfunc target() {}\nfunc main() { target() }", 2, 5],
+  ["sample.rs", "fn target() {}\nfn main() { target(); }", 1, 3],
+  ["Sample.java", "class Target {}\nclass Use { Target value; }", 1, 6],
+  ["sample.cpp", "void target() {}\nint main() { target(); }", 1, 5],
+] as const)("%s language syntax identifies definitions", async (path, doc, line, column) => {
+  const query = path.endsWith("java") ? "Target" : "target";
+  const state = EditorState.create({
+    doc,
+    selection: { anchor: doc.lastIndexOf(query) },
+    extensions: await codeLanguage(path)!.load(),
+  });
+  expect(inspectNavigation(state, query).definitions).toMatchObject([
+    { line, column, endColumn: column + query.length },
+  ]);
+});
+
+test.each([
+  "func name() { name() }",
+  "func (value *Runner) name() { name() }",
+  "fun name() = name()",
+  "val name = name()",
+  "pub fn name() { name(); }",
+  "pub(crate) fn name() { name(); }",
+])("line rules recognize the declared name in %s", (text) => {
+  const ranked = classifyNavigationMatches(occurrences("other", 1, text, "name"), {
+    query: "name",
+    originPath: "main.ts",
+  });
+  expect(ranked.map(({ reason }) => reason)).toEqual(["possible-definition", "name-match"]);
+});
+
+test.each(["    name = 1", "  name: Type = value;"])(
+  "assignment rules retain class attributes and fields in %s",
+  (text) => {
+    const ranked = classifyNavigationMatches(occurrences("other", 1, text, "name"), {
+      query: "name",
+      originPath: "main.ts",
+    });
+    expect(ranked.map(({ reason }) => reason)).toEqual(["possible-definition"]);
+  },
+);
+
+test.each([
   ["const name = name;", 6, 13],
   ["  name: Type = name;", 2, 15],
   ["export function name(name) {}", 16, 21],

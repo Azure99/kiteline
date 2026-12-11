@@ -6,7 +6,7 @@ Scheduled tasks are stored on a device and executed by its agent. They run nonin
 
 ## Create and edit tasks
 
-Create tasks in “Scheduled Tasks”. The owning device cannot change after saving. For an offline device, the list contains only the latest summary saved by the server; tasks cannot be edited or run.
+Create tasks in “Scheduled Tasks”. The owning device cannot change after saving. The list shows tasks on online devices only; tasks cannot be read, edited or run while a device is offline.
 
 Common intervals are converted to Cron expressions in the schedule time zone; see [Schedule rules](#schedule-rules). Previewed run times use the browser's time zone, which may differ from the schedule time zone.
 
@@ -54,7 +54,7 @@ Commands use the agent's configured shell. See [Shell](reference.en.md#shell) fo
 - Windows task text output uses UTF-8; configure external programs to output UTF-8 as well.
 - Windows PowerShell 5.1 sends strings to native stdin as ASCII by default. For non-ASCII input, explicitly set `$OutputEncoding = [Text.UTF8Encoding]::new($false)` in the command. File redirection retains the selected shell's default encoding.
 - Standard input is closed, there is no terminal (PTY), and you cannot attach to provide input. Programs requiring a terminal or human confirmation fail or immediately reach end of input. Use your AI CLI's noninteractive mode and view results in run records.
-- The command runs as the agent's operating-system user and inherits its environment, including `HOME`, `PATH`, proxy variables, SSH agent and Git credentials. It does not inherit the environment or current directory of the shell that runs `kiteline-agent schedule`. For an agent running as a background service, the service configuration supplies the environment; see [Run in the background](devices.en.md#run-in-the-background).
+- The command runs as the agent's operating-system user and inherits its environment, including `HOME`, `PATH`, proxy variables, SSH agent and Git credentials. Tasks do not inherit the terminal defaults `KITELINE_WORKSPACE_ID` and `KITELINE_SESSION_ID`, or the environment and current directory of the shell that runs `kiteline-agent schedule`. For an agent running as a background service, the service configuration supplies the environment; see [Run in the background](devices.en.md#run-in-the-background).
 - The default working directory is the project user's HOME (the user profile directory on Windows).
 - There is no default runtime limit. A command runs until it exits or is stopped. Exceeding output limits does not stop it.
 - Commands run in a separate process group on Linux and macOS, or a Job on Windows. Stopping affects every process in that group or Job. Commands should complete their work in the foreground. On Linux and macOS, background processes that detach themselves from the process group are outside the stop operation's control.
@@ -132,12 +132,7 @@ kiteline-agent schedule output RUN_ID --stream stdout --offset 0 --json
 
 Task and run IDs stay unchanged throughout their records' lifetimes. Keep IDs from results for queries, stopping and review.
 
-| Exit | Meaning                                                                                                                                                           |
-| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0    | The CLI operation succeeded; accepting a run does not mean its command succeeded.                                                                                 |
-| 1    | A failure or partial failure outside the following two categories.                                                                                                |
-| 2    | Argument parsing failed, or the error code is `invalid_argument` (including errors returned by the local agent).                                                  |
-| 3    | The outcome is unknown. This takes precedence over other error categories. Query the output's `taskId` or `runId` instead of immediately resending the operation. |
+See the [reference](reference.en.md#terminals-and-workspaces) for management call exit codes and where to find verification commands. For a partial or unconfirmed outcome, execute the printed verification command unchanged to check whether this operation took effect before deciding what to do next. Do not immediately resend the same operation.
 
 See [kiteline-agent commands](reference.en.md#kiteline-agent-commands) for Windows invocation forms.
 

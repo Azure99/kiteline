@@ -1,7 +1,9 @@
+import { readController, type ReadIO } from "../lib/read-controller";
+import { useRead } from "../lib/use-read";
 import { newId } from "../lib/id";
-import { ErrorNotice } from "../components/error-notice";
+import { ErrorDetails, ErrorNotice } from "../components/error-notice";
 import { useTranslation } from "react-i18next";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode, type ReactElement } from "react";
 import { Copy, FolderInput, Trash2 } from "lucide-react";
 import type {
   CopyItem,
@@ -10,7 +12,7 @@ import type {
   FileItemResult,
   FileProgress,
 } from "@kiteline/shared/protocol";
-import { apiError, cancelRequest, rpc } from "../lib/api";
+import { ApiError, apiError, cancelRequest, rpc } from "../lib/api";
 import { Button } from "../components/ui/button";
 import { PathField } from "./path-field";
 import {
@@ -26,6 +28,7 @@ import { FileTargetActions, FileTargetConflictDialog } from "./conflict-dialog";
 import type { WorkspaceTarget } from "../lib/navigation";
 import { useDrafts, type DraftStore } from "./drafts";
 import { blockedBySave, operateFiles } from "./actions";
+import { deviceFilesResource } from "./read-resource";
 
 export interface FileAction {
   kind: "copy" | "move" | "delete";
@@ -62,7 +65,7 @@ export function FileOperationDialog({
   store: DraftStore;
   onClose: () => void;
   onResult: (items: FileItemResult[]) => void;
-}) {
+}): ReactElement {
   const { t } = useTranslation();
   useDrafts(store); // Re-render when save state changes the permitted file operations.
 
@@ -103,36 +106,45 @@ export function FileOperationDialog({
       window.removeEventListener("kiteline:event", update);
     };
   }, [deviceId]);
-  useEffect(() => {
-    if (action.kind !== "copy") return;
-    let stopped = false;
-    void (async () => {
-      for (const entry of action.entries) {
-        const initial = childPath(folder, entry.name);
-        if (initial !== entry.path || stopped || edited.current) continue;
-        try {
-          const inspected = await rpc(deviceId, "files.inspect", {
-            workspaceId,
-            path: initial,
-            suggestCopyName: true,
-          });
-          if (!stopped && !edited.current && !current.current && inspected.suggestedName)
-            setRows((old) =>
-              old.map((row) =>
-                row.entry.path === entry.path && row.targetPath === initial && !row.result
-                  ? { ...row, targetPath: childPath(folder, inspected.suggestedName!) }
-                  : row,
-              ),
-            );
-        } catch {
-          /* A suggestion is optional; execution still checks the actual destination. */
-        }
+  const copyNameEntries = action.entries.filter(
+    (entry) => childPath(folder, entry.name) === entry.path,
+  );
+  async function readCopySuggestions(io: ReadIO): Promise<void> {
+    for (const entry of copyNameEntries) {
+      io.signal.throwIfAborted();
+      if (edited.current) return;
+      const initial = childPath(folder, entry.name);
+      try {
+        const inspected = await rpc(
+          deviceId,
+          "files.inspect",
+          { workspaceId, path: initial, suggestCopyName: true },
+          io.signal,
+        );
+        io.commit(() => {
+          if (edited.current || !inspected.suggestedName) return;
+          const targetPath = childPath(folder, inspected.suggestedName);
+          setRows((old) =>
+            old.map((row) => {
+              if (row.entry.path !== entry.path || row.targetPath !== initial || row.result)
+                return row;
+              return { ...row, targetPath };
+            }),
+          );
+        });
+      } catch (error) {
+        if (io.signal.aborted) throw error;
+        // Suggestions are optional; execution checks the actual destination.
+        await io.report(error);
       }
-    })();
-    return () => {
-      stopped = true;
-    };
-  }, [action, deviceId, workspaceId, folder]);
+    }
+  }
+  const { handle: suggestions } = useRead({
+    read: readCopySuggestions,
+    enabled: action.kind === "copy" && copyNameEntries.length > 0 && !edited.current,
+    resource: deviceFilesResource(deviceId),
+    dependencies: [action, deviceId, workspaceId, folder],
+  });
   const editable = (row: Row) => !row.skipped && (!row.result || row.result.outcome === "failed");
   const pending = rows.filter(editable);
   const pendingItems: CopyItem[] = pending.map((row) => ({
@@ -142,12 +154,14 @@ export function FileOperationDialog({
     expectedTargetVersion: row.version,
   }));
   const savingConflict = blockedBySave(store, { deviceId, workspaceId }, action.kind, pendingItems);
-  function updateRow(row: Row, values: Partial<Row>) {
+  function updateRow(row: Row, values: Partial<Row>): void {
     edited.current = true;
+    suggestions.stop();
     setRows((old) => old.map((item) => (item === row ? { ...item, ...values } : item)));
   }
-  async function run() {
+  async function run(): Promise<void> {
     if (!pending.length || busy) return;
+    const finish = readController.beginWrite(deviceFilesResource(deviceId));
     const request = { id: newId(), controller: new AbortController() };
     current.current = request;
     setBusy(true);
@@ -172,14 +186,21 @@ export function FileOperationDialog({
       );
       onResult(result.items);
       setError(result.error);
+      const allSucceeded = rows.every((row) => {
+        const item = result.items.find((entry) => entry.path === row.entry.path);
+        return (item ?? row.result)?.outcome === "succeeded";
+      });
+      if (!result.error && allSucceeded) onClose();
     } finally {
       if (current.current === request) current.current = undefined;
       setBusy(false);
       setCancelling(false);
+      void finish();
     }
   }
-  async function inspect(row: Row) {
+  async function inspect(row: Row): Promise<void> {
     edited.current = true;
+    suggestions.stop();
     setConflictBusy(true);
     setError(undefined);
     try {
@@ -198,6 +219,12 @@ export function FileOperationDialog({
       setConflictBusy(false);
     }
   }
+  const itemResults =
+    error instanceof ApiError &&
+    typeof error.result === "object" &&
+    error.result !== null &&
+    "items" in error.result &&
+    Array.isArray(error.result.items);
   const Icon = action.kind === "copy" ? Copy : action.kind === "move" ? FolderInput : Trash2;
   return (
     <>
@@ -231,11 +258,9 @@ export function FileOperationDialog({
           )}
           <div className="scroll-area min-h-0 space-y-3 overflow-auto p-4">
             {action.kind === "delete" ? (
-              <p className="text-sm">
-                {/* Selections retained outside the current page may have stale types,
-                so always include the directory warning. */}
-                {t(($) => $.files.deleteSelected)}
-              </p>
+              !rows.some((row) => row.result) && (
+                <p className="text-sm">{t(($) => $.files.deleteSelected)}</p>
+              )
             ) : (
               <label className="block space-y-1 text-sm">
                 <span>{t(($) => $.files.targetDirectory)}</span>
@@ -247,6 +272,7 @@ export function FileOperationDialog({
                   onChange={(event) => {
                     const path = event.target.value;
                     edited.current = true;
+                    suggestions.stop();
                     setDirectory(path);
                     setRows((old) =>
                       old.map((row) =>
@@ -285,33 +311,7 @@ export function FileOperationDialog({
                     }
                   />
                 )}
-                {row.result && (
-                  <div className="space-y-1 text-xs">
-                    <p
-                      className={
-                        row.result.outcome === "succeeded"
-                          ? "text-muted-foreground"
-                          : "text-destructive"
-                      }
-                    >
-                      {t(($) => $.files[row.result!.outcome])}
-                    </p>
-                    {!!row.result.completedItems && (
-                      <p>
-                        {t(($) => $.files.completedItems, { count: row.result.completedItems })}
-                      </p>
-                    )}
-                    {row.result.error && !row.result.failures?.length && (
-                      <ErrorNotice error={apiError(row.result.error, row.result.outcome)} />
-                    )}
-                    {row.result.failures?.map((failure, index) => (
-                      <div key={index} className="break-all text-muted-foreground">
-                        {failure.path}: <ErrorNotice error={apiError(failure.error, "failed")} />
-                      </div>
-                    ))}
-                    {row.result.truncated && <p>{t(($) => $.files.errorsOmitted)}</p>}
-                  </div>
-                )}
+                {row.result && <FileResult result={row.result} />}
                 {row.skipped && (
                   <p className="text-xs text-muted-foreground">{t(($) => $.common.skipped)}</p>
                 )}
@@ -337,7 +337,7 @@ export function FileOperationDialog({
                 <p className="truncate">{progress.currentPath}</p>
               </div>
             )}
-            {!!error && (
+            {!!error && !itemResults && (
               <div role="alert" className="break-words text-sm text-destructive">
                 <ErrorNotice error={error} />
               </div>
@@ -396,5 +396,33 @@ export function FileOperationDialog({
         />
       )}
     </>
+  );
+}
+
+function FileResult({ result }: { result: FileItemResult }): ReactNode {
+  const { t } = useTranslation();
+  const unknown = result.outcome === "unknown";
+  const hasDiagnostics = !!result.error || !!result.failures?.length;
+  const label =
+    unknown && hasDiagnostics ? t(($) => $.errors.unknown) : t(($) => $.files[result.outcome]);
+  const diagnostic =
+    result.error && !result.failures?.length ? apiError(result.error, result.outcome) : undefined;
+  return (
+    <div className="space-y-1 text-xs">
+      <p className={result.outcome === "succeeded" ? "text-muted-foreground" : "text-destructive"}>
+        {label}
+      </p>
+      {!!result.completedItems && (
+        <p>{t(($) => $.files.completedItems, { count: result.completedItems })}</p>
+      )}
+      {diagnostic &&
+        (unknown ? <ErrorDetails error={diagnostic} /> : <ErrorNotice error={diagnostic} />)}
+      {result.failures?.map((failure, index) => (
+        <div key={index} className="break-all text-muted-foreground">
+          {failure.path}: <ErrorNotice error={apiError(failure.error, "failed")} />
+        </div>
+      ))}
+      {result.truncated && <p>{t(($) => $.files.errorsOmitted)}</p>}
+    </div>
   );
 }

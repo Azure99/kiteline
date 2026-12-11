@@ -54,7 +54,7 @@ ID 直接用作文件名，因此唯一性按 ASCII 大小写不敏感判断：�
 
 - 待核查任务不能接纳新运行，返回 `busy` 并带 `reviewRunId`；重复运行 ID 返回 `conflict`。运行名额包括正在执行的进程、进行中记录和待核查运行，同一 ID 只计一次。
 - 同一任务不重叠，设备容量不足时不启动。手动运行因此返回 `busy`，不写记录；定时触发则保存 `skipped` 及原因，超出迟到容差也按跳过处理，并继续计算下次时刻。
-- 启动前先完成[记录留存](#记录留存)整理，再持久保存 `starting` 记录；保存失败不能启动命令。启动失败保存 `failed`/`start_failed`；启动后再次保存失败时，命令可能已运行，RPC 返回 `unknown`，`result` 带 `taskId` 和 `runId`，供调用方查询。
+- 启动前完成[记录留存](#记录留存)整理并持久保存 `starting` 记录，保存失败则不启动命令。命令启动失败时保存 `failed`/`start_failed`。启动后保存失败时，RPC 返回 `unknown`，因为命令可能已经运行；调用方可用 `result` 中的 `taskId` 和 `runId` 查询结果。
 
 不排队：重叠或名额不足的运行要么跳过，要么返回 `busy`，不会等待，也不会让已有运行让位。
 
@@ -122,12 +122,12 @@ JSON 按 [JSON 状态](agent-lifecycle.md#目录与权限)的规则原子写入�
 
 ## server 摘要
 
-server 只保存每台设备的任务摘要，用于离线时显示最近状态和通知网页刷新。
+server 在设备当前控制连接的内存中保留任务摘要，供在线列表读取和通知网页刷新。连接关闭或替换后丢弃摘要，不保存离线副本。
 
 - **发送。** agent 在每次收到 `welcome` 后，以及连接期间每次任务状态变化后，发送 `tasks.snapshot`。摘要的 `revision` 是 agent 内存中的计数器，每次变化加 1，agent 重启后从 0 开始。输出增长不产生摘要。
 - **内容。** 摘要类型见 `packages/shared/src/protocol/tasks.ts` 的 `ScheduledTaskSummary` 与 `TaskRunSummary`。命令、工作目录、诊断文本和输出不在其中。
 - **接收。** server 用 `projectTaskSnapshot()`（`packages/server/src/task-summary.ts`）投影允许的字段，带 `storageError` 时保存错误标记和空列表。server 只接受设备当前控制连接发来的摘要：每条连接的第一份摘要整体替换已有摘要，之后只接受 `revision` 更大的摘要。
-- **保存与通知。** 摘要写入 SQLite 表 `taskSummaries`，每台设备一行，新摘要整体替换旧摘要；然后向有该设备权限的网页事件连接发送 `tasks.changed`，网页收到后重新读取。
-- **读取。** `GET /api/tasks` 返回各设备摘要，可按设备筛选；类型见 `DeviceTaskSummary`。从未收到摘要时，观察时间和摘要为 `null`；`current` 只在设备当前控制连接已经报告过摘要时为 true，不由设备在线状态推断。
+- **通知。** 接受新摘要后，向有该设备权限的网页事件连接发送 `tasks.changed`，网页收到后重新读取。
+- **读取。** `GET /api/tasks` 只返回有权访问、当前在线且已经报告摘要的设备，可按设备筛选；类型见 `DeviceTaskSummary`。存储故障以 `storageError` 返回，不当作空任务。
 - **详细数据。** 定义、运行列表和输出只通过设备 RPC 读取，经 server 内存转发，不写入 SQLite 或设备快照。
-- **删除设备。** server 删除该设备的摘要行；设备上的任务定义、记录和定时不受影响。
+- **删除设备。** 关闭设备连接并丢弃在线摘要；设备上的任务定义、记录和定时不受影响。

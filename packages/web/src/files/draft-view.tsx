@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
   type Ref,
+  type ReactElement,
 } from "react";
 import {
   Code,
@@ -79,6 +80,9 @@ export function DraftView({
   store,
   draft,
   unavailable,
+  readError,
+  readBusy = false,
+  onRetryRead,
   focusMode,
   editorVisible = true,
   htmlPreviewVisible = true,
@@ -102,7 +106,10 @@ export function DraftView({
   store: DraftStore;
   draft: Draft;
   unavailable?: string;
-}) {
+  readError?: unknown;
+  readBusy?: boolean;
+  onRetryRead?(): void;
+}): ReactElement {
   const { t } = useTranslation();
   const fontPreference = useFileFontPreference();
   const mobile = useMobile();
@@ -123,8 +130,8 @@ export function DraftView({
   const all = useDrafts(store);
   // Editing updates this draft without notifying the entire open-files list.
   useDraftVersion(store, draft);
-  const busy = draft.operation?.kind;
-  const problem = draftProblem(draft);
+  const loading = !draft.state && readBusy;
+  const busy = draft.operation?.kind ?? (loading ? "loading" : undefined);
   const [saveAs, setSaveAs] = useState(false);
   const saveAsDisabled = !draft.state || !!busy || !!unavailable;
   const openSaveAs = () => setSaveAs(true);
@@ -132,8 +139,11 @@ export function DraftView({
     store,
     draft,
     unavailable,
+    loading,
+    active: editorVisible,
     onSaveAs: saveAsDisabled ? undefined : openSaveAs,
   });
+  const problem = draftProblem(draft) ?? readError;
   const previewType = /\.html?$/i.test(draft.path)
     ? "html"
     : /\.(md|markdown)$/i.test(draft.path)
@@ -380,16 +390,10 @@ export function DraftView({
         draft.notice ||
         draft.diskChanged ||
         problem ||
-        copyError ||
-        draft.format.mixedLineEndings) && (
+        copyError) && (
         <div className="shrink-0 space-y-1 border-b border-border px-3 py-2 text-xs">
           {unavailable && <p role="status">{unavailable}</p>}
           {store.overLimit(draft) && <p role="status">{t(($) => $.files.shrinkToSave)}</p>}
-          {draft.format.mixedLineEndings && (
-            <p className="text-muted-foreground">
-              {t(($) => $.files.mixedEol, { format: draft.format.lineEnding.toUpperCase() })}
-            </p>
-          )}
           {draft.notice && <p role="status">{t(($) => $.files[draft.notice!])}</p>}
           {draft.diskChanged && <p role="status">{t(($) => $.files.diskChanged)}</p>}
           {!!problem && (
@@ -468,8 +472,8 @@ export function DraftView({
           {!busy && (
             <Button
               variant="outline"
-              disabled={!!unavailable}
-              onClick={() => void store.load(draft)}
+              disabled={!!unavailable || !onRetryRead}
+              onClick={onRetryRead}
             >
               <RefreshCw />
               {t(($) => $.common.retry)}
@@ -495,7 +499,9 @@ export function DraftView({
         {draft.state && (
           <span>
             {formatBytes(draft.bytes)} · UTF-8{draft.format.bom ? " BOM" : ""} ·{" "}
-            {draft.format.lineEnding.toUpperCase()}
+            {draft.format.mixedLineEndings
+              ? t(($) => $.files.mixedEol, { format: draft.format.lineEnding.toUpperCase() })
+              : draft.format.lineEnding.toUpperCase()}
           </span>
         )}
       </div>

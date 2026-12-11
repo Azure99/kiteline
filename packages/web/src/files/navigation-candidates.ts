@@ -28,7 +28,7 @@ export function inspectNavigation(state: EditorState, query: string): Navigation
   const selection = state.selection.main;
   const range = selection.empty ? state.wordAt(selection.head) : selection;
   const from = range?.from ?? selection.head;
-  const before = state.sliceDoc(0, from);
+  const before = state.sliceDoc(state.doc.lineAt(from).from, from);
   const isMemberAccess = /(?:\?\.|\.|->|::)\s*$/.test(before);
   const tree = ensureSyntaxTree(state, state.doc.length, 200);
   const definitions: NameOccurrence[] = [];
@@ -81,13 +81,13 @@ export interface RankedNavigationMatch {
   reason: NavigationMatchReason;
 }
 
-function lineDefinitionRange(query: string) {
+function lineDefinitionRange(query: string): (text: string) => [number, number] | undefined {
   const name = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   // These existing line rules miss destructuring and can classify assignments as declarations.
   // Only the captured name is a candidate, never the other occurrences on the same line.
   const declaration = new RegExp(
-    `^(\\s*(?:(?:export|default|async|public|private|protected|static|abstract|final)\\s+)*` +
-      `(?:const|let|var|function|class|interface|type|enum|struct|trait|fn|def)\\s+)${name}` +
+    `^(\\s*(?:(?:export|default|async|public|private|protected|static|abstract|final|pub(?:\\([^)]*\\))?)\\s+)*` +
+      `(?:(?:const|let|var|val|function|fun|class|interface|type|enum|struct|trait|fn|def)\\s+|func\\s+(?:\\([^)]*\\)\\s*)?))${name}` +
       `(?![\\p{L}\\p{N}_$])`,
     "u",
   );

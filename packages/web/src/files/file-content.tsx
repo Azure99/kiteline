@@ -1,4 +1,6 @@
-import { useEffect, useEffectEvent, useState } from "react";
+import { useRead } from "../lib/use-read";
+import { useDeviceDisplayStates } from "../devices/use-device-connection-status";
+import { useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { Download, RefreshCw } from "lucide-react";
 import { ErrorNotice } from "../components/error-notice";
@@ -7,6 +9,7 @@ import { currentRoute, isWorkspaceRoute } from "../lib/navigation";
 import { downloadFile, readContent, type DiskImage, type FileTarget } from "./content";
 import type { Draft, DraftStore } from "./drafts";
 import { ImagePreview } from "./image-preview";
+import { deviceFilesResource } from "./read-resource";
 
 export function FileContent({
   target,
@@ -18,45 +21,33 @@ export function FileContent({
   store: DraftStore;
   active: boolean;
   onResolvePath(requested: string, actual: string, draft?: Draft): void;
-}) {
+}): ReactElement {
+  const displayState = useDeviceDisplayStates();
   const { t } = useTranslation();
   const [image, setImage] = useState<DiskImage>();
-  const [error, setError] = useState<unknown>();
-  const [attempt, setAttempt] = useState(0);
-  const [busy, setBusy] = useState(true);
   const { deviceId, workspaceId, path, deviceName, workspaceName } = target;
-  const resolvePath = useEffectEvent(onResolvePath);
-  useEffect(() => {
-    if (!active) return;
-    const controller = new AbortController();
-    const target = { deviceId, workspaceId, path, deviceName, workspaceName };
-    if (store.find(target)) return;
-    setBusy(true);
-    setError(undefined);
-    void readContent(target, controller.signal)
-      .then((content) => {
-        if (controller.signal.aborted) return;
-        const route = currentRoute();
-        if (!isWorkspaceRoute(route, target)) return;
-        if (content.kind === "text") {
-          const actual = { ...target, path: content.value.target.path };
-          const draft = store.open(actual, content.value);
-          resolvePath(path, actual.path, draft);
-        } else {
-          setImage(content.value);
-          const actual = content.value.meta.targetPath!;
-          resolvePath(path, actual);
-        }
-      })
-      .catch((reason: unknown) => {
-        if (!controller.signal.aborted) setError(reason);
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setBusy(false);
-      });
-    return () => controller.abort();
-  }, [deviceId, workspaceId, path, deviceName, workspaceName, active, attempt, store]);
-  const reload = () => setAttempt((value) => value + 1);
+  const deviceState = displayState(deviceId);
+  const { busy, error, refresh } = useRead({
+    enabled: active,
+    resource: deviceFilesResource(deviceId),
+    dependencies: [deviceId, workspaceId, path, deviceName, workspaceName, store],
+    read: async ({ signal }) => {
+      if (store.find(target)) return;
+      return readContent(target, signal);
+    },
+    receive: (content) => {
+      if (!content || !isWorkspaceRoute(currentRoute(), target)) return;
+      if (content.kind === "text") {
+        const actual = { ...target, path: content.value.target.path };
+        const draft = store.open(actual, content.value);
+        onResolvePath(path, actual.path, draft);
+      } else {
+        setImage(content.value);
+        onResolvePath(path, content.value.meta.targetPath!);
+      }
+    },
+  });
+  const reload = () => void refresh();
   return (
     <>
       {!!error && (
@@ -72,6 +63,10 @@ export function FileContent({
           reloading={busy}
           onReload={reload}
         />
+      ) : deviceState.status !== "online" ? (
+        <p role="status" className="p-4 text-sm text-muted-foreground">
+          {t(($) => $.common[deviceState.text])}
+        </p>
       ) : (
         <>
           <div className="flex min-h-10 shrink-0 items-center gap-1 border-b border-border px-3">
@@ -94,11 +89,7 @@ export function FileContent({
             </IconButton>
           </div>
           <p role="status" className="p-4 text-sm text-muted-foreground">
-            {active
-              ? busy
-                ? t(($) => $.common.reading)
-                : t(($) => $.files.noText)
-              : t(($) => $.common.deviceOffline)}
+            {busy ? t(($) => $.common.reading) : t(($) => $.files.noText)}
           </p>
         </>
       )}

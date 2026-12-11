@@ -12,12 +12,73 @@ export type OpenSearchEntry = (
   ),
 ) => void;
 
+export interface FileSearchInput {
+  readonly mode: "name" | "content";
+  readonly query: string;
+  readonly includeIgnored: boolean;
+  readonly wholeWord: boolean;
+}
+
 export interface FileSearchState {
-  mode: "name" | "content";
-  query: string;
-  includeIgnored: boolean;
-  wholeWord: boolean;
+  input: FileSearchInput;
   result?: SearchResponse;
+  submission?: SearchSubmission;
+}
+
+export interface SearchSubmission {
+  input: FileSearchInput;
+  connectionGeneration?: number;
+  status:
+    | "pending"
+    | "interrupted"
+    | "succeeded"
+    | "response-error"
+    | "connection-error"
+    | "unavailable";
+}
+
+export function changeFileSearch(
+  state: FileSearchState,
+  changes: Partial<FileSearchInput>,
+): FileSearchState {
+  return { input: { ...state.input, ...changes } };
+}
+
+export function submitFileSearch(state: FileSearchState): FileSearchState {
+  return {
+    ...state,
+    result: undefined,
+    submission: { input: state.input, status: "pending" },
+  };
+}
+
+export function cancelFileSearch(state: FileSearchState): FileSearchState {
+  return { ...state, submission: undefined };
+}
+
+export function restoreFileSearch(
+  state: FileSearchState,
+  connection: { generation?: number; deviceAvailable: boolean },
+): FileSearchState {
+  const submission = state.submission;
+  if (!submission) return state;
+  const connectionChanged =
+    connection.generation !== undefined &&
+    submission.connectionGeneration !== connection.generation;
+  const deviceReturned = connection.deviceAvailable && submission.status === "unavailable";
+  if (!connectionChanged && !deviceReturned) return state;
+  return { ...state, submission: { ...submission, status: "pending" } };
+}
+
+export function recoverFileSearch(state: FileSearchState): FileSearchState {
+  if (!state.submission) return state;
+  state.submission.status = "pending";
+  return { ...state };
+}
+
+export function resumeUnavailableFileSearch(state: FileSearchState): FileSearchState {
+  if (state.submission?.status !== "unavailable") return state;
+  return recoverFileSearch(state);
 }
 
 export interface FileNavigationState {

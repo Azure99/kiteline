@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState, type ReactElement } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { ErrorNotice } from "../components/error-notice";
@@ -40,8 +40,28 @@ export interface FileExplorerActions {
   details(entry: Entry): void;
 }
 
+export function explorerPaths(
+  path: string,
+  pages: Record<string, DirectoryPage>,
+  expanded: ReadonlySet<string>,
+  mobile: boolean,
+): string[] {
+  const paths = [path];
+  if (mobile) return paths;
+  for (const entry of pages[path]?.listing?.entries.items ?? []) {
+    if (
+      entry.path &&
+      (entry.kind === "directory" || entry.kind === "symlink") &&
+      expanded.has(entry.path)
+    )
+      paths.push(...explorerPaths(entry.path, pages, expanded, mobile));
+  }
+  return paths;
+}
+
 export function FileExplorer({
   path,
+  active,
   depth = 0,
   pages,
   expanded,
@@ -53,6 +73,7 @@ export function FileExplorer({
   actions,
 }: {
   path: string;
+  active: boolean;
   depth?: number;
   pages: Record<string, DirectoryPage>;
   expanded: Set<string>;
@@ -131,7 +152,7 @@ export function FileExplorer({
     );
   }
   return (
-    <div aria-busy={page?.busy}>
+    <div aria-busy={busy}>
       {page?.listing?.entries.items.map((entry, index) => {
         const folder = entry.kind === "directory";
         const Icon = folder ? Folder : entry.kind === "symlink" ? Link : File;
@@ -231,6 +252,7 @@ export function FileExplorer({
               <FileExplorer
                 {...{
                   pages,
+                  active,
                   expanded,
                   selected,
                   currentFile,
@@ -251,7 +273,7 @@ export function FileExplorer({
           <ErrorNotice error={page.error} />
         </div>
       )}
-      {page?.busy && !page.listing && (
+      {busy && !page?.listing && (
         <p role="status" className="px-3 py-2 text-xs text-muted-foreground">
           {t(($) => $.common.reading)}
         </p>

@@ -42,7 +42,7 @@ Device names, workspaces, files and folders, Git changes and work page tabs supp
 
 For new devices, see [Connect using the web command](devices.en.md#connect-using-the-web-command). For a version mismatch, see [Upgrade the agent](devices.en.md#upgrade-the-agent).
 
-Deleting a device removes its record, binding and scheduled-task summaries from the server and immediately disconnects remote access. The agent, terminal sessions, scheduled tasks and files remain on the device, but the agent cannot reconnect without binding again. Deleting the record does not [uninstall the agent](devices.en.md#uninstall).
+Deleting a device removes its record and binding from the server and immediately disconnects remote access. The agent, terminal sessions, scheduled tasks and files remain on the device, but the agent cannot reconnect without binding again. Deleting the record does not [uninstall the agent](devices.en.md#uninstall).
 
 ### Workspaces
 
@@ -202,7 +202,7 @@ Switching to source, another draft or workspace, or hiding the content ends the 
 
 ### Drafts
 
-Drafts are kept only in the current page's memory:
+File drafts are kept only in the current page's memory:
 
 - They survive switching files, tools, workspaces and devices. "Open files" lets you find open drafts across all devices.
 - Closing a file tab with unsaved content offers Cancel, Discard changes, or Save and close.
@@ -235,7 +235,7 @@ The current page keeps search conditions and successful results for each workspa
 
 In a file's source, place the cursor on a word or select text on one line, then choose “Find ‘name’ by name” from “More file actions.” On desktop, you can also press F12 or Ctrl+click (Cmd+click on macOS); Shift+F12 starts at “Other occurrences.” The list has two groups, “Possible definitions” and “Other occurrences”; select an item to preview it, and “Open file” opens the editable document. Afterward, continue the existing list through “Name navigation” in the file search panel.
 
-Results match case-sensitive name text as complete words, without resolving which symbol each name belongs to. Namesakes, imports, comments and documentation can appear, so check the path and context.
+Results match case-sensitive name text as complete words, without resolving which symbol each name belongs to or searching ignored files. Namesakes, imports, comments and documentation can appear, so check the path and context.
 
 ### Create and rename
 

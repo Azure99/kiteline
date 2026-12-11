@@ -9,10 +9,13 @@ import {
   type DiskText,
   type FileTarget,
 } from "../src/files/content";
+import { readController, type ReadHandle, type ReadSnapshot } from "../src/lib/read-controller";
 import { DraftStore, isDirty } from "../src/files/drafts";
 import { ApiError } from "../src/lib/api";
 import { emit } from "../src/lib/events";
+import { deviceFilesResource } from "../src/files/read-resource";
 
+const readers = new Set<ReadHandle>();
 const target: FileTarget = { deviceId: "device", workspaceId: "workspace", path: "a.txt" };
 const meta: FileMeta = {
   size: 4,
@@ -39,9 +42,22 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function transport(fileMeta = meta) {
+function transport(fileMeta = meta): {
+  transfer(index?: number): Promise<{
+    id: string;
+    purpose: FileReadPurpose;
+    signal: AbortSignal;
+    httpSignal?: AbortSignal;
+    response: ReturnType<typeof deferred<Response>>;
+  }>;
+  fail(id: string, error?: KitelineError): void;
+  expectReleased(id: string): void;
+  expectCompleted(id: string): void;
+  expectIdle(): void;
+} {
   const browser = new EventTarget();
   vi.stubGlobal("window", browser);
+  vi.stubGlobal("document", Object.assign(new EventTarget(), { hidden: false }));
   const channels: {
     id: string;
     purpose: FileReadPurpose;
@@ -137,7 +153,16 @@ function uploadResponse(file: File, responseBody: unknown, status = 200) {
   return loaded.promise;
 }
 
-async function startWrite(purpose: "save" | "upload", reply: unknown, status = 200) {
+async function startWrite(
+  purpose: "save" | "upload",
+  reply: unknown,
+  status = 200,
+): Promise<{
+  wire: ReturnType<typeof transport>;
+  caller: AbortController;
+  pending: Promise<unknown>;
+  respond: () => void;
+}> {
   const wire = transport();
   const caller = new AbortController();
   let pending: Promise<unknown>;
@@ -149,13 +174,21 @@ async function startWrite(purpose: "save" | "upload", reply: unknown, status = 2
   } else {
     const file = new File(["payload"], "a.txt");
     const loaded = uploadResponse(file, reply, status);
-    pending = uploadFile(target, file, undefined, caller.signal, vi.fn(), vi.fn());
+    pending = uploadFile({
+      destination: { purpose: "upload", target },
+      file,
+      signal: caller.signal,
+      onProgress: vi.fn(),
+      onReady: vi.fn(),
+    });
     respond = await loaded;
   }
   return { wire, caller, pending, respond };
 }
 
 afterEach(() => {
+  for (const reader of readers) reader.detach();
+  readers.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -355,14 +388,13 @@ test("a complete upload succeeds without a save revision or channel cancellation
   const file = new File(["payload"], "a.txt");
   const result = { path: target.path, size: file.size };
   const loaded = uploadResponse(file, { outcome: "succeeded", result });
-  const pending = uploadFile(
-    target,
+  const pending = uploadFile({
+    destination: { purpose: "upload", target },
     file,
-    undefined,
-    new AbortController().signal,
-    vi.fn(),
-    vi.fn(),
-  );
+    signal: new AbortController().signal,
+    onProgress: vi.fn(),
+    onReady: vi.fn(),
+  });
   (await loaded)();
   expect(await pending).toEqual(result);
   wire.expectCompleted("channel-0");
@@ -390,14 +422,13 @@ test("a lost upload response reports the shared missing-result diagnostic", asyn
   const wire = transport();
   const file = new File(["payload"], "a.txt");
   const loaded = uploadResponse(file, null, 0);
-  const pending = uploadFile(
-    target,
+  const pending = uploadFile({
+    destination: { purpose: "upload", target },
     file,
-    undefined,
-    new AbortController().signal,
-    vi.fn(),
-    vi.fn(),
-  );
+    signal: new AbortController().signal,
+    onProgress: vi.fn(),
+    onReady: vi.fn(),
+  });
   const rejected = expect(pending).rejects.toMatchObject({
     code: "io_error",
     outcome: "unknown",
@@ -415,14 +446,13 @@ test("an upload that succeeds after cancellation retains its success", async () 
   const result = { path: target.path, size: file.size };
   const loaded = uploadResponse(file, { outcome: "succeeded", result });
   let cancel!: () => Promise<unknown>;
-  const pending = uploadFile(
-    target,
+  const pending = uploadFile({
+    destination: { purpose: "upload", target },
     file,
-    undefined,
-    new AbortController().signal,
-    vi.fn(),
-    (ready) => (cancel = ready),
-  );
+    signal: new AbortController().signal,
+    onProgress: vi.fn(),
+    onReady: (ready) => (cancel = ready),
+  });
   const respond = await loaded;
   await cancel();
   respond();
@@ -438,14 +468,13 @@ test.each([false, true])(
     const error = { code: "not_found", message: "Channel not found" };
     const loaded = uploadResponse(file, { error }, 404);
     let cancel!: () => Promise<unknown>;
-    const pending = uploadFile(
-      target,
+    const pending = uploadFile({
+      destination: { purpose: "upload", target },
       file,
-      undefined,
-      new AbortController().signal,
-      vi.fn(),
-      (ready) => (cancel = ready),
-    );
+      signal: new AbortController().signal,
+      onProgress: vi.fn(),
+      onReady: (ready) => (cancel = ready),
+    });
     const rejected = expect(pending).rejects.toMatchObject({
       code: cancelled ? "cancelled" : "not_found",
       message: cancelled ? "Upload cancelled" : error.message,
@@ -610,7 +639,6 @@ test("cancelling an old check isolates its late channel failure from the moved-s
   const first = await wire.transfer();
   const moving = store.rename("a.txt", "b.txt", store.capture("device", "workspace", "a.txt"));
   expect(await checking).toEqual({ kind: "ignored" });
-  expect(first.signal.aborted).toBe(true);
   expect(first.httpSignal!.aborted).toBe(true);
   wire.expectReleased(first.id);
 
@@ -628,31 +656,51 @@ test("cancelling an old check isolates its late channel failure from the moved-s
   store.clear();
 });
 
-test.each(["load", "check", "observe", "move"] as const)(
+test.each(["bodyless-observe", "check", "observe", "move"] as const)(
   "the %s consumer receives the channel diagnostic without cancelling its caller",
   async (action) => {
     const wire = transport();
     const store = new DraftStore();
     store.observeDevices([{ id: "device", editorBytes: 1024 } as Device]);
     const disk: DiskText = { target, meta, text: "base", raw: "base" };
-    const draft = store.open({ ...target, deviceName: "Device", workspaceName: "Workspace" }, disk);
+    const draft = store.open(
+      { ...target, deviceName: "Device", workspaceName: "Workspace" },
+      action === "bodyless-observe" ? undefined : disk,
+    );
     let pending: Promise<unknown>;
+    let observation: Promise<ReadSnapshot> | undefined;
     if (action === "move") {
       pending = store.rename("a.txt", "b.txt", store.capture("device", "workspace", "a.txt"));
-    } else if (action === "observe") {
-      pending = store.observe(draft, new AbortController().signal);
+    } else if (action === "observe" || action === "bodyless-observe") {
+      const reader = readController.register({
+        enabled: true,
+        resource: deviceFilesResource(draft.deviceId),
+        read: (io) => store.observe(draft, io),
+      });
+      readers.add(reader);
+      observation = reader.idle().then(() => {
+        const snapshot = reader.snapshot();
+        reader.detach();
+        readers.delete(reader);
+        return snapshot;
+      });
+      pending = observation;
     } else {
-      pending = store[action](draft);
+      pending = store.check(draft);
     }
     const read = await wire.transfer();
     wire.fail(read.id);
-    await pending;
+    if (observation) {
+      expect((await observation).error).toMatchObject({ ...diagnostic, outcome: "failed" });
+      expect(draft.observationError).toBeUndefined();
+    } else {
+      await pending;
+      const error = action === "move" ? draft.observationError : draft.error;
+      expect(error).toBeInstanceOf(ApiError);
+      expect(error).toMatchObject({ ...diagnostic, outcome: "failed" });
+    }
     expect(read.signal.aborted).toBe(false);
     expect(read.httpSignal!.aborted).toBe(true);
-    const foreground = action === "load" || action === "check";
-    const error = foreground ? draft.error : draft.observationError;
-    expect(error).toBeInstanceOf(ApiError);
-    expect(error).toMatchObject({ ...diagnostic, outcome: "failed" });
     wire.expectReleased(read.id);
     wire.expectIdle();
     read.response.reject(new DOMException("HTTP aborted", "AbortError"));

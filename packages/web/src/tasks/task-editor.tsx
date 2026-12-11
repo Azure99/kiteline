@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useRead } from "../lib/use-read";
+import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import {
   taskTextLimits,
@@ -8,7 +9,9 @@ import {
 } from "@kiteline/shared/protocol";
 import { Save } from "lucide-react";
 import { ApiError, rpc } from "../lib/api";
+import { requestOnRecovery } from "../lib/recovery-request";
 import { newId } from "../lib/id";
+import { taskResource } from "./read-resource";
 import { ErrorNotice } from "../components/error-notice";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -34,6 +37,7 @@ export const scheduleSelectClass =
   "min-h-9 w-full min-w-0 rounded border border-border bg-background px-2 text-sm max-desk:min-h-11";
 
 type TaskEditorError = { kind: "cwdRequired" } | { kind: "request"; cause: unknown };
+type SchedulePreview = { timezone: string; nextRunAts: string[] };
 
 export function TaskEditor({
   devices,
@@ -49,12 +53,13 @@ export function TaskEditor({
   task?: ScheduledTask;
   onClose: () => void;
   onSaved: (deviceId: string, taskId: string) => void;
-}) {
+}): ReactElement {
   const { t, i18n } = useTranslation();
   const [deviceId, setDeviceId] = useState(initialDeviceId ?? manageableIds[0] ?? "");
   const device = devices.find((d) => d.id === deviceId);
   const enabled = manageableIds.includes(deviceId);
   const [taskId] = useState(() => task?.id ?? newId());
+  const resource = taskResource({ deviceId, taskId });
   const [baseline, setBaseline] = useState(task);
   const [name, setName] = useState(task?.name ?? "");
   const [command, setCommand] = useState(task?.command ?? "");
@@ -64,10 +69,12 @@ export function TaskEditor({
   const [timezone, setTimezone] = useState(task?.timezone ?? "");
   const [form, setForm] = useState(() => scheduleForm(task?.schedule));
   const initialOnce = useRef(form.once);
-  const [preview, setPreview] = useState<{ timezone: string; nextRunAts: string[] }>();
-  const [previewError, setPreviewError] = useState<unknown>();
+  const [receivedPreview, setPreview] = useState<SchedulePreview>();
   const [error, setError] = useState<TaskEditorError>();
   const [current, setCurrent] = useState<ScheduledTask>();
+  const [readingCurrent, setReadingCurrent] = useState(false);
+  const [currentError, setCurrentError] = useState<unknown>();
+  const currentRequest = useRef<AbortController>(undefined);
   const [busy, setBusy] = useState(false);
   const [uncertain, setUncertain] = useState(false);
   const [conflict, setConflict] = useState(false);
@@ -76,6 +83,7 @@ export function TaskEditor({
     alive.current = true;
     return () => {
       alive.current = false;
+      currentRequest.current?.abort();
     };
   }, []);
   const schedule = useMemo(
@@ -83,44 +91,70 @@ export function TaskEditor({
     [form, task?.schedule],
   );
   useEffect(() => {
-    const abort = new AbortController();
     setPreview(undefined);
-    setPreviewError(undefined);
-    if (!schedule || !enabled) return;
-    if (
-      baseline?.schedule &&
-      sameSchedule(baseline.schedule, schedule) &&
-      schedule.kind === "once" &&
-      new Date(schedule.at).valueOf() <= Date.now()
-    ) {
-      setPreview({ timezone: timezone || baseline.timezone, nextRunAts: [] });
-      return;
+  }, [deviceId, schedule, timezone]);
+  let unchangedOncePreview: SchedulePreview | undefined;
+  if (schedule?.kind === "once" && baseline) {
+    const unchanged = sameSchedule(baseline.schedule, schedule);
+    const elapsed = new Date(schedule.at).valueOf() <= Date.now();
+    if (unchanged && elapsed)
+      unchangedOncePreview = { timezone: timezone || baseline.timezone, nextRunAts: [] };
+  }
+  const preview = unchangedOncePreview ?? receivedPreview;
+  const { error: previewReadError, handle: previewRead } = useRead({
+    enabled: !!schedule && enabled && unchangedOncePreview === undefined,
+    resource,
+    dependencies: [deviceId, schedule, timezone, baseline?.schedule, baseline?.timezone],
+    read: async ({ signal, wait }) => {
+      if (!schedule) throw new Error("A task schedule is required for preview");
+      await wait(250);
+      return rpc(deviceId, "tasks.preview", { schedule, timezone: timezone || undefined }, signal);
+    },
+    receive(value) {
+      setPreview(value);
+    },
+  });
+  const previewError = unchangedOncePreview ? undefined : previewReadError;
+  async function readCurrent(): Promise<void> {
+    if (!enabled || readingCurrent || busy) return;
+    const request = new AbortController();
+    currentRequest.current = request;
+    setReadingCurrent(true);
+    setCurrentError(undefined);
+    try {
+      const result = await requestOnRecovery({
+        signal: request.signal,
+        request: (signal) => rpc(deviceId, "tasks.get", { taskId }, signal),
+      });
+      if (!alive.current || currentRequest.current !== request) return;
+      setBaseline(result);
+      setCurrent(result);
+      if (!baseline) {
+        if (!cwd) setCwd(result.cwd);
+        if (!timezone) setTimezone(result.timezone);
+      }
+      setUncertain(false);
+      setConflict(false);
+      setError(undefined);
+    } catch (cause) {
+      if (alive.current && currentRequest.current === request) setCurrentError(cause);
+    } finally {
+      if (currentRequest.current === request) {
+        currentRequest.current = undefined;
+        if (alive.current) setReadingCurrent(false);
+      }
     }
-    const timer = setTimeout(() => {
-      void rpc(
-        deviceId,
-        "tasks.preview",
-        { schedule, timezone: timezone || undefined },
-        abort.signal,
-      )
-        .then((result) => {
-          if (!abort.signal.aborted) setPreview(result);
-        })
-        .catch((cause: unknown) => {
-          if (!abort.signal.aborted) setPreviewError(cause);
-        });
-    }, 250);
-    return () => {
-      clearTimeout(timer);
-      abort.abort();
-    };
-  }, [deviceId, enabled, schedule, timezone, baseline?.schedule, baseline?.timezone]);
-  async function save() {
+  }
+  async function save(): Promise<void> {
     if (!schedule || !enabled || busy || uncertain || textTooLong) return;
     if (baseline && !cwd) {
       setError({ kind: "cwdRequired" });
       return;
     }
+    const finish = previewRead.beginWrite();
+    currentRequest.current?.abort();
+    currentRequest.current = undefined;
+    setReadingCurrent(false);
     setBusy(true);
     setError(undefined);
     try {
@@ -145,25 +179,7 @@ export function TaskEditor({
       if (cause instanceof ApiError && cause.code === "conflict") setConflict(true);
     } finally {
       setBusy(false);
-    }
-  }
-  async function readCurrent() {
-    setBusy(true);
-    try {
-      const result = await rpc(deviceId, "tasks.get", { taskId });
-      setBaseline(result);
-      setCurrent(result);
-      if (!baseline) {
-        if (!cwd) setCwd(result.cwd);
-        if (!timezone) setTimezone(result.timezone);
-      }
-      setUncertain(false);
-      setConflict(false);
-      setError(undefined);
-    } catch (cause) {
-      setError({ kind: "request", cause });
-    } finally {
-      setBusy(false);
+      void finish();
     }
   }
   return (
@@ -196,6 +212,10 @@ export function TaskEditor({
                   disabled={!!baseline}
                   required
                   onChange={(event) => {
+                    currentRequest.current?.abort();
+                    currentRequest.current = undefined;
+                    setReadingCurrent(false);
+                    setCurrentError(undefined);
                     setDeviceId(event.target.value);
                     setTimezone("");
                   }}
@@ -406,8 +426,8 @@ export function TaskEditor({
                   </p>
                   <Button
                     variant="outline"
-                    disabled={busy || !enabled}
-                    onClick={() => void readCurrent()}
+                    disabled={busy || readingCurrent || !enabled}
+                    onClick={readCurrent}
                   >
                     {uncertain
                       ? t(($) => $.schedules.queryResult)
@@ -415,6 +435,11 @@ export function TaskEditor({
                   </Button>
                 </div>
               )}
+            </div>
+          )}
+          {!!currentError && (
+            <div className="px-5 pb-3 text-sm text-destructive" role="alert">
+              <ErrorNotice error={currentError} />
             </div>
           )}
           {current && (

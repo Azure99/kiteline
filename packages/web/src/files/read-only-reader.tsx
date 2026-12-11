@@ -1,3 +1,4 @@
+import { useResourceRetry } from "../lib/use-resource-retry";
 import {
   useEffect,
   useEffectEvent,
@@ -7,6 +8,7 @@ import {
   useRef,
   useState,
   type Ref,
+  type ReactElement,
 } from "react";
 import {
   Compartment,
@@ -21,7 +23,6 @@ import { syntaxHighlighting } from "@codemirror/language";
 import { openSearchPanel, SearchQuery, searchKeymap, setSearchQuery } from "@codemirror/search";
 import { classHighlighter } from "@lezer/highlight";
 import { useTranslation } from "react-i18next";
-import { ErrorNotice } from "../components/error-notice";
 import { useTheme } from "../lib/appearance";
 import { isMobile, useMobile } from "../lib/use-mobile";
 import { codeLanguage } from "../lib/code-language";
@@ -63,7 +64,7 @@ export function ReadOnlyReader({
   location?: ReaderLocation;
   locationRequestId?: string;
   ref?: Ref<ReadOnlyReaderHandle>;
-}) {
+}): ReactElement {
   const { t, i18n } = useTranslation();
   const dark = useTheme() === "dark";
   const mobile = useMobile();
@@ -78,6 +79,7 @@ export function ReadOnlyReader({
   const [appearance] = useState(() => new Compartment());
   const [phrases] = useState(() => new Compartment());
   const [language] = useState(() => new Compartment());
+  const resourceRetry = useResourceRetry();
   const [languageError, setLanguageError] = useState<unknown>();
   const [locationMissing, setLocationMissing] = useState(false);
   const currentDocument = useEffectEvent(() => document);
@@ -245,7 +247,7 @@ export function ReadOnlyReader({
     return () => {
       active = false;
     };
-  }, [path, language]);
+  }, [path, language, resourceRetry]);
 
   return (
     <>
@@ -256,7 +258,7 @@ export function ReadOnlyReader({
       )}
       {!!languageError && (
         <div role="status" className="shrink-0 px-3 py-1 text-xs text-muted-foreground">
-          {t(($) => $.common.syntaxUnavailable)}: <ErrorNotice error={languageError} />
+          {t(($) => $.common.syntaxUnavailable)}
         </div>
       )}
       <div ref={host} className="isolate min-h-0 min-w-0 flex-1 overflow-hidden" />

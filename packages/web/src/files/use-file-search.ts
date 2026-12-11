@@ -6,22 +6,34 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import type { SearchResult } from "@kiteline/shared/protocol";
 import { rpc } from "../lib/api";
+import { browserConnection } from "../lib/browser-connection";
 import { newId } from "../lib/id";
 import { currentRoute, isWorkspaceRoute, navigationIntent } from "../lib/navigation";
 import type { CodeNavigationRequest, NavigationSearchEntry } from "./code-navigation";
 import type { DraftStore } from "./drafts";
 import {
+  cancelFileSearch,
+  changeFileSearch,
   endFileNavigation,
+  submitFileSearch,
+  restoreFileSearch,
+  resumeUnavailableFileSearch,
+  type FileSearchInput,
   type FileSearchMemory,
   type FileSearchState,
   type FileSearchView,
   type NavigationSession,
   type OpenSearchEntry,
-  type SearchResponse,
+  type FileNavigationState,
 } from "./file-search-state";
 import { beginFileNavigation, previewFileLocation, returnToFileOrigin } from "./navigation";
 import { NavigationTracker } from "./navigation-tracker";
+import { useRead } from "../lib/use-read";
+import { deviceFilesResource } from "./read-resource";
+import type { ReadOptions } from "../lib/read-controller";
+import { manualSearchOptions } from "./manual-search";
 
 const emptyNavigationEntries: NavigationSearchEntry[] = [];
 const emptyNavigationSnapshot = () => emptyNavigationEntries;
@@ -39,6 +51,10 @@ export function useFileSearch({
   store,
   onOpen,
   onShowContent,
+  active,
+  disabled,
+  contentVisible,
+  mobile,
 }: {
   memory: FileSearchMemory;
   deviceId: string;
@@ -46,10 +62,38 @@ export function useFileSearch({
   store: DraftStore;
   onOpen: OpenSearchEntry;
   onShowContent(): void;
-}) {
-  const [manual, setManual] = useState<FileSearchState>(
-    memory.fileSearch ?? { mode: "content", query: "", includeIgnored: false, wholeWord: false },
-  );
+  active: boolean;
+  disabled: boolean;
+  contentVisible: boolean;
+  mobile: boolean;
+}): {
+  manual: FileSearchState;
+  nameSearch: FileNavigationState | undefined;
+  session: NavigationSession | undefined;
+  view: FileSearchView;
+  peekVisible: boolean;
+  activity: SearchActivity;
+  entries: NavigationSearchEntry[];
+  showSearch(): void;
+  showCandidates(hidePreview?: boolean): void;
+  previewAt(index: number): void;
+  openDocumentAt(index: number): void;
+  returnToOrigin(): boolean;
+  changeSearch(changes: Partial<FileSearchInput>): void;
+  cancel(owner: FileSearchView): void;
+  submitSearch(): void;
+  retryNavigation(): void;
+  navigateName(request: CodeNavigationRequest): void;
+} {
+  const [manual, setManual] = useState<FileSearchState>(() => {
+    const state = memory.fileSearch ?? {
+      input: { mode: "content", query: "", includeIgnored: false, wholeWord: false },
+    };
+    return restoreFileSearch(state, {
+      generation: browserConnection.snapshot().connectionGeneration,
+      deviceAvailable: !disabled,
+    });
+  });
   const [nameSearch, setNameSearch] = useState(memory.fileNavigation);
   const [view, setView] = useState<FileSearchView>(memory.fileSearchView ?? "manual");
   const session = nameSearch?.session;
@@ -58,39 +102,109 @@ export function useFileSearch({
       history.state?.fileNavigation?.sessionId === session.id &&
       history.state.fileNavigation.kind === "preview",
   );
-  const [activity, setActivity] = useState<Record<FileSearchView, SearchActivity>>({
-    manual: { busy: false },
-    navigation: { busy: false },
-  });
-  const requests = useRef<Partial<Record<FileSearchView, AbortController>>>({});
+  const [cancelled, setCancelled] = useState(new Set<FileSearchView>());
   const entries = useSyncExternalStore(
     session?.tracker.subscribe ?? subscribeEmptyNavigation,
     session?.tracker.snapshot ?? emptyNavigationSnapshot,
   );
+  const manualState = useRef(manual);
+  manualState.current = manual;
+  const manuallyCancelled = cancelled.has("manual");
+  const currentSubmission = manual.submission;
+  const previouslyDisabled = useRef(disabled);
+  useLayoutEffect(() => {
+    const deviceReturned = previouslyDisabled.current && !disabled;
+    previouslyDisabled.current = disabled;
+    if (!deviceReturned || currentSubmission?.status !== "unavailable") return;
+    const next = resumeUnavailableFileSearch(manualState.current);
+    manualState.current = next;
+    memory.fileSearch = next;
+    setManual(next);
+  }, [disabled, currentSubmission, memory]);
+  const latestDisabled = useRef(disabled);
+  latestDisabled.current = disabled;
+  const manualRead = useRead(
+    manualSearchOptions({
+      deviceId,
+      workspaceId,
+      state: manual,
+      enabled: active && !disabled && view === "manual" && !manuallyCancelled,
+      current: () => manualState.current,
+      connectionGeneration: () => browserConnection.snapshot().connectionGeneration,
+      unavailable: () => latestDisabled.current,
+      reading: (): boolean => manualRead.handle.snapshot().busy,
+      receive(next) {
+        manualState.current = next;
+        memory.fileSearch = next;
+        setManual(next);
+      },
+    }),
+  );
+  function navigationOptions({
+    session: nextSession,
+    cancelled: isCancelled,
+  }: {
+    session: NavigationSession | undefined;
+    cancelled: boolean;
+  }): ReadOptions<SearchResult | undefined> {
+    return {
+      enabled:
+        !disabled &&
+        !!nextSession &&
+        !isCancelled &&
+        view === "navigation" &&
+        (active || (peekVisible && (contentVisible || mobile))),
+      dependencies: [deviceId, workspaceId, nextSession?.id],
+      resource: deviceFilesResource(deviceId),
+      read: async (io) => {
+        if (!nextSession) throw new Error("A navigation session is required");
+        const result = await rpc(
+          deviceId,
+          "files.search",
+          {
+            workspaceId,
+            mode: "content",
+            query: nextSession.context.query,
+            wholeWord: true,
+            includeIgnored: false,
+          },
+          io.signal,
+        );
+        await nextSession.tracker.readResultMappings(result, io, (ready) => {
+          const received = ready && { ...ready, query: nextSession.context.query, wholeWord: true };
+          setNameSearch((previous) =>
+            previous?.session === nextSession ? { ...previous, result: received } : previous,
+          );
+        });
+        return result;
+      },
+    };
+  }
+  const navigationRead = useRead(
+    navigationOptions({ session, cancelled: cancelled.has("navigation") }),
+  );
+  const selectedRead = view === "manual" ? manualRead : navigationRead;
+  let status: SearchStatus | undefined;
+  if (cancelled.has(view)) status = { kind: "cancelled" };
+  else if (selectedRead.error) status = { kind: "error", error: selectedRead.error };
+  const activity: SearchActivity = { busy: selectedRead.busy, status };
 
   useLayoutEffect(() => {
     memory.fileSearch = manual;
     memory.fileNavigation = nameSearch;
     memory.fileSearchView = view;
   }, [memory, manual, nameSearch, view]);
-  useEffect(() => {
-    const pending = requests.current;
-    return () => {
-      pending.manual?.abort();
-      pending.navigation?.abort();
-      delete pending.manual;
-      delete pending.navigation;
-    };
-  }, []);
-
-  function endNavigation() {
-    requests.current.navigation?.abort();
-    delete requests.current.navigation;
+  function endNavigation(): void {
+    navigationRead.handle.stop();
     endFileNavigation(memory);
     setNameSearch(undefined);
     setView("manual");
     setPeekVisible(false);
-    setActivity((previous) => ({ ...previous, navigation: { busy: false } }));
+    setCancelled((previous) => {
+      const next = new Set(previous);
+      next.delete("navigation");
+      return next;
+    });
   }
   const followHistory = useEffectEvent((event: PopStateEvent) => {
     if (!session) return;
@@ -157,78 +271,49 @@ export function useFileSearch({
     setPeekVisible(false);
     return false;
   }
-  function changeSearch(changes: Partial<FileSearchState>) {
-    requests.current.manual?.abort();
-    delete requests.current.manual;
-    setManual((previous) => ({ ...previous, ...changes, result: undefined }));
-    setActivity((previous) => ({ ...previous, manual: { busy: false } }));
+  function changeSearch(changes: Partial<FileSearchInput>): void {
+    manualRead.handle.stop();
+    setManual((previous) => {
+      const next = changeFileSearch(previous, changes);
+      manualState.current = next;
+      memory.fileSearch = next;
+      return next;
+    });
+    clearCancelled("manual");
   }
-  function cancel(owner: FileSearchView) {
-    requests.current[owner]?.abort();
-    delete requests.current[owner];
-    setActivity((previous) => ({
-      ...previous,
-      [owner]: { busy: false, status: { kind: "cancelled" } },
-    }));
-  }
-  async function search(
-    owner: FileSearchView,
-    options: Pick<FileSearchState, "mode" | "query" | "wholeWord" | "includeIgnored">,
-    receive: (result: SearchResponse | undefined, signal: AbortSignal) => void | Promise<void>,
-  ) {
-    requests.current[owner]?.abort();
-    const current = new AbortController();
-    requests.current[owner] = current;
-    const navigation = owner === "navigation" ? memory.fileNavigation?.session : undefined;
-    const ownsRequest = () =>
-      requests.current[owner] === current &&
-      (owner !== "navigation" || memory.fileNavigation?.session === navigation);
-    setActivity((previous) => ({ ...previous, [owner]: { busy: true } }));
-    try {
-      await receive(undefined, current.signal);
-      if (!ownsRequest()) return;
-      const next = await rpc(deviceId, "files.search", { workspaceId, ...options }, current.signal);
-      if (!ownsRequest()) return;
-      const result = { ...next, query: options.query, wholeWord: options.wholeWord };
-      await receive(result, current.signal);
-      if (!ownsRequest()) return;
-      setActivity((previous) => ({ ...previous, [owner]: { busy: false } }));
-    } catch (error) {
-      if (ownsRequest())
-        setActivity((previous) => ({
-          ...previous,
-          [owner]: { busy: false, status: { kind: "error", error } },
-        }));
-    } finally {
-      if (requests.current[owner] === current) delete requests.current[owner];
+  function cancel(owner: FileSearchView): void {
+    const reader = owner === "manual" ? manualRead : navigationRead;
+    reader.handle.stop();
+    if (owner === "manual") {
+      const next = cancelFileSearch(manualState.current);
+      manualState.current = next;
+      memory.fileSearch = next;
+      setManual(next);
     }
+    setCancelled((previous) => new Set([...previous, owner]));
   }
-  function submitSearch() {
-    const { mode, query, wholeWord, includeIgnored } = manual;
-    void search(
-      "manual",
-      { mode, query, wholeWord: mode === "content" && wholeWord, includeIgnored },
-      (result) => setManual((previous) => ({ ...previous, result })),
-    );
+  function clearCancelled(owner: FileSearchView): void {
+    setCancelled((previous) => {
+      const next = new Set(previous);
+      next.delete(owner);
+      return next;
+    });
   }
-  function searchNavigation(current: NavigationSession) {
-    void search(
-      "navigation",
-      { mode: "content", query: current.context.query, wholeWord: true, includeIgnored: false },
-      async (result, signal) => {
-        if (memory.fileNavigation?.session !== current) return;
-        await current.tracker.setResult(result, signal);
-        if (signal.aborted || memory.fileNavigation?.session !== current) return;
-        setNameSearch((previous) =>
-          previous?.session === current ? { ...previous, result } : previous,
-        );
-      },
-    );
+  function submitSearch(): void {
+    manualRead.handle.stop();
+    const next = submitFileSearch(manualState.current);
+    manualState.current = next;
+    memory.fileSearch = next;
+    setManual(next);
+    clearCancelled("manual");
   }
-  function retryNavigation() {
-    if (session) searchNavigation(session);
+  function retryNavigation(): void {
+    if (!session) return;
+    clearCancelled("navigation");
+    void navigationRead.refresh();
   }
-  function navigateName(request: CodeNavigationRequest) {
+  function navigateName(request: CodeNavigationRequest): void {
+    navigationRead.handle.stop();
     endFileNavigation(memory);
     const nextSession: NavigationSession = {
       ...request,
@@ -240,7 +325,8 @@ export function useFileSearch({
     setNameSearch(memory.fileNavigation);
     setView("navigation");
     setPeekVisible(false);
-    searchNavigation(nextSession);
+    clearCancelled("navigation");
+    navigationRead.handle.update(navigationOptions({ session: nextSession, cancelled: false }));
   }
 
   return {
@@ -249,7 +335,7 @@ export function useFileSearch({
     session,
     view,
     peekVisible,
-    activity: activity[view],
+    activity,
     entries,
     showSearch,
     showCandidates,

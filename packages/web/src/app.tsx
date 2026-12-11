@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useState } from "react";
+import { readAuthentication } from "./lib/auth-request";
+import { useCallback, useEffect, useState, type ReactElement } from "react";
 import { RefreshCw, Terminal } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Auth, type LoginSession } from "./auth";
 import { Button } from "./components/ui/button";
 import { ErrorNotice } from "./components/error-notice";
 import { deferredView } from "./components/deferred-view";
-import { ApiError, api } from "./lib/api";
+import { ApiError, serverUnreachable } from "./lib/api";
 import { returnToService } from "./lib/login-return";
 import { useNotificationClick } from "./terminal/system-notifications";
 import { useTerminalView } from "./terminal/use-terminal-view";
@@ -14,7 +15,7 @@ const Workbench = deferredView(async () => ({ default: (await import("./workbenc
   releaseNotice: true,
 });
 
-export function App() {
+export function App(): ReactElement {
   const { t } = useTranslation();
   const terminalView = useTerminalView();
   useNotificationClick(terminalView.requestView);
@@ -32,12 +33,14 @@ export function App() {
     setLoading(true);
     setError(undefined);
     try {
-      setSession(await api<LoginSession>("/api/session"));
+      setSession(await readAuthentication<LoginSession>("/api/session"));
       returnToService();
     } catch (error) {
       if (error instanceof ApiError && error.code === "unauthenticated") {
         try {
-          setInitialized((await api<{ initialized: boolean }>("/api/bootstrap")).initialized);
+          setInitialized(
+            (await readAuthentication<{ initialized: boolean }>("/api/bootstrap")).initialized,
+          );
         } catch (error) {
           setError(error);
         }
@@ -49,6 +52,18 @@ export function App() {
   useEffect(() => {
     void loadSession();
   }, [loadSession]);
+  useEffect(() => {
+    if (!serverUnreachable(error)) return;
+    const retry = (): void => {
+      void loadSession();
+    };
+    const timer = setTimeout(retry, 1500);
+    window.addEventListener("online", retry);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("online", retry);
+    };
+  }, [error, loadSession]);
   const authentication =
     loading || error ? (
       <div className="flex h-[var(--viewport-height)] flex-col items-center justify-center gap-4 bg-muted p-5">

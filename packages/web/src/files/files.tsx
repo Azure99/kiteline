@@ -1,5 +1,6 @@
+import { useDeviceDisplayStates } from "../devices/use-device-connection-status";
 import type { WorkspaceRecord } from "../workspace/memory";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { Device, Workspace } from "@kiteline/shared/protocol";
@@ -11,7 +12,8 @@ import {
   useRoute,
 } from "../lib/navigation";
 import { useMobile } from "../lib/use-mobile";
-import { useWorkspaceRefresh } from "../lib/use-workspace-refresh";
+import { useWorkspaceChanges } from "../lib/use-workspace-refresh";
+import { useRead } from "../lib/use-read";
 import type { useTerminalFocus } from "../terminal/use-terminal-focus";
 import type { FilePage } from "../workspace/pages";
 import { DraftView, type DraftViewHandle } from "./draft-view";
@@ -27,8 +29,10 @@ import {
 import type { CodeNavigationRequest } from "./code-navigation";
 import type { FileAction } from "./operation-dialog";
 import { parentPath } from "./paths";
+import { deviceFilesResource } from "./read-resource";
 import type { TextLocation } from "./text-editor";
 import type { FileSearchHandle } from "./file-search";
+import type { FileGitMarkers } from "../git/file-tree-status";
 
 export function Files({
   memory,
@@ -44,8 +48,10 @@ export function Files({
   onUpload,
   onOperation,
   focusMode,
+  gitMarkers,
 }: {
   focusMode?: ReturnType<typeof useTerminalFocus>;
+  gitMarkers?: FileGitMarkers;
   memory: WorkspaceRecord;
   device: Device;
   workspace: Workspace;
@@ -58,7 +64,8 @@ export function Files({
   store: DraftStore;
   onUpload(files: File[], folder: string): void;
   onOperation(action: FileAction, folder: string): void;
-}) {
+}): ReactElement {
+  const displayState = useDeviceDisplayStates();
   const { t } = useTranslation();
   const mobile = useMobile();
   const route = useRoute();
@@ -66,10 +73,16 @@ export function Files({
   const target = { deviceId: device.id, workspaceId: workspace.id };
   const draft = page && store.find({ ...target, path: page.path }, page.draftId);
   const enabled = device.status === "online";
-  useWorkspaceRefresh(device.id, workspace.id, contentVisible && enabled, async (signal) => {
-    const draft = page && store.find({ ...target, path: page.path }, page.draftId);
-    if (draft) await store.observe(draft, signal);
+  const observing = contentVisible && enabled && !!draft?.path && !draft.operation;
+  const diskReader = useRead({
+    read: async (io) => {
+      if (draft) await store.observe(draft, io);
+    },
+    enabled: observing,
+    dependencies: [device.id, workspace.id, draft?.id],
+    resource: deviceFilesResource(device.id),
   });
+  useWorkspaceChanges(device.id, workspace.id, observing, diskReader.handle);
   const search = useRef<FileSearchHandle>(null);
   const draftView = useRef<DraftViewHandle>(null);
   const [navigationHost, setNavigationHost] = useState<HTMLDivElement | null>(null);
@@ -150,7 +163,7 @@ export function Files({
       current.tool === "files" &&
       isWorkspaceRoute(current, target) &&
       current.query.file === page.path &&
-      !current.query.draft
+      current.query.draft !== draft.id
     )
       updateWorkspaceQuery(target, { file: draft.path, draft: draft.id }, { replace: true });
   }, [contentVisible, page, draft, device.id, workspace.id]);
@@ -187,6 +200,7 @@ export function Files({
       memory={memory}
       {...{ device, workspace, browsing, contentVisible, store, onUpload, onOperation }}
       currentFile={page?.path}
+      gitMarkers={gitMarkers}
       onOpenContent={onOpenContent}
       searchActionRef={search}
       navigationHost={navigationHost}
@@ -225,6 +239,9 @@ export function Files({
             ref={draftView}
             key={draft.id}
             {...{ store, draft }}
+            readError={diskReader.error}
+            readBusy={diskReader.busy}
+            onRetryRead={() => void diskReader.refresh()}
             focusMode={mobile ? focusMode : undefined}
             showTabs={false}
             editorVisible={contentVisible}
@@ -270,7 +287,7 @@ export function Files({
               )
                 updateWorkspaceQuery(target, { line: undefined }, { replace: true });
             }}
-            unavailable={!enabled ? t(($) => $.common.deviceOffline) : undefined}
+            unavailable={!enabled ? t(($) => $.common[displayState(device).text]) : undefined}
           />
         ) : page?.path && !page.draftId ? (
           <FileContent

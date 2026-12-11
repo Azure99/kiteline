@@ -67,7 +67,10 @@ async function fixture(
   current = base,
   query = "name",
   caret = current.lastIndexOf(query),
-) {
+): Promise<{
+  request: CodeNavigationRequest;
+  draft: { state: EditorState; document: NavigationDocument };
+}> {
   const state = EditorState.create({
     doc: current,
     selection: { anchor: caret },
@@ -85,7 +88,8 @@ async function fixture(
     },
   };
   const document = new NavigationDocument("draft-main", state.doc, base, base);
-  await document.prepareDisk(new AbortController().signal);
+  const mapping = await document.prepareDisk(new AbortController().signal);
+  document.applyDiskMapping(mapping);
   return { request, draft: { state, document } };
 }
 

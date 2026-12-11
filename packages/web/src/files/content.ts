@@ -12,7 +12,15 @@ import type {
   UploadedFile,
 } from "@kiteline/shared/protocol";
 import { decodeText } from "@kiteline/shared/protocol/text";
-import { ApiError, apiError, cancelChannel, fileChannel, request, responseError } from "../lib/api";
+import {
+  ApiError,
+  apiError,
+  cancelChannel,
+  fileChannel,
+  openChannel,
+  request,
+  responseError,
+} from "../lib/api";
 import { observeServerVersion, webCompatible } from "../lib/release";
 
 export type { FileTarget } from "@kiteline/shared/protocol";
@@ -140,25 +148,51 @@ export function downloadFile(target: FileTarget) {
   link.remove();
 }
 
-export async function uploadFile(
-  target: FileTarget,
-  file: File,
-  version: string | undefined,
-  signal: AbortSignal,
-  onProgress: (sent: number) => void,
-  onReady: (cancel: () => Promise<unknown>) => void,
-): Promise<UploadedFile> {
-  const ready = await fileChannel(
-    target,
-    "file.write",
-    {
-      purpose: "upload",
-      size: file.size,
-      createOnly: version === undefined,
-      expectedTargetVersion: version,
-    },
-    signal,
-  );
+export type UploadDestination =
+  | { purpose: "attachment"; deviceId: string; workspaceId: string }
+  | { purpose: "upload"; target: FileTarget; version?: string };
+
+export async function uploadFile({
+  destination,
+  file,
+  signal,
+  onProgress,
+  onReady,
+}: {
+  destination: UploadDestination;
+  file: File;
+  signal: AbortSignal;
+  onProgress(sent: number): void;
+  onReady(cancel: () => Promise<unknown>): void;
+}): Promise<UploadedFile> {
+  const ready =
+    destination.purpose === "attachment"
+      ? await openChannel(
+          destination.deviceId,
+          "file.write",
+          {
+            purpose: "attachment",
+            workspaceId: destination.workspaceId,
+            name: file.name,
+            size: file.size,
+          },
+          signal,
+        )
+      : await fileChannel(
+          destination.target,
+          "file.write",
+          {
+            purpose: "upload",
+            size: file.size,
+            createOnly: destination.version === undefined,
+            expectedTargetVersion: destination.version,
+          },
+          signal,
+        );
+  if (signal.aborted) {
+    void cancelTransfer(ready.channelId);
+    throw new DOMException("The operation was aborted", "AbortError");
+  }
   try {
     return await new Promise<UploadedFile>((resolve, reject) => {
       const request = new XMLHttpRequest();

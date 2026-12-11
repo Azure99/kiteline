@@ -1,20 +1,23 @@
 import { setImmediate } from "node:timers/promises";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi, type Mock } from "vitest";
 import type { FileListing } from "@kiteline/shared/protocol";
 import { ApiError } from "@kiteline/shared/protocol/client";
 import { createDirectoryPages } from "../src/files/directory-pages";
-import { createDirectoryAgent, type DirectoryAgent } from "./directory-agent";
+import { createDirectoryAgent, pageEntries, type DirectoryAgent } from "./directory-agent";
+import { agentLimits } from "../../agent/src/limits";
 
 const device = vi.hoisted(() => ({
   agent: undefined as DirectoryAgent | undefined,
   afterResponse: undefined as (() => void) | undefined,
 }));
-vi.mock("../src/lib/cursors", () => {
+vi.mock("../src/lib/cursors", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/lib/cursors")>();
   const abort = () => new DOMException("The operation was aborted", "AbortError");
   const releaseCursor = async (_device: string, _kind: string, id?: string) => {
     if (id) await device.agent!.release(id).catch(() => {});
   };
   return {
+    ...actual,
     releaseCursor,
     // Models cursorRpc: cancel reaches the device, and an abandoned reply returns its token.
     async cursorRpc(
@@ -28,7 +31,13 @@ vi.mock("../src/lib/cursors", () => {
       const onAbort = () => cancel.abort(abort());
       signal.addEventListener("abort", onAbort, { once: true });
       try {
-        const result = await device.agent!.list(params, cancel.signal);
+        let result: FileListing;
+        try {
+          result = await device.agent!.list(params, cancel.signal);
+        } catch (error) {
+          await device.agent!.reply(params.path, params.cursor);
+          throw error;
+        }
         await device.agent!.reply(params.path, params.cursor);
         if (signal.aborted) {
           await releaseCursor("device", "directory", result.entries.nextCursor);
@@ -49,16 +58,20 @@ let current: { agent: DirectoryAgent; store: ReturnType<typeof createDirectoryPa
 
 beforeEach(() => {
   device.afterResponse = undefined;
-  vi.stubGlobal("document", { hidden: false });
+  vi.stubGlobal("window", new EventTarget());
+  vi.stubGlobal("document", Object.assign(new EventTarget(), { hidden: false }));
 });
 afterEach(async () => {
   if (current) {
     const { agent, store } = current;
     current = undefined;
-    await settle();
-    expect(problems(agent, store)).toEqual([]);
-    store.setActive(false);
-    await settle();
+    try {
+      await settle();
+      expect(problems(agent, store)).toEqual([]);
+    } finally {
+      store.dispose();
+      await settle();
+    }
     expect(agent.live()).toEqual([]);
   }
   vi.unstubAllGlobals();
@@ -92,12 +105,25 @@ function problems(agent: DirectoryAgent, store: ReturnType<typeof createDirector
   return found;
 }
 
-function fixture(directories: Record<string, string[]> = { ".": names(5) }) {
+function fixture(directories: Record<string, string[]> = { ".": names(5) }): {
+  agent: ReturnType<typeof createDirectoryAgent>;
+  store: ReturnType<typeof createDirectoryPages>;
+  onListed: Mock<(listing: FileListing) => void>;
+  onResolved: Mock<(requested: string, actual: string) => void>;
+  shown: (path?: string) => string[] | undefined;
+  reads: () => string[];
+} {
   const agent = createDirectoryAgent();
   for (const [path, entries] of Object.entries(directories)) agent.set(path, entries);
   device.agent = agent;
   const onListed = vi.fn<(listing: FileListing) => void>();
-  const store = createDirectoryPages({ deviceId: "device", workspaceId: "workspace", onListed });
+  const onResolved = vi.fn<(requested: string, actual: string) => void>();
+  const store = createDirectoryPages({
+    deviceId: "device",
+    workspaceId: "workspace",
+    onListed,
+    onResolved,
+  });
   current = { agent, store };
   store.setActive(true);
   const shown = (path = ".") =>
@@ -109,7 +135,7 @@ function fixture(directories: Record<string, string[]> = { ".": names(5) }) {
     seen = agent.log.length;
     return next;
   };
-  return { agent, store, onListed, shown, reads };
+  return { agent, store, onListed, onResolved, shown, reads };
 }
 
 const busy = () => new ApiError("busy", "Too many pending requests for this device");
@@ -159,9 +185,9 @@ test.each(["online", "offline"] as const)(
     agent.offline = false;
     // A release that never reached the device ends when the cursor expires.
     await agent.expire();
-    store.setActive(true);
     // On mobile activation refreshes only the current child; returning to root does not refresh it.
-    await store.load("child", "background");
+    store.setActive(true, ["child"]);
+    await settle();
     expect(store.snapshot()["."]?.cursor).toBeUndefined();
     await store.load(".", "append");
     expect(shown()).toEqual(names(4));
@@ -199,22 +225,101 @@ test("a slow release does not block reading a different directory", async () => 
   open();
 });
 
-test("an activation refresh of every unfinished directory stays within the device budget", async () => {
-  const paths = names(16, "d");
-  const { agent, store } = fixture(Object.fromEntries(paths.map((path) => [path, names(3)])));
-  for (const path of paths) await store.load(path, "refresh");
-  expect(agent.live()).toHaveLength(16);
+test.each(["background scope", "manual read"] as const)(
+  "%s recovers an old release wait without dropping its cleanup",
+  async (owner) => {
+    const { agent, store, shown, reads } = fixture();
+    await store.load(".", "refresh");
+    const open = agent.holdReleases();
+    const previous = new AbortController();
+    const waiting = store.load(
+      ".",
+      "background",
+      owner === "background scope" ? previous.signal : undefined,
+    );
+    await settle();
+    expect(reads()).toEqual(["read . first"]);
+    if (owner === "background scope") {
+      previous.abort();
+      window.dispatchEvent(new Event("kiteline:connected"));
+      const current = new AbortController();
+      await store.load(".", "background", current.signal);
+    } else {
+      window.dispatchEvent(new Event("kiteline:connected"));
+      await waiting;
+      await settle();
+    }
+    expect(shown()).toEqual(names(2));
+    expect(reads()).toEqual(["read . first"]);
+    expect(store.snapshot()["."]?.error).toBeUndefined();
+    open();
+    await waiting;
+    await settle();
+  },
+);
+
+test("recovery while inactive retires an old release fence before reactivation", async () => {
+  const { agent, store, shown, reads } = fixture();
+  await store.load(".", "refresh");
   const open = agent.holdReleases();
   store.setActive(false);
-  store.setActive(true);
-  // file-browser refreshes the expanded directories one after another.
-  const sweep = (async () => {
-    for (const path of paths) await store.load(path, "background");
-  })();
   await settle();
+  window.dispatchEvent(new Event("kiteline:connected"));
+  store.setActive(true);
+  await store.load(".", "background");
+  expect(reads()).toEqual(["read . first", "read . first"]);
+  expect(shown()).toEqual(names(2));
+  expect(store.snapshot()["."]?.busy).toBe(false);
   open();
-  await sweep;
-  for (const path of paths) expect(store.snapshot()[path]?.error).toBeUndefined();
+  await settle();
+});
+
+test("a group refresh waits for each unfinished directory's cleanup within the device budget", async () => {
+  const paths = names(agentLimits.cursorsPerDevice, "d");
+  const { agent, store } = fixture(Object.fromEntries(paths.map((path) => [path, names(3)])));
+  for (const path of paths) await store.load(path, "refresh");
+  expect(agent.live()).toHaveLength(agentLimits.cursorsPerDevice);
+  const open = agent.holdReleases();
+  try {
+    store.setActive(false);
+    store.setActive(true, paths);
+    store.refresh();
+    await settle();
+    expect(agent.live()).toHaveLength(agentLimits.cursorsPerDevice);
+  } finally {
+    open();
+  }
+  await vi.waitFor(() => {
+    for (const path of paths) {
+      expect(store.snapshot()[path]?.busy).toBe(false);
+      expect(store.snapshot()[path]?.error).toBeUndefined();
+      expect(store.snapshot()[path]?.listing?.entries.items).toHaveLength(pageEntries);
+    }
+    expect(agent.live()).toHaveLength(agentLimits.cursorsPerDevice);
+  });
+});
+
+test("a group refresh submits enabled children before a held parent finishes", async () => {
+  const { agent, store, reads } = fixture({ ".": names(3), child: names(3), hidden: names(3) });
+  await store.load(".", "refresh");
+  await store.load("child", "refresh");
+  await store.load("hidden", "refresh");
+  store.setActive(true, [".", "child"]);
+  await settle();
+  reads();
+  const finishParent = agent.holdReply(".");
+  try {
+    store.refresh();
+    await settle();
+    expect(reads().sort()).toEqual(["read . first", "read child first"]);
+    expect(store.snapshot()["."]?.busy).toBe(true);
+    expect(store.snapshot().child?.busy).toBe(false);
+    expect(store.snapshot().hidden?.busy).toBe(false);
+  } finally {
+    finishParent();
+  }
+  await settle();
+  expect(store.snapshot()["."]?.busy).toBe(false);
 });
 
 test.each([
@@ -361,7 +466,7 @@ test("an alias read that started before a canonical refresh does not replace the
 test.each(["refresh", "append"] as const)(
   "an alias that finishes before a canonical %s does not take its page",
   async (mode) => {
-    const { agent, store, shown, onListed } = fixture({ canonical: names(5) });
+    const { agent, store, shown, onListed, onResolved } = fixture({ canonical: names(5) });
     agent.alias("alias", "canonical");
     if (mode === "append") await store.load("canonical", "refresh");
     const open = agent.hold("canonical");
@@ -373,6 +478,7 @@ test.each(["refresh", "append"] as const)(
     expect(store.snapshot().alias).toBeUndefined();
     expect(store.snapshot().canonical).toBe(page);
     expect(onListed).not.toHaveBeenCalled();
+    expect(onResolved).toHaveBeenCalledWith("alias", "canonical");
     open();
     await canonical;
     expect(shown("canonical")).toEqual(names(mode === "append" ? 4 : 2));
@@ -447,6 +553,8 @@ test("a busy continuation keeps the published cursor for the next More", async (
   agent.fail(". next", error);
   await store.load(".", "append");
   expect(store.snapshot()["."]).toMatchObject({ cursor, busy: false, error });
+  expect(shown()).toEqual(names(2));
+  expect(agent.live()).toContain(cursor);
   await store.load(".", "append");
   expect(reads()).toEqual(["read . first", "read . next"]);
   expect(shown()).toEqual(names(4));
@@ -616,4 +724,135 @@ test("closing a known rebuild cursor lets a replacement finish before the old re
   await Promise.all([old, next]);
   expect(result?.busy).toBe(false);
   expect(shown(".")).toEqual(names(4));
+});
+
+test("repeated inactive scopes keep the same directory snapshot", async () => {
+  const { store } = fixture();
+  await store.load(".", "refresh");
+  store.setActive(false, ["."]);
+  await settle();
+  const snapshot = store.snapshot();
+  const published = vi.fn();
+  const unsubscribe = store.subscribe(published);
+  store.setActive(false, ["."]);
+  store.setActive(false, ["."]);
+  expect(store.snapshot()).toBe(snapshot);
+  expect(published).not.toHaveBeenCalled();
+  unsubscribe();
+});
+
+test("deactivation releases an alias page before its canonical reader is enabled", async () => {
+  const { agent, store, shown } = fixture({ canonical: names(3) });
+  agent.alias("alias", "canonical");
+  await store.load("alias", "refresh");
+  expect(store.snapshot().canonical?.cursor).toBeDefined();
+  store.setActive(false);
+  expect(store.snapshot().canonical?.cursor).toBeUndefined();
+  await settle();
+  expect(agent.live()).toEqual([]);
+  expect(shown("canonical")).toEqual(names(2));
+});
+
+test.each([false, true])(
+  "reactivation and visible path changes keep the displayed window (mobile: %s)",
+  async (mobile) => {
+    const { store, shown, reads } = fixture({ ".": names(5), child: names(3) });
+    store.setActive(true, ["."]);
+    await settle();
+    await store.load(".", "append");
+    expect(shown()).toEqual(names(4));
+    store.setActive(false, ["."]);
+    store.setActive(false, ["."]);
+    const paths = mobile ? ["child"] : [".", "child"];
+    store.setActive(true, paths);
+    await settle();
+    expect(shown("child")).toEqual(names(2));
+    expect(shown()).toEqual(names(4));
+    if (mobile) expect(store.snapshot()["."]?.cursor).toBeUndefined();
+    reads();
+    store.setActive(true, [...paths]);
+    await settle();
+    expect(reads()).toEqual([]);
+    store.setActive(true, ["."]);
+    await settle();
+    expect(shown()).toEqual(names(4));
+    expect(store.snapshot().child?.cursor).toBeUndefined();
+  },
+);
+
+test("a duplicate request ID returns the unused continuation before rebuilding from the first page", async () => {
+  const { agent, store, shown } = fixture();
+  await store.load(".", "refresh");
+  const previousCursor = store.snapshot()["."]?.cursor;
+  expect(previousCursor).toBeDefined();
+  agent.log.length = 0;
+  agent.fail(". next", new ApiError("conflict", "Duplicate request ID"));
+  await store.load(".", "append");
+  expect(agent.log.slice(0, 3)).toEqual(["release", "released", "read . first"]);
+  expect(agent.live()).not.toContain(previousCursor);
+  expect(shown()).toEqual(names(2));
+  expect(store.snapshot()["."]?.error).toBeUndefined();
+});
+
+test("cancelling an alias during canonical cleanup returns its handed-off cursor", async () => {
+  const { agent, store, onListed } = fixture({ canonical: ["a", "b", "c"] });
+  agent.alias("alias", "canonical");
+  await store.load("canonical", "refresh");
+  const original = store.snapshot().canonical!.listing;
+  const canonicalCursor = store.snapshot().canonical!.cursor!;
+  const closeCanonical = agent.holdRelease(canonicalCursor);
+  const scope = new AbortController();
+  const alias = store.load("alias", "refresh", scope.signal);
+  try {
+    await settle();
+    expect(agent.live()).toHaveLength(2);
+    expect(store.snapshot().canonical).toMatchObject({ cursor: undefined, listing: original });
+    expect(store.snapshot().alias?.busy).toBe(true);
+    scope.abort();
+    await alias;
+    await settle();
+    expect(agent.live()).toEqual([canonicalCursor]);
+    expect(store.snapshot().alias?.listing).toBeUndefined();
+    expect(onListed).toHaveBeenCalledOnce();
+  } finally {
+    closeCanonical();
+  }
+  await settle();
+  expect(agent.live()).toEqual([]);
+  expect(store.snapshot().canonical?.listing).toBe(original);
+  expect(store.snapshot().alias?.listing).toBeUndefined();
+  expect(onListed).toHaveBeenCalledOnce();
+});
+
+test("a late conflict cannot clear a newer directory More target across two recoveries", async () => {
+  const entries = ["a", "b", "c", "d", "e", "f", "g", "h"];
+  const { agent, store, shown } = fixture({ ".": entries });
+  await store.load(".", "refresh");
+  expect(shown()).toEqual(entries.slice(0, 2));
+  agent.set(".", entries);
+  const deliverConflict = agent.holdReply(". next");
+  const old = store.load(".", "append");
+  await settle();
+  window.dispatchEvent(new Event("kiteline:connected"));
+  await old;
+  await settle();
+  expect(shown()).toEqual(entries.slice(0, 4));
+  const currentCursor = store.snapshot()["."]?.cursor;
+  const deliverMore = agent.holdReply(". next");
+  const current = store.load(".", "append");
+  await settle();
+  expect(store.snapshot()["."]?.busy).toBe(true);
+  deliverConflict();
+  await settle();
+  window.dispatchEvent(new Event("kiteline:connected"));
+  await current;
+  await settle();
+  expect(shown()).toEqual(entries.slice(0, 6));
+  deliverMore();
+  await settle();
+  expect(agent.live()).toEqual([store.snapshot()["."]?.cursor]);
+  expect(store.snapshot()["."]?.cursor).not.toBe(currentCursor);
+  await store.load(".", "append");
+  expect(shown()).toEqual(entries);
+  expect(agent.live()).toEqual([]);
 });

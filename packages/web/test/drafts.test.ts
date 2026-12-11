@@ -8,7 +8,8 @@ import { StateEffect, type Transaction } from "@codemirror/state";
 import { getSearchQuery, search, SearchQuery, setSearchQuery } from "@codemirror/search";
 import type { AgentEnvironment, Device } from "@kiteline/shared/protocol";
 import { decodeText } from "@kiteline/shared/protocol/text";
-import { DraftStore, draftProblem, isDirty } from "../src/files/drafts";
+import { readController, type ReadHandle, type ReadSnapshot } from "../src/lib/read-controller";
+import { DraftStore, draftProblem, isDirty, type Draft } from "../src/files/drafts";
 import { renameFile } from "../src/files/actions";
 import { ApiError } from "../src/lib/api";
 import type { DiskText, FileTarget } from "../src/files/content";
@@ -16,7 +17,9 @@ import { LanguageDescription, syntaxTree } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { completeDraftClose } from "../src/files/close-draft";
 import { diskText } from "./disk-text";
+import { deviceFilesResource } from "../src/files/read-resource";
 
+const readers = new Set<ReadHandle>();
 const transport = vi.hoisted(() => ({ read: vi.fn(), write: vi.fn() }));
 vi.mock("../src/files/content", () => ({
   readText: transport.read,
@@ -30,14 +33,37 @@ function deferred<T>() {
   });
   return { promise, resolve };
 }
-async function opened() {
+async function readDraft(
+  store: DraftStore,
+  draft: Draft,
+  signal: AbortSignal,
+): Promise<ReadSnapshot> {
+  const reader = readController.register({
+    enabled: true,
+    resource: deviceFilesResource(draft.deviceId),
+    read: (io) => store.observe(draft, io),
+  });
+  readers.add(reader);
+  const cancel = (): void => reader.stop();
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    await reader.idle();
+    return reader.snapshot();
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    reader.detach();
+    readers.delete(reader);
+  }
+}
+
+async function opened(): Promise<{ store: DraftStore; draft: Draft }> {
   const store = new DraftStore();
   store.observeDevices([{ id: "device", editorBytes: 1024 } as Device]);
   transport.read.mockResolvedValueOnce(
     diskText({ path: "a.txt", text: "base", revision: "a-base" }),
   );
   const draft = store.open({ ...target, deviceName: "Device", workspaceName: "Workspace" });
-  await vi.waitFor(() => expect(draft.state).toBeDefined());
+  await readDraft(store, draft, new AbortController().signal);
   return { store, draft };
 }
 async function lostSave() {
@@ -78,8 +104,13 @@ beforeEach(() => {
   vi.resetAllMocks();
   vi.stubGlobal("location", { search: "" });
   vi.stubGlobal("window", new EventTarget());
+  vi.stubGlobal("document", Object.assign(new EventTarget(), { hidden: false }));
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  for (const reader of readers) reader.detach();
+  readers.clear();
+  vi.unstubAllGlobals();
+});
 
 test("preloaded open adopts once and never replaces an existing editor or its undo state", () => {
   const store = new DraftStore();
@@ -109,7 +140,7 @@ test("new drafts are distinct, have no disk source, and closing from a directory
   expect(isDirty(draft)).toBe(false);
   expect(store.find({ ...target, path: "" })).toBeUndefined();
   expect(store.find({ ...target, path: "" }, second.id)).toBe(second);
-  await store.observe(draft, new AbortController().signal);
+  await readDraft(store, draft, new AbortController().signal);
   expect(transport.read).not.toHaveBeenCalled();
   const browser = browserAt("/devices/device/workspaces/workspace/files?folder=dir");
   completeDraftClose(store, draft);
@@ -621,7 +652,7 @@ test("closing a duplicate-path draft does not clear the file-only target of anot
     deviceName: "Device",
     workspaceName: "Workspace",
   });
-  await vi.waitFor(() => expect(duplicate.state).toBeDefined());
+  await readDraft(store, duplicate, new AbortController().signal);
   store.replaceSource(duplicate, diskText({ path: "a.txt", text: "other", revision: "moved" }));
   const browser = browserAt("/devices/device/workspaces/workspace/git?file=a.txt&repo=r");
   completeDraftClose(store, duplicate);
@@ -732,7 +763,7 @@ test("saving adopts the returned logical target while preserving later typing an
   transport.read.mockResolvedValueOnce(
     diskText({ path: "Parent/copy.txt", text: "base", revision: "copy" }),
   );
-  await store.observe(draft, new AbortController().signal);
+  await readDraft(store, draft, new AbortController().signal);
   expect(draft.resolvedPath).toBeUndefined();
   expect(draft.state).toBe(edited);
 });
@@ -1081,7 +1112,7 @@ test("late rename does not migrate a closed draft or a later instance at the sam
     diskText({ path: "a.txt", text: "replacement", revision: "new" }),
   );
   const replacement = store.open({ ...target, deviceName: "Device", workspaceName: "Workspace" });
-  await vi.waitFor(() => expect(replacement.state).toBeDefined());
+  await readDraft(store, replacement, new AbortController().signal);
   finish(Response.json({ outcome: "succeeded", result: { from: "a.txt", to: "b.txt" } }));
   await renaming;
   expect(store.snapshot()).toEqual([replacement]);
@@ -1112,7 +1143,7 @@ test("late rename does not capture another draft saved into the old source path"
     deviceName: "Device",
     workspaceName: "Workspace",
   });
-  await vi.waitFor(() => expect(other.state).toBeDefined());
+  await readDraft(store, other, new AbortController().signal);
   let finish!: (response: Response) => void;
   vi.stubGlobal(
     "fetch",
@@ -1307,7 +1338,7 @@ test.each(["move", "retry"])(
       transport.read.mockResolvedValueOnce(
         diskText({ path: "b.txt", text: "base", revision: "retry" }),
       );
-      await store.load(draft);
+      await readDraft(store, draft, new AbortController().signal);
     }
     expect(draft.path).toBe("b.txt");
     expect(draft.state!.doc.toString()).toBe("base");
@@ -1335,16 +1366,60 @@ test("failed moved-file reads leave a bodyless draft retryable without a checkin
 
   const retryError = new ApiError("io_error", "The retry could not read the file");
   const retryRead = deferred<unknown>();
-  transport.read.mockReturnValueOnce(retryRead.promise);
-  const retrying = store.load(draft);
-  expect(draft.operation?.kind).toBe("loading");
+  const started = deferred<void>();
+  transport.read.mockImplementationOnce(() => {
+    started.resolve();
+    return retryRead.promise;
+  });
+  const retrying = readDraft(store, draft, new AbortController().signal);
+  await started.promise;
+  expect(store.canSave(draft)).toBe(false);
   expect(draftProblem(draft)).toBeUndefined();
   retryRead.resolve(Promise.reject(retryError));
-  await retrying;
+  expect((await retrying).error).toBe(retryError);
   expect(draft.state).toBeUndefined();
   expect(draft.operation).toBeUndefined();
-  expect(draftProblem(draft)).toBe(retryError);
+  expect(draftProblem(draft)).toBeUndefined();
   expect(draft.notice).toBeUndefined();
+});
+
+test("a bodyless background reload can recover before the old receipt arrives", async () => {
+  const store = new DraftStore();
+  const device: Device = {
+    id: "device",
+    name: "Device",
+    status: "online",
+    lastSeenAt: null,
+    editorBytes: 3,
+  };
+  store.observeDevices([device]);
+  const draft = store.open(
+    { ...target, deviceName: "Device", workspaceName: "Workspace" },
+    diskText({ path: "a.txt", text: "before", revision: "before" }),
+  );
+  expect(draft.state).toBeUndefined();
+  store.observeDevices([{ ...device, editorBytes: 1024 }]);
+  const oldReceipt = deferred<DiskText>();
+  const started = deferred<void>();
+  transport.read.mockImplementationOnce(() => {
+    started.resolve();
+    return oldReceipt.promise;
+  });
+  const oldScope = new AbortController();
+  const loading = readDraft(store, draft, oldScope.signal);
+  await started.promise;
+  oldScope.abort();
+  transport.read.mockResolvedValueOnce(
+    diskText({ path: "a.txt", text: "AFTER RECOVERY", revision: "after" }),
+  );
+  await readDraft(store, draft, new AbortController().signal);
+  expect(draft.state!.doc.toString()).toBe("AFTER RECOVERY");
+  oldReceipt.resolve(diskText({ path: "a.txt", text: "obsolete", revision: "obsolete" }));
+  await loading;
+  expect(draft.state!.doc.toString()).toBe("AFTER RECOVERY");
+  expect(draft.revision).toBe("after");
+  expect(draft.operation).toBeUndefined();
+  expect(draft.error).toBeUndefined();
 });
 
 test("closed drafts stay closed after a late read; lower limits allow shrinking and compliant saves", async () => {
@@ -1357,17 +1432,21 @@ test("closed drafts stay closed after a late read; lower limits allow shrinking 
   store.update(draft, draft.state!.update({ changes: { from: 3, to: 4 } }).state);
   expect(store.canSave(draft)).toBe(true);
   store.close(draft);
+  const started = deferred<void>();
   let finish!: (value: unknown) => void;
   transport.read.mockImplementationOnce(
     () =>
       new Promise((resolve) => {
         finish = resolve;
+        started.resolve();
       }),
   );
   const next = store.open({ ...target, deviceName: "Device", workspaceName: "Workspace" });
+  const loading = readDraft(store, next, new AbortController().signal);
+  await started.promise;
   store.close(next);
   finish(diskText({ path: "a.txt", text: "a", revision: "late" }));
-  await Promise.resolve();
+  await loading;
   expect(store.snapshot()).toEqual([]);
   expect(next.state).toBeUndefined();
 });
@@ -1388,7 +1467,7 @@ test("recovering a deleted source preserves its text, foreground error and unkno
   transport.read.mockResolvedValueOnce(
     diskText({ path: "a.txt", text: "base", revision: "a-base" }),
   );
-  await store.observe(draft, new AbortController().signal);
+  await readDraft(store, draft, new AbortController().signal);
   expect(draft.missing).toBe(false);
   expect(draft.notice).toBeUndefined();
   expect(draft.unknownSave).toBe(unknown);
@@ -1426,7 +1505,7 @@ test.each(["deletedDraft", "missingDraft"] as const)(
     transport.read.mockResolvedValueOnce(
       diskText({ path: "a.txt", text: "base", revision: "a-base" }),
     );
-    await store.observe(draft, new AbortController().signal);
+    await readDraft(store, draft, new AbortController().signal);
     expect(draft.notice).toBeUndefined();
     expect(draft.missing).toBe(false);
     expect(draft.state).toBe(state);
@@ -1458,7 +1537,7 @@ test("same-revision recovery preserves local editing history, Find and a foregro
   transport.read.mockResolvedValueOnce(
     diskText({ path: "a.txt", text: "base", revision: "a-base" }),
   );
-  await store.observe(draft, new AbortController().signal);
+  await readDraft(store, draft, new AbortController().signal);
   expect(draft.notice).toBeUndefined();
   expect(draft.missing).toBe(false);
   expect(draft.state).toBe(state);
@@ -1478,7 +1557,7 @@ test("same-revision observation preserves notices unrelated to a missing source"
   transport.read.mockResolvedValueOnce(
     diskText({ path: "a.txt", text: "base", revision: "a-base" }),
   );
-  await store.observe(draft, new AbortController().signal);
+  await readDraft(store, draft, new AbortController().signal);
   expect(draft.notice).toBe("fileCapacity");
 });
 
@@ -1493,7 +1572,7 @@ test("missing checks cannot override later same-path saves or another open draft
     deviceName: "Device",
     workspaceName: "Workspace",
   });
-  await vi.waitFor(() => expect(duplicate.state).toBeDefined());
+  await readDraft(store, duplicate, new AbortController().signal);
   transport.read.mockResolvedValueOnce(
     diskText({ path: "b.txt", text: "base", revision: "b-base" }),
   );
@@ -1546,29 +1625,33 @@ test("background observations preserve edits, recover missing status and cannot 
   transport.read.mockResolvedValueOnce(
     diskText({ path: "a.txt", text: "external", revision: "external" }),
   );
-  await store.observe(draft, signal);
+  await readDraft(store, draft, signal);
   expect(draft.state).toBe(state);
   expect(draft.revision).toBe("a-base");
   expect(draft.diskChanged).toBe(true);
-  transport.read.mockRejectedValueOnce(new ApiError("not_found", "missing"));
-  await store.observe(draft, signal);
+  const missing = new ApiError("not_found", "missing");
+  transport.read.mockRejectedValueOnce(missing);
+  expect((await readDraft(store, draft, signal)).error).toBe(missing);
   expect(draft.missing).toBe(true);
-  expect(draftProblem(draft)).toMatchObject({ code: "not_found", message: "missing" });
+  expect(draftProblem(draft)).toBeUndefined();
   transport.read.mockResolvedValueOnce(
     diskText({ path: "a.txt", text: "base", revision: "a-base" }),
   );
-  await store.observe(draft, signal);
+  await readDraft(store, draft, signal);
   expect(draft.missing).toBe(false);
   expect(draftProblem(draft)).toBeUndefined();
   expect(draft.state).toBe(state);
+  const started = deferred<void>();
   let finish!: (value: DiskText) => void;
   transport.read.mockImplementationOnce(
     () =>
       new Promise<DiskText>((resolve) => {
         finish = resolve;
+        started.resolve();
       }),
   );
-  const observing = store.observe(draft, signal);
+  const observing = readDraft(store, draft, signal);
+  await started.promise;
   store.deleted(store.capture("device", "workspace", "a.txt"));
   finish(diskText({ path: "a.txt", text: "base", revision: "a-base" }));
   await observing;
@@ -1602,7 +1685,7 @@ test("clean observations adopt matching disk metadata and preserve numeric selec
   current.meta.bom = true;
   current.raw = "\uFEFFFIRST\nx\nend";
   transport.read.mockResolvedValueOnce(current);
-  await store.observe(draft, new AbortController().signal);
+  await readDraft(store, draft, new AbortController().signal);
   expect(draft.state!.doc.toString()).toBe(current.text);
   expect(draft.baseText).toBe(current.text);
   expect(draft.baseRaw).toBe(current.raw);
@@ -1638,7 +1721,7 @@ test.each(["undo", "redo"])(
     transport.read.mockResolvedValueOnce(
       diskText({ path: "a.txt", text: "NEW\nFILE", revision: "external" }),
     );
-    await store.observe(draft, new AbortController().signal);
+    await readDraft(store, draft, new AbortController().signal);
     expect(undo({ state: draft.state!, dispatch })).toBe(false);
     expect(redo({ state: draft.state!, dispatch })).toBe(false);
     expect(draft.state!.doc.toString()).toBe("NEW\nFILE");
@@ -1654,8 +1737,13 @@ test("an observation that started clean keeps input made before its response arr
   const { store, draft } = await opened();
   expect(isDirty(draft)).toBe(false);
   const pending = deferred<DiskText>();
-  transport.read.mockReturnValueOnce(pending.promise);
-  const observing = store.observe(draft, new AbortController().signal);
+  const started = deferred<void>();
+  transport.read.mockImplementationOnce(() => {
+    started.resolve();
+    return pending.promise;
+  });
+  const observing = readDraft(store, draft, new AbortController().signal);
+  await started.promise;
   store.update(draft, draft.state!.update({ changes: { from: 4, insert: " local" } }).state);
   pending.resolve(diskText({ path: "a.txt", text: "external", revision: "external" }));
   await observing;
@@ -1676,7 +1764,7 @@ test("metadata-only observations preserve editing history", async () => {
   current.meta.bom = true;
   current.raw = "\uFEFFbse";
   transport.read.mockResolvedValueOnce(current);
-  await store.observe(draft, new AbortController().signal);
+  await readDraft(store, draft, new AbortController().signal);
   expect(draft.state!.doc.toString()).toBe("bse");
   expect(draft.baseRaw).toBe(current.raw);
   expect(draft.revision).toBe("new-format");
@@ -1696,7 +1784,7 @@ test("observations cannot confirm an unknown save or replace a file beyond editi
   transport.read.mockResolvedValueOnce(
     diskText({ path: "a.txt", text: "base", revision: "published" }),
   );
-  await store.observe(draft, new AbortController().signal);
+  await readDraft(store, draft, new AbortController().signal);
   expect(draft.unknownSave).toMatchObject({ target, raw: "base" });
   expect(draft.revision).toBe("a-base");
   expect(isDirty(draft)).toBe(true);
@@ -1708,8 +1796,111 @@ test("observations cannot confirm an unknown save or replace a file beyond editi
   transport.read.mockResolvedValueOnce(
     diskText({ path: "a.txt", text: "x".repeat(1025), revision: "too-large" }),
   );
-  await store.observe(draft, new AbortController().signal);
+  expect((await readDraft(store, draft, new AbortController().signal)).error).toMatchObject({
+    code: "limit_exceeded",
+  });
   expect(draft.state!.doc.toString()).toBe("base");
   expect(draft.revision).toBe("published");
-  expect(draft.observationError).toMatchObject({ code: "limit_exceeded" });
+  expect(draft.observationError).toBeUndefined();
+});
+
+test("a later observation recovers a draft whose first read failed before any text was available", async () => {
+  const store = new DraftStore();
+  store.observeDevices([{ id: "device", editorBytes: 1024 } as Device]);
+  const failure = new ApiError("io_error", "Network connection lost");
+  transport.read.mockRejectedValueOnce(failure);
+  const draft = store.open({ ...target, deviceName: "Device", workspaceName: "Workspace" });
+  expect((await readDraft(store, draft, new AbortController().signal)).error).toBe(failure);
+  expect(draft.state).toBeUndefined();
+  expect(draft.error).toBeUndefined();
+  transport.read.mockResolvedValueOnce(
+    diskText({ path: "a.txt", text: "recovered source", revision: "recovered" }),
+  );
+  await readDraft(store, draft, new AbortController().signal);
+  expect(store.find(target)).toBe(draft);
+  expect(draft.state?.doc.toString()).toBe("recovered source");
+  expect(draft.error).toBeUndefined();
+  expect(draft.operation).toBeUndefined();
+});
+
+test("a bodyless observation reports its read failure without storing a draft operation error", async () => {
+  const store = new DraftStore();
+  const device: Device = {
+    id: "device",
+    name: "Device",
+    status: "online",
+    lastSeenAt: null,
+    editorBytes: 3,
+  };
+  store.observeDevices([device]);
+  const draft = store.open(
+    { ...target, deviceName: "Device", workspaceName: "Workspace" },
+    diskText({ path: "a.txt", text: "base", revision: "base" }),
+  );
+  expect(draft.state).toBeUndefined();
+  store.observeDevices([{ ...device, editorBytes: 1024 }]);
+  const failure = new ApiError("io_error", "The source could not be read");
+  transport.read.mockRejectedValueOnce(failure);
+  expect((await readDraft(store, draft, new AbortController().signal)).error).toBe(failure);
+  expect(store.find(target)).toBe(draft);
+  expect(draft.state).toBeUndefined();
+  expect(draft.operation).toBeUndefined();
+  expect(draft.error).toBeUndefined();
+  expect(draft.observationError).toBeUndefined();
+});
+
+test.each(["connection", "offline", "version_mismatch"] as const)(
+  "an ordinary disk inspection reports %s without replacing a prior save failure",
+  async (failureKind) => {
+    const { store, draft } = await opened();
+    const saveFailure = new ApiError("permission_denied", "The save was denied");
+    draft.error = saveFailure;
+    const inspectionFailure =
+      failureKind === "connection"
+        ? new ApiError("io_error", "The connection was interrupted")
+        : new ApiError(failureKind, "The device cannot serve this request");
+    if (failureKind === "connection") inspectionFailure.category = "connection";
+    transport.read.mockRejectedValueOnce(inspectionFailure);
+
+    expect(await store.inspect(draft)).toEqual({ kind: "failed", error: inspectionFailure });
+    expect(draft.error).toBe(saveFailure);
+    expect(draft.operation).toBeUndefined();
+    expect(store.canSave(draft)).toBe(true);
+  },
+);
+
+test("cancelling an ordinary disk inspection frees the draft before an ignored late result", async () => {
+  const { store, draft } = await opened();
+  const pendingDisk = deferred<DiskText>();
+  transport.read.mockReturnValueOnce(pendingDisk.promise);
+  const request = new AbortController();
+  const inspecting = store.inspect(draft, request);
+  expect(draft.operation?.kind).toBe("checking");
+  expect(store.canSave(draft)).toBe(false);
+
+  request.abort();
+  expect(await inspecting).toEqual({ kind: "ignored" });
+  expect(draft.operation).toBeUndefined();
+  expect(store.canSave(draft)).toBe(true);
+
+  pendingDisk.resolve(diskText({ path: draft.path, text: "late disk", revision: "late" }));
+  await pendingDisk.promise;
+  expect(draft.state!.doc.toString()).toBe("base");
+  expect(draft.revision).toBe("a-base");
+  expect(draft.error).toBeUndefined();
+});
+
+test("an ordinary inspection cannot publish after the draft adopts another same-path source", async () => {
+  const { store, draft } = await opened();
+  const pendingDisk = deferred<DiskText>();
+  transport.read.mockReturnValueOnce(pendingDisk.promise);
+  const inspecting = store.inspect(draft);
+  const replacement = diskText({ path: draft.path, text: "replacement", revision: "replacement" });
+  store.replaceSource(draft, replacement);
+
+  pendingDisk.resolve(diskText({ path: draft.path, text: "old inspection", revision: "old" }));
+  expect(await inspecting).toEqual({ kind: "ignored" });
+  expect(draft.state!.doc.toString()).toBe(replacement.text);
+  expect(draft.revision).toBe(replacement.meta.revision);
+  expect(draft.operation).toBeUndefined();
 });

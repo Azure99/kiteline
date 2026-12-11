@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { ErrorNotice } from "../components/error-notice";
 import { Button } from "../components/ui/button";
@@ -12,7 +12,7 @@ import {
 import { ApiError } from "../lib/api";
 import type { DiskText } from "./content";
 import { DiskReader } from "./disk-reader";
-import { isDirty, type Draft, type DraftStore } from "./drafts";
+import { isDirty, requiresSaveConfirmation, type Draft, type DraftStore } from "./drafts";
 
 interface DiskDialog {
   disk?: DiskText;
@@ -24,38 +24,61 @@ export function useDraftDiskCheck({
   store,
   draft,
   unavailable,
+  active = true,
+  loading = false,
   onSaveAs,
 }: {
   store: DraftStore;
   draft: Draft;
   unavailable?: string;
+  active?: boolean;
+  loading?: boolean;
   onSaveAs?: () => void;
-}) {
+}): {
+  save(): Promise<void>;
+  check(intent?: "inspect" | "resolve-conflict"): Promise<void>;
+  available: boolean;
+  disabled: boolean;
+  dialog: ReactElement;
+} {
   const { t } = useTranslation();
   const [dialog, setDialog] = useState<DiskDialog>();
+  const inspection = useRef<AbortController | undefined>(undefined);
   const generation = useRef(0);
   useLayoutEffect(
     () => () => {
       generation.current++;
+      inspection.current?.abort();
     },
     [],
   );
   const busy = draft.operation?.kind;
   const available = !!(draft.path || draft.unknownSave);
-  const disabled = !!busy || !!unavailable || !available;
+  const disabled = loading || !!busy || !!unavailable || !available;
 
-  function close() {
+  useLayoutEffect(
+    () => () => inspection.current?.abort(),
+    [active, draft.path, draft.sourceVersion],
+  );
+
+  function close(): void {
     generation.current++;
+    inspection.current?.abort();
     setDialog(undefined);
   }
 
-  async function check(intent: "inspect" | "resolve-conflict" = "inspect") {
+  async function check(intent: "inspect" | "resolve-conflict" = "inspect"): Promise<void> {
+    if (disabled || draft.operation) return;
     const resolvingConflict = intent === "resolve-conflict";
+    const confirmsWrite = resolvingConflict || requiresSaveConfirmation(draft);
     const requestGeneration = ++generation.current;
     const previous = dialog;
     const showDiskText = previous?.showDiskText ?? !resolvingConflict;
-    if (resolvingConflict || previous) setDialog({ showDiskText });
-    const result = await store.check(draft);
+    if (resolvingConflict || previous) setDialog({ ...previous, showDiskText });
+    const request = new AbortController();
+    if (!confirmsWrite) inspection.current = request;
+    const result = confirmsWrite ? await store.check(draft) : await store.inspect(draft, request);
+    if (inspection.current === request) inspection.current = undefined;
     if (requestGeneration !== generation.current || !store.has(draft)) return;
 
     switch (result.kind) {
@@ -75,11 +98,7 @@ export function useDraftDiskCheck({
         return;
       }
       case "failed":
-        if (resolvingConflict || previous) {
-          setDialog({ showDiskText, error: result.error });
-        } else {
-          close();
-        }
+        setDialog({ showDiskText, error: result.error });
     }
   }
 
@@ -158,11 +177,7 @@ export function useDraftDiskCheck({
                 {t(($) => $.common.cancel)}
               </Button>
               {!!dialog.error && (
-                <Button
-                  variant="outline"
-                  disabled={disabled}
-                  onClick={() => void check("resolve-conflict")}
-                >
+                <Button variant="outline" disabled={disabled} onClick={() => void check()}>
                   {t(($) => $.files.checkDisk)}
                 </Button>
               )}

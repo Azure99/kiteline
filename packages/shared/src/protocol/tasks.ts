@@ -104,9 +104,7 @@ export interface TaskSnapshot {
 
 export interface DeviceTaskSummary {
   deviceId: string;
-  observedAt: string | null;
-  snapshot: TaskSnapshot | null;
-  current: boolean;
+  snapshot: TaskSnapshot;
 }
 
 export interface TaskOutput {

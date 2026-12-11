@@ -1,5 +1,6 @@
 import { ChangeSet, Text, type ChangeDesc, type Transaction } from "@codemirror/state";
 import type { SearchMatch, SearchResult } from "@kiteline/shared/protocol";
+import type { ReadIO } from "../lib/read-controller";
 import type { WorkspaceTarget } from "../lib/navigation";
 import { type Draft, type DraftStore } from "./drafts";
 import {
@@ -61,11 +62,14 @@ export class NavigationDocument {
     if (doc.toString() === baseText) this.mapDisk = searchPositionMapper(doc, doc, []);
   }
 
-  async prepareDisk(signal: AbortSignal) {
-    if (this.mapDisk) return;
+  async prepareDisk(signal: AbortSignal): Promise<ReturnType<typeof searchPositionMapper>> {
+    if (this.mapDisk) return this.mapDisk;
     const changes = await diffText(this.baseText, this.initial.toString(), signal);
-    if (signal.aborted) throw new DOMException("Text comparison cancelled", "AbortError");
-    this.mapDisk = searchPositionMapper(Text.of(this.baseText.split("\n")), this.initial, changes);
+    return searchPositionMapper(Text.of(this.baseText.split("\n")), this.initial, changes);
+  }
+
+  applyDiskMapping(mapping: ReturnType<typeof searchPositionMapper>): void {
+    this.mapDisk = mapping;
   }
 
   update(transactions: readonly Transaction[], current: Text) {
@@ -126,6 +130,11 @@ interface TrackedDraft {
   path: string;
   version: number;
   document: NavigationDocument;
+}
+
+interface PreparedDiskMapping {
+  document: NavigationDocument;
+  mapping: ReturnType<typeof searchPositionMapper>;
 }
 
 export class NavigationTracker implements NavigationPositions {
@@ -233,34 +242,41 @@ export class NavigationTracker implements NavigationPositions {
 
   snapshot = () => this.entries;
 
-  async setResult(result: SearchResult | undefined, signal: AbortSignal) {
-    if (this.disposed) return;
-    if (signal.aborted) throw new DOMException("Text comparison cancelled", "AbortError");
-    this.result = undefined;
+  async readResultMappings(
+    result: SearchResult | undefined,
+    io: ReadIO,
+    onResult?: (result: SearchResult | undefined) => void,
+  ): Promise<void> {
     const paths = new Set(result?.matches.map((match) => match.path));
-    this.paths = paths;
-    this.refresh();
-    if (!result) return;
-
-    // Keep disk candidates unpublished until their initial mappings are ready. Edits continue
-    // to accumulate against the documents captured at lookup start while this work is pending.
-    for (const path of paths) {
+    io.commit(() => {
       if (this.disposed) return;
-      if (!this.files.has(path)) {
+      this.result = undefined;
+      this.paths = paths;
+      for (const path of paths) {
+        if (this.files.has(path)) continue;
         const draft = this.store.find({ ...this.target, path });
         if (draft?.state) this.track(draft);
       }
-      const document = this.files.get(path)?.document;
-      if (document) await document.prepareDisk(signal);
+      this.refresh();
+    });
+    const mappings: PreparedDiskMapping[] = [];
+    for (const path of paths) {
+      io.signal.throwIfAborted();
+      const document = this.disposed ? undefined : this.files.get(path)?.document;
+      if (!document) continue;
+      const mapping = await document.prepareDisk(io.signal);
+      mappings.push({ document, mapping });
     }
-    if (this.disposed) return;
-    if (signal.aborted) throw new DOMException("Text comparison cancelled", "AbortError");
-
-    this.result = result;
-    for (const path of this.files.keys()) {
-      if (path !== this.request.origin.path && !paths.has(path)) this.files.delete(path);
-    }
-    this.refresh();
+    io.commit(() => {
+      if (this.disposed) return;
+      for (const { document, mapping } of mappings) document.applyDiskMapping(mapping);
+      this.result = result;
+      for (const path of this.files.keys()) {
+        if (path !== this.request.origin.path && !paths.has(path)) this.files.delete(path);
+      }
+      this.refresh();
+      onResult?.(result);
+    });
   }
 
   local(range: NameOccurrence) {

@@ -1,9 +1,11 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useRead } from "./lib/use-read";
+import { useState, type FormEvent, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { Copy, KeyRound } from "lucide-react";
 import { limits, type CliCredential, type Device } from "@kiteline/shared/protocol";
 import { api, post } from "./lib/api";
 import { useCopyFeedback } from "./lib/use-copy-feedback";
+import { useBrowserConnection } from "./devices/use-device-connection-status";
 import { ErrorNotice } from "./components/error-notice";
 import { Button } from "./components/ui/button";
 import { Input } from "./components/ui/input";
@@ -13,34 +15,38 @@ import { CliLogin } from "./cli/cli-command";
 export function Credentials({
   devices,
   loginCommand,
+  enabled,
 }: {
   devices: Device[];
   loginCommand: string;
-}) {
+  enabled: boolean;
+}): ReactElement {
   const { t, i18n } = useTranslation();
+  const connection = useBrowserConnection();
   const [credentials, setCredentials] = useState<CliCredential[]>();
   const [issued, setIssued] = useState<{ token: string; credential: CliCredential }>();
   const [noExpiry, setNoExpiry] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
   const { copied, copy, error: copyError, reset } = useCopyFeedback();
-  async function load() {
-    setBusy(true);
-    setError(undefined);
-    try {
-      setCredentials((await api<{ credentials: CliCredential[] }>("/api/credentials")).credentials);
-    } catch (error) {
-      setError(error);
-    } finally {
-      setBusy(false);
-    }
-  }
-  useEffect(() => {
-    void load();
-  }, []);
-  async function create(event: FormEvent<HTMLFormElement>) {
+  const {
+    busy: reading,
+    error: readError,
+    handle,
+    refresh,
+  } = useRead({
+    enabled,
+    resource: "/api/credentials",
+    read: ({ signal }) => api<{ credentials: CliCredential[] }>("/api/credentials", { signal }),
+    receive(result) {
+      setCredentials(result.credentials);
+    },
+  });
+  async function create(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
+    if (busy) return;
     const data = new FormData(event.currentTarget);
+    const finish = handle.beginWrite();
     setBusy(true);
     setError(undefined);
     try {
@@ -58,9 +64,12 @@ export function Credentials({
       setError(error);
     } finally {
       setBusy(false);
+      void finish();
     }
   }
-  async function revoke(id: string) {
+  async function revoke(id: string): Promise<void> {
+    if (busy) return;
+    const finish = handle.beginWrite();
     setBusy(true);
     setError(undefined);
     try {
@@ -71,6 +80,7 @@ export function Credentials({
       setError(error);
     } finally {
       setBusy(false);
+      void finish();
     }
   }
   return (
@@ -133,25 +143,30 @@ export function Credentials({
             />
             {t(($) => $.credentials.noExpiry)}
           </label>
-          <Button type="submit" disabled={busy || !devices.length}>
+          <Button type="submit" disabled={busy || !devices.length || (!credentials && reading)}>
             <KeyRound />
             {t(($) => $.credentials.issue)}
           </Button>
         </form>
       )}
-      {!!error && (
+      {!!(error ?? readError) && (
         <div role="alert">
-          <ErrorNotice error={error} />
+          <ErrorNotice error={error ?? readError} />
         </div>
       )}
       <div className="space-y-3 border-t border-border pt-4">
         <div className="flex items-center justify-between gap-2">
           <h3 className="font-medium">{t(($) => $.credentials.existing)}</h3>
-          <Button variant="ghost" disabled={busy} onClick={() => void load()}>
+          <Button variant="ghost" disabled={busy || reading} onClick={() => void refresh()}>
             {t(($) => $.common.refresh)}
           </Button>
         </div>
-        {busy && (
+        {!credentials && !readError && connection.status === "disconnected" && (
+          <p role="status" className="text-muted-foreground">
+            {t(($) => $.common.connectionUnknown)}
+          </p>
+        )}
+        {(busy || reading) && connection.status !== "disconnected" && (
           <p role="status" className="text-muted-foreground">
             {t(($) => $.common.processing)}
           </p>

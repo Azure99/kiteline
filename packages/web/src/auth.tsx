@@ -1,10 +1,10 @@
 import { ErrorNotice } from "./components/error-notice";
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type ReactElement } from "react";
 import { ArrowRight, Terminal } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { AppearanceMenu } from "./components/appearance-menu";
 import { LanguageMenu } from "./components/language-menu";
-import { submitAuth } from "./lib/auth-request";
+import { recoveryGuide, submitAuth } from "./lib/auth-request";
 import { useServerVersion } from "./lib/release";
 import { appVersion } from "@kiteline/shared/protocol";
 import { Button } from "./components/ui/button";
@@ -22,11 +22,16 @@ export interface LoginSession {
   expiresAt: string;
 }
 
-export function Auth({ initialized, onLogin }: { initialized: boolean; onLogin: () => void }) {
+export function Auth({
+  initialized,
+  onLogin,
+}: {
+  initialized: boolean;
+  onLogin: () => void;
+}): ReactElement {
   const { t, i18n } = useTranslation();
   const version = useServerVersion() ?? appVersion;
-  const chinese = i18n.language.startsWith("zh");
-  const recoveryGuide = `https://github.com/Azure99/kiteline/blob/v${version}/docs/guide/server${chinese ? "" : ".en"}.md#${chinese ? "重置初始化-token-与密码" : "reset-the-setup-token-or-password"}`;
+  const guide = recoveryGuide(version, i18n.language);
   const recoveryTitle = initialized
     ? t(($) => $.auth.resetPassword)
     : t(($) => $.auth.newSetupToken);
@@ -97,7 +102,7 @@ export function Auth({ initialized, onLogin }: { initialized: boolean; onLogin: 
               />
             </label>
             <p id="password-help" className="text-xs text-muted-foreground">
-              {t(($) => $.auth.passwordHelp)}
+              {!initialized && t(($) => $.auth.passwordHelp)}
             </p>
           </div>
           {!!error && (
@@ -131,7 +136,7 @@ export function Auth({ initialized, onLogin }: { initialized: boolean; onLogin: 
               </pre>
               <p>{t(($) => $.auth.restart)}</p>
               <a
-                href={recoveryGuide}
+                href={guide}
                 target="_blank"
                 rel="noreferrer"
                 className="inline-block text-primary underline underline-offset-4"

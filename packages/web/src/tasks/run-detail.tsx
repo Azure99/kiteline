@@ -1,4 +1,13 @@
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useRead } from "../lib/use-read";
+import { useDeviceDisplayStates } from "../devices/use-device-connection-status";
+import {
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactElement,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { Tabs } from "@base-ui/react/tabs";
 import { Copy, RefreshCw, Square } from "lucide-react";
@@ -10,6 +19,7 @@ import { IconButton } from "../components/icon-button";
 import { ErrorNotice } from "../components/error-notice";
 import { taskTime } from "./form";
 import { mergeOutput, type StreamOutput } from "./output-text";
+import { taskResource } from "./read-resource";
 
 type Stream = "stdout" | "stderr";
 
@@ -23,13 +33,12 @@ export function RunDetail({
   taskId: string;
   runId: string;
   online: boolean;
-}) {
+}): ReactElement {
   const { t, i18n } = useTranslation();
+  const displayState = useDeviceDisplayStates()(deviceId);
   const [run, setRun] = useState<TaskRun>();
-  const [error, setError] = useState<unknown>();
   const [actionError, setActionError] = useState<unknown>();
   const [busy, setBusy] = useState(false);
-  const [refresh, setRefresh] = useState(0);
   const [stream, setStream] = useState<Stream>("stdout");
   const stderrTab = useRef<HTMLButtonElement>(null);
   const [copied, setCopied] = useState<Stream>();
@@ -39,28 +48,32 @@ export function RunDetail({
     stderr: { chunks: [], nextOffset: 0, carry: "" },
   });
   const [output, setOutput] = useState(outputs.current);
-  useEffect(() => {
-    if (!online) return;
-    let disposed = false,
-      inFlight = false;
-    let timer: ReturnType<typeof setTimeout>;
-    let abort = new AbortController();
-    async function poll() {
-      if (disposed || document.hidden || inFlight) return;
-      inFlight = true;
-      abort = new AbortController();
-      let again = true,
-        more = false;
+  const pollTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  function cancelPoll(): void {
+    clearTimeout(pollTimer.current);
+    pollTimer.current = undefined;
+  }
+  function schedulePoll(delay: number): void {
+    cancelPoll();
+    pollTimer.current = setTimeout(() => handle.invalidate(), delay);
+  }
+  const { error, handle, refresh } = useRead({
+    enabled: online,
+    resource: taskResource({ deviceId, taskId }),
+    dependencies: [deviceId, taskId, runId],
+    cancelled: cancelPoll,
+    read: async ({ signal, commit }) => {
+      cancelPoll();
+      let moreOutput = false;
       try {
-        const next = await rpc(deviceId, "runs.get", { runId }, abort.signal);
-        if (next.taskId !== taskId)
+        const nextRun = await rpc(deviceId, "runs.get", { runId }, signal);
+        if (nextRun.taskId !== taskId)
           throw new ApiError("not_found", "Run does not belong to this task");
-        if (disposed || abort.signal.aborted) return;
-        setRun(next);
+        if (!commit(() => setRun(nextRun))) return;
         let complete = true;
         for (const name of ["stdout", "stderr"] as const) {
           const previous = outputs.current[name];
-          const storedBytes = next.output[name === "stdout" ? "stdoutBytes" : "stderrBytes"];
+          const storedBytes = nextRun.output[name === "stdout" ? "stdoutBytes" : "stderrBytes"];
           const piece = await rpc(
             deviceId,
             "runs.output",
@@ -69,55 +82,39 @@ export function RunDetail({
               stream: name,
               offset: storedBytes < previous.nextOffset ? 0 : previous.nextOffset,
             },
-            abort.signal,
+            signal,
           );
-          if (disposed || abort.signal.aborted) return;
           const merged = mergeOutput(previous, piece);
-          if (merged.reset) setOutputChanged(true);
-          if (merged.output !== previous) {
-            outputs.current = {
-              ...outputs.current,
-              [name]: merged.output,
-            };
-            setOutput(outputs.current);
-          }
-          if (!merged.final) complete = false;
-          if (merged.hasUnreadBytes && piece.nextOffset > piece.offset) more = true;
+          if (
+            !commit(() => {
+              if (merged.reset) setOutputChanged(true);
+              if (merged.output !== previous) {
+                outputs.current = { ...outputs.current, [name]: merged.output };
+                setOutput(outputs.current);
+              }
+            })
+          )
+            return;
+          complete = complete && merged.final;
+          moreOutput = moreOutput || (merged.hasUnreadBytes && piece.nextOffset > piece.offset);
         }
-        again = taskRunActive(next.state) || !complete;
-        setError(undefined);
+        if (taskRunActive(nextRun.state) || !complete) schedulePoll(moreOutput ? 0 : outputPollMs);
       } catch (cause) {
-        if (!disposed && !abort.signal.aborted) {
-          setError(cause);
-          if (cause instanceof ApiError && cause.code === "not_found") again = false;
-        }
-      } finally {
-        inFlight = false;
-        if (!disposed && !document.hidden && again)
-          timer = setTimeout(() => void poll(), more ? 0 : outputPollMs);
+        if (signal.aborted) throw cause;
+        if (cause instanceof ApiError && cause.code === "not_found") throw cause;
+        schedulePoll(moreOutput ? 0 : outputPollMs);
+        throw cause;
       }
-    }
-    function visibility() {
-      clearTimeout(timer);
-      if (document.hidden) abort.abort();
-      else void poll();
-    }
-    void poll();
-    document.addEventListener("visibilitychange", visibility);
-    return () => {
-      disposed = true;
-      abort.abort();
-      clearTimeout(timer);
-      document.removeEventListener("visibilitychange", visibility);
-    };
-  }, [deviceId, taskId, runId, online, refresh]);
+    },
+  });
   useEffect(() => {
     if (!copied) return;
     const timer = setTimeout(() => setCopied(undefined), 1800);
     return () => clearTimeout(timer);
   }, [copied]);
-  async function stop() {
+  async function stop(): Promise<void> {
     if (!online || busy || !window.confirm(t(($) => $.schedules.stopConfirm))) return;
+    const finish = handle.beginWrite();
     setBusy(true);
     setActionError(undefined);
     try {
@@ -126,7 +123,7 @@ export function RunDetail({
       setActionError(cause);
     } finally {
       setBusy(false);
-      setRefresh((n) => n + 1);
+      void finish();
     }
   }
   async function copy() {
@@ -163,7 +160,7 @@ export function RunDetail({
           <IconButton
             label={t(($) => $.common.refresh)}
             disabled={!online}
-            onClick={() => setRefresh((n) => n + 1)}
+            onClick={() => void refresh()}
           >
             <RefreshCw />
           </IconButton>
@@ -238,8 +235,12 @@ export function RunDetail({
             {t(($) => $.schedules.outputChanged)}
           </p>
         )}
-        {!run && !error && online && (
-          <p className="text-sm text-muted-foreground">{t(($) => $.common.loading)}</p>
+        {!run && !error && (
+          <p className="text-sm text-muted-foreground">
+            {displayState.status === "online"
+              ? t(($) => $.common.loading)
+              : t(($) => $.common[displayState.text])}
+          </p>
         )}
       </div>
       {!notStarted && (
