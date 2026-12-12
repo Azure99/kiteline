@@ -20,26 +20,23 @@ interface ComparisonRef extends GitComparisonBase {
   oid: string;
   symbolicTarget: string;
 }
-interface ComparisonContext {
-  result: GitComparison;
+type ComparisonMenu = Pick<GitComparison, "bases" | "defaultBaseRef" | "baseRef">;
+interface ComparisonSelection {
   head: HeadIdentity;
-  baseOid?: string;
+  menu: ComparisonMenu;
+  base?: ComparisonRef;
 }
 const comparisonEnvelopeReserveBytes = 256;
 const defaultBranchNames: readonly string[] = ["main", "master"];
 
-async function readComparisonContext(
-  repo: Repo,
-  selectedBaseRef: string | undefined,
-  signal: AbortSignal,
-): Promise<ComparisonContext> {
-  const head = await headIdentity(repo.rootPath, signal);
+async function readComparisonRefs(repo: Repo, signal: AbortSignal): Promise<ComparisonRef[]> {
   const output = await gitRead(
     repo.rootPath,
     [
       "for-each-ref",
       "--color=never",
       "--format=%(refname)%00%(objectname)%00%(symref)%00",
+      "--",
       "refs/heads/",
       "refs/remotes/",
     ],
@@ -53,7 +50,15 @@ async function readComparisonContext(
     const prefix = ref.startsWith("refs/heads/") ? "refs/heads/" : "refs/remotes/";
     refs.push({ ref, name: ref.slice(prefix.length), oid, symbolicTarget });
   }
-  const candidates = refs.filter((item) => item.ref !== head.symbolicRef && !item.symbolicTarget);
+  return refs;
+}
+
+async function readDefaultComparisonBase(
+  repo: Repo,
+  refs: ComparisonRef[],
+  candidates: ComparisonRef[],
+  signal: AbortSignal,
+): Promise<string | undefined> {
   const candidateRefs = new Set(
     candidates.map((candidate: ComparisonRef): string => candidate.ref),
   );
@@ -63,57 +68,79 @@ async function readComparisonContext(
     const remoteName = item.ref.slice("refs/remotes/".length, -"/HEAD".length);
     remoteHeadTargets.set(remoteName, item.symbolicTarget);
   }
-  let defaultBaseRef: string | undefined = remoteHeadTargets.get("origin");
-  if (defaultBaseRef !== undefined && !candidateRefs.has(defaultBaseRef))
-    defaultBaseRef = undefined;
-  if (defaultBaseRef === undefined) {
-    const remoteOutput = await gitRead(repo.rootPath, ["remote"], signal);
-    const remoteNames = commandLine(remoteOutput.bytes)
-      .split("\n")
-      .filter((name: string): boolean => name.length > 0)
-      .sort();
-    const preferredBaseRefs: (string | undefined)[] = [];
-    if (remoteNames.includes("origin")) {
-      for (const name of defaultBranchNames) preferredBaseRefs.push(`refs/remotes/origin/${name}`);
-    }
-    for (const remoteName of [...remoteHeadTargets.keys()].sort()) {
-      if (remoteName === "origin") continue;
-      preferredBaseRefs.push(remoteHeadTargets.get(remoteName));
-    }
+  const originHeadRef = remoteHeadTargets.get("origin");
+  if (originHeadRef !== undefined && candidateRefs.has(originHeadRef)) return originHeadRef;
+
+  const remoteOutput = await gitRead(repo.rootPath, ["remote"], signal);
+  const remoteNames = commandLine(remoteOutput.bytes)
+    .split("\n")
+    .filter((name: string): boolean => name.length > 0)
+    .sort();
+  if (remoteNames.includes("origin")) {
     for (const name of defaultBranchNames) {
-      for (const remoteName of remoteNames) {
-        if (remoteName === "origin") continue;
-        preferredBaseRefs.push(`refs/remotes/${remoteName}/${name}`);
-      }
+      const ref = `refs/remotes/origin/${name}`;
+      if (candidateRefs.has(ref)) return ref;
     }
-    for (const name of defaultBranchNames) {
-      preferredBaseRefs.push(`refs/heads/${name}`);
-    }
-    defaultBaseRef = preferredBaseRefs.find(
-      (ref: string | undefined): ref is string => ref !== undefined && candidateRefs.has(ref),
-    );
   }
+  for (const remoteName of [...remoteHeadTargets.keys()].sort()) {
+    if (remoteName === "origin") continue;
+    const ref = remoteHeadTargets.get(remoteName);
+    if (ref !== undefined && candidateRefs.has(ref)) return ref;
+  }
+  for (const name of defaultBranchNames) {
+    for (const remoteName of remoteNames) {
+      if (remoteName === "origin") continue;
+      const ref = `refs/remotes/${remoteName}/${name}`;
+      if (candidateRefs.has(ref)) return ref;
+    }
+  }
+  for (const name of defaultBranchNames) {
+    const ref = `refs/heads/${name}`;
+    if (candidateRefs.has(ref)) return ref;
+  }
+  return undefined;
+}
+
+async function readComparisonSelection(
+  repo: Repo,
+  selectedBaseRef: string | undefined,
+  signal: AbortSignal,
+): Promise<ComparisonSelection> {
+  const head = await headIdentity(repo.rootPath, signal);
+  const refs = await readComparisonRefs(repo, signal);
+  const candidates = refs.filter((item: ComparisonRef): boolean => {
+    if (item.ref === head.symbolicRef) return false;
+    return !item.symbolicTarget;
+  });
+  const defaultBaseRef = await readDefaultComparisonBase(repo, refs, candidates, signal);
   const baseRef = selectedBaseRef ?? defaultBaseRef;
-  const result: GitComparison = {
-    bases: candidates.map(({ ref, name }) => ({ ref, name })),
+  const menu: ComparisonMenu = {
+    bases: candidates.map(({ ref, name }: ComparisonRef): GitComparisonBase => ({ ref, name })),
     defaultBaseRef,
     baseRef,
-    files: [],
   };
-  if (
-    Buffer.byteLength(JSON.stringify(result)) + comparisonEnvelopeReserveBytes >
-    agentLimits.resultBytes
-  )
+  const envelopeBytes =
+    Buffer.byteLength(JSON.stringify({ ...menu, files: [] })) + comparisonEnvelopeReserveBytes;
+  if (envelopeBytes > agentLimits.resultBytes)
     throw new AppError("limit_exceeded", "Comparison branch list exceeds the size limit");
-  if (baseRef === undefined) return { result, head };
-  const base = candidates.find((item) => item.ref === baseRef);
+  if (baseRef === undefined) return { head, menu };
+  const base = candidates.find((item: ComparisonRef): boolean => item.ref === baseRef);
   if (!base) throw new AppError("invalid_argument", "Select an available comparison branch");
-  if (head.oid === null) return { result, head, baseOid: base.oid };
-  const mergeBase = await gitRead(repo.rootPath, ["merge-base", head.oid, base.oid], signal, {
+  return { head, menu, base };
+}
+
+async function readMergeBaseOid(
+  repo: Repo,
+  head: HeadIdentity,
+  baseOid: string,
+  signal: AbortSignal,
+): Promise<string | undefined> {
+  if (head.oid === null) return undefined;
+  const mergeBase = await gitRead(repo.rootPath, ["merge-base", head.oid, baseOid], signal, {
     allowedCodes: [0, 1],
   });
-  if (mergeBase.code === 0) result.mergeBaseOid = commandLine(mergeBase.bytes);
-  return { result, head, baseOid: base.oid };
+  if (mergeBase.code === 0) return commandLine(mergeBase.bytes);
+  return undefined;
 }
 
 async function readComparisonChanges(
@@ -140,7 +167,7 @@ async function readComparisonChanges(
 
 export async function compare({
   repo,
-  baseRef,
+  baseRef: selectedBaseRef,
   offset,
   expectedListToken,
   signal,
@@ -151,23 +178,30 @@ export async function compare({
   expectedListToken?: string;
   signal: AbortSignal;
 }): Promise<GitComparison> {
-  const { result, head, baseOid } = await readComparisonContext(repo, baseRef, signal);
+  const { head, menu, base } = await readComparisonSelection(repo, selectedBaseRef, signal);
+  const result: GitComparison = {
+    ...menu,
+    files: [],
+  };
+  if (base !== undefined)
+    result.mergeBaseOid = await readMergeBaseOid(repo, head, base.oid, signal);
   if (result.mergeBaseOid === undefined) {
     if (expectedListToken !== undefined)
       throw new AppError("conflict", "Comparison list has changed; read again from the first page");
     return result;
   }
   const hash = createHash("sha256").update(
-    JSON.stringify([repo.id, head, result.baseRef, baseOid, result.mergeBaseOid]),
+    JSON.stringify([repo.id, head, result.baseRef, base?.oid, result.mergeBaseOid]),
   );
   // Include the full base menu in every page's envelope, with space for the token and offset.
-  const envelopeBytes = Buffer.byteLength(JSON.stringify(result)) + comparisonEnvelopeReserveBytes;
-  let pageBytes = envelopeBytes;
+  const pageEnvelopeBytes =
+    Buffer.byteLength(JSON.stringify(result)) + comparisonEnvelopeReserveBytes;
+  let pageBytes = pageEnvelopeBytes;
   let count = 0;
   let full = false;
   const addFile = (file: GitComparisonFile): void => {
     const size = Buffer.byteLength(JSON.stringify(file)) + 1;
-    if (size + envelopeBytes > agentLimits.resultBytes)
+    if (size + pageEnvelopeBytes > agentLimits.resultBytes)
       throw new AppError("limit_exceeded", "A comparison file entry exceeds the size limit");
     if (count++ < offset || full) return;
     if (
@@ -210,8 +244,6 @@ export async function compare({
     throw new AppError("conflict", "Comparison list has changed; read again from the first page");
   const nextOffset = offset + result.files.length;
   if (nextOffset < count) result.nextOffset = nextOffset;
-  if (Buffer.byteLength(JSON.stringify(result)) > agentLimits.resultBytes)
-    throw new AppError("limit_exceeded", "Comparison branch list exceeds the size limit");
   return result;
 }
 
@@ -222,11 +254,13 @@ export async function compareDiff(
   signal: AbortSignal,
 ): Promise<GitDiff> {
   path = relativePath(path);
-  const { result } = await readComparisonContext(repo, baseRef, signal);
-  if (result.mergeBaseOid === undefined)
+  const { head, base } = await readComparisonSelection(repo, baseRef, signal);
+  const mergeBaseOid =
+    base === undefined ? undefined : await readMergeBaseOid(repo, head, base.oid, signal);
+  if (mergeBaseOid === undefined)
     throw new AppError("conflict", "Comparison branches have no common commit");
   let change: RawChange | undefined;
-  await readComparisonChanges(repo, result.mergeBaseOid, signal, (item: RawChange): void => {
+  await readComparisonChanges(repo, mergeBaseOid, signal, (item: RawChange): void => {
     if (item.path === path) change = item;
   });
   if (change === undefined)
@@ -235,7 +269,7 @@ export async function compareDiff(
     });
   let binary = false;
   const paths = change.oldPath === undefined ? [path] : [change.oldPath, path];
-  const args = ["diff", ...diffOptions, "--find-renames", result.mergeBaseOid];
+  const args = ["diff", ...diffOptions, "--find-renames", mergeBaseOid];
   const statistics = numstatReader((item, isBinary): void => {
     if (item.path === path) binary = isBinary;
   });
