@@ -9,6 +9,7 @@ import type {
   RpcResult,
 } from "@kiteline/shared/protocol";
 import { apiError, ApiError, cancelRequest, rpcReply } from "../lib/api";
+import { readController } from "../lib/read-controller";
 
 export interface GitTarget {
   deviceId: string;
@@ -40,7 +41,6 @@ interface GitActivity {
     cancelError?: Error;
   };
   completion?: GitCompletion;
-  revision: number;
 }
 const key = (target: GitTarget) => `${target.deviceId}:${target.workspaceId}:${target.repoId}`;
 
@@ -73,10 +73,9 @@ export class GitActions {
   private notifyMessage(target: GitTarget) {
     for (const listener of this.messageListeners.get(key(target)) ?? []) listener();
   }
-  get(target: GitTarget) {
+  get(target: GitTarget): GitActivity {
     let value = this.entries.get(key(target));
-    if (!value)
-      this.entries.set(key(target), (value = { message: "", messageVersion: 0, revision: 0 }));
+    if (!value) this.entries.set(key(target), (value = { message: "", messageVersion: 0 }));
     return value;
   }
   clear() {
@@ -97,6 +96,7 @@ export class GitActions {
   ): Promise<GitCompletion | undefined> {
     const value = this.get(target);
     if (value.request) return;
+    const finishReads = readController.beginWrite(value);
     const request = {
       id: newId(),
       method,
@@ -136,10 +136,10 @@ export class GitActions {
       } as GitCompletion;
     } finally {
       window.removeEventListener("kiteline:event", progress);
+      void finishReads();
     }
     value.request = undefined;
     value.completion = completion;
-    value.revision++;
     if (
       completion.outcome === "succeeded" &&
       method === "git.commit" &&

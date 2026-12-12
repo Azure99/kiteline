@@ -1,8 +1,16 @@
+import { useDeviceDisplayStates } from "../devices/use-device-connection-status";
 import { ErrorNotice } from "../components/error-notice";
 import { useTranslation } from "react-i18next";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type Ref,
+  type ReactElement,
+} from "react";
 import { ArrowLeft, ChevronDown, GitCommitHorizontal, GitBranch } from "lucide-react";
-import type { Commit, CommitFiles, GitHistory } from "@kiteline/shared/protocol";
+import type { Commit, CommitFiles } from "@kiteline/shared/protocol";
 import { Button } from "../components/ui/button";
 import { IconButton } from "../components/icon-button";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../components/ui/menu";
@@ -14,124 +22,95 @@ import {
   DialogTrigger,
 } from "../components/ui/dialog";
 import { rpc } from "../lib/api";
+import type { ReadIO } from "../lib/read-controller";
+import { useRepoRead, type RepoReadPrerequisite } from "./use-repos";
 import { useMobile } from "../lib/use-mobile";
 import { type DiffTarget } from "./diff-view";
 import { GitFilePath } from "./view-header";
 import { PageFooter } from "./page-footer";
+import { HistoryPages, type HistoryPage } from "./history-pages";
 
 export interface HistorySelection {
   commit?: Commit;
   parent?: string;
 }
 
+export interface HistoryViewHandle {
+  refresh(): void;
+}
+
 interface Props {
+  ref?: Ref<HistoryViewHandle>;
   deviceId: string;
   workspaceId: string;
   repoId: string;
   active: boolean;
   visible: boolean;
-  refreshKey: number;
   headOid?: string | null;
   target?: DiffTarget;
   onTarget(target: DiffTarget, focusContent?: boolean): void;
   selection: HistorySelection;
   onBranch?: (oid: string) => void;
+  discovery: RepoReadPrerequisite;
+  resource: object;
 }
-export function HistoryView(props: Props) {
+export function HistoryView({ ref, ...props }: Props): ReactElement {
+  const displayState = useDeviceDisplayStates();
   const { t, i18n } = useTranslation();
 
-  const { deviceId, workspaceId, repoId, active, refreshKey, headOid } = props;
-  const [value, setValue] = useState<GitHistory>();
-  const [offset, setOffset] = useState(0);
+  const { deviceId, workspaceId, repoId, active, headOid } = props;
+  const commitReader = useRef<HistoryViewHandle>(null);
+  const [shown, setShown] = useState<HistoryPage>();
+  const [pages] = useState(() => new HistoryPages(deviceId, workspaceId, repoId));
+  const value = shown?.value;
+  const offset = shown?.offset ?? 0;
   const [selected, setSelected] = useState<Commit | undefined>(props.selection.commit);
   function selectCommit(commit?: Commit) {
     props.selection.commit = commit;
     props.selection.parent = commit?.parents[0];
     setSelected(commit);
   }
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<unknown>();
-  const request = useRef<{
-    controller: AbortController;
-    position: { anchor?: string; offset: number };
-    headOid?: string | null;
-  }>(undefined);
-  const pages = useRef<number[]>([]);
-  const position = useRef<{ anchor?: string; offset: number }>({ offset: 0 });
-  const lastRefresh = useRef(refreshKey);
-  const load = useCallback(
-    async (nextPosition = position.current, visited = pages.current) => {
-      if (!active) return;
-      const { anchor, offset } = nextPosition;
-      request.current?.controller.abort();
-      const controller = new AbortController();
-      const pending: NonNullable<typeof request.current> = { controller, position: nextPosition };
-      request.current = pending;
-      setBusy(true);
-      setError(undefined);
-      try {
-        const result = await rpc(
-          deviceId,
-          "git.history",
-          { workspaceId, repoId, anchorOid: anchor, offset },
-          controller.signal,
-        );
-        if (controller.signal.aborted) return;
-        position.current = { anchor: result.anchorOid, offset };
-        pages.current = visited;
-        setValue(result);
-        setOffset(offset);
-        if (pending.headOid !== undefined && result.anchorOid !== (pending.headOid ?? undefined))
-          void load({ offset: 0 }, []);
-      } catch (error) {
-        if (!controller.signal.aborted) setError(error);
-      } finally {
-        if (request.current === pending) {
-          request.current = undefined;
-          setBusy(false);
-        }
+  const {
+    busy,
+    error: shownError,
+    refresh,
+  } = useRepoRead(repoId, props.discovery, {
+    enabled: active && !selected,
+    dependencies: [deviceId, workspaceId, repoId, headOid],
+    resource: props.resource,
+    read: (io) => pages.read(io, headOid),
+    receive: (page) => {
+      pages.receive(page);
+      setShown(page);
+    },
+  });
+  useImperativeHandle(ref, () => ({
+    refresh() {
+      if (selected) commitReader.current?.refresh();
+      else {
+        pages.first();
+        void refresh();
       }
     },
-    [deviceId, workspaceId, repoId, active],
-  );
-  useEffect(() => {
-    const changed = lastRefresh.current !== refreshKey;
-    // A refresh in another view must not reset this reader when it becomes active again.
-    lastRefresh.current = refreshKey;
-    if (active) void load(changed ? { offset: 0 } : undefined, changed ? [] : undefined);
-    return () => request.current?.controller.abort();
-  }, [active, load, refreshKey]);
-  useEffect(() => {
-    if (!active || headOid === undefined) return;
-    const pending = request.current;
-    if ((pending?.position ?? position.current).offset !== 0) return;
-    if (pending) pending.headOid = headOid;
-    else if (position.current.anchor !== (headOid ?? undefined)) void load({ offset: 0 }, []);
-  }, [active, headOid, load]);
+  }));
+
   return (
     <>
       {!active && props.visible && (
         <div className="shrink-0">
           <p role="status" className="px-4 py-2 text-xs text-muted-foreground">
-            {value ? t(($) => $.git.historyUnavailable) : t(($) => $.common.deviceOffline)}
+            {t(($) => $.common[displayState(deviceId).text])}
           </p>
         </div>
       )}
-      {active && busy && value && (
-        <div className="shrink-0">
-          <p role="status" className="px-4 py-2 text-xs text-muted-foreground">
-            {t(($) => $.git.historyRefreshing)}
-          </p>
-        </div>
-      )}
-      {!!error && (
+      {!!shownError && (
         <div className="shrink-0">
           <div
             role="alert"
             className="max-h-24 overflow-auto px-4 py-2 text-xs break-words text-destructive"
           >
             {value && <p>{t(($) => $.git.historyStale)}</p>}
-            <ErrorNotice error={error} />
+            <ErrorNotice error={shownError} />
           </div>
         </div>
       )}
@@ -159,7 +138,7 @@ export function HistoryView(props: Props) {
           ))}
           {!value?.commits.length && (
             <p role="status" className="p-4 text-sm text-muted-foreground">
-              {error || !active
+              {shownError || !active
                 ? ""
                 : busy || !value
                   ? t(($) => $.common.reading)
@@ -176,20 +155,14 @@ export function HistoryView(props: Props) {
           previousLabel={t(($) => $.git.previousHistory)}
           previousDisabled={!active || busy || offset === 0}
           onPrevious={() => {
-            const offset = pages.current.at(-1) ?? 0;
-            void load(
-              { anchor: offset === 0 ? undefined : position.current.anchor, offset },
-              pages.current.slice(0, -1),
-            );
+            pages.previous();
+            void refresh();
           }}
           nextLabel={t(($) => $.git.nextHistory)}
           nextDisabled={!active || busy || value?.nextOffset === undefined}
           onNext={() => {
-            if (value?.nextOffset !== undefined)
-              void load({ anchor: position.current.anchor, offset: value.nextOffset }, [
-                ...pages.current,
-                offset,
-              ]);
+            pages.next();
+            void refresh();
           }}
         />
       </div>
@@ -197,6 +170,7 @@ export function HistoryView(props: Props) {
         <CommitView
           key={selected.oid}
           {...props}
+          ref={commitReader}
           commit={selected}
           onBack={() => selectCommit(undefined)}
         />
@@ -205,27 +179,27 @@ export function HistoryView(props: Props) {
   );
 }
 function CommitView({
+  ref,
   deviceId,
   workspaceId,
   repoId,
   commit,
   active,
   visible,
-  refreshKey,
   onBack,
   onBranch,
   target,
   onTarget,
   selection,
-}: Props & { commit: Commit; onBack: () => void }) {
+  discovery,
+  resource,
+}: Props & { commit: Commit; onBack: () => void }): ReactElement {
   const { t } = useTranslation();
 
   const [parent, setParent] = useState(selection.parent ?? commit.parents[0]);
   const [value, setValue] = useState<CommitFiles>();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<unknown>();
-  const request = useRef<AbortController>(undefined);
   const offsets = useRef<number[]>([0]);
+  const requestedOffset = useRef<number>(undefined);
   const list = useRef<HTMLElement>(null);
   const listScroll = useRef<{ top: number; left: number; path?: string; offset?: number }>({
     top: 0,
@@ -246,52 +220,60 @@ function CommitView({
       : kept.top;
     element.scrollLeft = kept.left;
   }, [value, visible]);
-  const load = useCallback(
-    async (offset = 0) => {
-      if (!active) return;
-      request.current?.abort();
-      const controller = new AbortController();
-      request.current = controller;
-      setBusy(true);
-      setError(undefined);
-      try {
-        let next: CommitFiles | undefined;
-        for (const pageOffset of offset === 0 ? offsets.current : [offset]) {
-          const page = await rpc(
-            deviceId,
-            "git.commitFiles",
-            { workspaceId, repoId, commitOid: commit.oid, parentOid: parent, offset: pageOffset },
-            controller.signal,
-          );
-          if (controller.signal.aborted) return;
-          next = next ? { ...page, files: [...next.files, ...page.files] } : page;
-        }
-        if (!next) return;
-        if (offset > 0 && !offsets.current.includes(offset)) offsets.current.push(offset);
-        const result = next;
-        setValue((old) =>
-          offset > 0 && old ? { ...result, files: [...old.files, ...result.files] } : result,
-        );
-      } catch (error) {
-        if (!controller.signal.aborted) setError(error);
-      } finally {
-        if (request.current === controller) {
-          request.current = undefined;
-          setBusy(false);
-        }
-      }
+  async function readFiles({ signal, recovered }: ReadIO): Promise<CommitFiles> {
+    const offset = recovered ? undefined : requestedOffset.current;
+    const pageOffsets = offset === undefined ? [...offsets.current] : [offset];
+    const previous = offset !== undefined && offset > 0 ? value : undefined;
+    let result = await rpc(
+      deviceId,
+      "git.commitFiles",
+      {
+        workspaceId,
+        repoId,
+        commitOid: commit.oid,
+        parentOid: parent,
+        offset: pageOffsets[0] ?? 0,
+      },
+      signal,
+    );
+    if (previous) result = { ...result, files: [...previous.files, ...result.files] };
+    for (const pageOffset of pageOffsets.slice(1)) {
+      const page = await rpc(
+        deviceId,
+        "git.commitFiles",
+        { workspaceId, repoId, commitOid: commit.oid, parentOid: parent, offset: pageOffset },
+        signal,
+      );
+      result = { ...page, files: [...result.files, ...page.files] };
+    }
+    return result;
+  }
+  const {
+    busy,
+    error: shownError,
+    handle,
+  } = useRepoRead(repoId, discovery, {
+    enabled: active,
+    dependencies: [deviceId, workspaceId, repoId, commit.oid, parent],
+    resource,
+    read: readFiles,
+    receive: (result) => {
+      requestedOffset.current = undefined;
+      setValue(result);
     },
-    [deviceId, workspaceId, repoId, commit.oid, parent, active],
-  );
-  useEffect(() => {
-    setValue(undefined);
-    offsets.current = [0];
-    listScroll.current = { top: 0, left: 0 };
-  }, [deviceId, workspaceId, repoId, commit.oid, parent]);
-  useEffect(() => {
-    if (active) void load();
-    return () => request.current?.abort();
-  }, [active, load, refreshKey]);
+  });
+  useImperativeHandle(ref, () => ({
+    refresh() {
+      requestedOffset.current = undefined;
+      void handle.refresh();
+    },
+  }));
+  function load(offset: number): Promise<void> {
+    if (!offsets.current.includes(offset)) offsets.current.push(offset);
+    requestedOffset.current = offset;
+    return handle.refresh();
+  }
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="shrink-0">
@@ -332,6 +314,11 @@ function CommitView({
                   <MenuItem
                     key={oid}
                     onClick={() => {
+                      if (oid === parent) return;
+                      offsets.current = [0];
+                      requestedOffset.current = undefined;
+                      listScroll.current = { top: 0, left: 0 };
+                      setValue(undefined);
                       selection.parent = oid;
                       setParent(oid);
                     }}
@@ -343,18 +330,13 @@ function CommitView({
             </Menu>
           </div>
         )}
-        {active && busy && value && (
-          <p role="status" className="px-4 py-2 text-xs text-muted-foreground">
-            {t(($) => $.git.commitFilesRefreshing)}
-          </p>
-        )}
-        {!!error && (
+        {!!shownError && (
           <div
             role="alert"
             className="max-h-24 overflow-auto px-4 py-2 text-xs break-words text-destructive"
           >
             {value && <p>{t(($) => $.git.commitFilesStale)}</p>}
-            <ErrorNotice error={error} />
+            <ErrorNotice error={shownError} />
           </div>
         )}
       </div>
@@ -384,6 +366,8 @@ function CommitView({
             repoId={repoId}
             commit={commit}
             active={active}
+            discovery={discovery}
+            resource={resource}
           />
           {value?.files.map((file) =>
             file.path === undefined ? (
@@ -449,7 +433,7 @@ function CommitView({
           {busy && (
             <p className="p-4 text-xs text-muted-foreground">{t(($) => $.common.reading)}</p>
           )}
-          {!!(value && !busy && !error && !value.files.length) && (
+          {!!(value && !busy && !shownError && !value.files.length) && (
             <p className="p-4 text-xs text-muted-foreground">{t(($) => $.git.noFileChanges)}</p>
           )}
           {value?.nextOffset !== undefined && (
@@ -457,7 +441,9 @@ function CommitView({
               variant="ghost"
               className="w-full"
               disabled={busy || !active}
-              onClick={() => void load(value.nextOffset)}
+              onClick={() => {
+                if (value.nextOffset !== undefined) void load(value.nextOffset);
+              }}
             >
               {t(($) => $.common.more)}
             </Button>
@@ -474,29 +460,25 @@ function CommitMessageView({
   repoId,
   commit,
   active,
-}: Pick<Props, "deviceId" | "workspaceId" | "repoId" | "active"> & { commit: Commit }) {
+  discovery,
+  resource,
+}: Pick<Props, "deviceId" | "workspaceId" | "repoId" | "active" | "discovery" | "resource"> & {
+  commit: Commit;
+}): ReactElement {
+  const displayState = useDeviceDisplayStates();
   const { t, i18n } = useTranslation();
   const mobile = useMobile();
   const [message, setMessage] = useState<string>();
-  const [error, setError] = useState<unknown>();
-  useEffect(() => {
-    if (!active || message !== undefined) return;
-    const controller = new AbortController();
-    setError(undefined);
-    void rpc(
-      deviceId,
-      "git.commitMessage",
-      { workspaceId, repoId, commitOid: commit.oid },
-      controller.signal,
-    )
-      .then((result) => {
-        if (!controller.signal.aborted) setMessage(result.message);
-      })
-      .catch((error: unknown) => {
-        if (!controller.signal.aborted) setError(error);
-      });
-    return () => controller.abort();
-  }, [deviceId, workspaceId, repoId, commit.oid, active, message]);
+  const { error } = useRepoRead(repoId, discovery, {
+    enabled: active && message === undefined,
+    dependencies: [deviceId, workspaceId, repoId, commit.oid],
+    resource,
+    read: ({ signal }) =>
+      rpc(deviceId, "git.commitMessage", { workspaceId, repoId, commitOid: commit.oid }, signal),
+    receive: (result) => {
+      setMessage(result.message);
+    },
+  });
   const content = error ? (
     <div role="alert" className="break-words text-destructive">
       <ErrorNotice error={error} />
@@ -505,7 +487,7 @@ function CommitMessageView({
     <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{message}</p>
   ) : (
     <p role="status" className="text-muted-foreground">
-      {active ? t(($) => $.common.reading) : t(($) => $.common.deviceOffline)}
+      {active ? t(($) => $.common.reading) : t(($) => $.common[displayState(deviceId).text])}
     </p>
   );
   return (

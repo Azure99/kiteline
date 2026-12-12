@@ -5,7 +5,7 @@ import type { GitView } from "./view-header";
 export interface RepoLayout {
   view: GitView;
   changesOpen: boolean;
-  readingView: "history" | "branches";
+  readingView: "history" | "branches" | "compare";
   readingOpen: boolean;
   ratio?: number;
 }
@@ -23,7 +23,25 @@ export function createRepoLayout(): RepoLayout {
   };
 }
 
-export function useRepoLayout(browsing: { layout: RepoLayout }, mobile: boolean) {
+export function useRepoLayout(
+  browsing: { layout: RepoLayout },
+  mobile: boolean,
+): {
+  layout: RepoLayout;
+  split: ReturnType<typeof useGroupRef>;
+  resizable: boolean;
+  collapsedHeight: number | undefined;
+  changesPanel: Pick<PanelProps, "defaultSize" | "minSize" | "maxSize">;
+  readingPanel: Pick<PanelProps, "defaultSize" | "minSize" | "maxSize">;
+  changesVisible: boolean;
+  historyVisible: boolean;
+  branchesVisible: boolean;
+  compareVisible: boolean;
+  selectView(view: GitView): void;
+  toggleChanges(): void;
+  toggleReading(): void;
+  onLayoutChanged: NonNullable<GroupProps["onLayoutChanged"]>;
+} {
   const [layout, setLayout] = useState(browsing.layout);
   const split = useGroupRef();
   const ratio = layout.ratio ?? defaultRatio;
@@ -83,6 +101,9 @@ export function useRepoLayout(browsing: { layout: RepoLayout }, mobile: boolean)
     branchesVisible: mobile
       ? layout.view === "branches"
       : layout.readingOpen && layout.readingView === "branches",
+    compareVisible: mobile
+      ? layout.view === "compare"
+      : layout.readingOpen && layout.readingView === "compare",
     selectView,
     toggleChanges: () => update({ ...layout, view: "changes", changesOpen: !layout.changesOpen }),
     toggleReading: () => update({ ...layout, readingOpen: !layout.readingOpen }),

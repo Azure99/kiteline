@@ -1,6 +1,6 @@
 import { ErrorNotice } from "../components/error-notice";
 import { useTranslation } from "react-i18next";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useImperativeHandle, useState, type ReactElement, type Ref } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -13,10 +13,18 @@ import type { Branch, Workspace } from "@kiteline/shared/protocol";
 import { IconButton } from "../components/icon-button";
 import { Button } from "../components/ui/button";
 import { rpc } from "../lib/api";
-import { useWorkspaceRefresh } from "../lib/use-workspace-refresh";
+import { currentPath, type WorkspaceTarget } from "../lib/navigation";
+import { useWorkspaceChanges } from "../lib/use-workspace-refresh";
+import { useRepoRead, type RepoReadPrerequisite } from "./use-repos";
 import { type GitActions, useGitActivity } from "./actions";
+import { switchBranch } from "./branch-switch";
+
+export interface BranchesViewHandle {
+  refresh(): void;
+}
 
 export function BranchesView({
+  ref,
   deviceId,
   workspaceId,
   repoId,
@@ -25,8 +33,10 @@ export function BranchesView({
   onOpenWorkspace,
   active,
   actions,
-  refreshKey,
+  discovery,
+  programWarning,
 }: {
+  ref?: Ref<BranchesViewHandle>;
   deviceId: string;
   workspaceId: string;
   repoId: string;
@@ -35,48 +45,31 @@ export function BranchesView({
   onOpenWorkspace(target: WorkspaceTarget, origin: string): void;
   active: boolean;
   actions: GitActions;
-  refreshKey: number;
-}) {
+  discovery: RepoReadPrerequisite;
+  programWarning?: string;
+}): ReactElement {
   const { t } = useTranslation();
 
   const [expanded, setExpanded] = useState<string>();
   const [items, setItems] = useState<Branch[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<unknown>();
-  const request = useRef<AbortController>(undefined);
   const target = { deviceId, workspaceId, repoId };
   const activity = useGitActivity(actions, target);
   const disabled = !active || !!activity.request;
-  const load = useCallback(async () => {
-    request.current?.abort();
-    const controller = new AbortController();
-    request.current = controller;
-    setBusy(true);
-    setError(undefined);
-    try {
-      const result = await rpc(
-        deviceId,
-        "git.branches",
-        { workspaceId, repoId },
-        controller.signal,
-      );
-      if (!controller.signal.aborted) setItems(result.branches);
-    } catch (error) {
-      if (!controller.signal.aborted) setError(error);
-    } finally {
-      if (request.current === controller) {
-        request.current = undefined;
-        setBusy(false);
-      }
-    }
-  }, [deviceId, workspaceId, repoId]);
-  useEffect(() => {
-    return () => request.current?.abort();
-  }, [active, load]);
-  useWorkspaceRefresh(deviceId, workspaceId, active, load);
-  useEffect(() => {
-    if (active && (activity.revision || refreshKey)) void load();
-  }, [active, activity.revision, refreshKey, load]);
+  const { busy, error, handle } = useRepoRead(repoId, discovery, {
+    enabled: active,
+    dependencies: [deviceId, workspaceId, repoId],
+    resource: actions.get(target),
+    read: ({ signal }) => rpc(deviceId, "git.branches", { workspaceId, repoId }, signal),
+    receive: (result) => {
+      setItems(result.branches);
+    },
+  });
+  useImperativeHandle(ref, () => ({
+    refresh() {
+      void handle.refresh();
+    },
+  }));
+  useWorkspaceChanges(deviceId, workspaceId, active, handle);
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {!!error && (
@@ -116,12 +109,17 @@ export function BranchesView({
                   <IconButton
                     label={t(($) => $.git.switchNamed, { name: branch.name })}
                     disabled={disabled || !!branch.worktreePath}
-                    onClick={() =>
-                      void actions.run(target, "git.branch.switch", {
-                        name: branch.name,
-                        refOid: branch.oid,
-                      })
-                    }
+                    onClick={() => {
+                      const confirmation = programWarning
+                        ? `${programWarning}\n\n${t(($) => $.git.switchConfirm, { name: branch.name })}`
+                        : undefined;
+                      void switchBranch({
+                        actions,
+                        target,
+                        branch,
+                        confirmation,
+                      });
+                    }}
                   >
                     <ArrowRightLeft />
                   </IconButton>

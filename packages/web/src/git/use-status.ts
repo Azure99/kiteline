@@ -1,148 +1,227 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useSyncExternalStore } from "react";
+import type { Dispatch, SetStateAction } from "react";
 import type { GitStatus } from "@kiteline/shared/protocol";
 import { ApiError, rpc } from "../lib/api";
 import { reconcileSelection, withoutSelection, type ChangeSelection } from "./selection";
-import { useWorkspaceRefresh } from "../lib/use-workspace-refresh";
+import { GitReadRefresh } from "./automatic-refresh";
+import { isConnectionFailure } from "../lib/read-controller";
+import type { ReadHandle, ReadIO, ReadOptions, ReadSnapshot } from "../lib/read-controller";
+import type { RepoReadPrerequisite } from "./use-repos";
 
 type StatusRead =
-  | { mode: "refresh" | "background" }
+  | { mode: "refresh" }
   | { mode: "page"; offset: number; expectedListToken?: string; visited: number[] };
+interface StatusPage {
+  value: GitStatus;
+  visited: number[];
+}
+interface PageTarget {
+  offset: number;
+  expectedListToken?: string;
+  visited: number[];
+}
+
+export interface GitStatusView extends ReadSnapshot {
+  value?: GitStatus;
+  notice: ChangeSelection[];
+  selected: ChangeSelection[];
+  setSelected: Dispatch<SetStateAction<ChangeSelection[]>>;
+  consume(completed: ChangeSelection[]): void;
+  load(read: StatusRead): Promise<void>;
+  previous(): void;
+  next(): void;
+}
+
+export class GitStatusState {
+  private current?: StatusPage;
+  private requestedPage?: PageTarget;
+  private selected: ChangeSelection[] = [];
+  private notice: ChangeSelection[] = [];
+  private listeners = new Set<() => void>();
+  private version = 0;
+  readonly handle: ReadHandle;
+  private automatic: GitReadRefresh;
+  private detachAutomatic?: () => void;
+
+  constructor(
+    private deviceId: string,
+    private workspaceId: string,
+    private repoId: string,
+    private resource: object,
+    private discovery: RepoReadPrerequisite,
+  ) {
+    this.automatic = new GitReadRefresh(deviceId, workspaceId);
+    this.handle = discovery.register(repoId, this.options({ enabled: false }));
+    this.detachAutomatic = this.automatic.attach(this.handle);
+    this.handle.subscribe(this.notify);
+  }
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+  snapshot = (): number => this.version;
+  private notify = (): void => {
+    this.version++;
+    for (const listener of this.listeners) listener();
+  };
+  private shownTarget(): PageTarget {
+    return { offset: this.current?.value.offset ?? 0, visited: this.current?.visited ?? [] };
+  }
+  private receive = (page: StatusPage): void => {
+    const retained = reconcileSelection(this.selected, this.current?.value, page.value);
+    const removed = withoutSelection(this.selected, retained);
+    if (removed.length) this.notice = [...withoutSelection(this.notice, removed), ...removed];
+    this.selected = retained;
+    this.current = {
+      value: page.value,
+      visited: page.visited.filter((offset) => offset < page.value.offset),
+    };
+    this.requestedPage = undefined;
+    this.notify();
+  };
+  private async readStatus(io: ReadIO): Promise<StatusPage> {
+    const finish = this.automatic.readStarted();
+    try {
+      return await this.readStatusPage(io);
+    } finally {
+      finish();
+    }
+  }
+  private async readStatusPage({ signal }: ReadIO): Promise<StatusPage> {
+    let page = this.requestedPage ?? this.shownTarget();
+    while (true) {
+      const expectedListToken = page.expectedListToken;
+      let value: GitStatus;
+      try {
+        const request = rpc(
+          this.deviceId,
+          "git.status",
+          {
+            workspaceId: this.workspaceId,
+            repoId: this.repoId,
+            offset: page.offset,
+            expectedListToken,
+          },
+          signal,
+        );
+        delete page.expectedListToken;
+        value = await request;
+      } catch (error) {
+        if (signal.aborted) throw error;
+        if (!expectedListToken || !(error instanceof ApiError) || error.code !== "conflict")
+          throw error;
+        page = this.shownTarget();
+        this.requestedPage = page;
+        continue;
+      }
+      if (value.offset > 0 && value.offset >= value.totalCount) {
+        const offset = [...page.visited].reverse().find((item) => item < value.totalCount) ?? 0;
+        page = { offset, visited: page.visited.filter((item) => item < offset) };
+        this.requestedPage = page;
+        continue;
+      }
+      return { value, visited: page.visited };
+    }
+  }
+  private options({ enabled }: { enabled: boolean }): ReadOptions<StatusPage> {
+    return {
+      enabled,
+      dependencies: [this.deviceId, this.workspaceId, this.repoId],
+      resource: this.resource,
+      read: (io) => this.readStatus(io),
+      receive: this.receive,
+      foreground: this.automatic.request,
+      cancelled: this.automatic.cancelled,
+    };
+  }
+  updateEnabled({ enabled }: { enabled: boolean }): void {
+    this.detachAutomatic ??= this.automatic.attach(this.handle);
+    this.discovery.update(this.handle, this.repoId, this.options({ enabled }));
+  }
+  refreshForPanelOpen(): void {
+    if (this.handle.snapshot().busy) return;
+    if (!this.handle.enabled) return;
+    this.automatic.cancelPending();
+    this.handle.invalidate();
+  }
+  dispose(): void {
+    this.detachAutomatic?.();
+    this.detachAutomatic = undefined;
+  }
+  markers(): GitStatus | undefined {
+    const error = this.handle.snapshot().error;
+    if (error && !isConnectionFailure(error)) return undefined;
+    return this.current?.value;
+  }
+  load = (read: StatusRead): Promise<void> => {
+    this.notice = [];
+    this.requestedPage = read.mode === "page" ? { ...read } : undefined;
+    if (read.mode === "page") this.selected = [];
+    this.notify();
+    return this.handle.refresh();
+  };
+  setSelected: Dispatch<SetStateAction<ChangeSelection[]>> = (next): void => {
+    this.selected = typeof next === "function" ? next(this.selected) : next;
+    this.notify();
+  };
+  clearSelection(): void {
+    this.selected = [];
+    this.notice = [];
+    this.notify();
+  }
+  consume = (completed: ChangeSelection[]): void => {
+    this.selected = withoutSelection(this.selected, completed);
+    this.notice = withoutSelection(this.notice, completed);
+    this.notify();
+  };
+  previous = (): void => {
+    const visited = this.current?.visited.slice() ?? [];
+    const offset = visited.pop() ?? 0;
+    void this.load({
+      mode: "page",
+      offset,
+      visited,
+      expectedListToken: this.current?.value.listToken,
+    });
+  };
+  next = (): void => {
+    const value = this.current?.value;
+    if (value?.nextOffset === undefined) return;
+    void this.load({
+      mode: "page",
+      offset: value.nextOffset,
+      expectedListToken: value.listToken,
+      visited: [...(this.current?.visited ?? []), value.offset],
+    });
+  };
+  view(): GitStatusView {
+    return {
+      value: this.current?.value,
+      ...this.handle.snapshot(),
+      notice: this.notice,
+      selected: this.selected,
+      setSelected: this.setSelected,
+      consume: this.consume,
+      load: this.load,
+      previous: this.previous,
+      next: this.next,
+    };
+  }
+}
 
 export function useGitStatus(
-  deviceId: string,
-  workspaceId: string,
   repoId: string,
-  active: boolean,
-  completionRevision: number,
-) {
-  const [value, setValue] = useState<GitStatus>();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<unknown>();
-  const [notice, setNotice] = useState<ChangeSelection[]>([]);
-  const [selected, setSelected] = useState<ChangeSelection[]>([]);
-  const current = useRef<GitStatus>(undefined);
-  const selection = useRef(selected);
-  selection.current = selected;
-  const history = useRef<number[]>([]);
-  const request = useRef<AbortController>(undefined);
-  const queued = useRef(false);
-  const enabled = useRef(active);
-  enabled.current = active;
-  const load = useCallback(
-    async (read: StatusRead): Promise<void> => {
-      if (read.mode === "background" && request.current) {
-        queued.current = true;
-        return;
-      }
-      let offset = read.mode === "page" ? read.offset : (current.current?.offset ?? 0);
-      const expectedListToken = read.mode === "page" ? read.expectedListToken : undefined;
-      let visited = read.mode === "page" ? read.visited : history.current;
-      request.current?.abort();
-      const controller = new AbortController();
-      request.current = controller;
-      setBusy(true);
-      setError(undefined);
-      if (read.mode !== "background") setNotice([]);
-      if (read.mode === "page") {
-        selection.current = [];
-        setSelected([]);
-      }
-      try {
-        let next: GitStatus;
-        try {
-          next = await rpc(
-            deviceId,
-            "git.status",
-            { workspaceId, repoId, offset, expectedListToken },
-            controller.signal,
-          );
-        } catch (error) {
-          if (expectedListToken && error instanceof ApiError && error.code === "conflict") {
-            visited = history.current;
-            next = await rpc(
-              deviceId,
-              "git.status",
-              { workspaceId, repoId, offset: current.current?.offset ?? 0 },
-              controller.signal,
-            );
-          } else throw error;
-        }
-        if (next.offset > 0 && next.offset >= next.totalCount) {
-          offset = [...visited].reverse().find((item) => item < next.totalCount) ?? 0;
-          visited = visited.filter((item) => item < offset);
-          next = await rpc(
-            deviceId,
-            "git.status",
-            { workspaceId, repoId, offset },
-            controller.signal,
-          );
-        }
-        if (controller.signal.aborted) return;
-        const retained = reconcileSelection(selection.current, current.current, next);
-        const removed = withoutSelection(selection.current, retained);
-        if (removed.length) setNotice((old) => [...withoutSelection(old, removed), ...removed]);
-        selection.current = retained;
-        setSelected(retained);
-        history.current = visited.filter((item) => item < next.offset);
-        current.current = next;
-        setValue(next);
-      } catch (error) {
-        if (!controller.signal.aborted) setError(error);
-      } finally {
-        if (request.current === controller) {
-          request.current = undefined;
-          setBusy(false);
-          if (queued.current && enabled.current && !document.hidden) {
-            queued.current = false;
-            void load({ mode: "background" });
-          }
-        }
-      }
+  resource: object,
+  discovery: RepoReadPrerequisite,
+): GitStatusView {
+  const state = discovery.status(repoId, resource);
+  useSyncExternalStore(state.subscribe, state.snapshot);
+
+  useLayoutEffect(
+    () => () => {
+      state.clearSelection();
     },
-    [deviceId, workspaceId, repoId],
+    [state],
   );
-  useEffect(() => {
-    return () => {
-      queued.current = false;
-      request.current?.abort();
-    };
-  }, [active, load]);
-  useWorkspaceRefresh(deviceId, workspaceId, active, () => load({ mode: "background" }));
-  useEffect(() => {
-    if (active && completionRevision) void load({ mode: "background" });
-  }, [completionRevision, active, load]);
-  return {
-    value,
-    busy,
-    error,
-    notice,
-    selected,
-    setSelected,
-    consume: (completed: ChangeSelection[]) => {
-      selection.current = withoutSelection(selection.current, completed);
-      setSelected(selection.current);
-      setNotice((old) => withoutSelection(old, completed));
-    },
-    load,
-    previous: () => {
-      const stack = history.current.slice();
-      const offset = stack.pop() ?? 0;
-      void load({
-        mode: "page",
-        offset,
-        expectedListToken: current.current?.listToken,
-        visited: stack,
-      });
-    },
-    next: () => {
-      const value = current.current;
-      if (value?.nextOffset !== undefined)
-        void load({
-          mode: "page",
-          offset: value.nextOffset,
-          expectedListToken: value.listToken,
-          visited: [...history.current, value.offset],
-        });
-    },
-  };
+  return state.view();
 }

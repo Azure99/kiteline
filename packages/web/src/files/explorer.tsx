@@ -25,6 +25,9 @@ import { Menu, MenuContent, MenuItem, MenuTrigger, createMenuHandle } from "../c
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "../components/ui/context-menu";
 import type { DirectoryPage } from "./use-browser";
 import { formatBytes, unavailableEntryLabel } from "./format";
+import { FileGitMarker } from "../git/file-git-marker";
+import { fileGitMarker, type FileGitMarkers } from "../git/file-tree-status";
+import { deviceAbsolutePath } from "./paths";
 
 export interface FileExplorerActions {
   savingWithin(path: string): boolean;
@@ -71,6 +74,9 @@ export function FileExplorer({
   selecting,
   disabled,
   actions,
+  rootPath,
+  gitMarkers,
+  throughSymlink = false,
 }: {
   path: string;
   active: boolean;
@@ -83,11 +89,26 @@ export function FileExplorer({
   selecting: boolean;
   disabled: boolean;
   actions: FileExplorerActions;
-}) {
+  rootPath?: string;
+  gitMarkers?: FileGitMarkers;
+  throughSymlink?: boolean;
+}): ReactElement {
   const { t } = useTranslation();
 
   const [menuHandle] = useState(() => createMenuHandle<string>());
   const page = pages[path];
+  const logicalPath = rootPath && (path === "." ? rootPath : deviceAbsolutePath(rootPath, path));
+  const resolvedPath = page?.listing?.resolvedPath;
+  const normalizeSeparators = (value: string): string =>
+    value.replace(/\\/g, "/").replace(/\/$/, "");
+  const enteredSymlink =
+    throughSymlink ||
+    !!(
+      logicalPath &&
+      resolvedPath &&
+      normalizeSeparators(logicalPath) !== normalizeSeparators(resolvedPath)
+    );
+  const busy = page?.busy ?? active;
   const rowStyle = useMemo(() => ({ paddingLeft: 8 + depth * 14 }), [depth]);
   function menuItems(entry: Entry) {
     return (
@@ -218,6 +239,17 @@ export function FileExplorer({
                       <span className="min-w-0 flex-1 truncate whitespace-pre text-sm">
                         {entry.name}
                       </span>
+                      <FileGitMarker
+                        marker={
+                          gitMarkers
+                            ? fileGitMarker({
+                                markers: gitMarkers,
+                                entry,
+                                throughSymlink: enteredSymlink,
+                              })
+                            : undefined
+                        }
+                      />
                       {(entry.unavailableReason ||
                         entry.kind === "file" ||
                         entry.kind === "other") && (
@@ -260,7 +292,10 @@ export function FileExplorer({
                   selecting,
                   disabled,
                   actions,
+                  rootPath,
+                  gitMarkers,
                 }}
+                throughSymlink={enteredSymlink || entry.kind === "symlink"}
                 path={entry.path!}
                 depth={depth + 1}
               />

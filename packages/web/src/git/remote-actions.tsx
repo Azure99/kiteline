@@ -1,13 +1,14 @@
 import { ErrorNotice } from "../components/error-notice";
 import { useTranslation } from "react-i18next";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { ArrowDown, ArrowUp, MoreHorizontal, RefreshCw } from "lucide-react";
 import type { GitRemotes, HeadIdentity } from "@kiteline/shared/protocol";
 import { Button } from "../components/ui/button";
 import { IconButton } from "../components/icon-button";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../components/ui/menu";
 import { rpc } from "../lib/api";
-import { useWorkspaceRefresh } from "../lib/use-workspace-refresh";
+import { useWorkspaceChanges } from "../lib/use-workspace-refresh";
+import { useRepoRead, type RepoReadPrerequisite } from "./use-repos";
 import { useMobile } from "../lib/use-mobile";
 import { type GitActions, type GitTarget, useGitActivity } from "./actions";
 
@@ -16,36 +17,36 @@ export function RemoteActions({
   actions,
   active,
   head,
+  discovery,
+  programWarning,
 }: {
   target: GitTarget;
   actions: GitActions;
   active: boolean;
   head?: HeadIdentity;
-}) {
+  discovery: RepoReadPrerequisite;
+  programWarning?: string;
+}): ReactElement {
   const { t } = useTranslation();
   const mobile = useMobile();
 
   const [value, setValue] = useState<GitRemotes>();
-  const [error, setError] = useState<unknown>();
-  const request = useRef<AbortController>(undefined);
   const activity = useGitActivity(actions, target);
   const { deviceId, workspaceId, repoId } = target;
-  const load = useCallback(async () => {
-    request.current?.abort();
-    const controller = new AbortController();
-    request.current = controller;
-    try {
-      const next = await rpc(deviceId, "git.remotes", { workspaceId, repoId }, controller.signal);
-      if (!controller.signal.aborted) {
-        setValue(next);
-        setError(undefined);
-      }
-    } catch (reason) {
-      if (!controller.signal.aborted) setError(reason);
-    }
-  }, [deviceId, workspaceId, repoId]);
-  useEffect(() => () => request.current?.abort(), [active, load]);
-  useWorkspaceRefresh(deviceId, workspaceId, active, load);
+  const {
+    error,
+    handle,
+    refresh: load,
+  } = useRepoRead(repoId, discovery, {
+    enabled: active,
+    dependencies: [deviceId, workspaceId, repoId],
+    resource: activity,
+    read: ({ signal }) => rpc(deviceId, "git.remotes", { workspaceId, repoId }, signal),
+    receive: (result) => {
+      setValue(result);
+    },
+  });
+  useWorkspaceChanges(deviceId, workspaceId, active, handle);
   const disabled = !active || !!activity.request;
   const pullLabel = value?.upstream
     ? t(($) => $.git.pullTarget, { target: value.upstream })
@@ -55,8 +56,13 @@ export function RemoteActions({
     : value?.defaultPushRemote
       ? t(($) => $.git.pushConfiguredRemote, { remote: value.defaultPushRemote })
       : t(($) => $.git.pushConfigured);
-  const pull = () => {
-    if (head) void actions.run(target, "git.pull", { expectedHead: head });
+  const pull = (): void => {
+    if (!head) return;
+    if (programWarning) {
+      const confirmation = `${programWarning}\n\n${t(($) => $.git.pullConfirm)}`;
+      if (!window.confirm(confirmation)) return;
+    }
+    void actions.run(target, "git.pull", { expectedHead: head });
   };
   const push = () => {
     if (head) void actions.run(target, "git.push", { expectedHead: head });

@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { useState } from "react";
+import { useState, type ReactElement } from "react";
 import { GitBranch } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -19,12 +19,14 @@ export function BranchDialog({
   actions,
   startOid,
   onClose,
+  programWarning,
 }: {
   target: GitTarget;
   actions: GitActions;
   startOid?: string;
   onClose: () => void;
-}) {
+  programWarning?: string;
+}): ReactElement {
   const { t } = useTranslation();
 
   const [name, setName] = useState("");
@@ -69,6 +71,7 @@ export function BranchDialog({
           }}
         >
           <div className="space-y-3 overflow-auto p-4">
+            {switchTo && programWarning && <p className="text-sm break-words">{programWarning}</p>}
             <label className="block space-y-1 text-sm">
               <span>{t(($) => $.git.branchName)}</span>
               <Input

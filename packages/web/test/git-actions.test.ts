@@ -74,7 +74,6 @@ test("an unconfirmed Git write keeps its request identity, message and diagnosti
   expect(actions.get(target)).toMatchObject({
     message: "keep this message",
     completion: undefined,
-    revision: 1,
   });
 });
 
@@ -106,7 +105,6 @@ test.each(["failed", "partial"])(
     expect(actions.get(target)).toMatchObject({
       request: undefined,
       completion,
-      revision: 1,
     });
   },
 );
@@ -129,7 +127,7 @@ test("an HTTP error returns this write's error without inventing an outcome", as
     outcome: undefined,
     error: { code: "invalid_argument", message: "Invalid branch name", outcome: undefined },
   });
-  expect(actions.get(target)).toMatchObject({ request: undefined, completion, revision: 1 });
+  expect(actions.get(target)).toMatchObject({ request: undefined, completion });
 });
 
 test.each(["succeeded", "failed"] as const)(
@@ -160,7 +158,6 @@ test.each(["succeeded", "failed"] as const)(
         cancelError: { message: "Cancellation failed", outcome: undefined },
       },
       completion: undefined,
-      revision: 0,
     });
     const retry = actions.cancel(target);
     expect(actions.get(target).request?.cancelError).toBeUndefined();
@@ -171,7 +168,7 @@ test.each(["succeeded", "failed"] as const)(
     finish(Response.json({ id, outcome, result: { changedPaths: ["file"] }, error }));
     const completion = await pending;
     expect(completion?.outcome).toBe(outcome);
-    expect(actions.get(target)).toMatchObject({ request: undefined, completion, revision: 1 });
+    expect(actions.get(target)).toMatchObject({ request: undefined, completion });
     if (completion?.outcome === "succeeded") {
       expect(completion.result).toEqual({ changedPaths: ["file"] });
       expect(completion.error).toBeUndefined();
@@ -236,7 +233,7 @@ test.each([false, true])(
   },
 );
 
-test("dismissing completed feedback preserves the message, refresh revision and another repository", async () => {
+test("dismissing completed feedback preserves the message and another repository", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, options) => {
     const { id } = JSON.parse(options!.body as string);
     return Response.json({
@@ -252,12 +249,10 @@ test("dismissing completed feedback preserves the message, refresh revision and 
   actions.message(second, "second draft");
   await actions.run(first, "git.fetch", {});
   await actions.run(second, "git.fetch", {});
-  const revision = actions.get(first).revision;
   actions.dismiss(first);
   expect(actions.get(first)).toMatchObject({
     message: "first draft",
     completion: undefined,
-    revision,
   });
   expect(actions.get(second)).toMatchObject({
     message: "second draft",
@@ -298,7 +293,6 @@ test.each([false, true])(
     expect(actions.get(first).message).toBe(edited ? "next commit" : "");
     expect(actions.get(second)).toMatchObject({
       message: "another repository",
-      revision: 0,
     });
     expect(actions.get(second).request).toBeUndefined();
     expect(actions.get(second).completion).toBeUndefined();

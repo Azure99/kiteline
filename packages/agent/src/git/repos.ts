@@ -277,10 +277,17 @@ export class Repositories {
   release(id: string) {
     return this.scans.release(id);
   }
-  async retain(workspaceIds: Set<string>) {
-    for (const id of this.owners.keys()) if (!workspaceIds.has(id)) this.owners.delete(id);
+  async retain({
+    registeredWorkspaceIds,
+    watchedWorkspaceIds,
+  }: {
+    registeredWorkspaceIds: Set<string>;
+    watchedWorkspaceIds: Set<string>;
+  }): Promise<void> {
+    for (const id of this.owners.keys())
+      if (!registeredWorkspaceIds.has(id)) this.owners.delete(id);
     this.prune();
-    await this.scans.close((scan) => !workspaceIds.has(scan.workspaceId));
+    await this.scans.close((scan) => !watchedWorkspaceIds.has(scan.workspaceId));
   }
   async close() {
     const closing = this.scans.close();

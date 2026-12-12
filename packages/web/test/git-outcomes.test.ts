@@ -258,8 +258,8 @@ test.each([
 );
 
 test.each([
-  ["en", "Resolve conflicts and stage the affected files first.", "Continue", "Abort", "Merge"],
-  ["zh-CN", "请先解决冲突并暂存相关文件。", "继续", "中止", "合并"],
+  ["en", "Unresolved conflicts", "Continue", "Abort", "Merge"],
+  ["zh-CN", "有未解决的冲突", "继续", "中止", "合并"],
 ] as const)(
   "operation conflict hints use the machine field and preserve permissions in %s",
   async (language, translated, continueLabel, abortLabel, operationLabel) => {

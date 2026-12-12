@@ -346,7 +346,10 @@ export class Agent {
         throw new AppError("invalid_argument", "Invalid watches");
       const ids = new Set(message.workspaceIds.map((id) => string(id)));
       const workspaces = this.metadata.value.workspaces.filter((item) => ids.has(item.id));
-      void this.repos.retain(new Set(workspaces.map((workspace) => workspace.id)));
+      void this.repos.retain({
+        registeredWorkspaceIds: new Set(this.metadata.value.workspaces.map((item) => item.id)),
+        watchedWorkspaceIds: new Set(workspaces.map((workspace) => workspace.id)),
+      });
       this.watches.set(workspaces);
     }
   }

@@ -86,6 +86,7 @@ export function FileBrowser({
   onUpload,
   onOperation,
   children,
+  gitMarkers,
 }: {
   memory: WorkspaceRecord;
   device: Device;
@@ -103,7 +104,8 @@ export function FileBrowser({
   onUpload(files: File[], folder: string): void;
   onOperation(action: FileAction, folder: string): void;
   children: ReactNode;
-}) {
+  gitMarkers?: FileGitMarkers;
+}): ReactElement {
   const displayState = useDeviceDisplayStates();
   const deviceState = displayState(device);
   const { t, i18n } = useTranslation();

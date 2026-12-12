@@ -1,9 +1,10 @@
+import type { ReactElement } from "react";
 import { ChevronDown, ChevronRight, Plus, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { IconButton } from "../components/icon-button";
 import { FileIcon } from "../components/file-icon";
 
-export type GitView = "changes" | "history" | "branches";
+export type GitView = "changes" | "history" | "branches" | "compare";
 
 export function GitFilePath({
   path,
@@ -40,7 +41,7 @@ export function GitFilePath({
 
 export function GitViewHeader({
   view,
-  views = ["changes", "history", "branches"],
+  views = ["changes", "history", "branches", "compare"],
   open = true,
   onToggle,
   count,
@@ -58,7 +59,7 @@ export function GitViewHeader({
   onView(view: GitView): void;
   onRefresh(): void;
   onCreateBranch?: () => void;
-}) {
+}): ReactElement {
   const { t, i18n } = useTranslation();
   return (
     <div
@@ -75,13 +76,17 @@ export function GitViewHeader({
           {open ? <ChevronDown /> : <ChevronRight />}
         </IconButton>
       )}
-      <div role="group" aria-label={t(($) => $.git.views)} className="flex min-w-0 flex-1 gap-1">
+      <div
+        role="group"
+        aria-label={t(($) => $.git.views)}
+        className="flex min-w-0 flex-1 gap-1 overflow-x-auto"
+      >
         {views.map((id) => (
           <button
             key={id}
             aria-current={view === id ? "true" : undefined}
             onClick={() => onView(id)}
-            className={`flex min-h-9 items-center justify-center gap-1 border-b-2 px-1 max-desk:min-h-11 max-desk:min-w-11 ${view === id ? "border-primary text-primary" : "border-transparent"}`}
+            className={`flex min-h-9 shrink-0 items-center justify-center gap-1 border-b-2 px-1 whitespace-nowrap max-desk:min-h-11 max-desk:min-w-11 ${view === id ? "border-primary text-primary" : "border-transparent"}`}
           >
             {t(($) => $.git[id])}
             {id === "changes" && count !== undefined && (

@@ -1,7 +1,7 @@
 import { ErrorNotice } from "../components/error-notice";
 import { i18n } from "../i18n";
 import { useTranslation } from "react-i18next";
-import { useEffect, useState, type ReactElement } from "react";
+import { useState, type ReactElement } from "react";
 import { Check, FolderOpen, Minus, MoreHorizontal, Plus, Trash2, Undo2 } from "lucide-react";
 import {
   indexRenameSource,
@@ -23,12 +23,14 @@ import {
   DialogTitle,
 } from "../components/ui/dialog";
 import { rpc } from "../lib/api";
+import type { ReadOptions, ReadResource } from "../lib/read-controller";
 import { cn } from "../lib/utils";
 import type { DraftStore } from "../files/drafts";
 import { hasUnsavedDraft } from "./drafts";
 import { defaultIndexPaths, type ChangeSide } from "./selection";
 import type { GitTarget } from "./actions";
 import { GitPathDetails } from "./feedback";
+import { useRepoRead, type RepoReadPrerequisite } from "./use-repos";
 
 export function stageable(entry: GitEntry) {
   if (entry.conflict && Object.values(entry.types).includes("gitlink")) return false;
@@ -178,39 +180,80 @@ export function confirmDiskVersion(
   const dirty = hasUnsavedDraft(store.snapshot(), target, repoPath, paths);
   return !dirty || window.confirm(i18n.t(($) => $.git.stageDiskConfirm));
 }
+export function discardReviewOptions({
+  enabled,
+  target,
+  paths,
+  scope,
+  resource,
+  receive,
+}: {
+  enabled: boolean;
+  target: GitTarget;
+  paths: string[];
+  scope: DiscardScope;
+  resource: ReadResource;
+  receive(review: GitReview): undefined;
+}): ReadOptions<GitReview> {
+  return {
+    enabled,
+    dependencies: [target.deviceId, target.workspaceId, target.repoId, paths, scope],
+    resource,
+    read: ({ signal }) =>
+      rpc(
+        target.deviceId,
+        "git.review",
+        { workspaceId: target.workspaceId, repoId: target.repoId, paths, scope },
+        signal,
+      ),
+    receive,
+  };
+}
+
 export function DiscardDialog({
+  ready,
+  visible,
+  discovery,
+  resource,
   target,
   paths,
   scope,
   onDiscard,
   onClose,
   onLocate,
+  programWarning,
 }: {
+  ready: boolean;
+  visible: boolean;
+  discovery: RepoReadPrerequisite;
+  resource: ReadResource;
   target: GitTarget;
   paths: string[];
   scope: DiscardScope;
   onDiscard: (review: GitReview) => void;
   onClose: () => void;
   onLocate: (path: string) => void;
-}) {
+  programWarning?: string;
+}): ReactElement {
   const { t } = useTranslation();
 
   const [review, setReview] = useState<GitReview>();
-  const [error, setError] = useState<unknown>();
-  useEffect(() => {
-    const controller = new AbortController();
-    void rpc(
-      target.deviceId,
-      "git.review",
-      { workspaceId: target.workspaceId, repoId: target.repoId, paths, scope },
-      controller.signal,
-    )
-      .then(setReview)
-      .catch((reason: unknown) => {
-        if (!controller.signal.aborted) setError(reason);
-      });
-    return () => controller.abort();
-  }, [target.deviceId, target.workspaceId, target.repoId, paths, scope]);
+  const reading = useRepoRead(
+    target.repoId,
+    discovery,
+    discardReviewOptions({
+      enabled: ready && visible,
+      target,
+      paths,
+      scope,
+      resource,
+      receive: (next) => {
+        setReview(next);
+      },
+    }),
+  );
+  const error = reading.error;
+  const currentReview = reading.valid;
   return (
     <Dialog
       open
@@ -227,6 +270,7 @@ export function DiscardDialog({
           </DialogTitle>
         </DialogHeader>
         <div className="scroll-area min-h-0 space-y-4 overflow-auto p-4 text-sm">
+          {programWarning && <p className="break-words">{programWarning}</p>}
           {review ? (
             <DiscardSummary summary={review.summary} scope={scope} />
           ) : (
@@ -261,9 +305,9 @@ export function DiscardDialog({
           </Button>
           <Button
             variant="destructive"
-            disabled={!review}
+            disabled={!ready || !visible || !currentReview || !review || !!error}
             onClick={() => {
-              if (review) {
+              if (review && reading.handle.snapshot().valid) {
                 onDiscard(review);
                 onClose();
               }

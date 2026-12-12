@@ -11,13 +11,15 @@ export function OperationBar({
   actions,
   disabled,
   onTerminal,
+  programWarning,
 }: {
   operation: GitOperation;
   target: GitTarget;
   actions: GitActions;
   disabled: boolean;
   onTerminal: () => void;
-}) {
+  programWarning?: string;
+}): ReactElement {
   const { t } = useTranslation();
 
   const operationLabels = {
@@ -61,8 +63,12 @@ export function OperationBar({
         disabled={busy || !operation.token || !operation.canAbort}
         onClick={() => {
           if (!expectedOperation) return;
-          if (window.confirm(t(($) => $.git.abortConfirm, { kind: operationLabel })))
-            void actions.run(target, "git.abort", { expectedOperation });
+          let confirmation: string = t(($) => $.git.abortConfirm);
+          if (programWarning) {
+            confirmation = `${programWarning}\n\n${confirmation}`;
+          }
+          if (!window.confirm(confirmation)) return;
+          void actions.run(target, "git.abort", { expectedOperation });
         }}
       >
         <CircleX />

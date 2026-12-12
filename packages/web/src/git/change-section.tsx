@@ -1,3 +1,4 @@
+import type { ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, ChevronDown, Circle, Minus, Plus, Undo2 } from "lucide-react";
 import type { DiscardScope, GitEntry, GitStatus } from "@kiteline/shared/protocol";
@@ -43,7 +44,7 @@ export function ChangeSection({
   onDiscard: (paths: string[], scope: DiscardScope) => void;
   onFile: (path: string, focusContent?: boolean) => void;
   onTarget: (target: DiffTarget, focusContent?: boolean) => void;
-}) {
+}): ReactElement | null {
   const { t, i18n } = useTranslation();
   const statusLabel = useGitStatusLabel();
   const label = t(($) =>
@@ -111,11 +112,6 @@ export function ChangeSection({
           </>
         )}
       </div>
-      {side === "conflict" && (
-        <p className="border-b border-border px-3 py-2 text-xs text-muted-foreground">
-          {t(($) => $.git.resolveDiskExplain)}
-        </p>
-      )}
       {entries.map((entry) => {
         if (entry.path === undefined)
           return (

@@ -1,5 +1,6 @@
+import { useDeviceDisplayStates } from "../devices/use-device-connection-status";
 import { useTranslation } from "react-i18next";
-import { useState } from "react";
+import { useState, type ReactElement } from "react";
 import { Check } from "lucide-react";
 import type { GitStatus } from "@kiteline/shared/protocol";
 import { Button } from "../components/ui/button";
@@ -32,14 +33,15 @@ export function CommitBox({
   offline: boolean;
   writing: boolean;
   reading: boolean;
-}) {
+}): ReactElement {
+  const displayState = useDeviceDisplayStates();
   const { t } = useTranslation();
 
   const message = useGitMessage(actions, target);
   const [open, setOpen] = useState(false);
   let blockedReason: string | undefined;
   if (offline) {
-    blockedReason = t(($) => $.common.deviceOffline);
+    blockedReason = t(($) => $.common[displayState(target.deviceId).text]);
   } else if (writing) {
     blockedReason = t(($) => $.git.commitWriting);
   } else if (reading) {
@@ -87,11 +89,6 @@ export function CommitBox({
           </DialogTrigger>
           {button}
         </div>
-        {mobile && blockedReason && (
-          <p role="status" className="mt-2 text-xs text-muted-foreground">
-            {blockedReason}
-          </p>
-        )}
       </div>
       <DialogContent>
         <DialogHeader>
@@ -100,7 +97,6 @@ export function CommitBox({
         <div className="space-y-3 overflow-auto p-4">
           <div className="space-y-1 text-xs text-muted-foreground">
             <p className="break-all">
-              {t(($) => $.git.repository)}:{" "}
               {repoPath === "." ? t(($) => $.git.workspaceRoot) : repoPath}
             </p>
             <p className="break-all" title={status?.head.oid ?? undefined}>

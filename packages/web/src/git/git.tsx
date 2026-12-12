@@ -1,7 +1,8 @@
+import { useDeviceDisplayStates } from "../devices/use-device-connection-status";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { ErrorNotice } from "../components/error-notice";
 import { useTranslation } from "react-i18next";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Check,
   ChevronDown,
@@ -9,6 +10,7 @@ import {
   Copy,
   FolderGit2,
   GitBranch,
+  Plus,
   RefreshCw,
   Terminal,
 } from "lucide-react";
@@ -34,8 +36,9 @@ import type { WorkspaceRecord } from "../workspace/memory";
 import { type DiffTarget } from "./diff-view";
 import { selectionOf, type ChangeSide } from "./selection";
 import { useGitStatus } from "./use-status";
-import { HistoryView, type HistorySelection } from "./history-view";
-import { BranchesView } from "./branches-view";
+import { HistoryView, type HistorySelection, type HistoryViewHandle } from "./history-view";
+import { BranchesView, type BranchesViewHandle } from "./branches-view";
+import { CompareView, type CompareViewHandle } from "./compare-view";
 import {
   currentRoute,
   type WorkspaceTarget,
@@ -58,6 +61,9 @@ import type { useRepos } from "./use-repos";
 import { ChangeSection } from "./change-section";
 import { PageFooter } from "./page-footer";
 import { createRepoLayout, useRepoLayout, type RepoLayout } from "./use-repo-layout";
+import type { RepoReadPrerequisite } from "./use-repos";
+import type { WorkspaceStatus } from "../devices/workspace-status";
+import { programWarningMessage, programWarningTerminalNames } from "./program-warning";
 
 export interface GitBrowseState {
   layout: RepoLayout;
@@ -80,6 +86,7 @@ export function GitTool({
   activeDiff,
   saved,
   repositories,
+  programStatuses,
 }: {
   memory: WorkspaceRecord;
   device: Device;
@@ -95,16 +102,30 @@ export function GitTool({
   activeDiff?: { repoId: string; target: DiffTarget };
   saved: Map<string, GitBrowseState>;
   repositories: ReturnType<typeof useRepos>;
-}) {
-  const { t } = useTranslation();
+  programStatuses: ReadonlyMap<string, WorkspaceStatus>;
+}): ReactNode {
+  const displayState = useDeviceDisplayStates();
+  const { t, i18n } = useTranslation();
 
   const route = useRoute();
   const requestedRepo = route.query.repo;
-  const enabled = device.status === "online";
+  const deviceState = displayState(device);
+  const enabled = deviceState.operable;
+  const deviceUnavailable = deviceState.status !== "online";
   const { repos, scan, busy, error, discover, scanComplete } = repositories;
   const selectedRepoId = requestedRepo ?? repositories.defaultRepoId;
   const repo = repos.find((repo) => repo.id === selectedRepoId);
   const activeRepoId = repo?.id;
+  const programNames = repo
+    ? programWarningTerminalNames({
+        deviceId: device.id,
+        repoRootPath: repo.rootPath,
+        workspaces: device.snapshot?.workspaces ?? [],
+        statuses: programStatuses,
+        os: device.environment?.os,
+      })
+    : [];
+  const programWarning = programWarningMessage(t, i18n.resolvedLanguage, programNames);
   useEffect(() => {
     if (route.tool !== "git" || requestedRepo || !activeRepoId) return;
     const current = currentRoute();
@@ -146,7 +167,9 @@ export function GitTool({
   }
   const repoLabel = (path: string) => (path === "." ? t(($) => $.git.workspaceRoot) : path);
   let unavailableMessage: string;
-  if (enabled && (busy || (!scan && !error))) {
+  if (deviceUnavailable) {
+    unavailableMessage = t(($) => $.common[deviceState.text]);
+  } else if (enabled && (busy || (!scan && !error))) {
     unavailableMessage = t(($) => $.git.discovering);
   } else if (repo) {
     unavailableMessage = t(($) => $.git.bareUnsupported);
@@ -204,22 +227,17 @@ export function GitTool({
   return (
     <div className={selected ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
       <div className="shrink-0">
-        {!repo?.available && (
+        {!repo?.available && !deviceUnavailable && (
           <div className="flex min-h-10 shrink-0 items-center gap-2 border-b border-border px-2 max-desk:min-h-11">
             {picker}
           </div>
         )}
-        {enabled && repo?.available && !repo.discovered && (
+        {!deviceUnavailable && repo?.available && !repo.discovered && (
           <p role="status" className="border-b border-border px-4 py-2 text-xs">
             {t(($) => (busy ? $.git.discovering : $.git.repoNotFoundYet))}
           </p>
         )}
-        {!enabled && (
-          <p role="status" className="border-b border-border px-4 py-2 text-xs">
-            {t(($) => $.common.deviceOffline)}
-          </p>
-        )}
-        {!!(!!error || !!scan?.issues.length) && (
+        {(repo?.available || !deviceUnavailable) && !!(!!error || !!scan?.issues.length) && (
           <div className="max-h-36 shrink-0 overflow-auto border-b border-border px-4 py-2 text-xs text-destructive">
             {!!error && (
               <div role="alert">
@@ -233,7 +251,7 @@ export function GitTool({
             ))}
           </div>
         )}
-        {scan && !scan.complete && (
+        {!deviceUnavailable && scan && !scan.complete && (
           <div className="flex shrink-0 items-center justify-between border-b border-border px-4 py-1 text-xs">
             <span>
               {enabled && busy ? t(($) => $.git.discovering) : t(($) => $.git.scanIncomplete)}
@@ -254,6 +272,7 @@ export function GitTool({
             visible,
             enabled,
             ready: enabled && repo.discovered,
+            discovery: repositories.read,
             actions,
             store,
             picker,
@@ -261,6 +280,7 @@ export function GitTool({
             onTerminal,
             onOpenWorkspace,
             saved,
+            programWarning,
           }}
           target={activeDiff?.repoId === repo.id ? activeDiff.target : undefined}
           onFile={openFile}
@@ -268,17 +288,19 @@ export function GitTool({
         />
       ) : (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-4 text-sm text-muted-foreground">
-          <p>{unavailableMessage}</p>
-          <div className="flex flex-wrap gap-2">
-            <Button variant="outline" disabled={!enabled || busy} onClick={() => void discover()}>
-              <RefreshCw />
-              {t(($) => $.git.discover)}
-            </Button>
-            <Button variant="outline" onClick={onTerminal}>
-              <Terminal />
-              {t(($) => $.git.useTerminal)}
-            </Button>
-          </div>
+          <p role="status">{unavailableMessage}</p>
+          {!deviceUnavailable && (
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" disabled={!enabled || busy} onClick={() => void discover()}>
+                <RefreshCw />
+                {t(($) => $.git.discover)}
+              </Button>
+              <Button variant="outline" onClick={onTerminal}>
+                <Terminal />
+                {t(($) => $.git.useTerminal)}
+              </Button>
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -292,6 +314,7 @@ function RepoView({
   visible,
   enabled,
   ready,
+  discovery,
   onFile,
   onLocate,
   actions,
@@ -302,6 +325,7 @@ function RepoView({
   onTerminal,
   onOpenWorkspace,
   saved,
+  programWarning,
 }: {
   device: Device;
   workspace: Workspace;
@@ -309,6 +333,7 @@ function RepoView({
   visible: boolean;
   enabled: boolean;
   ready: boolean;
+  discovery: RepoReadPrerequisite;
   onFile: (path: string, focusContent?: boolean) => void;
   onLocate: (path: string) => void;
   actions: GitActions;
@@ -319,13 +344,14 @@ function RepoView({
   onTerminal(): void;
   onOpenWorkspace(target: WorkspaceTarget, origin: string): void;
   saved: Map<string, GitBrowseState>;
-}) {
+  programWarning?: string;
+}): ReactNode {
   const { t, i18n } = useTranslation();
 
   const mobile = useMobile();
   const actionTarget = { deviceId: device.id, workspaceId: workspace.id, repoId: repo.id };
   const activity = useGitActivity(actions, actionTarget);
-  const state = useGitStatus(device.id, workspace.id, repo.id, visible && ready, activity.revision);
+  const state = useGitStatus(repo.id, activity, discovery);
   const [browsing] = useState(() => {
     const value = saved.get(repo.id) ?? {
       layout: createRepoLayout(),
@@ -350,8 +376,10 @@ function RepoView({
     toggleReading,
     onLayoutChanged,
   } = useRepoLayout(browsing, mobile);
-  const [historyRefresh, setHistoryRefresh] = useState(0);
-  const [branchesRefresh, setBranchesRefresh] = useState(0);
+  const historyReader = useRef<HistoryViewHandle>(null);
+  const branchesReader = useRef<BranchesViewHandle>(null);
+  const comparisonReader = useRef<CompareViewHandle>(null);
+  browsing.comparison ??= {};
   const selectTarget = (next: DiffTarget, focusContent = false) => onDiff(repo, next, focusContent);
   const { value, selected, setSelected } = state;
   const [discarding, setDiscarding] = useState<{ paths: string[]; scope: DiscardScope }>();
@@ -367,10 +395,11 @@ function RepoView({
     selected,
     consume: state.consume,
   });
-  function refreshView(view: GitView) {
+  function refreshView(view: GitView): void {
     void state.load({ mode: "refresh" });
-    if (view === "history") setHistoryRefresh((value) => value + 1);
-    if (view === "branches") setBranchesRefresh((value) => value + 1);
+    if (view === "history") historyReader.current?.refresh();
+    if (view === "branches") branchesReader.current?.refresh();
+    if (view === "compare") comparisonReader.current?.refresh();
   }
   const createBranch =
     value?.head.oid && !disabled ? () => setBranchStart(value.head.oid!) : undefined;
@@ -424,12 +453,25 @@ function RepoView({
               )}
             </>
           </button>
-          <RemoteActions
-            target={actionTarget}
-            actions={actions}
-            active={visible && ready}
-            head={value?.head}
-          />
+          <div className="flex items-center gap-1">
+            {mobile && layout.view === "branches" && (
+              <IconButton
+                label={t(($) => $.git.createBranch)}
+                disabled={!ready}
+                onClick={createBranch}
+              >
+                <Plus />
+              </IconButton>
+            )}
+            <RemoteActions
+              target={actionTarget}
+              actions={actions}
+              active={visible && ready}
+              head={value?.head}
+              discovery={discovery}
+              programWarning={programWarning}
+            />
+          </div>
         </div>
         {mobile && (
           <GitViewHeader
@@ -438,7 +480,6 @@ function RepoView({
             disabled={!ready}
             onView={selectView}
             onRefresh={() => refreshView(layout.view)}
-            onCreateBranch={layout.view === "branches" ? createBranch : undefined}
           />
         )}
         {!!(state.error || state.notice.length) && (
@@ -466,6 +507,7 @@ function RepoView({
             actions={actions}
             disabled={!ready}
             onTerminal={() => setTerminalOpen(true)}
+            programWarning={programWarning}
           />
         )}
       </div>
@@ -612,12 +654,14 @@ function RepoView({
             )}
             <div className={historyVisible ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
               <HistoryView
+                ref={historyReader}
                 deviceId={device.id}
                 workspaceId={workspace.id}
                 repoId={repo.id}
                 active={visible && ready && historyVisible}
                 visible={visible && historyVisible && (ready || !enabled)}
-                refreshKey={historyRefresh}
+                discovery={discovery}
+                resource={activity}
                 headOid={value?.head.oid}
                 target={target}
                 onTarget={selectTarget}
@@ -629,6 +673,7 @@ function RepoView({
             </div>
             <div className={branchesVisible ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
               <BranchesView
+                ref={branchesReader}
                 deviceId={device.id}
                 workspaceId={workspace.id}
                 repoId={repo.id}
@@ -661,8 +706,13 @@ function RepoView({
       </Group>
       {discarding && (
         <DiscardDialog
+          ready={ready}
+          visible={visible}
+          discovery={discovery}
+          resource={activity}
           target={actionTarget}
           {...discarding}
+          programWarning={programWarning}
           onDiscard={(review) => {
             void changeActions.discard(review, discarding.scope);
           }}
@@ -675,6 +725,7 @@ function RepoView({
           target={actionTarget}
           actions={actions}
           startOid={branchStart}
+          programWarning={programWarning}
           onClose={() => setBranchStart(undefined)}
         />
       )}

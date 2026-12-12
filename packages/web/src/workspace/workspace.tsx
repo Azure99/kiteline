@@ -43,6 +43,7 @@ import { endFileNavigation } from "../files/file-search-state";
 import type { FileAction } from "../files/operation-dialog";
 import type { GitActions } from "../git/actions";
 import { useRepos } from "../git/use-repos";
+import { projectFileGitMarkers } from "../git/file-tree-status";
 import type { TerminalLayout } from "../terminal/groups";
 import type {
   ContentMode,
@@ -282,9 +283,25 @@ export function Workspace({
     device.id,
     workspace.id,
     device.status === "online",
-    (rightToolsVisible && presentation.rightTool === "git") ||
-      (workPagesVisible && pages.activePage?.kind === "diff"),
+    {
+      files: rightToolsVisible && presentation.rightTool === "files" && !route.query.search,
+      git: rightToolsVisible && presentation.rightTool === "git",
+      diff: workPagesVisible && pages.activePage?.kind === "diff",
+    },
+    route.query.repo,
+    (repoId) => actions.get({ deviceId: device.id, workspaceId: workspace.id, repoId }),
+    memory,
   );
+  const selectedRepoId = route.query.repo ?? repositories.defaultRepoId;
+  const markerRepo = repositories.repos.find((repo) => repo.id === selectedRepoId);
+  const gitMarkers =
+    markerRepo && repositories.markerStatus
+      ? projectFileGitMarkers({
+          repo: markerRepo,
+          status: repositories.markerStatus,
+          repositories: repositories.repos,
+        })
+      : undefined;
   useLayoutEffect(() => {
     document.documentElement.toggleAttribute(
       "data-terminal-active",
@@ -423,6 +440,7 @@ export function Workspace({
           page={pages.activePage?.kind === "file" ? pages.activePage : undefined}
           focusMode={focusMode}
           browsing={rightToolsVisible && presentation.rightTool === "files"}
+          gitMarkers={gitMarkers}
           contentVisible={workPagesVisible && pages.activePage?.kind === "file"}
           onOpenContent={revealWorkPages}
           onOpenSearch={openSearch}

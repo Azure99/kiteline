@@ -255,13 +255,14 @@ Opening text, saving, image previews, uploads and downloads all consume concurre
 
 ### Git
 
-| Item                                          | Value                                                           | Configuration     |
-| --------------------------------------------- | --------------------------------------------------------------- | ----------------- |
-| Paths per stage, unstage or discard operation | 1,000                                                           | Fixed             |
-| One diff                                      | Approximately 512 KiB; excess is truncated                      | Fixed             |
-| Structured diff display                       | 2,000 lines; beyond this, displays the first 32 KiB of raw text | Fixed             |
-| Write deadline                                | 10 minutes                                                      | `gitWriteTimeout` |
-| Read deadline                                 | 30 seconds                                                      | `rpcTimeout`      |
+| Item                                          | Value                                                                      | Configuration     |
+| --------------------------------------------- | -------------------------------------------------------------------------- | ----------------- |
+| One page of Git status                        | At most 500 entries and 512 KiB; longer paths can cause earlier pagination | Fixed             |
+| Paths per stage, unstage or discard operation | 1,000                                                                      | Fixed             |
+| One diff                                      | Approximately 512 KiB; excess is truncated                                 | Fixed             |
+| Structured diff display                       | 2,000 lines; beyond this, displays the first 32 KiB of raw text            | Fixed             |
+| Write deadline                                | 10 minutes                                                                 | `gitWriteTimeout` |
+| Read deadline                                 | 30 seconds                                                                 | `rpcTimeout`      |
 
 Writes include stage, unstage, discard, commit, branch operations, fetch, pull, push, and continuing or aborting an operation in progress.
 
