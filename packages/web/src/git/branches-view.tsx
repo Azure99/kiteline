@@ -110,14 +110,12 @@ export function BranchesView({
                     label={t(($) => $.git.switchNamed, { name: branch.name })}
                     disabled={disabled || !!branch.worktreePath}
                     onClick={() => {
-                      const confirmation = programWarning
-                        ? `${programWarning}\n\n${t(($) => $.git.switchConfirm, { name: branch.name })}`
-                        : undefined;
                       void switchBranch({
                         actions,
                         target,
                         branch,
-                        confirmation,
+                        t,
+                        programWarning,
                       });
                     }}
                   >
