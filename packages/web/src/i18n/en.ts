@@ -375,21 +375,16 @@ export const en = {
     deleteDevice: "Delete device",
     deviceDeleted: "Device deleted",
     uninstallAgent: "Uninstall the local agent",
-    uninstallStop: "Stop the agent and external restart policies, then run this on the device.",
+    uninstallStop: "Stop the agent and its service, then run this on the device:",
     uninstallWindows: "Use an administrator PowerShell console.",
     uninstallMode: "Uninstall mode",
     uninstallKeep: "Keep data",
     uninstallPurge: "Remove all agent data",
-    uninstallKeepsData:
-      "Remove the program, command entry and installation record. Keep data, runtime directories and the Unix installation env file.",
     uninstallPurgesData:
       "Deletes everything in the agent data and run directories. This cannot be undone.",
     uninstallUpgrade: "Upgrade the agent to enable full removal.",
     uninstallGuide: "Uninstall guide",
     copyUninstall: "Copy uninstall command",
-    containerDeployment: "Container deployment",
-    uninstallContainer:
-      "Stop and remove the agent container using your existing deployment, keeping mounted project and state directories.",
     renameWorkspace: "Rename workspace",
     removeWorkspace: "Remove workspace",
     removeWorkspaceBusy: "This workspace still has terminal sessions. End them before removing it.",

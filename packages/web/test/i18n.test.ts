@@ -10,8 +10,8 @@ import {
 import { ApiError, errorMessage } from "../src/lib/api";
 
 const unknownResultMessage = {
-  en: "Result unconfirmed. The operation may have taken effect. Check the current state before deciding whether to retry.",
-  "zh-CN": "结果未确认，操作可能已生效。请先检查当前状态，再决定是否重试。",
+  en: "Result unconfirmed; it may have taken effect.",
+  "zh-CN": "结果未确认，可能已生效。",
 };
 
 afterEach(async () => {
@@ -58,6 +58,12 @@ test("static resources have nonempty translations and matching interpolation par
     for (const [key, value] of Object.entries(source)) {
       const translation = translated[key as keyof typeof translated];
       expect(translation, `${group}.${key}`).toBeTruthy();
+      if (group === "git" && key === "programsRunningMore") {
+        // English names the remaining terminals; Chinese names the total.
+        expect(placeholders(value)).toEqual(["extraCount", "names"]);
+        expect(placeholders(translation)).toEqual(["count", "names"]);
+        continue;
+      }
       expect(placeholders(translation)).toEqual(placeholders(value));
     }
   }
@@ -67,14 +73,18 @@ test("interpolation preserves user text and plural selection uses the active lan
   await setLanguagePreference("en");
   expect(i18n.t(($) => $.shell.uploadStatus, { count: 1 })).toBe("1 upload");
   expect(i18n.t(($) => $.shell.uploadStatus, { count: 2 })).toBe("2 uploads");
-  expect(i18n.t(($) => $.status.reminders, { count: 1 })).toBe("1 session with reminders");
-  expect(i18n.t(($) => $.status.reminders, { count: 2 })).toBe("2 sessions with reminders");
+  expect(i18n.t(($) => $.status.reminders, { count: 1 })).toBe("1 terminal with reminders");
+  expect(i18n.t(($) => $.status.reminders, { count: 2 })).toBe("2 terminals with reminders");
   expect(i18n.t(($) => $.devices.terminals, { count: 1234 })).toBe("1,234 terminals");
+  expect(i18n.t(($) => $.git.commitStagedCount, { count: 1 })).toBe("1 staged file");
+  expect(i18n.t(($) => $.git.commitStagedCount, { count: 2 })).toBe("2 staged files");
   const path = "项目/{{count}}/<config>.txt";
   expect(i18n.t(($) => $.shell.downloadFailed, { path, error: "original" })).toContain(path);
   await setLanguagePreference("zh-CN");
   expect(i18n.t(($) => $.shell.uploadStatus, { count: 2 })).toBe("上传状态 2");
-  expect(i18n.t(($) => $.status.reminders, { count: 2 })).toBe("2 个会话有提醒");
+  expect(i18n.t(($) => $.status.reminders, { count: 2 })).toBe("2 个终端有提醒");
+  expect(i18n.t(($) => $.git.commitStagedCount, { count: 1 })).toBe("已暂存 1 个文件");
+  expect(i18n.t(($) => $.git.commitStagedCount, { count: 2 })).toBe("已暂存 2 个文件");
 });
 
 test("error summaries distinguish unconfirmed results from failures", async () => {
@@ -111,8 +121,8 @@ test("error summaries distinguish unconfirmed results from failures", async () =
       code: "offline",
       outcome: "unknown",
       message: "Device connection lost",
-      en: `${unknownResultMessage.en} The connection is unavailable. [offline] Device connection lost`,
-      "zh-CN": `${unknownResultMessage["zh-CN"]} 连接不可用。 [offline] Device connection lost`,
+      en: `${unknownResultMessage.en} [offline] Device connection lost`,
+      "zh-CN": `${unknownResultMessage["zh-CN"]} [offline] Device connection lost`,
     },
   ] as const;
   for (const language of ["en", "zh-CN"] as const) {
@@ -159,7 +169,32 @@ test("existing errors are translated at display time without changing diagnostic
     details,
     result,
   });
-  expect(errorMessage(new ApiError("unauthenticated", "bad password"), "login")).toContain(
-    "登录凭据",
-  );
+  expect(
+    errorMessage(new ApiError("unauthenticated", "bad password"), { context: "login" }),
+  ).toContain("密码不正确");
+});
+
+test("notices can omit API diagnostics while retaining the full error for details", async () => {
+  await setLanguagePreference("zh-CN");
+  const error = new ApiError("conflict", "original diagnostic", "unknown");
+  expect(errorMessage(error, { diagnostic: false })).toBe("结果未确认，可能已生效。");
+  expect(
+    errorMessage(new ApiError("conflict", "original diagnostic", "failed"), { diagnostic: false }),
+  ).toBe("目标已存在或已被改动。");
+  expect(error.message).toBe("original diagnostic");
+});
+
+test("recording faults retain their localized explanation without diagnostics", async () => {
+  await setLanguagePreference("zh-CN");
+  expect(
+    errorMessage(new ApiError("recording_unavailable", "recorder exited", "failed"), {
+      diagnostic: false,
+    }),
+  ).toBe("终端记录器不可用。");
+  await setLanguagePreference("en");
+  expect(
+    errorMessage(new ApiError("recording_unavailable", "recorder exited", "failed"), {
+      diagnostic: false,
+    }),
+  ).toBe("Terminal recording is unavailable.");
 });

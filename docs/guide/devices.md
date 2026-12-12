@@ -256,6 +256,8 @@ export LANG=en_US.UTF-8  # CentOS 7、macOS
 
 ## 升级 agent
 
+不要在 Kiteline 的终端里执行升级；停止 agent 会结束这些终端，请用独立终端或 SSH。
+
 agent 的版本必须与 server 相同。先[升级 server](server.md#升级-server)，再升级显示“版本不匹配”的每台设备。
 
 直接运行解包目录的用户按[手工换包](#手工换包)更新；系统目录安装使用下面的网页命令或手工升级命令。
@@ -338,6 +340,8 @@ sudo /usr/local/bin/kiteline-agent uninstall --purge
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'kiteline-agent/kiteline-agent.ps1') uninstall --purge
 ```
+
+agent 数据和运行目录中混有项目或工作文件时，使用 `--purge` 前先迁出。
 
 `--purge` 还会删除 `/etc/kiteline-agent.env`、整个 agent 数据与运行目录（包括绑定、工作区登记、定时任务和运行记录）、协调锁和 agent 专用的空目录。检查命令列出的目录后输入 `yes` 确认；加 `--yes` 跳过确认。Windows 上 `--purge` 中途失败（例如运行目录中仍有文件被占用）时，已删除的内容不会恢复；按错误提示检查和清理剩余内容。
 

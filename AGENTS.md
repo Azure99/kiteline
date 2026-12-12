@@ -27,7 +27,7 @@ Run the agent separately per the setup guide, using `KITELINE_AGENT_HOME=/var/tm
 
 ## Coding Style & Naming Conventions
 
-Use two-space indentation, double quotes, semicolons, and Prettier's 100-column width with trailing commas. Follow existing kebab-case filenames, PascalCase components, and `useX` hooks. Reuse `packages/web/src/components/ui/`; do not regenerate with shadcn CLI. Keep `en.ts` and `zh-CN.ts` synchronized in `packages/web/src/i18n/`. Preserve Chromium 111 compatibility.
+Use two-space indentation, double quotes, semicolons, and Prettier's 100-column width with trailing commas. Follow existing kebab-case filenames, PascalCase components, and `useX` hooks. Reuse `packages/web/src/components/ui/`; do not regenerate with shadcn CLI. Keep `en.ts` and `zh-CN.ts` synchronized in `packages/web/src/i18n/`. Preserve Chromium 111 compatibility. Follow [UI copy rules](docs/design/interaction.md#界面文字).
 
 ## Testing Guidelines
 

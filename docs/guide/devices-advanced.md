@@ -212,3 +212,5 @@ docker compose logs -f agent
 - Git 认证：把项目用户的 SSH 密钥、`config` 和 `known_hosts` 挂载到 `/home/dev/.ssh`，或挂载一个 SSH agent socket 并设置 `SSH_AUTH_SOCK`；`.gitconfig` 引用的 credential helper 也要安装在镜像中。只读挂载的 `known_hosts` 无法记录新主机，要事先写入。
 - linked worktree：把主仓库和各个工作树按宿主机上相同的绝对路径挂载，否则 `.git` 文件中记录的路径在容器中不存在。
 - 开发服务：容器内启动的服务可以直接通过工作台访问。另一个容器中的服务需要与 agent 共享网络命名空间（Compose 中设置 `network_mode: "service:agent"`）；宿主机的 `localhost` 和同一网桥上的其他容器不是 agent 的 `localhost`。
+
+卸载容器部署时，按原部署方式停止并移除 agent 容器，保留挂载的项目和状态目录。

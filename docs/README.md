@@ -38,6 +38,6 @@ Kiteline 的文档分为三组：使用与部署、开发与发布、架构与�
 | [Git](design/git.md)                          | 仓库发现、状态与 diff、写操作、同步、冲突、刷新              |
 | [开发服务访问](design/http-access.md)         | 代理路径、请求转发、端口建议、错误响应、安全边界             |
 | [定时任务](design/scheduled-tasks.md)         | 数据模型、调度、并发、执行、持久化与恢复、留存               |
-| [界面交互](design/interaction.md)             | 布局、导航、反馈、输入与焦点、语言、视觉                     |
+| [界面交互](design/interaction.md)             | 布局、导航、反馈、输入与焦点、界面文字、语言、视觉           |
 | [agent 安装与运行](design/agent-lifecycle.md) | 安装布局、锁、安装升级卸载、启动停止、绑定与连接、目录权限   |
 | [平台实现](design/platforms.md)               | Linux、macOS、Windows 各自的组件和差异                       |

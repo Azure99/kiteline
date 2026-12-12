@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, Copy } from "lucide-react";
 import { AgentPlatformChoice, type AgentPlatform } from "./agent-platform";
@@ -7,13 +7,17 @@ import { ErrorNotice } from "../components/error-notice";
 import { useCopyFeedback } from "../lib/use-copy-feedback";
 import { appVersion, type Device } from "@kiteline/shared/protocol";
 
+export function uninstallGuide(language: string): string {
+  return `https://github.com/Azure99/kiteline/blob/v${appVersion}/docs/guide/devices${language.startsWith("zh") ? ".md#卸载" : ".en.md#uninstall"}`;
+}
+
 export function UninstallInstructions({
   initialPlatform,
   release,
 }: {
   initialPlatform?: AgentPlatform;
   release?: Device["release"];
-}) {
+}): ReactElement {
   const { t, i18n } = useTranslation();
   const [platform, setPlatform] = useState<AgentPlatform | undefined>(initialPlatform);
   const [purge, setPurge] = useState(false);
@@ -49,6 +53,7 @@ export function UninstallInstructions({
           ))}
         </fieldset>
       )}
+      {purge && <p className="text-warning">{t(($) => $.devices.uninstallPurgesData)}</p>}
       {command ? (
         <div className="flex items-start gap-2">
           <pre className="min-w-0 flex-1 whitespace-pre-wrap break-all rounded bg-muted p-3 text-xs">
@@ -68,13 +73,10 @@ export function UninstallInstructions({
       ) : (
         <p>{t(($) => $.devices.selectPlatform)}</p>
       )}
-      <p className="text-muted-foreground">
-        {purge ? t(($) => $.devices.uninstallPurgesData) : t(($) => $.devices.uninstallKeepsData)}
-      </p>
       {!supportsPurge && <p>{t(($) => $.devices.uninstallUpgrade)}</p>}
       <a
         className="text-primary underline"
-        href={`https://github.com/Azure99/kiteline/blob/main/docs/guide/devices${i18n.language.startsWith("zh") ? ".md#卸载" : ".en.md#uninstall"}`}
+        href={uninstallGuide(i18n.language)}
         target="_blank"
         rel="noreferrer"
       >
@@ -85,12 +87,6 @@ export function UninstallInstructions({
           <ErrorNotice error={error.error} />
         </div>
       )}
-      <details>
-        <summary className="cursor-pointer text-muted-foreground">
-          {t(($) => $.devices.containerDeployment)}
-        </summary>
-        <p className="mt-2">{t(($) => $.devices.uninstallContainer)}</p>
-      </details>
     </div>
   );
 }

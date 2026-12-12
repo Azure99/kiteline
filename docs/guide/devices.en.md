@@ -256,6 +256,8 @@ Choose one line. `LC_ALL` and `LC_CTYPE` override `LANG`; change them too if set
 
 ## Upgrade the agent
 
+Run upgrades outside Kiteline terminals, for example over SSH; stopping the agent ends its terminals.
+
 The agent version must match the server. [Upgrade the server](server.en.md#upgrade-the-server) first, then each device showing "Version mismatch".
 
 If you run directly from an extracted directory, use [Manual package replacement](#manual-package-replacement). For a system installation, use the web or manual upgrade commands below.
@@ -338,6 +340,8 @@ sudo /usr/local/bin/kiteline-agent uninstall --purge
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'kiteline-agent/kiteline-agent.ps1') uninstall --purge
 ```
+
+Move project or work files out of the agent data and run directories before using `--purge`.
 
 `--purge` also removes `/etc/kiteline-agent.env`, the entire agent data and runtime directories (including binding, workspace registrations, scheduled tasks and run records), coordination locks and empty agent-owned directories. Check the directories listed by the command, then type `yes` to confirm; add `--yes` to skip confirmation. On Windows, if `--purge` fails partway (for example, because files in the runtime directory are still in use), deleted content is not restored; check and clean up the remaining content indicated by the error.
 

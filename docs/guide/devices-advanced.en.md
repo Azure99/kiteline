@@ -212,3 +212,5 @@ To upgrade, change `KITELINE_VERSION`, run `docker compose build`, then `docker 
 - Git authentication: mount the project user's SSH keys, `config` and `known_hosts` at `/home/dev/.ssh`, or mount an SSH agent socket and set `SSH_AUTH_SOCK`. Install any credential helper referenced by `.gitconfig` in the image too. A read-only `known_hosts` mount cannot record new hosts; add them beforehand.
 - Linked worktrees: mount the main repository and each worktree at the same absolute paths as on the host, or paths recorded in `.git` files will not exist inside the container.
 - Development services: services started inside the container are directly accessible through the workbench. Services in another container must share the agent's network namespace (`network_mode: "service:agent"` in Compose). The host's `localhost` and other containers on the same bridge are not the agent's `localhost`.
+
+To uninstall a container deployment, stop and remove the agent container using the original deployment method, keeping mounted project and state directories.
