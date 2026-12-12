@@ -1,6 +1,7 @@
+import { programWarningConfirmation } from "./program-warning";
 import { ErrorNotice } from "../components/error-notice";
 import { useTranslation } from "react-i18next";
-import { useState } from "react";
+import { useState, type ReactElement } from "react";
 import { ArrowDown, ArrowUp, MoreHorizontal, RefreshCw } from "lucide-react";
 import type { GitRemotes, HeadIdentity } from "@kiteline/shared/protocol";
 import { Button } from "../components/ui/button";
@@ -59,7 +60,11 @@ export function RemoteActions({
   const pull = (): void => {
     if (!head) return;
     if (programWarning) {
-      const confirmation = `${programWarning}\n\n${t(($) => $.git.pullConfirm)}`;
+      const confirmation = programWarningConfirmation(
+        t,
+        t(($) => $.git.pullConfirm),
+        programWarning,
+      );
       if (!window.confirm(confirmation)) return;
     }
     void actions.run(target, "git.pull", { expectedHead: head });

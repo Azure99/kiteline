@@ -740,6 +740,8 @@ export const zhCN = {
     programsRunning_one: "{{names}} 里有程序正在运行。",
     programsRunning_other: "{{names}} 里有程序正在运行。",
     programsRunningMore: "{{names}} 等 {{count, number}} 个终端里有程序正在运行。",
+    programNameSeparator: "、",
+    programWarningConfirmation: "{{warning}}\n\n{{confirmation}}",
     switchConfirm: "仍要切换到 {{name}}？",
     pullConfirm: "仍要 Pull？",
     comment: "写意见",

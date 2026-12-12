@@ -4,24 +4,28 @@ import type { TFunction } from "i18next";
 
 const namedTerminalLimit = 3;
 
-export function programWarningMessage(
-  t: TFunction,
-  language: string | undefined,
-  names: readonly string[],
-): string | undefined {
+export function programWarningMessage(t: TFunction, names: readonly string[]): string | undefined {
   if (!names.length) return undefined;
-  const shownNames = names.slice(0, namedTerminalLimit);
-  if (language === "zh-CN") {
-    const terminalNames = shownNames.join("、");
-    if (names.length > namedTerminalLimit) {
-      return t(($) => $.git.programsRunningMore, { names: terminalNames, count: names.length });
-    }
-    return t(($) => $.git.programsRunning, { names: terminalNames, count: names.length });
-  }
+  const terminalNames = names
+    .slice(0, namedTerminalLimit)
+    .join(t(($) => $.git.programNameSeparator));
   if (names.length > namedTerminalLimit) {
-    shownNames.push(t(($) => $.status.moreItems, { count: names.length - namedTerminalLimit }));
+    return t(($) => $.git.programsRunningMore, {
+      names: terminalNames,
+      count: names.length,
+      extraCount: names.length - namedTerminalLimit,
+    });
   }
-  return t(($) => $.git.programsRunning, { names: shownNames.join(", "), count: names.length });
+  return t(($) => $.git.programsRunning, { names: terminalNames, count: names.length });
+}
+
+export function programWarningConfirmation(
+  t: TFunction,
+  confirmation: string,
+  programWarning: string | undefined,
+): string {
+  if (!programWarning) return confirmation;
+  return t(($) => $.git.programWarningConfirmation, { warning: programWarning, confirmation });
 }
 
 interface ProgramWarningInput {

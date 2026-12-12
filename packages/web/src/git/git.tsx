@@ -105,7 +105,7 @@ export function GitTool({
   programStatuses: ReadonlyMap<string, WorkspaceStatus>;
 }): ReactNode {
   const displayState = useDeviceDisplayStates();
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
 
   const route = useRoute();
   const requestedRepo = route.query.repo;
@@ -125,7 +125,7 @@ export function GitTool({
         os: device.environment?.os,
       })
     : [];
-  const programWarning = programWarningMessage(t, i18n.resolvedLanguage, programNames);
+  const programWarning = programWarningMessage(t, programNames);
   useEffect(() => {
     if (route.tool !== "git" || requestedRepo || !activeRepoId) return;
     const current = currentRoute();

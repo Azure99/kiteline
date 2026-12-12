@@ -1,3 +1,5 @@
+import type { ReactElement } from "react";
+import { programWarningConfirmation } from "./program-warning";
 import { useTranslation } from "react-i18next";
 import { Check, CircleX, Terminal } from "lucide-react";
 import type { GitOperation } from "@kiteline/shared/protocol";
@@ -63,10 +65,11 @@ export function OperationBar({
         disabled={busy || !operation.token || !operation.canAbort}
         onClick={() => {
           if (!expectedOperation) return;
-          let confirmation: string = t(($) => $.git.abortConfirm);
-          if (programWarning) {
-            confirmation = `${programWarning}\n\n${confirmation}`;
-          }
+          const confirmation = programWarningConfirmation(
+            t,
+            t(($) => $.git.abortConfirm),
+            programWarning,
+          );
           if (!window.confirm(confirmation)) return;
           void actions.run(target, "git.abort", { expectedOperation });
         }}
