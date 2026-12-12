@@ -25,7 +25,7 @@ import type { LanguageSupport } from "@codemirror/language";
 import { codeLanguage } from "../lib/code-language";
 import { diffTokens } from "./highlight";
 import type { InlineHunk } from "./inline-diff";
-import { type GitDiff } from "@kiteline/shared/protocol";
+import { type GitDiff, type RpcParams } from "@kiteline/shared/protocol";
 import { ApiError, errorMessage, rpc } from "../lib/api";
 import { Button } from "../components/ui/button";
 import { ErrorNotice, ErrorDetails } from "../components/error-notice";
@@ -33,7 +33,25 @@ import { useGitStatusLabel } from "./status-label";
 
 export type DiffTarget = {
   path: string;
-} & ({ side: "worktree" | "staged" } | { side: "commit"; commitOid: string; parentOid?: string });
+} & (
+  | { side: "worktree" | "staged" }
+  | { side: "commit"; commitOid: string; parentOid?: string }
+  | { side: "compare"; baseRef: string; baseName: string; untracked?: boolean }
+);
+
+export function diffRequestParams({
+  workspaceId,
+  repoId,
+  target,
+}: {
+  workspaceId: string;
+  repoId: string;
+  target: DiffTarget;
+}): RpcParams<"git.diff"> {
+  if (target.side !== "compare") return { workspaceId, repoId, ...target };
+  if (target.untracked) return { workspaceId, repoId, side: "worktree", path: target.path };
+  return { workspaceId, repoId, side: "compare", baseRef: target.baseRef, path: target.path };
+}
 
 export interface DiffLineSelection {
   patch: string;

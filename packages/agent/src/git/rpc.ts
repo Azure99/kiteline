@@ -16,6 +16,7 @@ import type { Repositories } from "./repos.js";
 import type { GitWriteQueue } from "./queue.js";
 import { status } from "./status.js";
 import { workingDiff } from "./diff.js";
+import { compare, compareDiff } from "./compare.js";
 import {
   branches,
   commitDiff,
@@ -166,6 +167,17 @@ export async function gitRpc(
     return await gitWriteHandlers[method](params, runQueuedWrite, signal, context.dataDir);
   }
   switch (method) {
+    case "git.compare":
+      return (await compare({
+        repo: await resolveRepository(),
+        offset:
+          params.offset === undefined
+            ? 0
+            : integer(params.offset, "offset", 0, Number.MAX_SAFE_INTEGER),
+        signal,
+        baseRef: optionalString(params.baseRef),
+        expectedListToken: optionalString(params.expectedListToken),
+      })) satisfies RpcResult<typeof method>;
     case "git.remotes":
       return (await remotes(await resolveRepository(), signal)) satisfies RpcResult<typeof method>;
     case "git.review": {
@@ -194,6 +206,14 @@ export async function gitRpc(
       )) satisfies RpcResult<typeof method>;
     case "git.diff": {
       const repo = await resolveRepository();
+      if (params.side === "compare") {
+        return (await compareDiff(
+          repo,
+          string(params.baseRef),
+          string(params.path),
+          signal,
+        )) satisfies RpcResult<typeof method>;
+      }
       if (params.side === "commit")
         return (await commitDiff(
           repo,

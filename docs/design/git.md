@@ -56,7 +56,7 @@
 
 ### 工作树与暂存区 diff
 
-- `git.diff` 的 `side` 为 `worktree` 时比较 index 与磁盘，为 `staged` 时比较 HEAD 与 index（没有 HEAD 时暂存项全部显示为新文件），为 `commit` 时比较提交与所选父提交。
+- `git.diff` 的 `side` 为 `worktree` 时比较 index 与磁盘，为 `staged` 时比较 HEAD 与 index（没有 HEAD 时暂存项全部显示为新文件），为 `commit` 时比较提交与所选父提交，为 `compare` 时使用[分支对比](#分支对比)的基点与当前磁盘。
 - 工作树和暂存区的 diff 先重读 status，确认所选条目仍在该区域；已不适用时返回 `conflict` 和 `details.reason = "change_unavailable"`。
 - 未跟踪项只支持普通文件和符号链接，用 `git diff --no-index /dev/null ./<path>` 生成把整个文件作为新内容的 patch；目录等其他类型返回 `unsupported`。
 - diff 的共同选项以 `packages/agent/src/git/observe.ts` 的 `diffOptions` 为准：关闭颜色、外部 diff 和 textconv，按仓库根目录处理路径，并保留子模块变化。生成 patch 时保留空上下文行的前缀，避免解析器把它们丢弃（`packages/agent/src/git/diff.ts`）。
@@ -65,7 +65,7 @@
 
 ### 浏览器显示
 
-- 只有工作树结构化 diff 中普通文本文件新侧的新增行和上下文行提供打开行号；删除行、暂存区、提交及原始 patch 不建立到当前文件的坐标关系。入口沿用文件打开与一次行定位；目标存在未保存草稿时不传行号，只打开并保留阅读位置，因为 diff 来自磁盘，不能将它的行号当作 dirty 草稿坐标。
+- 工作树和分支对比的结构化 diff 中，普通文本文件新侧的新增行和上下文行提供打开行号；删除行、暂存区、提交及原始 patch 不建立到当前文件的坐标关系。入口沿用文件打开与一次行定位；目标存在未保存草稿时不传行号，只打开并保留阅读位置，因为 diff 来自磁盘，不能将它的行号当作 dirty 草稿坐标。
 
 ### 历史与分支
 
@@ -75,6 +75,13 @@
 - `git.commitFiles` 和提交 diff 只接受完整的 40 或 64 位十六进制提交 OID。根提交与空树比较；合并提交必须由浏览器指定父提交，否则返回 `invalid_argument`。
 - `git.commitFiles` 的文本增删行数与 diff 使用同一父提交，来自完整 numstat，不受 patch 截断影响。纯 rename 或 mode 变化保留真实零值，二进制不返回行数。所有文件项均检查单项上限，包括 offset 前和页满后的项；按条目数和结果字节上限分页，预算包含入选项的统计字段，`nextOffset` 按实际返回文件数推进。
 - `git.branches` 用 `git for-each-ref refs/heads/` 一次返回全部本地分支和检出它的工作树路径，不分页，超过结果上限时返回 `limit_exceeded`。
+
+### 分支对比
+
+- `git.compare` 同次返回可选的本地和远端跟踪分支、默认及所选基准、当前 HEAD 与基准的 merge-base、该基点到当前工作树的净变化。当前本地分支及符号远端 HEAD 不作为候选；默认基准依次采用 origin 的远端 HEAD、origin 的 main/master、其他远端按名字排列的远端 HEAD、其他远端的 main/master、本地 main/master，并跳过当前分支。没有默认基准时不返回 `baseRef`；没有共同提交时不返回 `mergeBaseOid`，两种情况的文件列表均为空。
+- 请求中的 `baseRef` 是候选项的完整 ref，不能传任意 revision expression。菜单显示名称不作为身份；所选基准及 diff 页身份由网页内存持有，agent 不保存它们。
+- 受结果大小限制的文件列表包含已提交、已暂存和未暂存的净变化，再追加未跟踪项；未跟踪项用 `?`，diff 将整份内容显示为新增。列表 token 包含仓库、HEAD、基准、合并基点及完整列表的摘要，翻页时变化返回 `conflict`，浏览器必须从第一页重读，不能拼接不同观察的结果。
+- 同一路径可以同时有已暂存删除和未跟踪替代文件，列表保留 `D` 与 `?` 两项。跟踪项通过 `git.diff` 的 `compare` 请求读取；未跟踪项通过已有的 `worktree` 请求读取，打开时采用当时的工作树状态。diff 页身份和意见引文仍保留基准、路径和这一来源，rename 的 `oldPath` 仍指向旧版本路径。
 
 ## 写操作
 

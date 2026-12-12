@@ -9,6 +9,7 @@ import type {
   FileItemResult,
   FileListing,
   GitDiff,
+  GitComparison,
   GitHistory,
   GitOperation,
   GitRemotes,
@@ -174,10 +175,15 @@ interface RpcMethods extends GitWriteMethods {
     RepoParams & { path: string } & (
         | { side: "worktree" | "staged" }
         | { side: "commit"; commitOid: string; parentOid?: string }
+        | { side: "compare"; baseRef: string }
       ),
     GitDiff
   >;
   "git.history": Contract<RepoParams & { anchorOid?: string; offset?: number }, GitHistory>;
+  "git.compare": Contract<
+    RepoParams & { baseRef?: string; offset?: number; expectedListToken?: string },
+    GitComparison
+  >;
   "git.commitMessage": Contract<RepoParams & { commitOid: string }, { message: string }>;
   "git.commitFiles": Contract<
     RepoParams & { commitOid: string; parentOid?: string; offset?: number },
@@ -258,6 +264,7 @@ export const rpcTraits = {
   "git.status": read,
   "git.diff": read,
   "git.history": read,
+  "git.compare": read,
   "git.commitMessage": read,
   "git.commitFiles": read,
   "git.branches": read,

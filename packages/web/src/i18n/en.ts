@@ -736,6 +736,12 @@ export const en = {
     imageDecodeFailed: "The image could not be decoded",
   },
   git: {
+    compare: "Compare",
+    compareBase: "vs {{base}}",
+    defaultBase: "Default",
+    chooseBase: "Choose base",
+    noDefaultBase: "No default base found",
+    noMergeBase: "No common commit with {{base}}",
     diffRegion: "Git diff",
     statusModified: "Modified",
     statusAdded: "Added",

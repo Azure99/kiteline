@@ -732,6 +732,12 @@ export const zhCN = {
     imageDecodeFailed: "图片无法解码",
   },
   git: {
+    compare: "对比",
+    compareBase: "相对 {{base}}",
+    defaultBase: "默认",
+    chooseBase: "选择基准",
+    noDefaultBase: "未找到默认基准",
+    noMergeBase: "与 {{base}} 没有共同的提交",
     diffRegion: "Git 差异",
     statusModified: "已修改",
     statusAdded: "新增",

@@ -62,6 +62,7 @@ import { createRepoLayout, useRepoLayout, type RepoLayout } from "./use-repo-lay
 export interface GitBrowseState {
   layout: RepoLayout;
   history: HistorySelection;
+  comparison?: { baseRef?: string };
 }
 
 export function GitTool({
@@ -343,6 +344,7 @@ function RepoView({
     changesVisible,
     historyVisible,
     branchesVisible,
+    compareVisible,
     selectView,
     toggleChanges,
     toggleReading,
@@ -598,7 +600,7 @@ function RepoView({
           >
             {!mobile && (
               <GitViewHeader
-                views={["history", "branches"]}
+                views={["history", "branches", "compare"]}
                 view={layout.readingView}
                 disabled={!ready}
                 onView={selectView}
@@ -635,7 +637,23 @@ function RepoView({
                 onOpenWorkspace={onOpenWorkspace}
                 active={visible && ready && branchesVisible}
                 actions={actions}
-                refreshKey={branchesRefresh}
+                discovery={discovery}
+                programWarning={programWarning}
+              />
+            </div>
+            <div className={compareVisible ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+              <CompareView
+                ref={comparisonReader}
+                deviceId={device.id}
+                workspaceId={workspace.id}
+                repoId={repo.id}
+                active={visible && ready && compareVisible}
+                visible={visible && compareVisible}
+                discovery={discovery}
+                resource={activity}
+                selection={browsing.comparison}
+                target={target}
+                onTarget={selectTarget}
               />
             </div>
           </section>

@@ -273,6 +273,20 @@ export interface CommitFiles {
   parentOid?: string;
   nextOffset?: number;
 }
+export interface GitComparisonBase {
+  ref: string;
+  name: string;
+}
+export type GitComparisonFile = GitPath & { status: string };
+export interface GitComparison {
+  bases: GitComparisonBase[];
+  defaultBaseRef?: string;
+  baseRef?: string;
+  mergeBaseOid?: string;
+  files: GitComparisonFile[];
+  listToken?: string;
+  nextOffset?: number;
+}
 export interface Branch {
   name: string;
   oid: string;

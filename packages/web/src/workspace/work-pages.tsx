@@ -45,12 +45,18 @@ export function WorkPages({
           const draft = pages.draftFor(page);
           const path =
             page.kind === "file" ? (draft ? draftLabel(draft) : page.path) : page.target.path;
-          const source =
-            page.kind === "file"
-              ? t(($) => $.common.files)
-              : page.target.side === "commit"
-                ? `${page.target.commitOid.slice(0, 8)}${page.target.parentOid ? ` ← ${page.target.parentOid.slice(0, 8)}` : ""}`
-                : t(($) => (page.target.side === "staged" ? $.git.index : $.git.worktree));
+          let source: string;
+          if (page.kind === "file") {
+            source = t(($) => $.common.files);
+          } else if (page.target.side === "commit") {
+            source = `${page.target.commitOid.slice(0, 8)}${page.target.parentOid ? ` ← ${page.target.parentOid.slice(0, 8)}` : ""}`;
+          } else if (page.target.side === "compare") {
+            source = t(($) => $.git.compareBase, { base: page.target.baseName });
+          } else if (page.target.side === "staged") {
+            source = t(($) => $.git.index);
+          } else {
+            source = t(($) => $.git.worktree);
+          }
           const fullPath =
             page.kind === "diff" && page.repoPath !== "." ? `${page.repoPath}/${path}` : path;
           const title = `${fullPath} · ${source}`;
