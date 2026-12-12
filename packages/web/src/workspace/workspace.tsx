@@ -33,6 +33,7 @@ import { currentPath, navigateWorkspace, useRoute, type WorkspaceTarget } from "
 import { useMobile } from "../lib/use-mobile";
 import type { SessionListErrorPresentation } from "../devices/session-list-error";
 import { TerminalArea } from "../terminal/terminal-area";
+import { useComposeDrafts } from "../terminal/compose";
 import type { useTerminalView } from "../terminal/use-terminal-view";
 import type { useTerminalFocus } from "../terminal/use-terminal-focus";
 import type { ReceivedReport } from "../terminal/reports";
@@ -167,6 +168,12 @@ export function Workspace({
     workPages.current!.focus({ preventScroll: true });
   });
   const [diffView, setDiffView] = useState<"unified" | "split">("unified");
+  const [recentTerminalId, setRecentTerminalId] = useState(memory.recentTerminalId);
+  function focusTerminal(sessionId: string): void {
+    memory.recentTerminalId = sessionId;
+    setRecentTerminalId(sessionId);
+  }
+  const composeDrafts = useComposeDrafts();
   const pages = useWorkPages(store, memory, device.id, workspace.id);
 
   function revealWorkPages(focusContent = false) {
@@ -275,6 +282,8 @@ export function Workspace({
   if (mobile) visibleMode = presentation.mobileMode;
   else if (focusMode.active) visibleMode = "terminal";
   const terminalVisible = visibleMode !== "work";
+  const commentTerminals =
+    deviceSessions?.sessions.filter((session) => session.workspaceId === workspace.id) ?? [];
   const workPagesVisible = visibleMode !== "terminal";
   const contentCovered = mobile && !focusMode.active && (navigationOpen || mobileTools);
   const rightToolsVisible =
@@ -457,6 +466,26 @@ export function Workspace({
             workspaceId={workspace.id}
             actions={actions}
             repositories={repositories}
+            compose={{
+              terminals: commentTerminals,
+              listError: deviceSessions?.error,
+              sessionListErrors:
+                workPagesVisible && !contentCovered ? sessionListErrors : undefined,
+              listLoaded: deviceSessions?.usableAsCurrent ?? false,
+              recentTerminalId,
+              onOpenTerminal: () => {
+                navigateWorkspace(target, "terminal");
+                terminalView.requestView(target);
+              },
+              onOpenCompose: (sessionId) => {
+                composeDrafts.get({ ...target, sessionId }).setOpen(true);
+                navigateWorkspace(target, "terminal", { session: sessionId });
+                terminalView.requestView({
+                  ...target,
+                  sessionId,
+                });
+              },
+            }}
             onOpenContent={revealWorkPages}
             onDiff={(repo, diff) => {
               pages.openDiff(repo, diff);

@@ -1,7 +1,9 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useDeviceDisplayStates } from "../devices/use-device-connection-status";
+import { useCallback, useRef, type ReactNode, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { Columns2, FilePenLine, RefreshCw, Rows2 } from "lucide-react";
 import { DiffView, type DiffTarget } from "../git/diff-view";
+import type { DiffComposeTargets } from "../git/diff-comment";
 import type { Repo } from "@kiteline/shared/protocol";
 import { FileIcon } from "../components/file-icon";
 import { GitFilePath } from "../git/view-header";
@@ -13,8 +15,7 @@ import { showFile } from "../files/navigation";
 import { childPath } from "../files/paths";
 import { useDrafts, type DraftStore } from "../files/drafts";
 import { hasUnsavedDraft } from "../git/drafts";
-import { useGitActivity, type GitActions } from "../git/actions";
-import { useWorkspaceRefresh } from "../lib/use-workspace-refresh";
+import type { GitActions } from "../git/actions";
 import type { DiffPage } from "./pages";
 
 export function DiffPageView({
@@ -30,6 +31,7 @@ export function DiffPageView({
   onDiff,
   onChanges,
   onOpenContent,
+  compose,
 }: {
   page: DiffPage;
   deviceId: string;
@@ -43,27 +45,32 @@ export function DiffPageView({
   onDiff(repo: Repo, target: DiffTarget): void;
   onChanges(): void;
   onOpenContent(focusContent?: boolean): void;
-}) {
+  compose: DiffComposeTargets;
+}): ReactElement {
+  const displayState = useDeviceDisplayStates();
   const { t } = useTranslation();
   const mobile = useMobile();
   const unsaved = hasUnsavedDraft(useDrafts(store), { deviceId, workspaceId }, page.repoPath, [
     page.target.path,
   ]);
-  const [revision, setRevision] = useState(0);
+  const reader = useRef<{ refresh(): Promise<void> }>(undefined);
+  const setReader = useCallback((value: { refresh(): Promise<void> } | undefined) => {
+    reader.current = value;
+  }, []);
   const repo = repositories.repos.find((repo) => repo.id === page.repoId);
-  const activity = useGitActivity(actions, { deviceId, workspaceId, repoId: page.repoId });
-  useWorkspaceRefresh(deviceId, workspaceId, active && page.target.side !== "commit", () =>
-    setRevision((value) => value + 1),
-  );
-  const refreshKey = useMemo(() => [revision, activity.revision], [revision, activity.revision]);
+  const resource = actions.get({ deviceId, workspaceId, repoId: page.repoId });
   const nextView = view === "unified" ? "split" : "unified";
-  const source =
-    page.target.side === "commit"
-      ? `${page.target.commitOid.slice(0, 8)}${page.target.parentOid ? ` ← ${page.target.parentOid.slice(0, 8)}` : ""}`
-      : t(($) => (page.target.side === "staged" ? $.git.index : $.git.worktree));
+  let source: string;
+  if (page.target.side === "commit") {
+    source = `${page.target.commitOid.slice(0, 8)}${page.target.parentOid ? ` ← ${page.target.parentOid.slice(0, 8)}` : ""}`;
+  } else if (page.target.side === "compare") {
+    source = t(($) => $.git.compareBase, { base: page.target.baseName });
+  } else {
+    source = t(($) => (page.target.side === "staged" ? $.git.index : $.git.worktree));
+  }
   let unavailableMessage: ReactNode;
   if (!active) {
-    unavailableMessage = t(($) => $.common.deviceOffline);
+    unavailableMessage = t(($) => $.common[displayState(deviceId).text]);
   } else if (repositories.error) {
     unavailableMessage = <ErrorNotice error={repositories.error} />;
   } else if (repositories.busy || !repositories.scan) {
@@ -129,7 +136,7 @@ export function DiffPageView({
             disabled={!active}
             onClick={() => {
               if (!repo?.available) void repositories.discover();
-              setRevision((value) => value + 1);
+              void reader.current?.refresh();
             }}
           >
             <RefreshCw />
@@ -143,14 +150,22 @@ export function DiffPageView({
               ? $.git.draftComparisonStaged
               : $.git.draftComparisonWorktree,
           )}
-          {page.target.side === "worktree" && <> {t(($) => $.git.draftLineNavigation)}</>}
         </p>
       )}
-      {repo?.available ? (
+      <div className={repo?.available ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
         <DiffView
-          {...{ deviceId, workspaceId, refreshKey }}
-          active={active && repo.discovered}
+          {...{ deviceId, workspaceId }}
+          onReader={setReader}
+          active={active && repo?.available === true && repo.discovered}
+          discovery={repositories.read}
+          resource={resource}
           repoId={page.repoId}
+          repoPath={page.repoPath}
+          compose={compose}
+          initialComment={page.comment}
+          onCommentChange={(comment) => {
+            page.comment = comment;
+          }}
           target={page.target}
           viewType={mobile ? "unified" : view}
           initialScroll={page.scroll}
@@ -163,7 +178,7 @@ export function DiffPageView({
           }}
           openLineLabel={unsaved ? t(($) => $.git.openDraftFromDiff) : undefined}
           onOpenLine={
-            page.target.side === "worktree"
+            page.target.side === "worktree" || page.target.side === "compare"
               ? (line, focusContent) => {
                   onOpenContent(focusContent);
                   showFile(
@@ -174,7 +189,7 @@ export function DiffPageView({
               : undefined
           }
           onOtherSide={
-            page.target.side === "commit"
+            page.target.side === "commit" || page.target.side === "compare" || !repo
               ? undefined
               : () =>
                   onDiff(repo, {
@@ -184,7 +199,8 @@ export function DiffPageView({
           }
           onChanges={onChanges}
         />
-      ) : (
+      </div>
+      {!repo?.available && (
         <div className="p-4 text-sm text-muted-foreground">{unavailableMessage}</div>
       )}
     </div>

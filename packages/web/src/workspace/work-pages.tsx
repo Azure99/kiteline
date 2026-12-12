@@ -1,9 +1,17 @@
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { Circle, Files, GitCompareArrows, X } from "lucide-react";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "../components/ui/context-menu";
 import { MenuItem } from "../components/ui/menu";
 import { IconButton } from "../components/icon-button";
+import { Button } from "../components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "../components/ui/dialog";
 import { isDirty } from "../files/drafts";
 import { draftLabel } from "../files/draft-label";
 import type { useWorkPages } from "./use-work-pages";
@@ -14,9 +22,10 @@ export function WorkPages({
 }: {
   pages: ReturnType<typeof useWorkPages>;
   hidden?: boolean;
-}) {
+}): ReactElement {
   const { t } = useTranslation();
   const strip = useRef<HTMLDivElement>(null);
+  const discardedComment = useRef(false);
   useLayoutEffect(() => {
     const element = strip.current;
     if (!element) return;
@@ -116,6 +125,39 @@ export function WorkPages({
           );
         })}
       </div>
+      <Dialog
+        open={!!pages.closingComment}
+        onOpenChange={(open) => {
+          if (!open) pages.cancelCommentClose();
+        }}
+      >
+        <DialogContent
+          finalFocus={() => {
+            if (!discardedComment.current) return true;
+            discardedComment.current = false;
+            const selected = strip.current?.querySelector<HTMLElement>('[aria-current="true"]');
+            return selected ?? strip.current?.closest<HTMLElement>("section") ?? true;
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>{t(($) => $.git.discardUnaddedComment)}</DialogTitle>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={pages.cancelCommentClose}>
+              {t(($) => $.common.cancel)}
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                discardedComment.current = true;
+                pages.discardCommentAndClose();
+              }}
+            >
+              {t(($) => $.git.discardCommentAndClose)}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -186,7 +186,7 @@ The file editor and Git diffs highlight syntax by filename. Diffs contain partia
 
 Choose “Find / replace” from “More file actions” to search the current draft, including unsaved edits. Replacements change the draft; Save writes them to disk.
 
-In the file source toolbar, “Copy code line reference” copies the whole lines touched by the selection (or the cursor line when nothing is selected), with the device, workspace, relative path and line numbers. It includes unsaved edits; paste it manually into the target terminal.
+In the file source toolbar, “Copy line reference” copies the whole lines touched by the selection (or the cursor line when nothing is selected), with the device, workspace, relative path and line numbers. It includes unsaved edits; paste it manually into the target terminal.
 
 The editor preserves the original BOM, line endings and final newline. For mixed line endings, it indicates whether saves will use LF or CRLF. An edit that would exceed the editing limit is rejected in full.
 

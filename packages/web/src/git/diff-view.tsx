@@ -1,6 +1,6 @@
+import { useResourceRetry } from "../lib/use-resource-retry";
 import { useTranslation } from "react-i18next";
 import {
-  Component,
   Fragment,
   useCallback,
   useEffect,
@@ -9,8 +9,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type ReactNode,
-  type RefObject,
+  type ReactElement,
 } from "react";
 import {
   Decoration,
@@ -30,6 +29,20 @@ import { ApiError, errorMessage, rpc } from "../lib/api";
 import { Button } from "../components/ui/button";
 import { ErrorNotice, ErrorDetails } from "../components/error-notice";
 import { useGitStatusLabel } from "./status-label";
+import { useRepoRead } from "./use-repos";
+import { useWorkspaceChanges } from "../lib/use-workspace-refresh";
+import type { RepoReadPrerequisite } from "./use-repos";
+import {
+  diffCommentLine,
+  diffCommentRows,
+  diffCommentCell,
+  findDiffCommentRow,
+  useDiffComments,
+  type DiffCommentControls,
+  type DiffComposeTargets,
+  type EditingDiffComment,
+  type DiffCommentRow,
+} from "./diff-comment";
 
 export type DiffTarget = {
   path: string;
@@ -58,85 +71,6 @@ export interface DiffLineSelection {
   line: number;
 }
 
-type ReadingLine = { block: HTMLElement; changeKey: string; offset: number };
-
-// Depends on react-diff-view's data-change-key, tr.diff-line and tbody.diff-decoration; recheck on
-// upgrade.
-function captureReadingLine(container: HTMLDivElement | null): ReadingLine | null {
-  if (!container || container.clientHeight <= 0) return null;
-  // At the top, keep the file header visible instead of anchoring a line halfway down the viewport.
-  if (container.scrollTop === 0) return null;
-  const viewport = container.getBoundingClientRect();
-  const middle = container.clientHeight / 2;
-  const element = document.elementFromPoint(
-    viewport.left + container.clientWidth / 2,
-    viewport.top + middle,
-  );
-  const table = element?.closest("table.kiteline-diff");
-  if (!element || !table || !container.contains(table)) return null;
-  let row = element.closest<HTMLTableRowElement>("tr");
-  if (!row) return null;
-  let bounds = row.getBoundingClientRect();
-  if (bounds.top - viewport.top > middle || bounds.bottom - viewport.top <= middle) return null;
-  if (!row.matches(".diff-line")) {
-    const decoration = row.closest("tbody.diff-decoration");
-    row =
-      decoration?.nextElementSibling?.querySelector<HTMLTableRowElement>("tr.diff-line") ?? null;
-    if (!row) return null;
-    bounds = row.getBoundingClientRect();
-    if (bounds.top >= viewport.bottom || bounds.bottom <= viewport.top) return null;
-  }
-  if (row.closest("table") !== table) return null;
-  const cells = row.querySelectorAll<HTMLElement>(".diff-code[data-change-key]");
-  // Prefer the new side of a paired row so the edited line stays in view across layouts.
-  const changeKey = cells[cells.length - 1]?.dataset.changeKey;
-  const block = table.parentElement;
-  if (!changeKey || !block) return null;
-  return { block, changeKey, offset: bounds.top - viewport.top };
-}
-
-function restoreReadingLine(container: HTMLDivElement | null, line: ReadingLine) {
-  if (!container || container.clientHeight <= 0) return;
-  const { block, changeKey } = line;
-  if (!container.contains(block)) return;
-  const row = block
-    .querySelector(`.diff-code[data-change-key="${changeKey}"]`)
-    ?.closest("tr.diff-line");
-  if (!row) return;
-  const bounds = row.getBoundingClientRect();
-  const viewport = container.getBoundingClientRect();
-  const middle = container.clientHeight / 2;
-  // If a wrapped row shrinks past the reading point, align its top with that point.
-  const offset = line.offset + bounds.height <= middle ? middle : line.offset;
-  container.scrollTop += bounds.top - viewport.top - offset;
-}
-
-interface KeepReadingLineProps {
-  scroll: RefObject<HTMLDivElement | null>;
-  viewType: ViewType;
-  files?: FileData[];
-  ready: boolean;
-  children: ReactNode;
-}
-
-// Only getSnapshotBeforeUpdate reads the old layout before React mutates the DOM.
-class KeepReadingLine extends Component<KeepReadingLineProps> {
-  // Only the layout button is guaranteed to keep the line: a width change may reflow or hide the
-  // old layout before this runs.
-  getSnapshotBeforeUpdate(previous: KeepReadingLineProps): ReadingLine | null {
-    const { viewType, files, ready, scroll } = this.props;
-    return previous.viewType !== viewType && previous.files === files && previous.ready && ready
-      ? captureReadingLine(scroll.current)
-      : null;
-  }
-  componentDidUpdate(_previous: KeepReadingLineProps, _state: unknown, line: ReadingLine | null) {
-    if (line) restoreReadingLine(this.props.scroll.current, line);
-  }
-  render() {
-    return this.props.children;
-  }
-}
-
 function comparisonUnavailable(error: unknown) {
   return (
     error instanceof ApiError &&
@@ -150,8 +84,10 @@ export function DiffView({
   repoId,
   target,
   viewType,
-  refreshKey,
+  onReader,
   active = true,
+  discovery,
+  resource,
   onOtherSide,
   onChanges,
   onOpenLine,
@@ -160,14 +96,24 @@ export function DiffView({
   onScrollPosition,
   initialLineSelection,
   onLineSelection,
+  repoPath,
+  compose,
+  initialComment,
+  onCommentChange,
 }: {
   deviceId: string;
   workspaceId: string;
   repoId: string;
+  repoPath: string;
+  compose: DiffComposeTargets;
+  initialComment?: EditingDiffComment;
+  onCommentChange(comment: EditingDiffComment | undefined): void;
   target: DiffTarget;
   viewType: ViewType;
-  refreshKey?: unknown;
+  onReader?(reader: { refresh(): Promise<void> } | undefined): void;
   active?: boolean;
+  discovery: RepoReadPrerequisite;
+  resource: object;
   onOtherSide?: () => void;
   onChanges?: () => void;
   onOpenLine?: (line: number, focusContent?: boolean) => void;
@@ -176,11 +122,21 @@ export function DiffView({
   onScrollPosition: (position: { top: number; left: number }) => void;
   initialLineSelection?: DiffLineSelection;
   onLineSelection: (selection: DiffLineSelection) => void;
-}) {
+}): ReactElement {
   const { t } = useTranslation();
   const scroll = useRef<HTMLDivElement>(null);
   const pendingScroll = useRef(initialScroll);
-  const pendingFocus = useRef(initialLineSelection);
+  const pendingFocus = useRef(initialComment ? undefined : initialLineSelection);
+  const comments = useDiffComments({
+    deviceId,
+    workspaceId,
+    repoPath,
+    source: target,
+    scroll,
+    initialComment,
+    onCommentChange,
+    ...compose,
+  });
   const restoreScroll = useCallback((patch: string) => {
     if (!scroll.current) return;
     if (pendingScroll.current) {
@@ -202,56 +158,50 @@ export function DiffView({
     onLineSelection(selection);
     onOpenLine?.(line, focusContent);
   }
-  const [error, setError] = useState<unknown>();
-  const [busy, setBusy] = useState(false);
+  const { error, busy, handle } = useRepoRead(repoId, discovery, {
+    enabled: active,
+    dependencies: [deviceId, workspaceId, repoId, target],
+    resource,
+    read: async ({ signal, commit }) => {
+      try {
+        return await rpc(
+          deviceId,
+          "git.diff",
+          diffRequestParams({ workspaceId, repoId, target }),
+          signal,
+        );
+      } catch (error) {
+        if (comparisonUnavailable(error)) commit(() => setValue(undefined));
+        throw error;
+      }
+    },
+    receive: (result) => {
+      setValue((old) =>
+        old?.patch === result.patch &&
+        old.truncated === result.truncated &&
+        JSON.stringify(old.summary) === JSON.stringify(result.summary)
+          ? old
+          : result,
+      );
+    },
+  });
+  useLayoutEffect(() => {
+    onReader?.(handle);
+    return () => onReader?.(undefined);
+  }, [handle, onReader]);
+  useWorkspaceChanges(deviceId, workspaceId, active && target.side !== "commit", handle);
   const unavailable = comparisonUnavailable(error);
-  useEffect(() => {
-    if (!active) {
-      setBusy(false);
-      return;
-    }
-    const controller = new AbortController();
-    setBusy(true);
-    setError(undefined);
-    void rpc(deviceId, "git.diff", { workspaceId, repoId, ...target }, controller.signal)
-      .then(
-        (result) => {
-          if (!controller.signal.aborted)
-            setValue((old) =>
-              old?.patch === result.patch &&
-              old.truncated === result.truncated &&
-              JSON.stringify(old.summary) === JSON.stringify(result.summary)
-                ? old
-                : result,
-            );
-        },
-        (error) => {
-          if (!controller.signal.aborted) {
-            setError(error);
-            if (comparisonUnavailable(error)) setValue(undefined);
-          }
-        },
-      )
-      .finally(() => {
-        if (!controller.signal.aborted) setBusy(false);
-      });
-    return () => controller.abort();
-  }, [deviceId, workspaceId, repoId, target, refreshKey, active]);
   const historyFeedback = target.side === "commit";
   return (
     <section
       className="flex min-h-0 min-w-0 flex-1 flex-col"
       aria-label={t(($) => $.git.diffRegion)}
       aria-busy={busy}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape") return;
+        comments.clearSelection({ returnFocus: true });
+      }}
     >
-      {historyFeedback && busy && value && (
-        <p
-          role="status"
-          className="shrink-0 border-b border-border px-4 py-2 text-xs text-muted-foreground"
-        >
-          {t(($) => $.git.diffRefreshing)}
-        </p>
-      )}
       {historyFeedback && !!error && !unavailable && (
         <div
           role="alert"
@@ -259,7 +209,7 @@ export function DiffView({
         >
           {value ? (
             <>
-              {t(($) => $.git.staleDiff, { error: errorMessage(error) })}
+              {t(($) => $.git.staleDiff, { error: errorMessage(error, { diagnostic: false }) })}
               <ErrorDetails error={error} />
             </>
           ) : (
@@ -267,90 +217,94 @@ export function DiffView({
           )}
         </div>
       )}
-      <div
-        ref={scroll}
-        tabIndex={-1}
-        className="scroll-area min-h-0 min-w-0 flex-1 overflow-auto"
-        onScroll={(event) => {
-          if (pendingScroll.current) return;
-          onScrollPosition({
-            top: event.currentTarget.scrollTop,
-            left: event.currentTarget.scrollLeft,
-          });
-        }}
-      >
-        {unavailable && (
-          <div className="space-y-3 p-4 text-sm text-muted-foreground">
-            <p role="status">{t(($) => $.git.changeUnavailable)}</p>
-            {target.side !== "commit" && (onOtherSide || onChanges) && (
-              <div className="flex flex-wrap gap-2">
-                {onOtherSide && (
-                  <Button variant="outline" onClick={onOtherSide}>
-                    {t(($) =>
-                      target.side === "worktree"
-                        ? $.git.openStagedComparison
-                        : $.git.openWorktreeComparison,
-                    )}
-                  </Button>
-                )}
-                {onChanges && (
-                  <Button variant="outline" onClick={onChanges}>
-                    {t(($) => $.git.backToChanges)}
-                  </Button>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-        {!!error && !unavailable && !historyFeedback && (
-          <div role="alert" className="break-words p-4 text-sm text-destructive">
-            {value ? (
-              <>
-                {t(($) => $.git.staleDiff, { error: errorMessage(error) })}
-                <ErrorDetails error={error} />
-              </>
-            ) : (
-              <ErrorNotice error={error} />
-            )}
-          </div>
-        )}
-        {busy && !value && (
-          <p role="status" className="p-4 text-sm text-muted-foreground">
-            {t(($) => $.common.reading)}
-          </p>
-        )}
-        {value && (
-          <Patch
-            scroll={scroll}
-            value={value}
-            viewType={viewType}
-            onOpenLine={onOpenLine ? chooseLine : undefined}
-            openLineLabel={openLineLabel}
-            selectedLine={selectedLine}
-            onReady={restoreScroll}
-          />
-        )}
+      <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+        <div
+          ref={scroll}
+          tabIndex={-1}
+          className="scroll-area min-h-0 min-w-0 flex-1 overflow-auto"
+          onScroll={(event) => {
+            if (pendingScroll.current) return;
+            onScrollPosition({
+              top: event.currentTarget.scrollTop,
+              left: event.currentTarget.scrollLeft,
+            });
+          }}
+        >
+          {unavailable && (
+            <div className="space-y-3 p-4 text-sm text-muted-foreground">
+              <p role="status">{t(($) => $.git.changeUnavailable)}</p>
+              {target.side !== "commit" && (onOtherSide || onChanges) && (
+                <div className="flex flex-wrap gap-2">
+                  {onOtherSide && (
+                    <Button variant="outline" onClick={onOtherSide}>
+                      {t(($) =>
+                        target.side === "worktree"
+                          ? $.git.openStagedComparison
+                          : $.git.openWorktreeComparison,
+                      )}
+                    </Button>
+                  )}
+                  {onChanges && (
+                    <Button variant="outline" onClick={onChanges}>
+                      {t(($) => $.git.backToChanges)}
+                    </Button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+          {!!error && !unavailable && !historyFeedback && (
+            <div role="alert" className="break-words p-4 text-sm text-destructive">
+              {value ? (
+                <>
+                  {t(($) => $.git.staleDiff, { error: errorMessage(error, { diagnostic: false }) })}
+                  <ErrorDetails error={error} />
+                </>
+              ) : (
+                <ErrorNotice error={error} />
+              )}
+            </div>
+          )}
+          {busy && !value && (
+            <p role="status" className="p-4 text-sm text-muted-foreground">
+              {t(($) => $.common.reading)}
+            </p>
+          )}
+          {value && (
+            <Patch
+              value={value}
+              viewType={viewType}
+              onOpenLine={onOpenLine ? chooseLine : undefined}
+              openLineLabel={openLineLabel}
+              selectedLine={selectedLine}
+              onReady={restoreScroll}
+              comments={comments}
+            />
+          )}
+          {!value && comments.widget?.content}
+        </div>
+        {comments.button}
       </div>
     </section>
   );
 }
 function Patch({
-  scroll,
   value,
   viewType,
   onOpenLine,
   openLineLabel,
   selectedLine,
   onReady,
+  comments,
 }: {
-  scroll: RefObject<HTMLDivElement | null>;
   value: GitDiff;
   viewType: ViewType;
   onOpenLine?: (line: number, focusContent?: boolean) => void;
   openLineLabel?: string;
   selectedLine?: number;
   onReady: (patch: string) => void;
-}) {
+  comments: DiffCommentControls;
+}): ReactElement {
   const { t } = useTranslation();
   const statusLabel = useGitStatusLabel();
 
@@ -380,6 +334,7 @@ function Patch({
     }
   }, [value.patch, value.truncated]);
   const files = parsed.files;
+  const resourceRetry = useResourceRetry();
   const [inline, setInline] = useState<
     { files: FileData[] } & (
       | { result: InlineHunk[][]; error?: never }
@@ -418,7 +373,7 @@ function Patch({
       dispose();
     }
     return dispose;
-  }, [files]);
+  }, [files, resourceRetry]);
   const fallback = useMemo(() => {
     if (!parsed.reason) return;
     const bytes = new TextEncoder().encode(value.patch);
@@ -429,8 +384,21 @@ function Patch({
     };
   }, [parsed.reason, value.patch]);
   const summary = value.summary;
+  const referencePaths = { oldPath: summary.oldPath ?? summary.path, newPath: summary.path };
+  const mappedFiles = files?.map((file) => ({
+    file,
+    rows: diffCommentRows(file, referencePaths, viewType),
+  }));
+  const widgetExists = mappedFiles?.some(({ rows }) =>
+    findDiffCommentRow(rows, comments.widget?.line),
+  );
   return (
     <>
+      {!parsed.reason && needsInline && (
+        <p className="hidden border-b border-border px-3 py-1 text-xs text-muted-foreground desk:block">
+          {t(($) => $.git.commentKeyboardHelp)}
+        </p>
+      )}
       {(summary.status ||
         summary.oldPath ||
         summary.binary ||
@@ -457,44 +425,37 @@ function Patch({
       )}
       {matching && !matching.result && (
         <div role="status" className="px-4 py-2 text-xs text-muted-foreground">
-          {t(($) => $.git.inlineUnavailable)}: <ErrorNotice error={matching.error} />
+          {t(($) => $.git.inlineUnavailable)}
         </div>
       )}
       {parsed.reason ? (
         <>
           <p role="status" className="px-4 py-2 text-xs">
             {t(($) => $.git[parsed.reason!])}
+            {fallback?.truncated && <span className="ml-1">{t(($) => $.git.rawPatchLimited)}</span>}
           </p>
-          {fallback?.truncated && (
-            <p className="px-4 py-2 text-xs">{t(($) => $.git.rawPatchLimited)}</p>
-          )}
           <pre className="w-max min-w-full px-4 py-3 font-mono text-xs">{fallback?.text}</pre>
         </>
       ) : (
-        <KeepReadingLine
-          scroll={scroll}
-          viewType={viewType}
-          files={files}
-          ready={!needsInline || !!matching}
-        >
-          {files?.map((file, index) => (
-            <DiffBlock
-              key={index}
-              file={file}
-              viewType={viewType}
-              patch={value.patch}
-              inline={matching?.result?.[index]}
-              onOpenLine={
-                summary.newMode === "100644" || summary.newMode === "100755"
-                  ? onOpenLine
-                  : undefined
-              }
-              openLineLabel={openLineLabel}
-              selectedLine={selectedLine}
-            />
-          ))}
-        </KeepReadingLine>
+        mappedFiles?.map(({ file, rows }, index) => (
+          <DiffBlock
+            key={index}
+            file={file}
+            viewType={viewType}
+            patch={value.patch}
+            inline={matching?.result?.[index]}
+            onOpenLine={
+              summary.newMode === "100644" || summary.newMode === "100755" ? onOpenLine : undefined
+            }
+            openLineLabel={openLineLabel}
+            selectedLine={selectedLine}
+            comments={comments}
+            commentRows={rows}
+            referencePaths={referencePaths}
+          />
+        ))
       )}
+      {!widgetExists && comments.widget?.content}
     </>
   );
 }
@@ -506,6 +467,9 @@ function DiffBlock({
   onOpenLine,
   openLineLabel,
   selectedLine,
+  comments,
+  referencePaths,
+  commentRows,
 }: {
   file: FileData;
   viewType: ViewType;
@@ -514,8 +478,27 @@ function DiffBlock({
   onOpenLine?: (line: number, focusContent?: boolean) => void;
   openLineLabel?: string;
   selectedLine?: number;
-}) {
+  comments: DiffCommentControls;
+  referencePaths: Pick<FileData, "oldPath" | "newPath">;
+  commentRows: DiffCommentRow[];
+}): ReactElement {
   const { t } = useTranslation();
+  const resourceRetry = useResourceRetry();
+  const block = useRef<HTMLDivElement>(null);
+  const pointer = useRef<{ id: number; x: number; y: number; dragged: boolean; started: number }>(
+    undefined,
+  );
+  const selectedCommentRow = findDiffCommentRow(commentRows, comments.selected);
+  const selectedCommentChange = selectedCommentRow?.line.change;
+  useLayoutEffect(() => {
+    const selected = comments.selected;
+    if (!selected) return;
+    if (selected.path !== referencePaths.newPath && selected.path !== referencePaths.oldPath)
+      return;
+    comments.updateAnchor(diffCommentCell(block.current, selectedCommentRow));
+  });
+  const widget = comments.widget;
+  const widgetChange = findDiffCommentRow(commentRows, widget?.line)?.line.change;
   const [support, setSupport] = useState<{
     oldPath: string;
     newPath: string;
@@ -539,7 +522,7 @@ function DiffBlock({
     return () => {
       active = false;
     };
-  }, [oldPath, newPath, oldLanguage, newLanguage]);
+  }, [oldPath, newPath, oldLanguage, newLanguage, resourceRetry]);
   const matching =
     support?.oldPath === file.oldPath && support?.newPath === file.newPath ? support : undefined;
   // Reuse loaded support so warm diffs do not rebuild a plain-text table before highlighting.
@@ -561,8 +544,8 @@ function DiffBlock({
   const selectedChange =
     selectedLine === undefined
       ? undefined
-      : file.hunks
-          .flatMap((hunk) => hunk.changes)
+      : commentRows
+          .map((row) => row.line.change)
           .find(
             (change) =>
               change.type !== "delete" &&
@@ -571,12 +554,32 @@ function DiffBlock({
           );
   return (
     <div
+      ref={block}
+      data-diff-block=""
+      tabIndex={0}
+      aria-label={`${t(($) => $.git.diffRegion)}: ${file.newPath}`}
       style={{ "--kiteline-diff-gutter-width": gutterWidth } as CSSProperties}
-      className="max-desk:[&_.diff-gutter]:relative"
+      className="outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring max-desk:[&_.diff-gutter]:relative"
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return;
+        if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Enter") return;
+        event.preventDefault();
+        const current = commentRows.findIndex((row) => row === selectedCommentRow);
+        let index = Math.max(0, current);
+        if (event.key === "ArrowDown") index = Math.min(commentRows.length - 1, current + 1);
+        if (event.key === "ArrowUp") index = Math.max(0, current - 1);
+        const row = commentRows[index];
+        if (!row) return;
+        const element = diffCommentCell(block.current, row);
+        if (!element) return;
+        element.scrollIntoView({ block: "nearest", inline: "nearest" });
+        if (event.key === "Enter") comments.openComment(row.line, element);
+        else comments.chooseLine(row.line, element);
+      }}
     >
       {!!matching?.error && (
         <div role="status" className="px-4 py-2 text-xs text-muted-foreground">
-          {t(($) => $.common.syntaxUnavailable)}: <ErrorNotice error={matching.error} />
+          {t(($) => $.common.syntaxUnavailable)}
         </div>
       )}
       <Diff
@@ -588,7 +591,47 @@ function DiffBlock({
         hunks={file.hunks}
         tokens={tokens}
         className="kiteline-diff"
-        selectedChanges={selectedChange ? [getChangeKey(selectedChange)] : []}
+        selectedChanges={[selectedChange, selectedCommentChange]
+          .filter((change) => change !== undefined)
+          .map(getChangeKey)}
+        widgets={
+          widgetChange && widget ? { [getChangeKey(widgetChange)]: widget.content } : undefined
+        }
+        codeEvents={{
+          onPointerDown: (_args, event) => {
+            if (!event.isPrimary || event.button !== 0) return;
+            pointer.current = {
+              id: event.pointerId,
+              x: event.clientX,
+              y: event.clientY,
+              dragged: false,
+              started: event.timeStamp,
+            };
+          },
+          onPointerMove: (_args, event) => {
+            const active = pointer.current;
+            if (!active || active.id !== event.pointerId) return;
+            if (
+              Math.hypot(event.clientX - active.x, event.clientY - active.y) > diffTapMovementLimit
+            )
+              active.dragged = true;
+          },
+          onPointerCancel: () => {
+            pointer.current = undefined;
+          },
+          onPointerUp: ({ change, side }, event) => {
+            const active = pointer.current;
+            pointer.current = undefined;
+            if (!active || active.id !== event.pointerId || active.dragged) return;
+            if (event.timeStamp - active.started > diffTapDurationLimit || !change) return;
+            if (window.getSelection()?.isCollapsed === false) return;
+            comments.chooseLine(
+              diffCommentLine(referencePaths, change, side ?? "new"),
+              event.currentTarget,
+              { toggle: true },
+            );
+          },
+        }}
         renderGutter={({ change, side, renderDefault }) => {
           const content = (
             <span aria-hidden="true" className="select-none">
@@ -679,3 +722,5 @@ function DiffBlock({
 
 const diffRenderLines = 2000;
 const diffRawBytes = 32 * 1024;
+const diffTapMovementLimit = 8;
+const diffTapDurationLimit = 500;

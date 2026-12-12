@@ -41,13 +41,7 @@ import { ContextMenu as ContextMenuPrimitive } from "@base-ui/react/context-menu
 import { ContextMenuContent } from "../components/ui/context-menu";
 import { MenuItem } from "../components/ui/menu";
 import { copyText } from "../lib/clipboard";
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "../components/ui/dialog";
+import { quoteTerminalSelection } from "./compose-drafts";
 
 export interface TerminalActions {
   redraw(): void;
@@ -362,6 +356,7 @@ export function TerminalView({
   ) : undefined;
   return (
     <section
+      data-program-copy={programCopy ? "" : undefined}
       className="terminal-surface relative flex min-h-0 flex-1 flex-col"
       aria-label={t(($) => $.terminal.display)}
       onPasteCapture={(event) => {
@@ -444,6 +439,16 @@ export function TerminalView({
               <Copy />
               {t(($) => $.terminal.copySelected)}
             </MenuItem>
+            <MenuItem
+              disabled={!contextSelection}
+              onClick={() => {
+                draft.append(quoteTerminalSelection(contextSelection));
+                composeFromMenu();
+              }}
+            >
+              <PenLine />
+              {t(($) => $.terminal.addToCompose)}
+            </MenuItem>
             <MenuItem disabled={!canPaste} onClick={() => void paste()}>
               <ClipboardPaste />
               {t(($) => $.terminal.paste)}
@@ -487,6 +492,10 @@ export function TerminalView({
             deviceName={deviceName}
             workspaceId={workspaceId}
             workspacePath={workspacePath}
+            onCompose={(selection) => {
+              draft.append(quoteTerminalSelection(selection));
+              openCompose();
+            }}
             onPaste={canPaste ? paste : undefined}
             onTap={() => {
               screens.current?.display?.activateKeyboard();

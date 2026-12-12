@@ -1006,3 +1006,13 @@ body {
     padding: 0 8px;
   }
 }
+
+.terminal-surface[data-program-copy] .terminal-notices {
+  right: 50%;
+}
+.terminal-surface[data-program-copy] .terminal-notice > div:first-child {
+  flex-basis: 100%;
+}
+.terminal-surface:has(.terminal-notices > :not(:empty)) .terminal-program-copy {
+  max-width: calc(50% - 0.5rem);
+}
