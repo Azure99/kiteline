@@ -1,6 +1,8 @@
+import { useRead } from "../lib/use-read";
+import { useDeviceDisplayStates } from "./use-device-connection-status";
 import { ErrorNotice } from "../components/error-notice";
 import { useTranslation } from "react-i18next";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 import { Check, CircleCheck, Copy, FolderPlus } from "lucide-react";
 import type { Device } from "@kiteline/shared/protocol";
 import { api, ApiError, post } from "../lib/api";
@@ -33,41 +35,40 @@ const bindingRetryLimit = 3;
 
 export function BindingDialog({
   devices,
-  connected,
   onDevice,
   onAddWorkspace,
   finalFocus,
 }: {
   devices: Device[];
-  connected: boolean;
   onDevice: (id: string) => void;
   onAddWorkspace: (device: Device) => void;
   finalFocus: () => boolean | HTMLElement | null;
-}) {
+}): ReactElement {
   const { t, i18n } = useTranslation();
+  const displayState = useDeviceDisplayStates();
 
   const [binding, setBinding] = useState<Binding>();
   const [result, setResult] = useState<Result>();
-  const [error, setError] = useState<unknown>();
+  const [createError, setCreateError] = useState<unknown>();
   const { copied, error: copyError, copy, reset } = useCopyFeedback();
   const [platform, setPlatform] = useState<AgentPlatform>("linux");
   const [creating, setCreating] = useState(true);
   const [pollingStopped, setPollingStopped] = useState(false);
-  const [attempt, setAttempt] = useState(0);
   const boundDevicePresent = result?.deviceId
     ? devices.some((device) => device.id === result.deviceId)
     : undefined;
   const create = useCallback(async () => {
+    failures.current = 0;
     setBinding(undefined);
     setResult(undefined);
-    setError(undefined);
+    setCreateError(undefined);
     reset();
     setCreating(true);
     try {
       setBinding(await post<Binding>("/api/bindings"));
       setResult({ status: "pending" });
     } catch (error) {
-      setError(error);
+      setCreateError(error);
     } finally {
       setCreating(false);
     }
@@ -78,40 +79,53 @@ export function BindingDialog({
     started.current = true;
     void create();
   }, [create]);
-  useEffect(() => {
-    if (!binding) return;
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    let failures = 0;
-    setPollingStopped(false);
-    setError(undefined);
-    async function poll() {
+  const pollTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const failures = useRef(0);
+  function cancelPoll(): void {
+    clearTimeout(pollTimer.current);
+    pollTimer.current = undefined;
+  }
+  function schedulePoll(delay: number): void {
+    cancelPoll();
+    pollTimer.current = setTimeout(() => handle.invalidate(), delay);
+  }
+  const {
+    error: readError,
+    busy: polling,
+    handle,
+    refresh,
+  } = useRead({
+    enabled: !!binding,
+    dependencies: [binding, boundDevicePresent],
+    cancelled: cancelPoll,
+    read: async ({ signal, recovered }) => {
+      if (!binding) throw new Error("A binding is required to read its status");
+      if (recovered) failures.current = 0;
+      cancelPoll();
       try {
-        const status = await api<Result>(`/api/bindings/${binding!.bindingId}`, {
-          signal: controller.signal,
-        });
-        if (controller.signal.aborted) return;
-        setResult(status);
-        setError(undefined);
-        failures = 0;
-        if (status.status === "pending")
-          timer = setTimeout(() => void poll(), bindingPendingPollMs);
+        return await api<Result>(`/api/bindings/${binding.bindingId}`, { signal });
       } catch (error) {
-        if (!controller.signal.aborted) {
-          setError(error);
-          const temporary = error instanceof ApiError && error.retryable;
-          if (temporary && failures++ < bindingRetryLimit)
-            timer = setTimeout(() => void poll(), bindingRetryPollMs);
-          else setPollingStopped(true);
+        if (signal.aborted) throw error;
+        const temporary =
+          error instanceof ApiError &&
+          (error.category === "gateway" || error.category === "connection");
+        if (temporary && failures.current < bindingRetryLimit) {
+          failures.current++;
+          schedulePoll(bindingRetryPollMs);
+        } else {
+          setPollingStopped(true);
         }
+        throw error;
       }
-    }
-    void poll();
-    return () => {
-      controller.abort();
-      clearTimeout(timer);
-    };
-  }, [binding, attempt, boundDevicePresent]);
+    },
+    receive(status) {
+      failures.current = 0;
+      setPollingStopped(false);
+      setResult(status);
+      if (status.status === "pending") schedulePoll(bindingPendingPollMs);
+    },
+  });
+  const error = createError ?? readError;
   const unavailable = error instanceof ApiError && error.code === "not_found";
   const pending = result?.status === "pending" && !unavailable;
   const commands = binding?.commands[platform];
@@ -121,13 +135,13 @@ export function BindingDialog({
       ? copyError.error
       : undefined;
   const device = devices.find((entry) => entry.id === result?.deviceId);
-  const online = connected && device?.status === "online";
+  const online = !!device && displayState(device).operable;
   let statusMessage: string;
   if (unavailable) statusMessage = t(($) => $.devices.bindingUnavailable);
   else if (result?.status === "consumed") {
-    if (online) statusMessage = t(($) => $.devices.deviceOnline, { name: device.name });
-    else if (!connected) statusMessage = t(($) => $.devices.registeredUnknown);
-    else statusMessage = t(($) => $.devices.registeredOffline);
+    statusMessage = device
+      ? `${device.name} · ${t(($) => $.common[displayState(device).text])}`
+      : t(($) => $.devices.registeredOffline);
   } else if (result?.status === "expired") statusMessage = t(($) => $.devices.bindingExpired);
   else statusMessage = t(($) => $.devices.waitingDevice);
   const hostname = window.location.hostname;
@@ -154,7 +168,6 @@ export function BindingDialog({
           <>
             {pending && (
               <>
-                <p className="text-sm">{t(($) => $.devices.bindIntro)}</p>
                 {loopback && (
                   <p className="rounded border border-border bg-muted p-3 text-sm">
                     {t(($) => $.devices.loopbackOrigin, { origin: window.location.origin })}
@@ -166,10 +179,17 @@ export function BindingDialog({
             <div className="flex flex-wrap items-center justify-between gap-2 text-muted-foreground">
               <span
                 role="status"
-                className={`flex items-center gap-2 text-sm ${online && result?.status === "consumed" ? "font-medium text-foreground" : ""}`}
+                className={`flex items-center gap-2 text-sm ${result?.status === "consumed" ? "font-medium text-foreground" : ""}`}
               >
-                {online && result?.status === "consumed" && (
-                  <CircleCheck size={18} className="text-primary" />
+                {result?.status === "consumed" && (
+                  <CircleCheck
+                    size={18}
+                    className={
+                      device && displayState(device).status === "online"
+                        ? "shrink-0 text-primary"
+                        : "shrink-0 text-muted-foreground"
+                    }
+                  />
                 )}
                 {statusMessage}
               </span>
@@ -233,10 +253,8 @@ export function BindingDialog({
                 </p>
               </details>
             )}
-            {result?.status === "consumed" && !unavailable && (
-              <p className="text-sm text-muted-foreground">
-                {online ? t(($) => $.devices.nextWorkspace) : t(($) => $.devices.waitingRun)}
-              </p>
+            {result?.status === "consumed" && !unavailable && !online && (
+              <p className="text-sm text-muted-foreground">{t(($) => $.devices.waitingRun)}</p>
             )}
           </>
         )}
@@ -267,8 +285,13 @@ export function BindingDialog({
             {t(($) => $.devices.regenerate)}
           </Button>
         )}
-        {binding && pollingStopped && !unavailable && result?.status !== "expired" && (
-          <Button onClick={() => setAttempt((value) => value + 1)}>
+        {binding && pollingStopped && !polling && !unavailable && result?.status !== "expired" && (
+          <Button
+            onClick={() => {
+              failures.current = 0;
+              void refresh();
+            }}
+          >
             {t(($) => $.common.retry)}
           </Button>
         )}

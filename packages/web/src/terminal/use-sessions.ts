@@ -1,132 +1,84 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { Device, Session } from "@kiteline/shared/protocol";
-import { ApiError, rpc } from "../lib/api";
+import { useEffect, useRef, useState } from "react";
+import type { Session } from "@kiteline/shared/protocol";
+import type { DeviceSessions } from "../devices/workspace-status";
 
-const sessionRefreshInterval = 15_000;
+export interface WorkspaceSessions {
+  sessions: Session[];
+  valid: boolean;
+  refreshing: boolean;
+  busy: boolean;
+  available: boolean;
+  operationError?: unknown;
+  clearOperationError(): void;
+  refresh(): Promise<void>;
+  create(shortcutId?: string): Promise<Session | undefined>;
+  change(kind: "rename" | "end", sessionId: string, name: string): Promise<boolean>;
+  dismissOperationError(error: unknown): void;
+}
 
-export function useSessions(device: Device, workspaceId: string) {
-  const [sessions, setSessions] = useState<Session[]>([]);
-  const [loaded, setLoaded] = useState(false);
-  const [mutationError, setMutationError] = useState<unknown>();
-  const [listError, setListError] = useState<unknown>();
-  const [listErrorDismissed, setListErrorDismissed] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
+export function useSessions(
+  deviceSessions: DeviceSessions | undefined,
+  workspaceId: string,
+  { visible }: { visible: boolean },
+): WorkspaceSessions {
+  const [operationError, setOperationError] = useState<unknown>();
   const [busy, setBusy] = useState(false);
   const alive = useRef(true);
-  const revision = useRef(0);
-  const refresh = useCallback(async () => {
-    const read = ++revision.current;
-    if (device.status !== "online") {
-      setRefreshing(false);
-      return;
-    }
-    setRefreshing(true);
-    try {
-      const result = await rpc(device.id, "sessions.list", {
-        workspaceId,
-      });
-      if (read === revision.current) {
-        setSessions(result.sessions);
-        setLoaded(true);
-        setListError(undefined);
-        setListErrorDismissed(false);
-      }
-      return result.sessions;
-    } catch (error) {
-      if (read === revision.current) {
-        setListError(error);
-      }
-    } finally {
-      if (read === revision.current) setRefreshing(false);
-    }
-  }, [device.id, device.status, workspaceId]);
+  const source = deviceSessions?.read;
   useEffect(() => {
     alive.current = true;
-    void refresh();
-    const changed = (event: WindowEventMap["kiteline:event"]) => {
-      const message = event.detail;
-      if (
-        message.type === "sessions.changed" &&
-        message.deviceId === device.id &&
-        message.workspaceId === workspaceId
-      )
-        void refresh();
-    };
-    window.addEventListener("kiteline:event", changed);
-    const timer = setInterval(() => void refresh(), sessionRefreshInterval);
     return () => {
       alive.current = false;
-      // Invalidate the current request generation, not a captured resource.
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-      revision.current++;
-      clearInterval(timer);
-      window.removeEventListener("kiteline:event", changed);
     };
-  }, [refresh, device.id, workspaceId]);
-  async function create(shortcutId?: string) {
+  }, []);
+  useEffect(() => {
+    if (visible) return source?.observeVisible();
+  }, [source, visible]);
+
+  async function create(shortcutId?: string): Promise<Session | undefined> {
+    if (!source) return;
     setBusy(true);
-    setMutationError(undefined);
-    try {
-      const session = await rpc(device.id, "sessions.create", { workspaceId, shortcutId });
-      if (alive.current) {
-        revision.current++;
-        setRefreshing(false);
-        setSessions((old) => [...old.filter((item) => item.id !== session.id), session]);
-        return session;
-      }
-    } catch (error) {
-      if (alive.current) {
-        setMutationError(error);
-        const knownId =
-          error instanceof ApiError &&
-          error.result &&
-          typeof error.result === "object" &&
-          "sessionId" in error.result
-            ? error.result.sessionId
-            : undefined;
-        const current = await refresh();
-        if (alive.current) return current?.find((item) => item.id === knownId);
-      }
-    } finally {
-      setBusy(false);
-    }
+    setOperationError(undefined);
+    const result = await source.createSession(workspaceId, shortcutId);
+    if (!alive.current) return;
+    setOperationError(result.error);
+    setBusy(false);
+    return result.session;
   }
-  async function change(kind: "rename" | "end", sessionId: string, name: string) {
+
+  async function change(kind: "rename" | "end", sessionId: string, name: string): Promise<boolean> {
+    if (!source) return false;
     setBusy(true);
-    setMutationError(undefined);
+    setOperationError(undefined);
     try {
-      if (kind === "rename")
-        await rpc(device.id, "sessions.rename", { workspaceId, sessionId, name });
-      else await rpc(device.id, "sessions.end", { workspaceId, sessionId });
-      if (alive.current) {
-        void refresh();
-        return true;
-      }
+      const mutation = kind === "rename" ? { kind, sessionId, name } : { kind, sessionId };
+      await source.changeSession(workspaceId, mutation);
+      return alive.current;
     } catch (error) {
-      setMutationError(error);
+      if (alive.current) setOperationError(error);
     } finally {
-      setBusy(false);
+      if (alive.current) setBusy(false);
     }
     return false;
   }
+
   return {
-    sessions,
-    loaded,
-    listError,
-    listNotice: listErrorDismissed ? undefined : listError,
-    refreshing,
+    sessions:
+      deviceSessions?.sessions.filter((session) => session.workspaceId === workspaceId) ?? [],
+    valid: deviceSessions?.snapshot?.valid ?? false,
+    refreshing: deviceSessions?.snapshot?.busy ?? false,
     busy,
-    mutationError,
-    clearMutationError: () => setMutationError(undefined),
-    refresh: () => {
-      setListErrorDismissed(false);
-      return refresh();
+    available: source !== undefined,
+    operationError,
+    clearOperationError: () => setOperationError(undefined),
+    refresh: async (): Promise<void> => {
+      setOperationError(undefined);
+      await source?.handle.refresh();
     },
     create,
     change,
-    dismissNotice: () => {
-      setMutationError(undefined);
-      if (listError) setListErrorDismissed(true);
+    dismissOperationError: (error: unknown): void => {
+      setOperationError((current: unknown) => (current === error ? undefined : current));
     },
   };
 }

@@ -1,6 +1,6 @@
-import { ErrorNotice } from "../components/error-notice";
+import { ErrorDetails, ErrorNotice } from "../components/error-notice";
 import { useTranslation } from "react-i18next";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactElement } from "react";
 import { limits, type Device, type Workspace } from "@kiteline/shared/protocol";
 import { ApiError, api, rpc } from "../lib/api";
 import { workspacePath } from "../lib/navigation";
@@ -35,7 +35,7 @@ export function DeviceActionDialog({
   action: DeviceAction;
   onClose: () => void;
   onNavigate: (path: string) => void;
-}) {
+}): ReactElement {
   const { t } = useTranslation();
 
   const renaming = action.type === "rename" || action.type === "workspace-rename";
@@ -44,6 +44,8 @@ export function DeviceActionDialog({
   const [busy, setBusy] = useState(false);
   const [deleted, setDeleted] = useState(false);
   const [error, setError] = useState<unknown>();
+  const workspaceBusy =
+    action.type === "workspace-remove" && error instanceof ApiError && error.code === "busy";
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -116,17 +118,13 @@ export function DeviceActionDialog({
               <DialogTitle>{title}</DialogTitle>
             </DialogHeader>
             <div className="space-y-3 overflow-auto p-5">
-              <p className="break-all text-xs text-muted-foreground">
-                {"workspace" in action ? (
-                  <>
-                    {action.device.name} / {action.workspace.name}
-                    <br />
-                    {action.workspace.path}
-                  </>
-                ) : (
-                  t(($) => $.devices.deviceIdentity, { id: action.device.id })
-                )}
-              </p>
+              {"workspace" in action && (
+                <p className="break-all text-xs text-muted-foreground">
+                  {action.device.name} / {action.workspace.name}
+                  <br />
+                  {action.workspace.path}
+                </p>
+              )}
               {renaming ? (
                 <label className="block space-y-2">
                   <span className="block">{t(($) => $.common.name)}</span>
@@ -140,7 +138,14 @@ export function DeviceActionDialog({
                 </label>
               ) : (
                 <>
-                  <p className="break-all font-medium">{target.name}</p>
+                  {action.type === "delete" && (
+                    <>
+                      <p className="break-all font-medium">{target.name}</p>
+                      <p className="break-all text-xs text-muted-foreground">
+                        {t(($) => $.devices.deviceIdentity, { id: action.device.id })}
+                      </p>
+                    </>
+                  )}
                   <p className="text-sm text-muted-foreground">
                     {action.type === "delete"
                       ? t(($) => $.devices.deleteHint)
@@ -150,7 +155,14 @@ export function DeviceActionDialog({
               )}
               {!!error && (
                 <div role="alert" className="text-sm text-destructive">
-                  <ErrorNotice error={error} />
+                  {workspaceBusy ? (
+                    <>
+                      {t(($) => $.devices.removeWorkspaceBusy)}
+                      <ErrorDetails error={error} />
+                    </>
+                  ) : (
+                    <ErrorNotice error={error} />
+                  )}
                 </div>
               )}
             </div>
@@ -158,19 +170,17 @@ export function DeviceActionDialog({
               <DialogClose disabled={busy} render={<Button variant="outline" />}>
                 {t(($) => $.common.cancel)}
               </DialogClose>
-              {action.type === "workspace-remove" &&
-                error instanceof ApiError &&
-                error.code === "busy" && (
-                  <Button
-                    variant="outline"
-                    onClick={() => {
-                      onClose();
-                      onNavigate(workspacePath(action.device.id, action.workspace.id, "terminal"));
-                    }}
-                  >
-                    {t(($) => $.devices.openWorkspaceTerminals)}
-                  </Button>
-                )}
+              {workspaceBusy && (
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    onClose();
+                    onNavigate(workspacePath(action.device.id, action.workspace.id, "terminal"));
+                  }}
+                >
+                  {t(($) => $.devices.openWorkspaceTerminals)}
+                </Button>
+              )}
               <Button type="submit" variant={renaming ? "default" : "destructive"} disabled={busy}>
                 {busy
                   ? t(($) => $.common.processing)

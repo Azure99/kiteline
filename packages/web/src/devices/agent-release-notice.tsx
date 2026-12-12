@@ -1,16 +1,23 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Download } from "lucide-react";
 import type { Device } from "@kiteline/shared/protocol";
 import { Button } from "../components/ui/button";
 import { UpgradeDialog } from "./upgrade-dialog";
-import { agentVersionMismatch } from "../lib/release";
+import { useDeviceDisplayStates } from "./use-device-connection-status";
 
-export function AgentReleaseNotice({ device }: { device: Device }) {
+export function AgentReleaseNotice({
+  device,
+  showOffline = true,
+}: {
+  device: Device;
+  showOffline?: boolean;
+}): ReactNode {
   const { t, i18n } = useTranslation();
+  const displayState = useDeviceDisplayStates();
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
-  const release = agentVersionMismatch(device) ? device.release : undefined;
+  const release = displayState(device).status === "versionMismatch" ? device.release : undefined;
   return (
     <>
       {release ? (
@@ -28,10 +35,10 @@ export function AgentReleaseNotice({ device }: { device: Device }) {
               <span className="min-w-0 truncate" title={device.name}>
                 {device.name}
               </span>
-              <span className="shrink-0">· {t(($) => $.devices.versionMismatch)}</span>
+              <span className="shrink-0">· {t(($) => $.common[displayState(device).text])}</span>
             </p>
             <p className="break-words">
-              {t(($) => $.devices.lastReportedVersions, {
+              {t(($) => $.devices.releaseVersions, {
                 agent: release.agentVersion ?? t(($) => $.devices.versionUnknown),
                 server: release.serverVersion,
               })}
@@ -39,29 +46,11 @@ export function AgentReleaseNotice({ device }: { device: Device }) {
           </div>
           <Button ref={trigger} variant="outline" onClick={() => setOpen(true)}>
             <Download />
-            {t(($) => $.devices.viewUpgrade)}
+            {t(($) => $.devices.upgradeAgent)}
           </Button>
         </div>
-      ) : device.status !== "online" ? (
-        <div
-          role="status"
-          className="shrink-0 space-y-1 border-b border-border bg-warning-soft px-4 py-2 text-xs"
-        >
-          <p className="flex gap-1 font-medium">
-            <span className="min-w-0 truncate" title={device.name}>
-              {device.name}
-            </span>
-            <span className="shrink-0">· {t(($) => $.common.offline)}</span>
-          </p>
-          {device.lastSeenAt && (
-            <p className="break-words text-muted-foreground">
-              {t(($) => $.devices.lastSeen, {
-                time: new Date(device.lastSeenAt).toLocaleString(i18n.resolvedLanguage),
-              })}
-            </p>
-          )}
-          <p className="break-words">{t(($) => $.devices.offlineHint)}</p>
-        </div>
+      ) : showOffline ? (
+        <DeviceOfflineNotice device={device} />
       ) : null}
       {open && (
         <UpgradeDialog
@@ -72,5 +61,26 @@ export function AgentReleaseNotice({ device }: { device: Device }) {
         />
       )}
     </>
+  );
+}
+
+export function DeviceOfflineNotice({ device }: { device: Device }): ReactNode {
+  const { t } = useTranslation();
+  const displayState = useDeviceDisplayStates();
+  const state = displayState(device);
+  if (state.operable || state.status === "versionMismatch") return null;
+  return (
+    <div
+      role="status"
+      className="shrink-0 space-y-1 border-b border-border bg-warning-soft px-4 py-2 text-xs text-foreground"
+    >
+      <p className="flex gap-1 font-medium">
+        <span className="min-w-0 truncate" title={device.name}>
+          {device.name}
+        </span>
+        <span className="shrink-0">· {t(($) => $.common[state.text])}</span>
+      </p>
+      <p className="break-words">{t(($) => $.devices.offlineHint)}</p>
+    </div>
   );
 }

@@ -1,5 +1,13 @@
+import type { RetainedTerminalScreen } from "./screens";
 import { useTranslation } from "react-i18next";
-import { useCallback, useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  type ReactNode,
+  type RefObject,
+  type ReactElement,
+} from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import type { TerminalActions, TerminalCapabilities } from "./terminal-view";
 import { TerminalView } from "./lazy-terminal-view";
@@ -14,8 +22,11 @@ interface PaneEvents {
   focus(id: string): void;
   interact(id: string, operation: PaneOperation): void;
   close(id: string): void;
+  requestFocus(id: string): void;
 }
 export function SplitPanes({
+  paneNotice,
+  retained,
   deviceId,
   deviceName,
   workspaceId,
@@ -33,6 +44,8 @@ export function SplitPanes({
   events,
   onSizes,
 }: {
+  paneNotice: ReactNode;
+  retained: Map<string, RetainedTerminalScreen>;
   deviceId: string;
   deviceName: string;
   workspaceId: string;
@@ -50,7 +63,7 @@ export function SplitPanes({
   visible: boolean;
   events: PaneEvents;
   onSizes(groupId: string, splitId: string, sizes: Record<string, number>): void;
-}) {
+}): ReactNode {
   const { t } = useTranslation();
   const surface = useRef<HTMLDivElement>(null);
   const panes = useRef(new Map<string, HTMLDivElement>());
@@ -191,6 +204,8 @@ export function SplitPanes({
               }
             >
               <TerminalPane
+                paneNotice={paneNotice}
+                retained={retained}
                 id={id}
                 sessionName={name(id)}
                 deviceId={deviceId}
@@ -234,6 +249,8 @@ function minimumSize(node: TerminalNode): { width: number; height: number } {
 }
 
 function TerminalPane({
+  paneNotice,
+  retained,
   id,
   sessionName,
   deviceId,
@@ -246,6 +263,8 @@ function TerminalPane({
   searchHost,
   events,
 }: {
+  paneNotice: ReactNode;
+  retained: Map<string, RetainedTerminalScreen>;
   id: string;
   sessionName: string;
   deviceId: string;
@@ -257,7 +276,7 @@ function TerminalPane({
   missing: boolean;
   searchHost: HTMLDivElement | null;
   events: PaneEvents;
-}) {
+}): ReactElement {
   const register = events.actions;
   const setActions = useCallback(
     (value: TerminalActions | null) => {
@@ -279,6 +298,8 @@ function TerminalPane({
       onFocusCapture={() => events.focus(id)}
     >
       <TerminalView
+        paneNotice={paneNotice}
+        retained={retained}
         ref={setActions}
         onCapabilities={events.capabilities}
         deviceId={deviceId}
@@ -289,8 +310,10 @@ function TerminalPane({
         sessionName={sessionName}
         sessionMissing={missing}
         onClose={() => events.close(id)}
+        onRequestFocus={() => events.requestFocus(id)}
         searchHost={searchHost}
         paneActive={active && !hidden}
+        visible={!hidden}
       />
     </div>
   );

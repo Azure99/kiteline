@@ -1,5 +1,8 @@
+import type { Device } from "@kiteline/shared/protocol";
+import type { RetainedTerminalScreen } from "../terminal/screens";
 import { endFileNavigation, type FileSearchMemory } from "../files/file-search-state";
 import type { GitBrowseState } from "../git/git";
+import type { WorkspaceDiscoveryMemory } from "../git/use-repos";
 import type { WorkspaceTarget } from "../lib/navigation";
 import type { TerminalLayout } from "../terminal/groups";
 import {
@@ -21,10 +24,12 @@ export interface WorkspacePresentation {
   rightToolsWidth?: number;
 }
 
-export interface WorkspaceRecord extends FileSearchMemory {
+export interface WorkspaceRecord extends FileSearchMemory, WorkspaceDiscoveryMemory {
   presentation?: { state: WorkspacePresentation; path: string };
   pages?: WorkPagesState;
   terminalLayout?: TerminalLayout;
+  recentTerminalId?: string;
+  terminalScreens: Map<string, RetainedTerminalScreen>;
   browsing: Map<string, GitBrowseState>;
 }
 
@@ -38,7 +43,7 @@ export class WorkspaceMemories {
   constructor() {
     try {
       for (const [key, terminalLayout] of readTerminalLayouts(sessionStorage)) {
-        this.records.set(key, { terminalLayout, browsing: new Map() });
+        this.records.set(key, { terminalLayout, terminalScreens: new Map(), browsing: new Map() });
       }
     } catch {
       // Unreadable saved layouts use the workspace defaults.
@@ -49,11 +54,11 @@ export class WorkspaceMemories {
     return this.records.get(workspaceKey(target));
   }
 
-  forTarget(target: WorkspaceTarget) {
+  forTarget(target: WorkspaceTarget): WorkspaceRecord {
     const key = workspaceKey(target);
     let record = this.records.get(key);
     if (!record) {
-      record = { browsing: new Map() };
+      record = { terminalScreens: new Map(), browsing: new Map() };
       this.records.set(key, record);
     }
     return record;
@@ -72,8 +77,28 @@ export class WorkspaceMemories {
     }
   };
 
-  clear() {
-    for (const record of this.records.values()) endFileNavigation(record);
+  observeDevices(devices: Device[]): void {
+    for (const [key, record] of this.records) {
+      const device = devices.find((entry) => key.startsWith(`${entry.id}:`));
+      if (device?.status !== "online") record.discovery = undefined;
+      if (device) {
+        if (!device.snapshot) continue;
+        const present = device.snapshot.workspaces.some(
+          (workspace) => workspaceKey({ deviceId: device.id, workspaceId: workspace.id }) === key,
+        );
+        if (present) continue;
+      }
+      for (const { screens } of record.terminalScreens.values()) screens.dispose();
+      record.terminalScreens.clear();
+    }
+  }
+
+  clear(): void {
+    for (const record of this.records.values()) {
+      endFileNavigation(record);
+      for (const { screens } of record.terminalScreens.values()) screens.dispose();
+      record.terminalScreens.clear();
+    }
     this.records.clear();
     try {
       sessionStorage.removeItem(terminalLayoutsKey);

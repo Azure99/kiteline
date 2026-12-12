@@ -30,6 +30,7 @@ test("PowerShell login uses the script entry", () => {
   );
 });
 
+// This test executes the Unix shell command through /bin/sh; PowerShell quoting is tested above.
 test.skipIf(process.platform === "win32")("Unix login preserves the server origin", () => {
   const origin = "https://desk.example:8443";
   const output = execFileSync(

@@ -1,5 +1,6 @@
+import { isMobile } from "../lib/use-mobile";
 import { useTranslation } from "react-i18next";
-import { useState, type ReactNode } from "react";
+import { useState, type ReactNode, type ReactElement } from "react";
 import { Check, ChevronDown, Plus, RefreshCw, SquareTerminal } from "lucide-react";
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
 import type { Session, Shortcut } from "@kiteline/shared/protocol";
@@ -18,12 +19,12 @@ export function SessionPicker({
   selected,
   groups,
   retained,
+  missing,
   reports,
   name,
   refreshDisabled,
   onRefresh,
   onSelect,
-  focusOnKeyboard,
   onSelectionComplete,
   objectMenu,
   onShowGroup,
@@ -33,35 +34,34 @@ export function SessionPicker({
   selected?: string;
   groups: TerminalGroup[];
   retained: string[];
+  missing: ReadonlySet<string>;
   reports: ReadonlyMap<string, ReceivedReport>;
   name(id: string): string;
   refreshDisabled: boolean;
   onRefresh(): void;
-  onSelect(id: string, keyboard: boolean): void;
-  focusOnKeyboard: boolean;
+  onSelect(id: string): void;
   onSelectionComplete(): void;
   objectMenu(id: string): ReactNode;
   onShowGroup?(id: string, shown: boolean): void;
-}) {
+}): ReactElement {
   const { t } = useTranslation();
-  const [keyboardSelection, setKeyboardSelection] = useState(false);
+  const [selectionMade, setSelectionMade] = useState(false);
   const available = new Set([...sessions.map((session) => session.id), ...retained]);
   const grouped = new Set(groups.flatMap(members));
   const other = [...available].filter((id) => !grouped.has(id));
   const label = t(($) => $.terminal.selectSession);
   // Another session needs attention even when its tab is not visible.
   const elsewhere = [...reports.keys()].some((id) => id !== selected && available.has(id));
-  function item(id: string) {
+  function item(id: string): ReactElement {
     const session = sessions.find((value) => value.id === id);
     const report = reports.get(id);
     return (
       <div key={id} className="session-picker-row" role="none">
         <MenuItem
           aria-current={id === selected ? "true" : undefined}
-          onClick={(event) => {
-            const keyboard = focusOnKeyboard && event.detail === 0;
-            setKeyboardSelection(keyboard);
-            onSelect(id, keyboard);
+          onClick={() => {
+            setSelectionMade(true);
+            onSelect(id);
           }}
         >
           <SquareTerminal />
@@ -75,9 +75,9 @@ export function SessionPicker({
             {report && <ReportSummary report={report} />}
           </span>
           {report && <ReportMark />}
-          {(!session || session.state === "starting") && (
+          {(missing.has(id) || session?.state === "starting") && (
             <span className="text-xs text-muted-foreground">
-              {session ? t(($) => $.terminal.starting) : t(($) => $.terminal.ended)}
+              {missing.has(id) ? t(($) => $.terminal.ended) : t(($) => $.terminal.starting)}
             </span>
           )}
           {id === selected && <Check />}
@@ -90,10 +90,10 @@ export function SessionPicker({
   return (
     <Menu
       onOpenChange={(open) => {
-        if (open) setKeyboardSelection(false);
+        if (open) setSelectionMade(false);
       }}
       onOpenChangeComplete={(open) => {
-        if (!open && keyboardSelection) onSelectionComplete();
+        if (!open && selectionMade) onSelectionComplete();
       }}
     >
       <MenuTrigger
@@ -125,7 +125,7 @@ export function SessionPicker({
         )}
       </MenuTrigger>
       {/* A boolean lets Base UI preserve focus that has moved outside the menu. */}
-      <MenuContent finalFocus={!keyboardSelection}>
+      <MenuContent finalFocus={isMobile() || !selectionMade}>
         {groups.map((group, index) => (
           <div
             key={group.id}

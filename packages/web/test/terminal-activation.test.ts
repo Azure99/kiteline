@@ -46,3 +46,11 @@ test("operations request each known notice once while explicit selections always
   expect(activations.claim(x, "a", true)).toBe(false);
   expect(activations.claim(y, undefined, true)).toBe(true);
 });
+
+test("a request that could not reach the server can be sent again after recovery", () => {
+  const activations = new TerminalActivations();
+  expect(activations.claim(x, "notice", true)).toBe(true);
+  activations.retry(x);
+  expect(activations.claim(x, "notice", true)).toBe(true);
+  expect(activations.claim(x, "notice", true)).toBe(false);
+});

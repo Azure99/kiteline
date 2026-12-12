@@ -1,16 +1,20 @@
 import { useTranslation } from "react-i18next";
-import { ErrorNotice } from "../components/error-notice";
+import {
+  SessionListError,
+  SessionListErrorSlot,
+  type SessionListErrorPresentation,
+} from "../devices/session-list-error";
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
   type ReactElement,
+  type ReactNode,
 } from "react";
-import { X } from "lucide-react";
 import type { Device, Workspace } from "@kiteline/shared/protocol";
-import { IconButton } from "../components/icon-button";
 import { FocusCycleButton } from "../components/focus-cycle-button";
 import { Button } from "../components/ui/button";
 import { useWatchStatus } from "../lib/use-workspace-refresh";
@@ -61,9 +65,11 @@ import type { CliAttachTarget } from "../cli/cli-dialog";
 import { fileNavigationView } from "../files/navigation";
 import type { WorkspaceRecord } from "../workspace/memory";
 import type { TerminalViewRequest, useTerminalView } from "./use-terminal-view";
+import type { DeviceSessions } from "../devices/workspace-status";
 import type { PaneOperation } from "./terminal-activation";
 
 export function TerminalArea({
+  offlineNotice,
   memory,
   device,
   workspace,
@@ -76,7 +82,12 @@ export function TerminalArea({
   reports,
   onCliAttach,
   onSelectTerminal,
+  uploadDialogOpen,
+  deviceSessions,
+  sessionListErrors,
+  onFocusTerminal,
 }: {
+  offlineNotice: ReactNode;
   memory: WorkspaceRecord;
   device: Device;
   workspace: Workspace;
@@ -94,19 +105,23 @@ export function TerminalArea({
   reports: readonly ReceivedReport[];
   onCliAttach(target: CliAttachTarget): void;
   onSelectTerminal(): void;
-}) {
+  uploadDialogOpen: boolean;
+  deviceSessions?: DeviceSessions;
+  sessionListErrors?: SessionListErrorPresentation;
+  onFocusTerminal(id: string): void;
+}): ReactNode {
   const { t } = useTranslation();
+  const remote = useSessions(deviceSessions, workspace.id, { visible });
   const watchReason = useWatchStatus(device.id, workspace.id);
   const [watchDismissed, setWatchDismissed] = useState(false);
 
-  const [layout, setLayout] = useState(() => initialLayout ?? emptyLayout());
-  const remote = useSessions(device, workspace.id);
   const mobile = useMobile();
   const route = useRoute();
+  const routeSession = route.query.session ?? null;
+  const [layout, setLayout] = useState(() => initialLayout ?? emptyLayout());
   const [mobileSession, setMobileSession] = useState(
     () => route.query.session ?? currentGroup(layout)?.active,
   );
-  const routeSession = route.query.session ?? null;
   const lastRouteSession = useRef<string | null | undefined>(undefined);
   const { request: viewRequest, clearRequest } = terminalView;
   const lastViewRequest = useRef<TerminalViewRequest>(undefined);
@@ -116,18 +131,15 @@ export function TerminalArea({
   const revealRequest = useRef<string>(undefined);
   const displays = useRef(new Map<string, TerminalActions>());
   const [pendingFocus, setPendingFocus] = useState<{
-    id: string;
+    id?: string;
     epoch: number;
     menuClosed: boolean;
   }>();
   const [mainSearchHost, setMainSearchHost] = useState<HTMLDivElement | null>(null);
   const [capabilities, setCapabilities] = useState<Record<string, TerminalCapabilities>>({});
-  const names = useRef(new Map<string, string>());
-  const [opened, setOpened] = useState(() => new Set<string>());
+  const [opened, setOpened] = useState(() => new Set(memory.terminalScreens.keys()));
   const [settings, setSettings] = useState(false);
   const [action, setAction] = useState<SessionAction>();
-  const sessionError = remote.mutationError || remote.listNotice;
-  const sessionErrorVisible = remote.mutationError ? !action : visible;
   const group = currentGroup(layout);
   const selected = mobile ? mobileSession : group?.active;
   const sessions = remote.sessions;
@@ -137,17 +149,15 @@ export function TerminalArea({
       .map((report) => [report.sessionId, report]),
   );
   const find = (id?: string) => sessions.find((session) => session.id === id);
-  const groups = retainSessions(
-    layout,
-    new Set([...sessions.map((session) => session.id), ...opened]),
-  ).groups;
+  const retainedIds = new Set([...sessions.map((session) => session.id), ...opened]);
+  const groups = remote.valid ? retainSessions(layout, retainedIds).groups : layout.groups;
   const shownGroup = groups.find((item) => item.id === group?.id);
   const members = shownGroup ? groupMembers(shownGroup) : [];
   // Displays use the same list as the picker's "Ended" mark; it never reconnects them.
-  const missing = new Set(remote.loaded ? [...opened].filter((id) => !find(id)) : []);
+  const missing = new Set(remote.valid ? [...opened].filter((id) => !find(id)) : []);
   const targetKnown = !!routeSession && (!!find(routeSession) || opened.has(routeSession));
   const targetPending = !!routeSession && (!targetKnown || selected !== routeSession);
-  const targetMissing = remote.loaded && !targetKnown;
+  const targetMissing = remote.valid && !targetKnown;
   let visibleIds: string[];
   if (!visible || targetPending) visibleIds = [];
   else if (mobile) visibleIds = selected ? [selected] : [];
@@ -204,24 +214,25 @@ export function TerminalArea({
     clearRequest,
     onActivateTerminal,
   ]);
-  const enabled = device.status === "online" && !remote.busy;
-  function name(id: string) {
-    return find(id)?.name ?? names.current.get(id) ?? t(($) => $.terminal.ended);
-  }
+  const activateVisible = useEffectEvent(() => {
+    if (!pageVisible || !visible) return;
+    for (const id of visibleIds) onActivateTerminal(device.id, workspace.id, id);
+  });
   useEffect(() => {
-    for (const session of sessions) names.current.set(session.id, session.name);
-    for (const id of names.current.keys())
-      if (!sessions.some((session) => session.id === id) && !opened.has(id))
-        names.current.delete(id);
-  }, [sessions, opened]);
+    return terminalView.activations.watchVisible(activateVisible);
+  }, [terminalView.activations]);
+  const enabled = device.status === "online" && remote.available && !remote.busy;
+  function name(id: string): string {
+    return find(id)?.name ?? memory.terminalScreens.get(id)?.name ?? t(($) => $.terminal.ended);
+  }
   useEffect(() => {
     onLayout(layout);
   }, [layout, onLayout]);
   useEffect(() => {
-    if (!remote.loaded) return;
+    if (!remote.valid) return;
     const kept = new Set([...sessions.map((session) => session.id), ...opened]);
     setLayout((old) => retainSessions(old, kept));
-  }, [sessions, remote.loaded, opened]);
+  }, [sessions, remote.valid, opened]);
   const publishSelection = useCallback(
     (id: string | undefined, options?: NavigationOptions) => {
       lastRouteSession.current = id ?? null;
@@ -257,11 +268,11 @@ export function TerminalArea({
     const id = before.selected;
     selectAndPublish(id, "show", { replace: true });
   }, [mobile, selected, routeSession, targetKnown, selectAndPublish]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     // An explicit entry can reveal the same route again; local choices activate without requests.
     const viewChanged = viewRequest !== undefined && lastViewRequest.current !== viewRequest;
     lastViewRequest.current = viewRequest;
-    if (!remote.loaded && !targetKnown) return;
+    if (!remote.valid && !targetKnown) return;
     // Mobile selection and desktop groups share the URL, not their layout state.
     const returning = route.tool === "terminal" && lastTool.current !== "terminal";
     lastTool.current = route.tool;
@@ -285,7 +296,7 @@ export function TerminalArea({
     mobile,
     route.tool,
     selected,
-    remote.loaded,
+    remote.valid,
     sessions,
     targetKnown,
     commitSelection,
@@ -314,23 +325,20 @@ export function TerminalArea({
   }, []);
   useLayoutEffect(() => {
     if (!pendingFocus) return;
-    if (
-      mobile ||
-      !visible ||
-      !pageVisible ||
-      routeSession !== pendingFocus.id ||
-      selectionEpoch.current !== pendingFocus.epoch
-    ) {
+    if (mobile || !visible || !pageVisible || selectionEpoch.current !== pendingFocus.epoch) {
       setPendingFocus(undefined);
       return;
     }
     if (
+      !pendingFocus.id ||
+      routeSession !== pendingFocus.id ||
       !pendingFocus.menuClosed ||
       targetPending ||
       selected !== pendingFocus.id ||
       !capabilities[pendingFocus.id]?.inputAvailable
     )
       return;
+    if (uploadDialogOpen) return;
     const display = displays.current.get(pendingFocus.id);
     if (!display) return;
     setPendingFocus(undefined);
@@ -344,6 +352,7 @@ export function TerminalArea({
     targetPending,
     selected,
     capabilities,
+    uploadDialogOpen,
   ]);
   useEffect(() => {
     if (!pendingFocus) return;
@@ -368,14 +377,14 @@ export function TerminalArea({
   }
   function choose(
     id: string,
-    { keyboard = false, menu = "closed" }: { keyboard?: boolean; menu?: "closed" | "closing" } = {},
-  ) {
+    { menu = "closed", focus = true }: { menu?: "closed" | "closing"; focus?: boolean } = {},
+  ): void {
     if (!find(id) && !opened.has(id)) return;
     onSelectTerminal();
     selectAndPublish(id, "show");
     activateSelection(id);
     setPendingFocus(
-      keyboard && !mobile
+      focus && !mobile
         ? { id, epoch: selectionEpoch.current, menuClosed: menu === "closed" }
         : undefined,
     );
@@ -391,14 +400,14 @@ export function TerminalArea({
     if (operation === "select") focus(id);
     onActivateTerminal(device.id, workspace.id, id, !selecting);
   }
-  function close(id: string) {
-    if (!mobile || !groupFor(layout, id)) {
-      setOpened((old) => {
-        const next = new Set(old);
-        next.delete(id);
-        return next;
-      });
-    }
+  function close(id: string): void {
+    memory.terminalScreens.get(id)?.screens.dispose();
+    memory.terminalScreens.delete(id);
+    setOpened((old) => {
+      const next = new Set(old);
+      next.delete(id);
+      return next;
+    });
     if (mobile) {
       if (selected === id) {
         selectAndPublish(undefined);
@@ -417,10 +426,15 @@ export function TerminalArea({
   }: {
     shortcutId?: string;
     split?: { groupId: string; anchor: string; direction: SplitDirection };
-  } = {}) {
+  } = {}): Promise<void> {
     const intent = selectionEpoch.current;
+    const focusRequest = { epoch: intent, menuClosed: true };
+    if (!mobile) setPendingFocus(focusRequest);
     const session = await remote.create(shortcutId);
-    if (!session) return;
+    if (!session) {
+      setPendingFocus((pending) => (pending === focusRequest ? undefined : pending));
+      return;
+    }
     const current = currentRoute();
     const activate =
       selectionEpoch.current === intent &&
@@ -439,13 +453,16 @@ export function TerminalArea({
       onSelectTerminal();
       publishSelection(session.id);
       activateSelection(session.id);
+      setPendingFocus((pending) =>
+        pending === focusRequest ? { ...pending, id: session.id } : pending,
+      );
     }
   }
   function createSplit(id: string | undefined, direction: SplitDirection) {
     const owner = id ? groupFor(layout, id) : undefined;
     void create({ split: owner && id ? { groupId: owner.id, anchor: id, direction } : undefined });
   }
-  function command(kind: TerminalCommand, id: string) {
+  function command(kind: TerminalCommand, id: string): void {
     const display = displays.current.get(id);
     if (kind === "redraw") display?.redraw();
     else if (kind === "larger" || kind === "smaller") display?.fontSize(kind === "larger" ? 1 : -1);
@@ -453,9 +470,9 @@ export function TerminalArea({
     else {
       const session = find(id);
       if (!session) return;
-      if (kind === "attach") onCliAttach({ device, workspace, session });
+      if (kind === "attach") onCliAttach({ deviceId: device.id, workspace, session });
       else {
-        remote.clearMutationError();
+        remote.clearOperationError();
         setAction({ kind, session });
       }
     }
@@ -478,7 +495,7 @@ export function TerminalArea({
   function objectMenu(id: string, trigger: ReactElement) {
     return <SessionObjectMenu {...menuProps(id)}>{trigger}</SessionObjectMenu>;
   }
-  function picker(variant: SessionPickerVariant, menu: "closed" | "closing") {
+  function picker(variant: SessionPickerVariant, menu: "closed" | "closing"): ReactElement {
     return (
       <SessionPicker
         variant={variant}
@@ -486,6 +503,7 @@ export function TerminalArea({
         selected={targetPending ? undefined : selected}
         groups={mobile ? [] : layout.groups}
         retained={[...opened]}
+        missing={missing}
         reports={sessionReports}
         name={name}
         onShowGroup={
@@ -493,8 +511,7 @@ export function TerminalArea({
         }
         refreshDisabled={device.status !== "online"}
         onRefresh={() => void remote.refresh()}
-        onSelect={(id, keyboard) => choose(id, { keyboard, menu })}
-        focusOnKeyboard={!mobile}
+        onSelect={(id) => choose(id, { menu })}
         onSelectionComplete={() =>
           setPendingFocus((pending) => (pending ? { ...pending, menuClosed: true } : undefined))
         }
@@ -512,24 +529,33 @@ export function TerminalArea({
       />
     );
   }
-  return (
+  const sessionNotice = (
     <>
-      {!watchDismissed && (
-        <WatchStatus reason={watchReason} onDismiss={() => setWatchDismissed(true)} />
-      )}
-      {!!sessionError && sessionErrorVisible && (
+      <SessionListErrorSlot
+        deviceId={device.id}
+        location="terminal"
+        presentation={sessionListErrors}
+        className="workbench-notice flex shrink-0 items-start gap-2 bg-danger-soft px-3 py-2 text-sm text-destructive empty:hidden"
+      />
+      {remote.operationError !== undefined && !action && (
         <div
           role="alert"
           className="workbench-notice flex shrink-0 items-start gap-2 bg-danger-soft px-3 py-2 text-sm text-destructive"
         >
-          <div className="min-w-0 flex-1 break-words">
-            <ErrorNotice error={sessionError} />
-          </div>
-          <IconButton label={t(($) => $.common.dismiss)} onClick={remote.dismissNotice}>
-            <X />
-          </IconButton>
+          <SessionListError
+            error={remote.operationError}
+            onDismiss={remote.dismissOperationError}
+          />
         </div>
       )}
+    </>
+  );
+  return (
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      {!watchDismissed && (
+        <WatchStatus reason={watchReason} onDismiss={() => setWatchDismissed(true)} />
+      )}
+      {visibleIds.length === 0 && sessionNotice}
       <div
         className={visible ? "flex min-h-0 flex-1 flex-col" : "hidden"}
         onKeyDownCapture={(event) => {
@@ -567,7 +593,7 @@ export function TerminalArea({
                   reported={(id) => sessionReports.has(id)}
                   canDrag={(id) => !mobile && (!!find(id) || opened.has(id))}
                   drag={drag}
-                  onSelect={(id, keyboard) => choose(id, { keyboard })}
+                  onSelect={(id) => choose(id)}
                   objectMenu={objectMenu}
                 />
               )}
@@ -615,7 +641,7 @@ export function TerminalArea({
                 }}
                 onSearch={() => {
                   if (selected && !targetPending) {
-                    choose(selected);
+                    choose(selected, { focus: false });
                     displays.current.get(selected)?.search();
                   }
                 }}
@@ -624,14 +650,13 @@ export function TerminalArea({
             </div>
           </div>
         </div>
+        {visibleIds.length === 0 && offlineNotice}
         {targetPending && (
           <div className="flex min-h-0 flex-1 flex-col items-start gap-3 overflow-auto p-4 text-sm">
             <p role="status">
               {targetMissing
                 ? t(($) => $.terminal.missing)
-                : targetKnown ||
-                    remote.refreshing ||
-                    (!remote.loaded && !remote.listError && device.status === "online")
+                : targetKnown || remote.refreshing
                   ? t(($) => $.terminal.checkingTarget)
                   : t(($) => $.terminal.targetUnknown)}
             </p>
@@ -647,6 +672,13 @@ export function TerminalArea({
         )}
         {(groups.length > 0 || opened.size > 0) && (
           <SplitPanes
+            paneNotice={
+              <>
+                {sessionNotice}
+                {offlineNotice}
+              </>
+            }
+            retained={memory.terminalScreens}
             deviceId={device.id}
             deviceName={device.name}
             workspaceId={workspace.id}
@@ -667,7 +699,14 @@ export function TerminalArea({
             events={{
               actions: register,
               capabilities: reportCapabilities,
-              focus,
+              requestFocus: (id) => {
+                if (!mobile)
+                  setPendingFocus({ id, epoch: selectionEpoch.current, menuClosed: true });
+              },
+              focus: (id) => {
+                onFocusTerminal(id);
+                focus(id);
+              },
               interact,
               close,
             }}
@@ -687,13 +726,13 @@ export function TerminalArea({
           identity={name(action.session.id)}
           mutationDisabled={!enabled}
           busy={remote.busy}
-          error={remote.mutationError}
+          error={remote.operationError}
           workspace={workspace}
           onClose={() => setAction(undefined)}
           onChange={remote.change}
         />
       )}
       {settings && <TerminalSettings device={device} onClose={() => setSettings(false)} />}
-    </>
+    </div>
   );
 }

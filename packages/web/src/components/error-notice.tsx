@@ -1,20 +1,26 @@
+import type { ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorMessage } from "../lib/api";
 
-export function ErrorNotice({ error, context }: { error: unknown; context?: "login" }) {
+export function ErrorNotice({
+  error,
+  context,
+}: {
+  error: unknown;
+  context?: "login";
+}): ReactElement {
   useTranslation();
   return (
     <>
-      {errorMessage(error, context)}
+      {errorMessage(error, { context, diagnostic: false })}
       <ErrorDetails error={error} />
     </>
   );
 }
 
-export function ErrorDetails({ error }: { error: unknown }) {
+export function ErrorDetails({ error }: { error: unknown }): ReactElement | null {
   const { t } = useTranslation();
-  if (!(error instanceof ApiError) || (error.details === undefined && error.result === undefined))
-    return null;
+  if (!(error instanceof ApiError)) return null;
   return (
     <details className="mt-1 text-xs">
       <summary className="cursor-pointer">{t(($) => $.common.details)}</summary>

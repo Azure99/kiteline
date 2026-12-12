@@ -66,7 +66,7 @@ Press Ctrl+Shift+F6 in terminal input to move to the toolbar, then use Tab to na
 
 When a program sends OSC 7501 status records or OSC 9 or OSC 777 notifications, a badge appears beside its workspace in the sidebar. Hover over or tap the badge to see sources, and select a source to open its terminal. Sessions can report without an open display.
 
-Each terminal counts once, in the state its list row shows: error, waiting, done or running. A retained historical report counts as “done or notified” only when there is no such current state. Programs report their current state; historical reports keep earlier messages. Check terminal output to determine the task result.
+Each terminal counts once, in the state its list row shows: error, waiting, done or running. A retained historical report counts as “done or notified” only when there is no such current state. Programs report their current state; historical reports keep earlier messages. Check terminal output to determine the task result. Reminders count terminals on online devices whose displayed state is error or waiting for input, or which have an uncleared notification. A done state alone does not count. The count appears in the browser tab title and the collapsed sidebar button.
 
 Opening, selecting or interacting with a terminal clears its existing historical reports across clients. Reports remain when you only read their details or return to the page; the next interaction clears any new reports. The program still controls its current state: for example, a terminal still counts as done while the program reports done.
 
@@ -125,13 +125,17 @@ If the keyboard covers a program control, close the keyboard, or long-press text
 
 ### Connection and recovery
 
+A device status of "Status unknown" means the page cannot currently reach the server, rather than confirming that the agent is offline. A known agent version mismatch still appears as "Version mismatch". Background reads resume when the connection recovers.
+
+Leaving a workspace releases its terminal connections and keeps only the last screen in the current page. Returning reconnects and restores the history; the old screen stays read-only until restoration finishes. Reloading the page clears these retained screens.
+
 Input is available after the session's display and history are restored. If a problem occurs:
 
-- "Connection closed": click "Reconnect". While waiting or after a failed attempt, the last screen remains read-only and can still be scrolled, selected and copied. It is replaced once the new display is fully restored. A display that falls behind output for too long also disconnects on its own; the session and other displays are unaffected.
-- "The session no longer exists": the session ended while disconnected, for example because the agent or device restarted. The display keeps the last screen read-only and cannot reconnect; use "Close display" to close it.
+- "Connection closed": a visible terminal retries once when the device is online and the page has received a new message; click "Reconnect" if it fails. While waiting or after a failed attempt, the last screen remains read-only and can still be scrolled, selected and copied. It is replaced once the new display is fully restored. A display that falls behind output for too long also disconnects on its own and tries restoring only the current screen; the session and other displays are unaffected.
+- "The session no longer exists": the device can no longer find that session. The display keeps the last screen read-only and cannot reconnect; use "Close display" to close it.
 - Recording unavailable: click "Recover terminal". It rebuilds recording for the same program without restarting it; previous web history is no longer retained.
 - History restoration exceeds capacity or times out: click "Retry with less history" to restore only the current screen; history on the device is unchanged.
-- Connected but the display is garbled: use "Redraw program" in the terminal area menu. It briefly resizes the program to trigger a redraw, which can change other clients' displays and selections, so it requires confirmation. If that does not help, use "Close display" and reopen it.
+- Connected but the display is garbled: use "Redraw program" in the terminal area menu. It briefly resizes the program to trigger a redraw, which can change other clients' displays and selections. If that does not help, use "Close display" and reopen it.
 
 A history gap means some output during a recorder failure was not captured in web history. Ended sessions are read-only and show their exit code.
 

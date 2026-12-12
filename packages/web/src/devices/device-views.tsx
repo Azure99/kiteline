@@ -1,5 +1,4 @@
 import { useTranslation } from "react-i18next";
-import { agentVersionMismatch } from "../lib/release";
 import {
   ChevronRight,
   Folder,
@@ -12,35 +11,35 @@ import {
   CalendarClock,
 } from "lucide-react";
 import type { Device } from "@kiteline/shared/protocol";
+import { SessionListErrorSlot, type SessionListErrorPresentation } from "./session-list-error";
 import { Button } from "../components/ui/button";
 import { devicePath, workspacePath, tasksPath } from "../lib/navigation";
 import type { DeviceActions } from "./device-actions";
-import { useEffect, useRef, useState } from "react";
-import { rpc } from "../lib/api";
+import { useEffect, type ReactNode, type ReactElement } from "react";
+import type { DeviceSessions } from "./workspace-status";
 import type { RecentWorkspace } from "./recent-workspaces";
-import { SessionFinder, type SessionObservation } from "./session-finder";
 import { DeviceMenu } from "./device-menu";
 import { WorkspaceMenu } from "./workspace-menu";
+import { useBrowserConnection, useDeviceDisplayStates } from "./use-device-connection-status";
 
-const sessionsRefreshIntervalMs = 15_000;
 const toolIcons = { terminal: Terminal, files: FileText, git: GitBranch };
 
 export function Home({
   devices,
   loaded,
-  connectionError,
   recents,
   onNavigate,
   onBind,
 }: {
   devices: Device[];
   loaded: boolean;
-  connectionError?: unknown;
   recents: RecentWorkspace[];
   onNavigate: (path: string) => void;
   onBind: () => void;
-}) {
+}): ReactElement {
   const { t } = useTranslation();
+  const displayState = useDeviceDisplayStates();
+  const { status } = useBrowserConnection();
   const recentTargets = recents.flatMap((entry) => {
     const device = devices.find((item) => item.id === entry.deviceId);
     const workspace = device?.snapshot?.workspaces.find((item) => item.id === entry.workspaceId);
@@ -75,8 +74,8 @@ export function Home({
                   </span>
                   <span
                     className="status-dot shrink-0"
-                    data-status={device.status}
-                    aria-label={t(($) => $.common[device.status])}
+                    data-status={displayState(device).status}
+                    aria-label={t(($) => $.common[displayState(device).text])}
                   />
                   <ToolIcon
                     size={16}
@@ -93,13 +92,12 @@ export function Home({
       <h2 className="mb-3 text-sm font-semibold">{t(($) => $.common.devices)}</h2>
       {!loaded ? (
         <p className="py-8 text-center text-muted-foreground">
-          {connectionError ? t(($) => $.common.disconnected) : t(($) => $.common.loading)}
+          {status === "disconnected" ? t(($) => $.common.disconnected) : t(($) => $.common.loading)}
         </p>
       ) : devices.length === 0 ? (
         <div className="py-16 text-center text-muted-foreground">
           <Monitor size={30} className="mx-auto mb-3" />
           <p>{t(($) => $.devices.noDevices)}</p>
-          <p className="mx-auto mt-2 max-w-sm text-sm">{t(($) => $.devices.noDevicesHint)}</p>
           <Button className="mt-4" onClick={onBind}>
             {t(($) => $.devices.bind)}
           </Button>
@@ -115,10 +113,8 @@ export function Home({
               <Server size={20} className="shrink-0 text-muted-foreground" />
               <span className="min-w-0 flex-1 basis-32 truncate font-medium">{d.name}</span>
               <span className="flex items-center gap-2 text-xs text-muted-foreground">
-                <span className="status-dot" data-status={d.status} />
-                {agentVersionMismatch(d)
-                  ? t(($) => $.devices.versionMismatch)
-                  : t(($) => $.common[d.status])}
+                <span className="status-dot" data-status={displayState(d).status} />
+                {t(($) => $.common[displayState(d).text])}
               </span>
               <span className="text-xs text-muted-foreground">
                 {t(($) => $.devices.workspaces, { count: d.snapshot?.workspaces.length ?? 0 })}
@@ -131,49 +127,29 @@ export function Home({
     </section>
   );
 }
-export function DeviceDetail({ device, actions }: { device: Device; actions: DeviceActions }) {
+export function DeviceDetail({
+  device,
+  actions,
+  sessions,
+  sessionListErrors,
+  covered = false,
+}: {
+  device: Device;
+  actions: DeviceActions;
+  sessions?: DeviceSessions;
+  sessionListErrors: SessionListErrorPresentation;
+  covered?: boolean;
+}): ReactNode {
   const { t, i18n } = useTranslation();
+  const displayState = useDeviceDisplayStates();
 
-  const [observation, setObservation] = useState<SessionObservation>();
-  const [sessionsBusy, setSessionsBusy] = useState(false);
-  const [sessionsError, setSessionsError] = useState<unknown>();
-  const refreshSessions = useRef<() => void>(() => {});
+  const observation = sessions?.loaded ? sessions.sessions : undefined;
   const counts: Record<string, number> = {};
-  for (const session of observation?.sessions ?? [])
+  for (const session of observation ?? [])
     counts[session.workspaceId] = (counts[session.workspaceId] ?? 0) + 1;
-  const oldObservation = device.status !== "online" || sessionsBusy || !!sessionsError;
-  useEffect(() => {
-    if (device.status !== "online") return;
-    let stopped = false;
-    let pending = false;
-    const abort = new AbortController();
-    async function refresh() {
-      if (pending || stopped) return;
-      pending = true;
-      setSessionsBusy(true);
-      try {
-        const result = await rpc(device.id, "sessions.list", {}, abort.signal);
-        if (stopped) return;
-        setObservation({ sessions: result.sessions, observedAt: new Date().toISOString() });
-        setSessionsError(undefined);
-      } catch (error) {
-        if (!stopped) setSessionsError(error);
-      } finally {
-        pending = false;
-        if (!stopped) setSessionsBusy(false);
-      }
-    }
-    refreshSessions.current = () => void refresh();
-    void refresh();
-    const timer = setInterval(() => void refresh(), sessionsRefreshIntervalMs);
-    return () => {
-      stopped = true;
-      abort.abort();
-      clearInterval(timer);
-      refreshSessions.current = () => {};
-      setSessionsBusy(false);
-    };
-  }, [device.id, device.status]);
+  const observationStale = !displayState(device).operable || !sessions?.valid;
+  const source = sessions?.read;
+  useEffect(() => source?.observeVisible(), [source]);
   return (
     <section className="scroll-area overflow-auto p-5">
       <div className="mb-2 flex items-center gap-3">
@@ -183,10 +159,8 @@ export function DeviceDetail({ device, actions }: { device: Device; actions: Dev
       </div>
       <div className="mb-7 flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
         <span className="flex items-center gap-2">
-          <span className="status-dot" data-status={device.status} />
-          {agentVersionMismatch(device)
-            ? t(($) => $.devices.versionMismatch)
-            : t(($) => $.common[device.status])}
+          <span className="status-dot" data-status={displayState(device).status} />
+          {t(($) => $.common[displayState(device).text])}
         </span>
         {device.lastSeenAt && (
           <span>
@@ -204,20 +178,12 @@ export function DeviceDetail({ device, actions }: { device: Device; actions: Dev
           </span>
         )}
       </div>
-      {device.release && device.status !== "online" && (
-        <div className="mb-5 space-y-1 text-xs text-muted-foreground">
-          <p>
-            {t(($) => $.devices.versionObserved, {
-              time: new Date(device.release.observedAt).toLocaleString(i18n.resolvedLanguage),
-            })}
-          </p>
-          {agentVersionMismatch(device) && (
-            <p role="status" className="text-destructive">
-              {t(($) => $.devices.matchingReleaseRequired)}
-            </p>
-          )}
-        </div>
-      )}
+      <SessionListErrorSlot
+        deviceId={device.id}
+        location="detail"
+        presentation={covered ? undefined : sessionListErrors}
+        className="mb-4 flex items-start gap-2 text-sm text-destructive empty:hidden"
+      />
       <Button
         variant="outline"
         className="mb-4"
@@ -226,14 +192,6 @@ export function DeviceDetail({ device, actions }: { device: Device; actions: Dev
         <CalendarClock />
         {t(($) => $.schedules.title)}
       </Button>
-      <SessionFinder
-        device={device}
-        observation={observation}
-        error={sessionsError}
-        busy={sessionsBusy}
-        onRefresh={() => refreshSessions.current()}
-        onNavigate={actions.navigate}
-      />
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-sm font-semibold">
           {t(($) => $.devices.workspaces, { count: device.snapshot?.workspaces.length ?? 0 })}
@@ -247,9 +205,6 @@ export function DeviceDetail({ device, actions }: { device: Device; actions: Dev
           {t(($) => $.devices.addWorkspace)}
         </Button>
       </div>
-      {device.snapshot?.workspaces.length === 0 && (
-        <p className="mb-4 text-sm text-muted-foreground">{t(($) => $.devices.noWorkspacesHint)}</p>
-      )}
       <div className="divide-y divide-border border-y border-border">
         {device.snapshot?.workspaces.map((w) => (
           <div key={w.id} className="group flex items-center gap-2">
@@ -279,7 +234,7 @@ export function DeviceDetail({ device, actions }: { device: Device; actions: Dev
                     title={t(($) => $.devices.runningTerminals)}
                   >
                     {t(($) => $.devices.terminals, { count: counts[w.id] ?? 0 })}
-                    {oldObservation && (
+                    {observationStale && (
                       <span className="block">{t(($) => $.devices.previousObservation)}</span>
                     )}
                   </span>

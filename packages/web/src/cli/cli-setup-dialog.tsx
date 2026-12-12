@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactElement } from "react";
 import { Tabs } from "@base-ui/react/tabs";
 import { useTranslation } from "react-i18next";
 import { Download } from "lucide-react";
@@ -20,7 +20,7 @@ export function CliSetupDialog({
   target: CliTarget;
   onTarget(target: CliTarget): void;
   returnTo?: { name: string; onReturn(): void };
-}) {
+}): ReactElement {
   const { t, i18n } = useTranslation();
   const [tab, setTab] = useState<Tabs.Tab.Value>("setup");
   const version = useServerVersion() ?? appVersion;
@@ -79,7 +79,6 @@ export function CliSetupDialog({
           </section>
           <section className="space-y-3">
             <h3 className="font-medium">{t(($) => $.cliSetup.credentialStep)}</h3>
-            <p className="text-muted-foreground">{t(($) => $.cliSetup.credentialHint)}</p>
             <Button variant="outline" onClick={() => setTab("credentials")}>
               {t(($) => $.credentials.title)}
             </Button>
@@ -90,7 +89,7 @@ export function CliSetupDialog({
           </section>
         </Tabs.Panel>
         <Tabs.Panel value="credentials" keepMounted className="overflow-auto p-5 text-sm">
-          <Credentials devices={devices} loginCommand={login} />
+          <Credentials devices={devices} loginCommand={login} enabled={tab === "credentials"} />
         </Tabs.Panel>
       </Tabs.Root>
     </DialogContent>

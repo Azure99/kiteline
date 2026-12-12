@@ -1,3 +1,4 @@
+import { serverUnreachable } from "../lib/api";
 import { useEffect, useEffectEvent, useRef } from "react";
 import { reportKey, retainsNotice, type Device } from "@kiteline/shared/protocol";
 import { i18n } from "../i18n";
@@ -77,7 +78,7 @@ export function useSystemNotifications(
   enabled: boolean,
   devices: readonly Device[],
   onError: (cause: unknown) => void,
-) {
+): void {
   const reportError = useEffectEvent(onError);
   const seen = useRef(new Map<string, string>());
   const content = useEffectEvent((report: ReceivedReport) => {
@@ -102,16 +103,28 @@ export function useSystemNotifications(
   });
   useEffect(() => {
     let subscribed = true;
-    const failed = (error: unknown) => {
+    let retryUpdate = false;
+    const failed = (error: unknown): void => {
+      if (error instanceof TypeError || serverUnreachable(error)) {
+        retryUpdate = true;
+        return;
+      }
       if (subscribed) reportError(error);
     };
-    if (!enabled) void closeSystemNotifications().catch(failed);
-    // Workbench pages are outside the worker scope, so check for updates when they load.
-    else
+    const updateWorker = (): void => {
+      if (!enabled) return;
+      retryUpdate = false;
       void navigator.serviceWorker
         ?.getRegistration("/notification-worker/")
         .then((current) => current?.update())
         .catch(failed);
+    };
+    const recovered = (): void => {
+      if (retryUpdate) updateWorker();
+    };
+    if (!enabled) void closeSystemNotifications().catch(failed);
+    // Workbench pages are outside the worker scope, so check for updates when they load.
+    else updateWorker();
     const receive = async ({ detail: message }: WindowEventMap["kiteline:event"]) => {
       if (message.type === "notice.cleared") {
         await clearNotifications({ type: "clear", report: message });
@@ -120,12 +133,14 @@ export function useSystemNotifications(
         if (retainsNotice(message.notice)) {
           const key = reportKey(message);
           if (seen.current.get(key) === message.noticeId) return;
-          seen.current.set(key, message.noticeId);
         }
         if (enabled) {
           const current = await registration();
           if (subscribed)
             current.active!.postMessage({ type: "notice", report: message, ...content(message) });
+          if (retainsNotice(message.notice)) seen.current.set(reportKey(message), message.noticeId);
+        } else if (retainsNotice(message.notice)) {
+          seen.current.set(reportKey(message), message.noticeId);
         }
       }
     };
@@ -135,10 +150,12 @@ export function useSystemNotifications(
     const workerError = ({ data }: MessageEvent) => {
       if (data?.type === "notification-error") failed(new Error(data.error));
     };
+    window.addEventListener("kiteline:connected", recovered);
     window.addEventListener("kiteline:event", receiveEvent);
     navigator.serviceWorker?.addEventListener("message", workerError);
     return () => {
       subscribed = false;
+      window.removeEventListener("kiteline:connected", recovered);
       window.removeEventListener("kiteline:event", receiveEvent);
       navigator.serviceWorker?.removeEventListener("message", workerError);
     };

@@ -20,9 +20,21 @@ export function paneOperation(event: {
 // App keeps this ledger across workspace changes and reauthentication, until the page hides.
 export class TerminalActivations {
   private readonly sent = new Map<string, Set<string>>();
+  private visible?: () => void;
+
+  watchVisible(activate: () => void): () => void {
+    this.visible = activate;
+    return () => {
+      if (this.visible === activate) this.visible = undefined;
+    };
+  }
+
+  confirmVisible(): void {
+    this.visible?.();
+  }
 
   // Explicit entries always send. Operations send once per notice and once per visible period
-  // without a notice. Recording before the request makes its outcome irrelevant to these marks.
+  // without a notice.
   claim(target: TerminalTarget, noticeId: string | undefined, operation: boolean) {
     const key = reportKey(target);
     const notices = this.sent.get(key);
@@ -31,6 +43,10 @@ export class TerminalActivations {
     if (noticeId !== undefined) marks.add(noticeId);
     this.sent.set(key, marks);
     return true;
+  }
+
+  retry(target: TerminalTarget): void {
+    this.sent.delete(reportKey(target));
   }
 
   hide() {

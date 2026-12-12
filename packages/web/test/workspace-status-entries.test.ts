@@ -100,7 +100,7 @@ test("missing and empty current messages merge by state, while an empty notifica
   expect(view.more).toBe(2);
 });
 
-test("different original text is not normalized or merged with notifications", () => {
+test("case and whitespace differences stay separate from notifications", () => {
   const report = notice("Ready");
   const view = statusEntries({ ...terminal, report }, [
     { id: "first", state: "done", msg: "Ready " },
@@ -109,6 +109,34 @@ test("different original text is not normalized or merged with notifications", (
   expect(view.entries).toHaveLength(3);
   expect(view.entries[2]).toEqual({ type: "report", report });
   expect(view.more).toBe(2);
+});
+
+test("display text removes direction controls before merging without changing source records", () => {
+  const report = notice("Approve?", true);
+  const records: ProgramStatusRecord[] = [
+    { id: "", state: "blocked", msg: "Approve?" },
+    {
+      id: "worker",
+      state: "blocked",
+      kind: "permission",
+      app: "WorkerApp",
+      title: "\uFEFF\u200B\u061cRequest\u202e",
+      msg: "Approve\u202e?",
+    },
+  ];
+  const original = structuredClone(records);
+  const view = statusEntries({ ...terminal, report }, records);
+  expect(view.entries).toEqual([
+    {
+      type: "program",
+      record: { ...records[1], title: "\uFEFF\u200BRequest", msg: "Approve?" },
+      app: "WorkerApp",
+      report,
+    },
+  ]);
+  expect(view.preview).toEqual({ text: "Approve?" });
+  expect(view.more).toBe(0);
+  expect(records).toEqual(original);
 });
 
 test("only an empty current done previews a non-waiting notification with its receipt metadata", () => {

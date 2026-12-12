@@ -76,9 +76,9 @@ export function GroupTabs({
   reported(id: string): boolean;
   canDrag(id: string): boolean;
   drag: ReturnType<typeof useTerminalDrag>;
-  onSelect(id: string, keyboard: boolean): void;
+  onSelect(id: string): void;
   objectMenu(id: string, trigger: ReactElement): ReactNode;
-}) {
+}): ReactElement {
   const { t } = useTranslation();
   const strip = useRef<HTMLDivElement>(null);
   const active = layout.groups.find((group) => group.id === layout.current)?.active;
@@ -136,7 +136,7 @@ export function GroupTabs({
                         }
                         data-drop-before={drag.target?.key === `${id}:before`}
                         data-drop-after={drag.target?.key === `${id}:after`}
-                        onClick={(event) => onSelect(id, event.detail === 0)}
+                        onClick={() => onSelect(id)}
                         draggable={canDrag(id)}
                         onDragStart={(event) => drag.start(event, id)}
                         onDragEnd={drag.end}

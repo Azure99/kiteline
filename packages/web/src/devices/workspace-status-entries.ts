@@ -1,4 +1,8 @@
-import { programStatusApp, type ProgramStatusRecord } from "@kiteline/shared/protocol";
+import {
+  programStatusApp,
+  stripBidiControls,
+  type ProgramStatusRecord,
+} from "@kiteline/shared/protocol";
 import type { ReceivedReport } from "../terminal/reports";
 import { isOpen, leadState, type TerminalStatus } from "./workspace-status";
 
@@ -11,25 +15,36 @@ export type StatusEntry =
 
 /**
  * One terminal's sections, lead first: open waits and errors, then the rest, each newest first.
- * Equal state and message pairs share one display entry. A matching notification adds its
+ * Equal states and displayed messages share one entry. A matching notification adds its
  * receipt label to the first matching entry; neither merge establishes a source relationship.
  * The list and its +x count use these same entries.
  */
 export function statusEntries(
   terminal: TerminalStatus,
   records: ProgramStatusRecord[] | undefined,
-) {
+): {
+  entries: StatusEntry[];
+  lead: StatusEntry | undefined;
+  preview: { text: string; notification?: ReceivedReport } | undefined;
+  more: number;
+} {
   const entries: StatusEntry[] = [];
   if (records) {
-    const root = records.find((record) => !record.id);
-    const ordered = [...records].reverse().filter((record) => record.state !== "idle");
+    const displayRecords = records.map((record) => {
+      const display = { ...record };
+      if (display.title !== undefined) display.title = stripBidiControls(display.title);
+      if (display.msg !== undefined) display.msg = stripBidiControls(display.msg);
+      return display;
+    });
+    const root = displayRecords.find((record) => !record.id);
+    const ordered = displayRecords.reverse().filter((record) => record.state !== "idle");
     ordered.sort((a, b) => Number(isOpen(b.state)) - Number(isOpen(a.state)));
     const seen = new Set<string>();
     for (const record of ordered) {
       const key = JSON.stringify([record.state, record.msg ?? ""]);
       if (seen.has(key)) continue;
       seen.add(key);
-      const app = programStatusApp(record, records);
+      const app = programStatusApp(record, displayRecords);
       entries.push({ type: "program", record, app: app !== root?.app ? app : undefined });
     }
   } else {

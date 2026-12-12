@@ -1,4 +1,4 @@
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi, type Mock } from "vitest";
 
 vi.hoisted(() => {
   // `useMobile()` reads the layout query when its module loads.
@@ -33,7 +33,17 @@ vi.mock("../src/terminal/keyboard-viewport", () => ({
     dispose() {}
   },
 }));
+vi.mock("../src/terminal/keyboard-input", () => ({
+  terminalKeyboard: () => ({ activate() {}, dispose() {} }),
+}));
 vi.mock("../src/terminal/clipped-screen", () => ({ retainReadonlyViewport: () => () => {} }));
+
+beforeEach(() => {
+  vi.stubGlobal(
+    "document",
+    Object.assign(new EventTarget(), { hidden: false, documentElement: {} }),
+  );
+});
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -137,7 +147,26 @@ test("a disposed display cancels a ready channel returned after response consump
   }
 });
 
-async function connectedDisplay() {
+async function connectedDisplay(): Promise<{
+  display: TerminalDisplay;
+  socket: {
+    readyState: number;
+    bufferedAmount: number;
+    onmessage?: (event: MessageEvent) => void;
+    onclose?: () => void;
+    onerror?: () => void;
+    sent: (string | Uint8Array)[];
+    send(value: string | Uint8Array): void;
+    close(): void;
+    frame(value: object): void;
+    output(text: string): void;
+  };
+  requests: ProgramCopyRequest[];
+  clipboard: Mock<(text: string) => void>;
+  states: DisplayState[];
+  inputAvailability: boolean[];
+  begin: (snapshot: string, snapshotBytes?: number) => void;
+}> {
   vi.stubGlobal("window", new EventTarget());
   vi.stubGlobal(
     "ResizeObserver",
@@ -151,7 +180,6 @@ async function connectedDisplay() {
     protocol: "http:",
     origin: "http://localhost",
   });
-  vi.stubGlobal("document", { documentElement: {} });
   vi.stubGlobal("getComputedStyle", () => ({ getPropertyValue: () => "" }));
   vi.stubGlobal("localStorage", { getItem: () => null });
   const clipboard = vi.fn();
@@ -226,6 +254,70 @@ function oscCopy(text: string) {
   return `\x1b]52;c;${Buffer.from(text).toString("base64")}\x07`;
 }
 
+test("leaving stops new output and retains one readable screen after pending parsing", async () => {
+  const { display, socket, begin } = await connectedDisplay();
+  let resume!: (handled: boolean) => void;
+  const paused = new Promise<boolean>((resolve) => {
+    resume = resolve;
+  });
+  try {
+    begin("old0\r\nold1\r\nold2\r\nold3\r\nlast\r\n\x1b[31m中文🙂\x1b[0m");
+    socket.frame({ type: "ready" });
+    await vi.waitFor(() => expect(display.state.status).toBe("ready"));
+    const terminal = display.terminal!;
+    expect(terminal.buffer.active.baseY).toBeGreaterThan(0);
+    const pause = vi.fn(() => paused);
+    terminal.parser.registerOscHandler(7502, pause);
+    socket.output("\x1b]7502;pause\x07 kept");
+    await vi.waitFor(() => expect(pause).toHaveBeenCalledOnce());
+    const retained = display.disconnectAndRetainScreen();
+    expect(socket.readyState).toBe(3);
+    expect(display.acceptsInput).toBe(false);
+    socket.output("\r\nnot received");
+    resume(true);
+    await retained;
+    expect([terminal.cols, terminal.rows]).toEqual([20, 4]);
+    expect(terminal.options.disableStdin).toBe(true);
+    expect(terminal.options.scrollback).toBe(0);
+    expect(terminal.buffer.active.length).toBe(4);
+    expect(terminal.buffer.active.baseY).toBe(0);
+    const line = terminal.buffer.active.getLine(3)!;
+    expect(line.translateToString(true)).toBe("中文🙂 kept");
+    expect(line.getCell(0)?.getWidth()).toBe(2);
+    expect(line.getCell(4)?.getWidth()).toBe(2);
+    expect(line.getCell(0)?.getFgColor()).toBe(1);
+    expect(display.state).toMatchObject({ status: "error", notice: "connectionLost" });
+  } finally {
+    resume(true);
+    display.dispose();
+  }
+});
+
+test("disposing while a retained screen finishes parsing prevents later buffer work", async () => {
+  const { display, socket, begin } = await connectedDisplay();
+  begin("kept");
+  socket.frame({ type: "ready" });
+  await vi.waitFor(() => expect(display.state.status).toBe("ready"));
+  const retained = display.disconnectAndRetainScreen();
+  display.dispose();
+  await expect(retained).resolves.toBeUndefined();
+});
+
+test("a restoration boundary received just before leaving still becomes read-only", async () => {
+  const { display, begin } = await connectedDisplay();
+  try {
+    begin("screen\x1b[?1000h");
+    expect(display.terminal).toBeUndefined();
+    await display.disconnectAndRetainScreen();
+    expect(display.terminal!.options.disableStdin).toBe(true);
+    expect(display.terminal!.options.scrollback).toBe(0);
+    expect(display.terminal!.modes.mouseTrackingMode).toBe("none");
+    expect(display.terminal!.buffer.active.getLine(0)?.translateToString(true)).toBe("screen");
+  } finally {
+    display.dispose();
+  }
+});
+
 test("a transport error preserves valid resize and text already received", async () => {
   const { display, socket, inputAvailability, begin } = await connectedDisplay();
   let resume!: (handled: boolean) => void;
@@ -266,12 +358,14 @@ test("a transport error preserves valid resize and text already received", async
         first: terminal.buffer.active.getLine(0)?.translateToString(true),
         second: terminal.buffer.active.getLine(1)?.translateToString(true),
         error: display.state.error,
+        notice: display.state.notice,
         status: display.state.status,
       }).toEqual({
         size: [10, 3],
         first: "A",
         second: "B",
-        error: new Error("Terminal connection failed"),
+        error: undefined,
+        notice: "connectionLost",
         status: "error",
       });
     });
@@ -552,10 +646,8 @@ for (const transport of ["error", "close"] as const) {
       resume(true);
 
       await vi.waitFor(() => expect(display.state.status).toBe("error"));
-      expect(display.state.notice).toBe(transport === "close" ? "connectionLost" : undefined);
-      expect(display.state.error).toEqual(
-        transport === "error" ? new Error("Terminal connection failed") : undefined,
-      );
+      expect(display.state.notice).toBe("connectionLost");
+      expect(display.state.error).toBeUndefined();
       expect(terminal.buffer.active.getLine(0)?.translateToString(true)).toBe("Z");
       expect(requests).toEqual([{ text: "live" }]);
       expect(clipboard).not.toHaveBeenCalled();

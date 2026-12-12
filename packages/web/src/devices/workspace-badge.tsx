@@ -1,10 +1,13 @@
+import { useDeviceDisplayStates } from "./use-device-connection-status";
 import { Popover } from "@base-ui/react/popover";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import type { ProgramStatusRecord } from "@kiteline/shared/protocol";
+import type { Device, ProgramStatusRecord } from "@kiteline/shared/protocol";
 import { ErrorNotice } from "../components/error-notice";
-import { rpc } from "../lib/api";
+import { apiError, rpc } from "../lib/api";
+import type { ReadOptions } from "../lib/read-controller";
+import { useRead, type ReadRegistration } from "../lib/use-read";
 import {
   badgeBuckets,
   badgeCounts,
@@ -13,6 +16,7 @@ import {
 } from "./workspace-status";
 import { entryState, statusEntries, type StatusEntry } from "./workspace-status-entries";
 import type { ReceivedReport } from "../terminal/reports";
+import { SessionListErrorSlot, type SessionListErrorPresentation } from "./session-list-error";
 
 type Translate = ReturnType<typeof useTranslation>["t"];
 
@@ -20,12 +24,17 @@ export function WorkspaceBadge({
   name,
   status,
   onOpen,
+  deviceId,
+  sessionListErrors,
 }: {
   name: string;
   status: WorkspaceStatus;
   onOpen(terminal: TerminalStatus): void;
-}) {
+  deviceId: string;
+  sessionListErrors: SessionListErrorPresentation;
+}): ReactElement | null {
   const { t } = useTranslation();
+  const displayState = useDeviceDisplayStates();
   const [open, setOpen] = useState(false);
   const [detail, setDetail] = useState<{ terminal: TerminalStatus; reading?: RecordsReading }>();
   const list = useRef<HTMLDivElement>(null);
@@ -90,12 +99,25 @@ export function WorkspaceBadge({
       <Popover.Portal>
         <Popover.Positioner side="right" align="start" sideOffset={6} className="z-50">
           <Popover.Popup className="status-popup">
+            {open && (
+              <SessionListErrorSlot
+                deviceId={deviceId}
+                location="badge"
+                presentation={sessionListErrors}
+                className="flex items-start gap-2 px-2 pb-1 text-xs text-destructive empty:hidden"
+              />
+            )}
             {selected ? (
               <TerminalDetail
                 key={selected.sessionId}
-                terminal={{ ...detail!.terminal, current: selected.current }}
+                terminal={{
+                  ...detail!.terminal,
+                  current: selected.current,
+                  read: selected.read,
+                }}
                 initialReading={detail!.reading}
                 offline={status.offline}
+                device={status.device}
                 onBack={() => back(selected.sessionId)}
                 onOpen={onOpen}
               />
@@ -104,13 +126,13 @@ export function WorkspaceBadge({
                 <div ref={list}>
                   {status.offline && (
                     <p className="px-2 pb-1 text-xs text-muted-foreground">
-                      {t(($) => $.common.offline)}
+                      {t(
+                        ($) =>
+                          $.common[
+                            displayState(status.device ?? status.terminals[0]!.deviceId).text
+                          ],
+                      )}
                     </p>
-                  )}
-                  {status.error !== undefined && (
-                    <div className="px-2 pb-1 text-xs text-destructive" role="alert">
-                      <ErrorNotice error={status.error} />
-                    </div>
                   )}
                   {status.terminals.map((terminal) => (
                     <TerminalRow
@@ -151,15 +173,17 @@ function TerminalRow({
   terminal: TerminalStatus;
   onOpen(terminal: TerminalStatus): void;
   onDetail(reading?: RecordsReading): void;
-}) {
+}): ReactElement {
   const { t } = useTranslation();
-  const reading = useRecords(terminal, { followSummary: true });
+  const { reading, error, busy, hasCurrentReading, currentEntry } = useRecords(terminal, {
+    followSummary: true,
+  });
   const { lead, preview, more } = statusEntries(terminal, reading?.records);
-  const pending = terminal.current && !reading;
-  // A failed read leaves the summary, which looks like any other previous value; the detail
-  // shows the error.
+  const pending = terminal.current && !reading && busy;
+  // A failed body read leaves the summary visible with its previous-state styling.
   const stale =
-    (!terminal.current && Boolean(terminal.summary?.states.length)) || reading?.error !== undefined;
+    ((!terminal.current || !hasCurrentReading) && Boolean(terminal.summary?.states.length)) ||
+    error !== undefined;
   const state = entryState(lead);
   const count = pending ? 0 : more;
   const lines = pending || preview || count ? 2 : 1;
@@ -194,7 +218,7 @@ function TerminalRow({
             ? t(($) => $.status.detailsMore, { name: terminal.name, count })
             : t(($) => $.status.details, { name: terminal.name })
         }
-        onClick={() => onDetail(reading)}
+        onClick={() => onDetail(currentEntry())}
       >
         <ChevronRight />
         {count > 0 && (
@@ -207,9 +231,45 @@ function TerminalRow({
   );
 }
 
-interface RecordsReading {
+export interface RecordsReading {
   records?: ProgramStatusRecord[];
   error?: unknown;
+}
+
+export function programRecordsOptions({
+  terminal,
+  revision,
+  entryReading,
+  receive,
+}: {
+  terminal: TerminalStatus;
+  revision: string;
+  entryReading?: { current: RecordsReading | undefined };
+  receive(reading: RecordsReading): undefined;
+}): ReadOptions<RecordsReading> {
+  const { deviceId, workspaceId, sessionId } = terminal;
+  return {
+    enabled: terminal.current,
+    dependencies: [deviceId, workspaceId, sessionId, revision],
+    initialResult: entryReading?.current ? { value: entryReading.current } : undefined,
+    foreground: entryReading?.current ? () => {} : undefined,
+    recovered: () => {
+      if (entryReading) entryReading.current = undefined;
+    },
+    read: async ({ signal }) => {
+      const snapshot = await rpc(deviceId, "sessions.snapshot", { workspaceId, sessionId }, signal);
+      if (snapshot.reason === "ended") {
+        const value: RecordsReading = { records: snapshot.snapshot?.programStatus };
+        if (snapshot.snapshotError) value.error = apiError(snapshot.snapshotError);
+        return value;
+      }
+      return { records: snapshot.programStatus };
+    },
+    receive(value) {
+      if (entryReading) entryReading.current = value;
+      receive(value);
+    },
+  };
 }
 
 /** List changes start a new reading; a detail retains its entry reading until reconnection. */
@@ -219,8 +279,14 @@ function useRecords(
     followSummary = false,
     initialReading,
   }: { followSummary?: boolean; initialReading?: RecordsReading } = {},
-) {
-  const { current, deviceId, workspaceId, sessionId } = terminal;
+): {
+  reading: RecordsReading | undefined;
+  error: unknown;
+  busy: boolean;
+  hasCurrentReading: boolean;
+  currentEntry: () => RecordsReading | undefined;
+} {
+  const { current } = terminal;
   const revision = followSummary
     ? JSON.stringify([
         terminal.summary?.states,
@@ -233,32 +299,48 @@ function useRecords(
     value: current ? initialReading : undefined,
   }));
   const entryReading = useRef(current ? initialReading : undefined);
-  useEffect(() => {
-    if (!current) {
-      entryReading.current = undefined;
-      setReading({ revision });
-      return;
-    }
-    if (entryReading.current) return;
-    setReading({ revision });
-    const controller = new AbortController();
-    void rpc(deviceId, "sessions.snapshot", { workspaceId, sessionId }, controller.signal).then(
-      (snapshot) => {
-        if (!controller.signal.aborted && snapshot.reason !== "unchanged") {
-          setReading({ revision, value: { records: snapshot.programStatus ?? [] } });
-        }
+  useLayoutEffect(() => {
+    if (!current) entryReading.current = undefined;
+  }, [current]);
+  const { workspaceId, sessionId, read: source } = terminal;
+  const registration = useMemo<ReadRegistration | undefined>(() => {
+    if (!source) return;
+    return {
+      register: (options) => source.register(workspaceId, sessionId, options),
+      update: (handle, options) => source.update(handle, workspaceId, sessionId, options),
+      dispose: (handle) => source.forget(handle),
+    };
+  }, [source, workspaceId, sessionId]);
+  const records = useRead(
+    programRecordsOptions({
+      terminal,
+      revision,
+      entryReading: followSummary ? undefined : entryReading,
+      receive(value) {
+        if (followSummary) entryReading.current = value;
+        setReading({ revision, value });
       },
-      (error: unknown) => {
-        if (!controller.signal.aborted) setReading({ revision, value: { error } });
-      },
-    );
-    return () => controller.abort();
-  }, [current, deviceId, workspaceId, sessionId, revision]);
+    }),
+    registration,
+  );
   // Hide a previous summary's body in the render that schedules its replacement read.
-  return current && reading.revision === revision ? reading.value : undefined;
+  const value = reading.revision === revision ? reading.value : undefined;
+  return {
+    reading: value,
+    error: records.error ?? value?.error,
+    busy: records.busy,
+    hasCurrentReading: records.valid,
+    currentEntry() {
+      if (!records.handle.snapshot().valid) return;
+      // A receive can precede React's commit; don't seed a detail with the older rendered value.
+      if (entryReading.current !== value) return;
+      return value;
+    },
+  };
 }
 
 function TerminalDetail({
+  device,
   terminal,
   initialReading,
   offline,
@@ -267,14 +349,17 @@ function TerminalDetail({
 }: {
   terminal: TerminalStatus;
   initialReading?: RecordsReading;
+  device?: Device;
   offline: boolean;
   onBack(): void;
   onOpen(terminal: TerminalStatus): void;
-}) {
+}): ReactElement {
   const { t } = useTranslation();
-  const reading = useRecords(terminal, { initialReading });
+  const displayState = useDeviceDisplayStates();
+  const { reading, error, hasCurrentReading } = useRecords(terminal, { initialReading });
   const { entries } = statusEntries(terminal, reading?.records);
-  const stale = !terminal.current && Boolean(terminal.summary?.states.length);
+  const stale =
+    (!terminal.current || !hasCurrentReading) && Boolean(terminal.summary?.states.length);
   return (
     <div className="status-detail">
       <div className="status-detail-head">
@@ -290,16 +375,18 @@ function TerminalDetail({
         <span className="min-w-0 flex-1 truncate font-medium">{terminal.name}</span>
         {(offline || stale) && (
           <span className="text-xs text-muted-foreground">
-            {offline ? t(($) => $.common.offline) : t(($) => $.status.previous)}
+            {offline
+              ? t(($) => $.common[displayState(device ?? terminal.deviceId).text])
+              : t(($) => $.status.previous)}
           </span>
         )}
         <Popover.Close className="status-open" onClick={() => onOpen(terminal)}>
           {t(($) => $.status.openTerminal)}
         </Popover.Close>
       </div>
-      {reading?.error !== undefined && (
+      {error !== undefined && (
         <div className="px-2 text-xs text-destructive" role="alert">
-          <ErrorNotice error={reading.error} />
+          <ErrorNotice error={error} />
         </div>
       )}
       {entries.map((entry) => {

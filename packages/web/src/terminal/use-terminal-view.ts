@@ -33,7 +33,7 @@ export function initialTerminalView() {
 export function watchTerminalViews(
   setRequest: (change: (pending?: TerminalViewRequest) => TerminalViewRequest | undefined) => void,
   activations: TerminalActivations,
-) {
+): () => void {
   const receive = () => {
     const next = currentRoute();
     setRequest((pending) =>
@@ -53,13 +53,18 @@ export function watchTerminalViews(
   const visibility = () => {
     if (document.hidden) hide();
   };
+  const recovered = (): void => {
+    if (!document.hidden) activations.confirmVisible();
+  };
   window.addEventListener("popstate", receive);
   document.addEventListener("visibilitychange", visibility);
   window.addEventListener("pagehide", hide);
+  window.addEventListener("kiteline:connected", recovered);
   return () => {
     window.removeEventListener("popstate", receive);
     document.removeEventListener("visibilitychange", visibility);
     window.removeEventListener("pagehide", hide);
+    window.removeEventListener("kiteline:connected", recovered);
   };
 }
 

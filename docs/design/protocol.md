@@ -205,13 +205,13 @@ server 在内存中保留每个设备/工作区/session 的最新普通或 block
 
 终端激活使用 `POST /api/devices/:deviceId/notices/activate`，正文为 `{workspaceId, sessionId}`，网页端发送规则见[工作区程序状态](interaction.md#工作区程序状态)。server 在处理请求时清除该终端当前的报告，并向有权限的浏览器发送 `notice.cleared`；请求发出后、处理前到达的报告也在此边界内，处理后新增的报告保留。成功响应为 `{}`，没有待处理项时不产生清除事件。
 
-激活失败或结果未确认时显示错误，通知以 server 事件或后续同步为准。主动退出成功后清本页显示和本浏览器的全部系统通知卡；登录失效只清本页显示。两者都不清除 server 上的报告。报告表示历史消息，不表示程序当前仍在等待。
+激活请求的失败呈现和重发规则见[工作区程序状态](interaction.md#工作区程序状态)，通知以 server 事件或后续同步为准。主动退出成功后清本页显示，并请求关闭本浏览器的全部系统通知卡；登录失效只清本页显示。两者都不清除 server 上的报告。报告表示历史消息，不表示程序当前仍在等待。
 
 浏览器系统通知复用该 notice 通路和终端激活请求。系统通知开关的保存位置见[状态归属](architecture.md#状态归属)，实际开启值结合实时权限派生；worker 负责可见工作台抑制、当前卡片的接收时间比较和按终端清卡。工作台加载且系统通知开启时检查 worker 更新；页面与 worker 的消息须容忍相差一个版本，更新期间新页面可能仍与旧 worker 通信。
 
 ### 程序当前记录
 
-`sessions.list` 的 `Session.programStatus` 只含按各类别最近一次出现从新到旧排列的去重 `states` 和记录总数 `records`，保留同终端同时存在的状态，不解释为 agent 数量。类别顺序或记录数变化会触发 `sessions.changed`；同类别记录之间的次序、正文或进度变化可能不改变摘要，不保证广播。缺少摘要或空记录表示没有可用报告，不能推断 idle、unsupported 或任务完成。`sessions.snapshot` 的完整结果及 `sessions.wait` 的完整 screen 带按状态出现顺序从早到晚排列的 `programStatus` 记录数组，`unchanged` 沿用原位置与输入回执，不附完整记录。出现的判定、记录字段和生命周期见[程序报告状态](terminal.md#程序报告状态)。
+`sessions.list` 的 `Session.programStatus` 只含按各类别最近一次出现从新到旧排列的去重 `states` 和记录总数 `records`，保留同终端同时存在的状态，不解释为 agent 数量。类别顺序或记录数变化会触发 `sessions.changed`；同类别记录之间的次序、正文或进度变化可能不改变摘要，不保证广播。缺少摘要或空记录表示没有可用报告，不能推断 idle、unsupported 或任务完成。`sessions.snapshot` 的完整结果及 `sessions.wait` 的完整 screen 带按状态出现顺序从早到晚排列的 `programStatus` 记录数组。出现的判定、记录字段和生命周期见[程序报告状态](terminal.md#程序报告状态)。
 
 `sessions.changed` 只携带工作区身份，不广播记录正文。工作台通过既有 list 和 snapshot 按需读取，跨工作区观察不扩大文件与 Git 的 watch 并集；呈现和读取生命周期见[工作区程序状态](interaction.md#工作区程序状态)。
 

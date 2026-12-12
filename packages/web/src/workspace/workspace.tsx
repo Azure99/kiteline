@@ -1,4 +1,13 @@
-import { useCallback, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { DeviceOfflineNotice } from "../devices/agent-release-notice";
+import type { DeviceSessions, WorkspaceStatus } from "../devices/workspace-status";
+import {
+  useCallback,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { Device, Workspace as WorkspaceInfo } from "@kiteline/shared/protocol";
@@ -22,6 +31,7 @@ import { EdgePanel } from "../components/edge-panel";
 import { deferredView } from "../components/deferred-view";
 import { currentPath, navigateWorkspace, useRoute } from "../lib/navigation";
 import { useMobile } from "../lib/use-mobile";
+import type { SessionListErrorPresentation } from "../devices/session-list-error";
 import { TerminalArea } from "../terminal/terminal-area";
 import type { useTerminalView } from "../terminal/use-terminal-view";
 import type { useTerminalFocus } from "../terminal/use-terminal-focus";
@@ -66,6 +76,9 @@ export function Workspace({
   terminalView,
   focusMode,
   reports,
+  programStatuses,
+  deviceSessions,
+  sessionListErrors,
   onCliAttach,
   store,
   actions,
@@ -86,6 +99,9 @@ export function Workspace({
   terminalView: ReturnType<typeof useTerminalView>;
   focusMode: ReturnType<typeof useTerminalFocus>;
   reports: readonly ReceivedReport[];
+  programStatuses: ReadonlyMap<string, WorkspaceStatus>;
+  deviceSessions?: DeviceSessions;
+  sessionListErrors: SessionListErrorPresentation;
   onCliAttach(target: CliAttachTarget): void;
   store: DraftStore;
   actions: GitActions;
@@ -255,6 +271,7 @@ export function Workspace({
   else if (focusMode.active) visibleMode = "terminal";
   const terminalVisible = visibleMode !== "work";
   const workPagesVisible = visibleMode !== "terminal";
+  const contentCovered = mobile && !focusMode.active && (navigationOpen || mobileTools);
   const rightToolsVisible =
     !focusMode.active && !navigationOpen && (mobile ? mobileTools : presentation.rightToolsOpen);
   const repositories = useRepos(
@@ -393,6 +410,7 @@ export function Workspace({
         aria-label={t(($) => $.shell.workPages)}
       >
         <WorkPages pages={pages} hidden={focusMode.active} />
+        {!terminalVisible && <DeviceOfflineNotice device={device} />}
         <Files
           memory={memory}
           device={device}
@@ -459,6 +477,9 @@ export function Workspace({
       className="terminal-panel flex min-h-0 min-w-0 flex-col"
     >
       <TerminalArea
+        deviceSessions={deviceSessions}
+        onFocusTerminal={focusTerminal}
+        offlineNotice={<DeviceOfflineNotice device={device} />}
         memory={memory}
         {...{
           device,
@@ -476,6 +497,8 @@ export function Workspace({
           setPresentation((previous) => ({ ...previous, mobileMode: "terminal" }));
         }}
         visible={terminalVisible}
+        sessionListErrors={terminalVisible && !contentCovered ? sessionListErrors : undefined}
+        uploadDialogOpen={uploadDialogOpen}
       />
     </Panel>
   );

@@ -1,16 +1,18 @@
 import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronRight, Circle, Plus, Search, Server, X } from "lucide-react";
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactElement } from "react";
 import type { Device } from "@kiteline/shared/protocol";
 import { IconButton } from "../components/icon-button";
 import { Input } from "../components/ui/input";
 import { WorkspaceBadge } from "./workspace-badge";
+import type { SessionListErrorPresentation } from "./session-list-error";
 import type { TerminalStatus, WorkspaceStatus } from "./workspace-status";
 import { devicePath, workspaceDestination, type WorkspaceTool } from "../lib/navigation";
 import { isDirty, useDrafts, type DraftStore } from "../files/drafts";
 import type { DeviceActions } from "./device-actions";
 import { DeviceMenu } from "./device-menu";
 import { WorkspaceMenu } from "./workspace-menu";
+import { useDeviceDisplayStates } from "./use-device-connection-status";
 
 export function DeviceNavigation({
   devices,
@@ -22,6 +24,7 @@ export function DeviceNavigation({
   onOpenTerminal,
   actions,
   onBind,
+  sessionListErrors,
 }: {
   devices: Device[];
   deviceId?: string;
@@ -32,8 +35,10 @@ export function DeviceNavigation({
   onOpenTerminal: (terminal: TerminalStatus) => void;
   actions: DeviceActions;
   onBind: () => void;
-}) {
+  sessionListErrors: SessionListErrorPresentation;
+}): ReactElement {
   const { t } = useTranslation();
+  const displayState = useDeviceDisplayStates();
   const openDrafts = useDrafts(drafts);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -176,7 +181,7 @@ export function DeviceNavigation({
             <DeviceMenu device={d} actions={actions}>
               <button
                 className={`flex min-h-9 min-w-0 flex-1 items-center gap-1.5 rounded text-left text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring max-desk:min-h-11 max-desk:text-sm ${deviceId === d.id && !tool ? "" : "hover:bg-muted"} ${d.status === "online" ? "" : "text-muted-foreground/70"}`}
-                aria-description={d.status === "online" ? undefined : t(($) => $.common.offline)}
+                aria-description={t(($) => $.common[displayState(d).text])}
                 onClick={(event) =>
                   actions.navigate(devicePath(d.id), { keyboard: event.detail === 0 })
                 }
@@ -210,7 +215,13 @@ export function DeviceNavigation({
                     onAction={actions.openAction}
                     accessory={
                       status && (
-                        <WorkspaceBadge name={w.name} status={status} onOpen={onOpenTerminal} />
+                        <WorkspaceBadge
+                          name={w.name}
+                          status={status}
+                          onOpen={onOpenTerminal}
+                          deviceId={d.id}
+                          sessionListErrors={sessionListErrors}
+                        />
                       )
                     }
                   >

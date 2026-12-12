@@ -123,7 +123,7 @@ export function TerminalAuxKeys({
         cancelPress();
       },
       onClick(event: React.MouseEvent<HTMLButtonElement>) {
-        // Chromium 97 touch clicks can have detail 0; keyboard clicks have no pointer type.
+        // Chromium 111 touch clicks can have detail 0; keyboard clicks have no pointer type.
         const pointerClick =
           event.detail > 0 ||
           (event.nativeEvent instanceof PointerEvent && event.nativeEvent.pointerType !== "");

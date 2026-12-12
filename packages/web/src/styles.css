@@ -423,22 +423,32 @@ body {
 .terminal-keyboard-clipped > .xterm {
   height: auto;
 }
-.terminal-notice,
 .workbench-notice {
   height: 4rem;
   flex-shrink: 0;
   overflow: auto;
+}
+.terminal-notices .workbench-notice {
+  height: auto;
+  flex-shrink: 0;
+  overflow: visible;
+}
+.terminal-notices pre {
+  max-height: none;
+  overflow: visible;
 }
 .workbench-notice[data-list] {
   height: 10rem;
   overflow: visible;
 }
 .terminal-notice {
+  height: auto;
+  flex-shrink: 0;
   background: #313944;
   color: var(--terminal-chrome-foreground);
 }
 .terminal-notice[data-compact="true"] {
-  height: 32px;
+  min-height: 32px;
   align-items: center;
 }
 @variant max-desk {

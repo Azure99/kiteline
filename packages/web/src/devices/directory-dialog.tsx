@@ -1,6 +1,9 @@
+import { useRead } from "../lib/use-read";
+import type { ReadOptions } from "../lib/read-controller";
+import { useDeviceDisplayStates } from "./use-device-connection-status";
 import { ErrorNotice } from "../components/error-notice";
 import { useTranslation } from "react-i18next";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import { ArrowRight, ArrowUp, File, Folder, FolderPlus, HardDrive, House } from "lucide-react";
 import {
   checkEntryName,
@@ -10,6 +13,7 @@ import {
 } from "@kiteline/shared/protocol";
 import { ApiError, rpc } from "../lib/api";
 import { cursorRpc, releaseCursor } from "../lib/cursors";
+import { classifyReadFailure } from "../lib/read-failure";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import {
@@ -23,126 +27,205 @@ import {
 import { IconButton } from "../components/icon-button";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../components/ui/menu";
 import { unavailableEntryLabel } from "../files/format";
+import { deviceFilesResource } from "../files/read-resource";
+
+type DirectoryActionError = { kind: "invalid-name" } | { kind: "mkdir" | "add"; cause: unknown };
+
+interface DirectoryPage {
+  listing: DirectoryListing;
+  index: number;
+}
 
 export function DirectoryDialog({
   deviceId,
   environment,
+  lastSeenAt,
   onAdded,
   onClose,
 }: {
   deviceId: string;
   environment?: AgentEnvironment;
+  lastSeenAt?: string | null;
   onAdded: (workspace: Workspace) => void;
   onClose: () => void;
-}) {
+}): ReactElement {
   const { t } = useTranslation();
+  const displayState = useDeviceDisplayStates()(deviceId);
 
-  const [path, setPath] = useState(environment?.homePath ?? "");
+  const [path, setPath] = useState(environment?.homePath);
   const [input, setInput] = useState(environment?.homePath ?? "");
-  const [listing, setListing] = useState<DirectoryListing>();
-  const [error, setError] = useState<unknown>();
-  const [invalid, setInvalid] = useState(false);
-  const [reading, setReading] = useState(true);
+  const [shown, setShown] = useState<DirectoryPage>();
+  const current = useRef<DirectoryPage>(undefined);
+  const listing = shown?.listing;
+  const homePath = environment?.homePath;
+  const [actionError, setActionError] = useState<DirectoryActionError>();
   const [writing, setWriting] = useState(false);
   const environmentAvailable = environment !== undefined;
-  const busy = reading || writing || !environmentAvailable;
   const inputMatchesListing = listing !== undefined && input === listing.path;
-  const [revision, setRevision] = useState(0);
   const [newName, setNewName] = useState<string>();
-  const [cursor, setCursor] = useState<string>();
+  const requestedPage = useRef<number>(undefined);
   const mounted = useRef(false);
   const ownedCursor = useRef<string>(undefined);
-  useEffect(() => {
+  const cleanup = useRef(new Set<Promise<void>>());
+  const { busy: reading, error: readError, handle } = useRead(directoryOptions(path));
+  const busy = reading || writing || !environmentAvailable;
+  // Match the reader's layout cleanup before any late write result can resume.
+  useLayoutEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
-      void releaseCursor(deviceId, "directory", ownedCursor.current);
     };
   }, [deviceId]);
   useEffect(() => {
-    if (!environmentAvailable) return;
-    const controller = new AbortController();
-    setReading(true);
-    setError(undefined);
-    setInvalid(false);
-    void (async () => {
-      if (!cursor) {
-        await releaseCursor(deviceId, "directory", ownedCursor.current);
-        ownedCursor.current = undefined;
-      }
-      return cursorRpc(
-        deviceId,
-        "directories.list",
-        { absolutePath: path, cursor },
-        controller.signal,
-      );
-    })()
-      .then(
-        (result) => {
-          if (controller.signal.aborted) {
-            void releaseCursor(deviceId, "directory", result.entries.nextCursor);
-            return;
-          }
-          ownedCursor.current = result.entries.nextCursor;
-          setListing(result);
-          setInput(result.path);
-        },
-        (error: unknown) => {
-          if (!controller.signal.aborted) {
-            if (cursor && error instanceof ApiError && error.code === "conflict") go(path);
-            else setError(error);
-          }
-        },
-      )
-      .finally(() => {
-        if (!controller.signal.aborted) setReading(false);
-      });
-    return () => controller.abort();
-  }, [deviceId, path, cursor, revision, environmentAvailable]);
-  function go(value: string) {
-    setListing(undefined);
-    setCursor(undefined);
-    setPath(value);
-    setRevision((r) => r + 1);
+    if (path !== undefined || homePath === undefined) return;
+    setPath(homePath);
+    setInput(homePath);
+  }, [path, homePath]);
+  function releaseOwnedCursor(): void {
+    const cursor = ownedCursor.current;
+    ownedCursor.current = undefined;
+    if (!cursor) return;
+    const pending = releaseCursor(deviceId, "directory", cursor);
+    const waiting = cleanup.current;
+    waiting.add(pending);
+    void pending.then(() => waiting.delete(pending));
   }
-  async function add() {
-    if (busy || error || !inputMatchesListing) return;
+  function directoryOptions(absolutePath: string | undefined): ReadOptions<DirectoryPage> {
+    return {
+      enabled: environmentAvailable && absolutePath !== undefined && displayState.operable,
+      resource: deviceFilesResource(deviceId),
+      dependencies: [deviceId, absolutePath, lastSeenAt, JSON.stringify(environment)],
+      cancelled: releaseOwnedCursor,
+      read: async ({ signal, recovered, commit }) => {
+        if (absolutePath === undefined) throw new Error("A directory path is required");
+        if (recovered) cleanup.current = new Set();
+        const previous = current.current;
+        let target = requestedPage.current ?? previous?.index ?? 0;
+        let cursor: string | undefined;
+        let index = 0;
+        if (
+          !recovered &&
+          previous?.listing.path === absolutePath &&
+          target === previous.index + 1 &&
+          ownedCursor.current === previous.listing.entries.nextCursor
+        ) {
+          cursor = ownedCursor.current;
+          if (cursor) index = target;
+        }
+        if (!cursor) releaseOwnedCursor();
+        await Promise.all(cleanup.current);
+        signal.throwIfAborted();
+        while (true) {
+          let result: DirectoryListing;
+          try {
+            const request = cursorRpc(
+              deviceId,
+              "directories.list",
+              { absolutePath, cursor },
+              signal,
+            );
+            const settled = request.then(
+              () => undefined,
+              () => undefined,
+            );
+            const waiting = cleanup.current;
+            waiting.add(settled);
+            void settled.then(() => waiting.delete(settled));
+            result = await request;
+          } catch (error) {
+            if (signal.aborted) throw error;
+            const failure = classifyReadFailure(error);
+            if (failure.rejectedBeforeForwarding) throw error;
+            releaseOwnedCursor();
+            if (!cursor || !(error instanceof ApiError) || error.code !== "conflict") throw error;
+            requestedPage.current = 0;
+            target = 0;
+            cursor = undefined;
+            index = 0;
+            await Promise.all(cleanup.current);
+            signal.throwIfAborted();
+            continue;
+          }
+          if (
+            !commit(() => {
+              ownedCursor.current = result.entries.nextCursor;
+            })
+          ) {
+            await releaseCursor(deviceId, "directory", result.entries.nextCursor);
+            signal.throwIfAborted();
+          }
+          if (index < target && result.entries.nextCursor) {
+            cursor = result.entries.nextCursor;
+            index++;
+            continue;
+          }
+          return { listing: result, index };
+        }
+      },
+      receive(accepted) {
+        current.current = accepted;
+        requestedPage.current = undefined;
+        setShown(accepted);
+        setInput((value) => (value === absolutePath ? accepted.listing.path : value));
+      },
+    };
+  }
+  function selectPath(value: string): void {
+    setActionError(undefined);
+    setInput(value);
+    current.current = undefined;
+    setShown(undefined);
+    requestedPage.current = undefined;
+    setPath(value);
+  }
+  function go(value: string): void {
+    selectPath(value);
+    if (value === path) void handle.refresh();
+  }
+  function editName(value: string | undefined): void {
+    setNewName(value);
+    setActionError((current) => (current?.kind === "add" ? current : undefined));
+  }
+  async function add(): Promise<void> {
+    if (busy || readError || !inputMatchesListing) return;
     setWriting(true);
-    setError(undefined);
-    setInvalid(false);
+    setActionError(undefined);
     try {
       const workspace = await rpc(deviceId, "workspaces.add", {
         absolutePath: listing.path,
       });
       if (mounted.current) onAdded(workspace);
     } catch (error) {
-      setError(error);
+      setActionError({ kind: "add", cause: error });
     } finally {
       setWriting(false);
     }
   }
-  async function mkdir() {
+  async function mkdir(): Promise<void> {
     if (!listing) return;
     try {
       checkEntryName(newName, environment?.os);
     } catch {
-      setError(undefined);
-      setInvalid(true);
+      setActionError({ kind: "invalid-name" });
       return;
     }
+    const finish = handle.beginWrite();
     setWriting(true);
-    setError(undefined);
-    setInvalid(false);
+    setActionError(undefined);
     try {
       const result = await rpc(deviceId, "directories.mkdir", {
         absolutePath: `${listing.path.replace(/\/$/, "")}/${newName}`,
       });
-      setNewName(undefined);
-      go(result.path);
+      if (mounted.current) {
+        handle.stop();
+        setNewName(undefined);
+        selectPath(result.path);
+      }
     } catch (error) {
-      setError(error);
+      setActionError({ kind: "mkdir", cause: error });
     } finally {
       setWriting(false);
+      void finish();
     }
   }
   return (
@@ -209,20 +292,18 @@ export function DirectoryDialog({
             <IconButton
               label={t(($) => $.files.newDirectory)}
               disabled={busy || !listing}
-              onClick={() => setNewName("")}
+              onClick={() => editName("")}
             >
               <FolderPlus />
             </IconButton>
           </form>
-          {listing && (
-            <p className="break-all text-xs text-muted-foreground">
-              {t(($) => $.devices.listedDirectory, { path: listing.path })}
-            </p>
-          )}
           {listing && !inputMatchesListing && (
-            <p className="text-sm text-muted-foreground">{t(($) => $.devices.goBeforeSelect)}</p>
+            <>
+              <p className="break-all text-xs text-muted-foreground">{listing.path}</p>
+              <p className="text-sm text-muted-foreground">{t(($) => $.devices.goBeforeSelect)}</p>
+            </>
           )}
-          {!environment && (
+          {!environment && displayState.status === "online" && (
             <p role="alert" className="text-sm text-destructive">
               {t(($) => $.devices.environmentUnavailable)}
             </p>
@@ -240,7 +321,7 @@ export function DirectoryDialog({
                 disabled={!environmentAvailable}
                 readOnly={reading || writing}
                 value={newName}
-                onChange={(event) => setNewName(event.target.value)}
+                onChange={(event) => editName(event.target.value)}
                 autoCapitalize="none"
                 autoCorrect="off"
                 spellCheck={false}
@@ -249,19 +330,24 @@ export function DirectoryDialog({
               <Button type="submit" disabled={busy}>
                 {t(($) => $.devices.new)}
               </Button>
-              <Button variant="ghost" disabled={writing} onClick={() => setNewName(undefined)}>
+              <Button variant="ghost" disabled={writing} onClick={() => editName(undefined)}>
                 {t(($) => $.common.cancel)}
               </Button>
             </form>
           )}
-          {invalid && (
+          {actionError?.kind === "invalid-name" && (
             <p role="alert" className="text-sm text-destructive">
               {t(($) => $.devices.directoryNameRequired)}
             </p>
           )}
-          {!!error && (
+          {actionError && actionError.kind !== "invalid-name" && (
             <div role="alert" className="text-sm text-destructive">
-              <ErrorNotice error={error} />
+              <ErrorNotice error={actionError.cause} />
+            </div>
+          )}
+          {!!readError && (
+            <div role="alert" className="text-sm text-destructive">
+              <ErrorNotice error={readError} />
             </div>
           )}
           <div className="min-h-40 shrink-0" aria-busy={busy}>
@@ -290,7 +376,12 @@ export function DirectoryDialog({
                 )}
               </button>
             ))}
-            {environment && busy && (
+            {!listing && !readError && displayState.status !== "online" && (
+              <p role="status" className="p-3 text-sm text-muted-foreground">
+                {t(($) => $.common[displayState.text])}
+              </p>
+            )}
+            {environment && busy && displayState.status === "online" && (
               <p role="status" className="p-3 text-sm text-muted-foreground">
                 {t(($) => $.common.reading)}
               </p>
@@ -306,8 +397,10 @@ export function DirectoryDialog({
               variant="outline"
               disabled={busy}
               onClick={() => {
-                setCursor(listing.entries.nextCursor);
-                setRevision((r) => r + 1);
+                const page = current.current;
+                if (!page?.listing.entries.nextCursor) return;
+                requestedPage.current = page.index + 1;
+                void handle.refresh();
               }}
             >
               {t(($) => $.common.nextPage)}
@@ -318,7 +411,7 @@ export function DirectoryDialog({
           <DialogClose disabled={writing} render={<Button variant="outline" />}>
             {t(($) => $.common.cancel)}
           </DialogClose>
-          <Button disabled={busy || !inputMatchesListing || !!error} onClick={() => void add()}>
+          <Button disabled={busy || !inputMatchesListing || !!readError} onClick={() => void add()}>
             {t(($) => $.devices.selectDirectory)}
           </Button>
         </DialogFooter>

@@ -1,3 +1,4 @@
+import type { ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, X } from "lucide-react";
 import { IconButton } from "./icon-button";
@@ -12,7 +13,7 @@ export function WatchStatus({
   reason?: string;
   compact?: boolean;
   onDismiss?: () => void;
-}) {
+}): ReactElement | null {
   const { t } = useTranslation();
   return reason !== undefined ? (
     <div
@@ -44,7 +45,6 @@ export function WatchStatus({
             <DialogTitle>{t(($) => $.common.details)}</DialogTitle>
           </DialogHeader>
           <div className="min-h-0 overflow-y-auto px-5 py-4 text-sm">
-            <p className="text-muted-foreground">{t(($) => $.common.watchRefresh)}</p>
             <pre className="mt-2 whitespace-pre-wrap break-words text-xs">
               {reason || t(($) => $.common.watchUnavailable)}
             </pre>

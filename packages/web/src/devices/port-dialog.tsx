@@ -1,6 +1,7 @@
+import { useRead } from "../lib/use-read";
 import { ErrorNotice } from "../components/error-notice";
 import { useTranslation } from "react-i18next";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useRef, useState, type ReactElement } from "react";
 import { Copy, ExternalLink, RefreshCw } from "lucide-react";
 import type { Device, ListeningPorts } from "@kiteline/shared/protocol";
 import { Button } from "../components/ui/button";
@@ -16,37 +17,40 @@ import { IconButton } from "../components/icon-button";
 import { rpc } from "../lib/api";
 import { serviceURL } from "../lib/device-service";
 import { useCopyFeedback } from "../lib/use-copy-feedback";
+import { useDeviceDisplayStates } from "./use-device-connection-status";
 
-export function PortDialog({ device, onClose }: { device: Device; onClose: () => void }) {
+export function PortDialog({
+  device,
+  onClose,
+}: {
+  device: Device;
+  onClose: () => void;
+}): ReactElement {
   const { t } = useTranslation();
+  const displayState = useDeviceDisplayStates()(device);
 
   const input = useRef<HTMLInputElement>(null);
   const [port, setPort] = useState("");
   const [retain, setRetain] = useState(false);
   const [ports, setPorts] = useState<ListeningPorts>();
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<unknown>();
   const { copied, error: copyError, copy, reset } = useCopyFeedback();
-  const request = useRef<AbortController>(undefined);
-  const load = useCallback(async () => {
-    request.current?.abort();
-    const controller = new AbortController();
-    request.current = controller;
-    setLoading(true);
-    setError(undefined);
-    try {
-      const next = await rpc(device.id, "ports.list", {}, controller.signal);
-      if (!controller.signal.aborted) setPorts(next);
-    } catch (error) {
-      if (!controller.signal.aborted) setError(error);
-    } finally {
-      if (!controller.signal.aborted) setLoading(false);
-    }
-  }, [device.id]);
-  useEffect(() => {
-    void load();
-    return () => request.current?.abort();
-  }, [load]);
+  const {
+    busy: loading,
+    error,
+    refresh,
+  } = useRead({
+    enabled: true,
+    dependencies: [
+      device.id,
+      device.status,
+      device.release?.agentVersion,
+      device.release?.serverVersion,
+    ],
+    read: ({ signal }) => rpc(device.id, "ports.list", {}, signal),
+    receive(value) {
+      setPorts(value);
+    },
+  });
   const value = /^\d{1,5}$/.test(port) ? Number(port) : 0;
   const service = value >= 1 && value <= 65535 ? serviceURL(device.id, value, retain) : undefined;
   const url = service?.href;
@@ -103,9 +107,6 @@ export function PortDialog({ device, onClose }: { device: Device; onClose: () =>
                 />
                 <span>
                   <span className="block">{t(($) => $.devices.stripPrefix)}</span>
-                  <span className="block text-xs text-muted-foreground">
-                    {t(($) => $.devices.stripPrefixHelp)}
-                  </span>
                 </span>
               </label>
               <label className="flex min-h-8 items-center gap-2 max-desk:min-h-11">
@@ -126,7 +127,6 @@ export function PortDialog({ device, onClose }: { device: Device; onClose: () =>
                 </span>
               </label>
             </fieldset>
-            <p className="text-xs text-muted-foreground">{t(($) => $.devices.proxyResourceHint)}</p>
             {service && (
               <div className="space-y-1 text-xs">
                 <p className="text-muted-foreground">{t(($) => $.devices.openURL)}</p>
@@ -144,23 +144,30 @@ export function PortDialog({ device, onClose }: { device: Device; onClose: () =>
                 <span>{t(($) => $.devices.listeningPorts)}</span>
                 <IconButton
                   label={t(($) => $.devices.refreshPorts)}
-                  onClick={() => void load()}
+                  onClick={() => void refresh()}
                   disabled={loading}
                 >
                   <RefreshCw />
                 </IconButton>
               </div>
-              {loading ? (
+              {!ports && !error && displayState.status !== "online" && (
+                <p role="status" className="text-sm text-muted-foreground">
+                  {t(($) => $.common[displayState.text])}
+                </p>
+              )}
+              {loading && displayState.status === "online" && (
                 <p role="status" className="text-sm text-muted-foreground">
                   {t(($) => $.common.reading)}
                 </p>
-              ) : error ? (
+              )}
+              {!!error && (
                 <div role="alert" className="break-words text-sm text-destructive">
                   <ErrorNotice error={error} />
                 </div>
-              ) : (
+              )}
+              {ports && (
                 <div className="flex flex-wrap gap-2">
-                  {ports?.ports.map((entry) => (
+                  {ports.ports.map((entry) => (
                     <Button
                       key={entry}
                       variant="outline"
@@ -174,7 +181,7 @@ export function PortDialog({ device, onClose }: { device: Device; onClose: () =>
                       {entry}
                     </Button>
                   ))}
-                  {ports?.ports.length === 0 && (
+                  {ports.ports.length === 0 && (
                     <p className="text-sm text-muted-foreground">{t(($) => $.devices.noPorts)}</p>
                   )}
                 </div>

@@ -1,3 +1,5 @@
+import { browserConnection, type BrowserConnection } from "../lib/browser-connection";
+import { TerminalReconnection } from "./reconnection";
 import type { Terminal } from "@xterm/xterm";
 import { ApiError } from "../lib/api";
 import { copyText } from "../lib/clipboard";
@@ -24,6 +26,11 @@ export interface TerminalScreenSnapshot {
   programCopy?: ProgramCopy;
 }
 
+export interface RetainedTerminalScreen {
+  name: string;
+  screens: TerminalScreens;
+}
+
 interface Screen {
   host: HTMLDivElement;
   display: TerminalDisplay;
@@ -36,6 +43,8 @@ interface Screen {
 
 export class TerminalScreens {
   private current?: Screen;
+  private visible = false;
+  private recovery: TerminalReconnection;
   private candidate?: Screen;
   // Recovery feedback may belong to a failed candidate while the current screen stays readable.
   private feedback: DisplayState = { status: "connecting" };
@@ -44,9 +53,57 @@ export class TerminalScreens {
     private host: HTMLElement,
     private target: TerminalTarget,
     private changed: (snapshot: TerminalScreenSnapshot) => void,
+    private connection: BrowserConnection = browserConnection,
   ) {
+    this.recovery = new TerminalReconnection(connection, {
+      deviceId: target.deviceId,
+      state: () => this.feedback,
+      visible: () => this.visible,
+      restore: (history) => this.restore(history),
+      disconnect: () => {
+        this.current?.display.disconnect();
+        this.candidate?.display.disconnect();
+      },
+    });
     this.current = this.createScreen("retained", "current");
     this.publish();
+  }
+
+  attach(host: HTMLElement, changed: (snapshot: TerminalScreenSnapshot) => void): void {
+    this.host = host;
+    this.changed = changed;
+    if (this.current) host.append(this.current.host);
+    if (this.candidate) host.append(this.candidate.host);
+    if (this.feedback.status !== "ended") {
+      this.feedback =
+        this.connection.snapshot().status === "connected"
+          ? { status: "connecting" }
+          : { status: "error", notice: "connectionLost" };
+    }
+    this.publish();
+    this.recovery.reopen();
+  }
+
+  detach(): void {
+    this.visible = false;
+    this.changed = () => {};
+    const candidate = this.candidate;
+    this.candidate = undefined;
+    if (candidate) this.disposeScreen(candidate);
+    this.host = document.createElement("div");
+    if (!this.current) return;
+    this.host.append(this.current.host);
+    this.current.suspended = true;
+    void this.current.display.disconnectAndRetainScreen();
+    this.feedback =
+      this.current.display.state.status === "ended"
+        ? this.current.display.state
+        : { status: "connecting" };
+  }
+
+  context({ visible }: { visible: boolean }): void {
+    this.visible = visible;
+    this.recovery.restoreWhenReady();
   }
 
   get display() {
@@ -63,8 +120,11 @@ export class TerminalScreens {
     return display?.terminal === terminal ? display : undefined;
   }
 
-  get connecting() {
-    return !!this.candidate || this.current?.display.state.status === "connecting";
+  get connecting(): boolean {
+    return (
+      !!this.candidate ||
+      (!this.current?.suspended && this.current?.display.state.status === "connecting")
+    );
   }
 
   clearProgramCopy(request: ProgramCopyRequest) {
@@ -87,7 +147,8 @@ export class TerminalScreens {
     }
   }
 
-  restore(history: "retained" | "screen") {
+  restore(history: "retained" | "screen"): void {
+    if (this.connecting) return;
     this.feedback = { status: "connecting" };
     const previous = this.current;
     if (previous && !previous.display.terminal) {
@@ -115,27 +176,30 @@ export class TerminalScreens {
     });
   }
 
-  private stateChanged(screen: Screen, state: DisplayState) {
+  private stateChanged(screen: Screen, state: DisplayState): void {
     if (screen === this.candidate) {
       if (state.status === "ready") this.promote(screen, state);
       else if (state.status === "error" || state.status === "ended") this.reject(screen, state);
-    } else if (screen === this.current && (!screen.suspended || state.missing)) {
+    } else if (screen === this.current && (!screen.suspended || state.status === "ended")) {
       this.feedback = state;
+      this.recovery.probeAfterError();
       this.publish();
     }
   }
 
-  private promote(screen: Screen, state: DisplayState) {
+  private promote(screen: Screen, state: DisplayState): void {
     const previous = this.current;
     this.candidate = undefined;
     this.current = screen;
     screen.host.style.visibility = "";
     this.feedback = state;
     this.publish();
+    const restoreFocus = this.visible && previous?.host.contains(document.activeElement);
+    if (restoreFocus) screen.display.focus();
     if (previous) this.disposeScreen(previous);
   }
 
-  private reject(screen: Screen, state: DisplayState) {
+  private reject(screen: Screen, state: DisplayState): void {
     this.candidate = undefined;
     this.disposeScreen(screen);
     if (state.error instanceof ApiError && state.error.code === "not_found") {
@@ -144,6 +208,7 @@ export class TerminalScreens {
     } else {
       this.feedback = state;
     }
+    this.recovery.probeAfterError();
     this.publish();
   }
 
@@ -201,7 +266,8 @@ export class TerminalScreens {
     screen.host.remove();
   }
 
-  dispose() {
+  dispose(): void {
+    this.recovery.dispose();
     const { current, candidate } = this;
     this.current = undefined;
     this.candidate = undefined;

@@ -1,8 +1,10 @@
-import { useEffect, useState, type RefObject } from "react";
+import { useRead } from "../lib/use-read";
+import { useState, type RefObject, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, Copy, RefreshCw } from "lucide-react";
 import { api } from "../lib/api";
 import { useCopyFeedback } from "../lib/use-copy-feedback";
+import { useBrowserConnection } from "./use-device-connection-status";
 import { ErrorNotice } from "../components/error-notice";
 import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../components/ui/dialog";
@@ -23,26 +25,19 @@ export function UpgradeDialog({
   initialPlatform?: AgentPlatform;
   trigger: RefObject<HTMLButtonElement | null>;
   onClose: () => void;
-}) {
+}): ReactElement {
   const { t } = useTranslation();
+  const connection = useBrowserConnection();
   const [upgrade, setUpgrade] = useState<Upgrade>();
   const [platform, setPlatform] = useState<AgentPlatform | undefined>(initialPlatform);
-  const [error, setError] = useState<unknown>();
   const { copied, error: copyError, copy, pending } = useCopyFeedback();
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    const controller = new AbortController();
-    void api<Upgrade>("/api/agent/upgrade-command", {
-      signal: controller.signal,
-    })
-      .then((value) => {
-        if (!controller.signal.aborted) setUpgrade(value);
-      })
-      .catch((error: unknown) => {
-        if (!controller.signal.aborted) setError(error);
-      });
-    return () => controller.abort();
-  }, [attempt]);
+  const { error, refresh } = useRead({
+    enabled: true,
+    read: ({ signal }) => api<Upgrade>("/api/agent/upgrade-command", { signal }),
+    receive(value) {
+      setUpgrade(value);
+    },
+  });
 
   const command = platform && upgrade?.commands[platform];
   const visibleCopyError = copyError?.id === command ? copyError?.error : undefined;
@@ -88,7 +83,13 @@ export function UpgradeDialog({
               )}
             </>
           ) : (
-            !error && <p role="status">{t(($) => $.common.loading)}</p>
+            !error && (
+              <p role="status">
+                {connection.status === "disconnected"
+                  ? t(($) => $.common.connectionUnknown)
+                  : t(($) => $.common.loading)}
+              </p>
+            )
           )}
           {!!(error || visibleCopyError) && (
             <div role="alert" className="break-words text-destructive">
@@ -97,13 +98,7 @@ export function UpgradeDialog({
             </div>
           )}
           {!upgrade && !!error && (
-            <Button
-              variant="outline"
-              onClick={() => {
-                setError(undefined);
-                setAttempt((value) => value + 1);
-              }}
-            >
+            <Button variant="outline" onClick={() => void refresh()}>
               <RefreshCw />
               {t(($) => $.common.retry)}
             </Button>

@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { Copy, ClipboardPaste, X, ExternalLink, FileText } from "lucide-react";
+import { useEffect, useEffectEvent, useRef, useState, type ReactElement } from "react";
+import { Copy, ClipboardPaste, X, ExternalLink, FileText, PenLine } from "lucide-react";
 import type { Terminal } from "@xterm/xterm";
 import { TouchSelection, type SelectionHandles } from "./touch-selection";
 import { IconButton } from "../components/icon-button";
@@ -22,6 +22,7 @@ export function TouchControls({
   workspacePath,
   onTap,
   onPaste,
+  onCompose,
 }: {
   terminal: Terminal;
   deviceId: string;
@@ -30,7 +31,8 @@ export function TouchControls({
   workspacePath: string;
   onTap: () => void;
   onPaste?: () => Promise<void>;
-}) {
+  onCompose(text: string): void;
+}): ReactElement {
   const { t } = useTranslation();
 
   const [handles, setHandles] = useState<SelectionHandles>();
@@ -43,7 +45,7 @@ export function TouchControls({
   const link = !service && /^https?:\/\/\S+$/i.test(selected) ? selected : undefined;
   const file = handles ? terminalFileTarget(selected, workspacePath) : undefined;
   const menuButtonCount =
-    2 + Number(!!service) + Number(!!link) + Number(!!file) + Number(!!onPaste);
+    3 + Number(!!service) + Number(!!link) + Number(!!file) + Number(!!onPaste);
   const menuHalfWidth = (menuButtonCount * menuButtonWidth + menuHorizontalPadding) / 2;
   const tapped = useEffectEvent(onTap);
   useEffect(() => {
@@ -150,6 +152,17 @@ export function TouchControls({
               onClick={() => void copy()}
             >
               <Copy />
+            </IconButton>
+            <IconButton
+              label={t(($) => $.terminal.addToCompose)}
+              disabled={!terminal.getSelection()}
+              onClick={() => {
+                const text = terminal.getSelection();
+                selection.current?.cancel();
+                onCompose(text);
+              }}
+            >
+              <PenLine />
             </IconButton>
             {onPaste && (
               <IconButton label={t(($) => $.terminal.paste)} onClick={() => void onPaste()}>

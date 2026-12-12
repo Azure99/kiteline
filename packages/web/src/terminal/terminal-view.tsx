@@ -3,19 +3,25 @@ import { useTranslation } from "react-i18next";
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useImperativeHandle,
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type Ref,
+  type ReactNode,
 } from "react";
-import { ArrowDown, ClipboardPaste, Copy, PenLine, RefreshCw, TextSelect, X } from "lucide-react";
+import { ArrowDown, ClipboardPaste, Copy, PenLine, TextSelect, X } from "lucide-react";
 import { ComposePanel, isComposeShortcut, useComposeDraft } from "./compose";
 import { appModifier } from "../lib/app-modifier";
-import { TerminalScreens, type TerminalScreenSnapshot } from "./screens";
+import {
+  TerminalScreens,
+  type TerminalScreenSnapshot,
+  type RetainedTerminalScreen,
+} from "./screens";
 import { IconButton } from "../components/icon-button";
-import { Button } from "../components/ui/button";
-import { api, rpc } from "../lib/api";
+import { ApiError, api, rpc } from "../lib/api";
 import { useWebCompatible, webCompatible } from "../lib/release";
 import { Terminal } from "@xterm/xterm";
 import { ErrorNotice } from "../components/error-notice";
@@ -24,7 +30,6 @@ import { terminalFileLinks } from "./file-links";
 import { showFile } from "../files/navigation";
 import { useMobile } from "../lib/use-mobile";
 import { cn } from "../lib/utils";
-import { terminalKeyboard } from "./keyboard-input";
 import { releasedModifiers, type Modifiers } from "./auxiliary-input";
 import { TerminalSearch } from "./terminal-search";
 import { TerminalAuxKeys } from "./terminal-aux-keys";
@@ -54,6 +59,8 @@ export interface TerminalCapabilities {
   searchOpen: boolean;
 }
 export function TerminalView({
+  paneNotice,
+  retained,
   deviceId,
   deviceName,
   workspaceId,
@@ -64,9 +71,13 @@ export function TerminalView({
   ref,
   onCapabilities,
   onClose,
+  onRequestFocus,
   searchHost,
   paneActive,
+  visible,
 }: {
+  paneNotice: ReactNode;
+  retained: Map<string, RetainedTerminalScreen>;
   deviceId: string;
   deviceName: string;
   workspaceId: string;
@@ -78,9 +89,11 @@ export function TerminalView({
   ref?: Ref<TerminalActions>;
   onCapabilities(id: string, value: TerminalCapabilities | undefined): void;
   onClose(): void;
+  onRequestFocus(): void;
   searchHost: HTMLDivElement | null;
   paneActive: boolean;
-}) {
+  visible: boolean;
+}): ReactNode {
   const { t } = useTranslation();
   const compatible = useWebCompatible();
 
@@ -143,7 +156,6 @@ export function TerminalView({
   const searchInput = useRef<HTMLInputElement>(null);
   const mobile = useMobile();
   const canPaste = inputAvailable && typeof navigator.clipboard?.readText === "function";
-  const input = useRef<() => void>(() => {});
   useEffect(() => {
     if (mobile) contextMenu.current?.close();
   }, [mobile]);
@@ -162,8 +174,6 @@ export function TerminalView({
   );
   useEffect(() => () => onCapabilities(sessionId, undefined), [onCapabilities, sessionId]);
   const [recovering, setRecovering] = useState(false);
-  const [redrawDialog, setRedrawDialog] = useState(false);
-  const [redrawing, setRedrawing] = useState(false);
   const operations = useRef(new AbortController());
   useEffect(() => {
     operations.current = new AbortController();
@@ -194,7 +204,7 @@ export function TerminalView({
       });
   }
   useImperativeHandle(ref, () => ({
-    redraw: () => setRedrawDialog(true),
+    redraw: () => void redraw(),
     fontSize: (delta) => screens.current?.display?.changeFontSize(delta),
     focus: () => screens.current?.display?.focus(),
     search: () => {
@@ -203,9 +213,10 @@ export function TerminalView({
       searchInput.current?.focus();
     },
   }));
-  async function recover() {
+  async function recover(): Promise<void> {
     const signal = operations.current.signal;
     const display = screens.current?.display;
+    onRequestFocus();
     setRecovering(true);
     try {
       let session = await rpc(deviceId, "sessions.recover", { workspaceId, sessionId }, signal);
@@ -213,7 +224,7 @@ export function TerminalView({
         await new Promise((resolve) => setTimeout(resolve, 500));
         const result = await rpc(deviceId, "sessions.list", { workspaceId }, signal);
         const current = result.sessions.find((value) => value.id === sessionId);
-        if (!current) throw new Error("The original task has ended");
+        if (!current) throw new ApiError("not_found", "Terminal session is no longer registered");
         session = current;
       }
       if (signal.aborted || screens.current?.display !== display) return;
@@ -226,31 +237,32 @@ export function TerminalView({
       if (!signal.aborted) setRecovering(false);
     }
   }
-  async function redraw() {
+  async function redraw(): Promise<void> {
     const signal = operations.current.signal;
-    setRedrawing(true);
     setNotice("");
     try {
       await rpc(deviceId, "sessions.redraw", { workspaceId, sessionId }, signal);
-      if (!signal.aborted) setRedrawDialog(false);
     } catch (error) {
       if (!signal.aborted) setNotice(error);
-    } finally {
-      if (!signal.aborted) setRedrawing(false);
     }
   }
+  const currentSessionName = useEffectEvent(() => sessionName);
   useEffect(() => {
-    const current = new TerminalScreens(
-      element.current!,
-      { deviceId, workspaceId, sessionId },
-      setSnapshot,
-    );
+    const previous = retained.get(sessionId)?.screens;
+    const current =
+      previous ??
+      new TerminalScreens(element.current!, { deviceId, workspaceId, sessionId }, setSnapshot);
+    retained.set(sessionId, { name: currentSessionName(), screens: current });
+    if (previous) current.attach(element.current!, setSnapshot);
     screens.current = current;
     return () => {
       screens.current = undefined;
-      current.dispose();
+      current.detach();
     };
-  }, [deviceId, workspaceId, sessionId]);
+  }, [deviceId, workspaceId, sessionId, retained]);
+  useEffect(() => {
+    screens.current?.context({ visible: visible && compatible });
+  }, [visible, compatible]);
   useLayoutEffect(() => {
     if (state.status === "ready") screens.current?.display?.syncViewportAndInput();
   }, [terminal, state.status]);
@@ -264,13 +276,7 @@ export function TerminalView({
     element.current?.removeAttribute("title");
   }, [terminal, t]);
   useEffect(() => {
-    if (!terminal?.textarea) return;
-    const keyboard = terminalKeyboard(terminal, mobile);
-    input.current = keyboard.activate;
-    return () => {
-      keyboard.dispose();
-      input.current = () => {};
-    };
+    screens.current?.display?.configureKeyboard({ mobile });
   }, [terminal, mobile]);
   async function paste() {
     const current = screens.current?.inputDisplayFor(terminal);
@@ -311,16 +317,23 @@ export function TerminalView({
         openCompose();
       }}
     >
-      <TerminalNotice
-        state={state}
-        notice={notice}
-        recovering={recovering}
-        compatible={compatible}
-        onRecover={recover}
-        onRestore={redisplay}
-        onClose={onClose}
-        onDismiss={() => setNotice("")}
-      />
+      <div className="terminal-notices absolute inset-x-0 top-0 z-10 flex max-h-[50%] flex-col overflow-auto">
+        {paneActive && paneNotice}
+        <TerminalNotice
+          deviceId={deviceId}
+          state={state}
+          notice={notice}
+          recovering={recovering}
+          compatible={compatible}
+          onRecover={recover}
+          onRestore={(scope) => {
+            onRequestFocus();
+            redisplay(scope);
+          }}
+          onClose={onClose}
+          onDismiss={() => setNotice("")}
+        />
+      </div>
       <div
         className={cn(
           "terminal-viewport relative flex min-h-0 flex-1",
@@ -387,7 +400,7 @@ export function TerminalView({
               onClose={() => {
                 setSearchOpen(false);
                 if (terminal?.options.disableStdin) terminal.focus();
-                else input.current();
+                else screens.current?.display?.activateKeyboard();
               }}
             />,
             searchHost,
@@ -401,14 +414,14 @@ export function TerminalView({
             workspacePath={workspacePath}
             onPaste={canPaste ? paste : undefined}
             onTap={() => {
-              input.current();
+              screens.current?.display?.activateKeyboard();
             }}
           />
         )}
         {programCopy && (
           <div
             role={programCopyFailure ? "alert" : "status"}
-            className="absolute top-2 right-2 z-10 flex max-w-[calc(100%_-_1rem)] items-start gap-1 rounded bg-[var(--terminal-chrome)] py-0.5 pr-0.5 pl-2 text-xs text-[var(--terminal-chrome-foreground)] shadow"
+            className="terminal-program-copy absolute top-2 right-2 z-10 flex max-w-[calc(100%_-_1rem)] items-start gap-1 rounded bg-[var(--terminal-chrome)] py-0.5 pr-0.5 pl-2 text-xs text-[var(--terminal-chrome-foreground)] shadow"
             onPointerDown={(event) => event.preventDefault()}
           >
             <div className="min-w-0">
@@ -501,35 +514,6 @@ export function TerminalView({
           }}
         />
       )}
-      <Dialog
-        open={redrawDialog}
-        onOpenChange={(open) => {
-          if (!redrawing) setRedrawDialog(open);
-        }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t(($) => $.terminal.redrawProgram)}</DialogTitle>
-          </DialogHeader>
-          <p className="px-5 py-4 text-sm text-muted-foreground">
-            {t(($) => $.terminal.redrawHint)}
-          </p>
-          {!!notice && (
-            <div role="alert" className="px-5 pb-4 text-sm text-destructive">
-              <ErrorNotice error={notice} />
-            </div>
-          )}
-          <DialogFooter>
-            <Button variant="ghost" disabled={redrawing} onClick={() => setRedrawDialog(false)}>
-              {t(($) => $.common.cancel)}
-            </Button>
-            <Button disabled={redrawing} onClick={() => void redraw()}>
-              <RefreshCw />
-              {t(($) => $.terminal.redraw)}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </section>
   );
 }

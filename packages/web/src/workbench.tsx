@@ -1,5 +1,18 @@
-import { newId } from "./lib/id";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useSessionListErrorPresentation } from "./devices/session-list-error";
+import { signOutBrowser } from "./sign-out";
+import { useDeviceDisplayStates } from "./devices/use-device-connection-status";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type MouseEvent,
+  type ReactNode,
+  type RefObject,
+  type ReactElement,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { EdgePanel } from "./components/edge-panel";
 import { trackViewport } from "./lib/viewport";
@@ -8,9 +21,12 @@ import { AppearanceOptions } from "./components/appearance-menu";
 import { LanguageOptions } from "./components/language-menu";
 import {
   LogOut,
+  Bell,
+  WifiOff,
   Terminal,
   X,
   Upload,
+  CircleAlert,
   PanelLeftClose,
   PanelLeftOpen,
   Files as FilesIcon,
@@ -47,6 +63,7 @@ import { Button } from "./components/ui/button";
 import { Dialog } from "./components/ui/dialog";
 import { Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuTrigger } from "./components/ui/menu";
 import { IconButton } from "./components/icon-button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./components/ui/tooltip";
 import { BindingDialog } from "./devices/binding-dialog";
 import { DirectoryDialog } from "./devices/directory-dialog";
 import {
@@ -62,7 +79,12 @@ import { Workspace } from "./workspace/workspace";
 import { WorkspaceMemories, workspaceKey } from "./workspace/memory";
 import { reportKey, type ReceivedReport } from "./terminal/reports";
 import type { useTerminalView } from "./terminal/use-terminal-view";
-import { reminderCount, useDeviceSessions, workspaceStatuses } from "./devices/workspace-status";
+import {
+  nextReminder,
+  reminderTerminals,
+  useDeviceSessions,
+  workspaceStatuses,
+} from "./devices/workspace-status";
 import { GitActions } from "./git/actions";
 import { DraftStore, isDirty } from "./files/drafts";
 import { DraftView } from "./files/draft-view";
@@ -79,7 +101,6 @@ import { CliDialog, type CliAttachTarget } from "./cli/cli-dialog";
 import { useTerminalFocus } from "./terminal/use-terminal-focus";
 import {
   closeActivatedNotification,
-  closeSystemNotifications,
   useNotificationTarget,
   useSystemNotifications,
 } from "./terminal/system-notifications";
@@ -103,7 +124,7 @@ export function Workbench({
   setSession(session?: LoginSession): void;
   authentication: ReactNode;
   terminalView: ReturnType<typeof useTerminalView>;
-}) {
+}): ReactElement {
   const { t } = useTranslation();
   const route = useRoute();
   const mobile = useMobile();
@@ -185,20 +206,24 @@ export function Workbench({
     [expireSession],
   );
 
+  const displayState = useDeviceDisplayStates();
   const control = useBrowserControlConnection(authenticated, route.deviceId, route.workspaceId);
-  const { devices, loaded: devicesLoaded, error: connectionError } = control;
+  const { devices, loaded: devicesLoaded, status: connectionStatus } = control;
+  useEffect(() => {
+    if (devicesLoaded && connectionStatus === "connected") memories.observeDevices(devices);
+  }, [memories, devices, devicesLoaded, connectionStatus]);
   const recents = useRecentWorkspaces(route, devices, devicesLoaded, authenticated);
   const device = devices.find((d) => d.id === route.deviceId);
   const workspace = device?.snapshot?.workspaces.find((w) => w.id === route.workspaceId);
   let unavailable: string | undefined;
   if (route.deviceId && !device) {
     if (devicesLoaded) unavailable = t(($) => $.shell.deviceMissing);
-    else if (connectionError) unavailable = t(($) => $.common.disconnected);
+    else if (connectionStatus === "disconnected") unavailable = t(($) => $.common.disconnected);
     else unavailable = t(($) => $.shell.connectingDevice);
   } else if (route.workspaceId && device && !workspace) {
     if (device.snapshot) unavailable = t(($) => $.shell.workspaceMissing);
-    else if (device.status === "online") unavailable = t(($) => $.common.loading);
-    else unavailable = t(($) => $.common.deviceOffline);
+    else if (displayState(device).status === "online") unavailable = t(($) => $.common.loading);
+    else unavailable = t(($) => $.common[displayState(device).text]);
   }
   let contextTitle: string = t(($) => $.shell.home);
   if (!route.valid) contextTitle = t(($) => $.shell.pageMissing);
@@ -214,9 +239,6 @@ export function Workbench({
       : session
         ? `${contextTitle} · Kiteline`
         : "Kiteline";
-  useEffect(() => {
-    document.title = title;
-  }, [title]);
   const terminalFocus = useTerminalFocus(
     session &&
       route.valid &&
@@ -241,6 +263,7 @@ export function Workbench({
       workspace={workspace}
       unavailable={unavailable}
       contextTitle={contextTitle}
+      title={title}
       recents={recents}
       drafts={drafts}
       composeDrafts={composeDrafts}
@@ -273,6 +296,7 @@ interface SignedInWorkbenchProps {
   workspace?: WorkspaceInfo;
   unavailable?: string;
   contextTitle: string;
+  title: string;
   recents: RecentWorkspace[];
   drafts: DraftStore;
   composeDrafts: ComposeDrafts;
@@ -311,9 +335,9 @@ function SignedInWorkbench({
   terminalFocus,
   terminalView,
   onSignOut,
-}: SignedInWorkbenchProps) {
-  const { t, i18n } = useTranslation();
-  const { devices, loaded: devicesLoaded, connected, error: connectionError } = control;
+}: SignedInWorkbenchProps): ReactElement {
+  const { t } = useTranslation();
+  const { devices, loaded: devicesLoaded, status: connectionStatus } = control;
   const [workspaceControls, setWorkspaceControls] = useState<HTMLDivElement | null>(null);
   const [workspaceTools, setWorkspaceTools] = useState<HTMLDivElement | null>(null);
   const navigationToggle = useRef<HTMLButtonElement>(null);
@@ -408,10 +432,19 @@ function SignedInWorkbench({
     },
     [terminalView.activations, reports, setError],
   );
-  const deviceSessions = useDeviceSessions(devices, connected);
+  const deviceSessions = useDeviceSessions(devices, {
+    connected: connectionStatus === "connected",
+  });
   const statuses = workspaceStatuses(devices, deviceSessions, navigationReports);
-  function openTerminal(terminal: { deviceId: string; workspaceId: string; sessionId: string }) {
-    choose(workspaceDestination(terminal, "terminal", { session: terminal.sessionId }));
+  const reminders = reminderTerminals(statuses);
+  const reminderCount = reminders.length;
+  function openTerminal(
+    terminal: { deviceId: string; workspaceId: string; sessionId: string },
+    keyboard = false,
+  ): void {
+    choose(workspaceDestination(terminal, "terminal", { session: terminal.sessionId }), {
+      keyboard,
+    });
   }
   useNotificationTarget(() => showContent({ keyboard: true }));
 
@@ -489,7 +522,10 @@ function SignedInWorkbench({
     openAction: setAction,
     openPort: setPortDevice,
   };
+  const sessionListErrors = useSessionListErrorPresentation(deviceSessions);
+  const mainContentCovered = mobile && navigationVisible;
   const navigationProps = {
+    sessionListErrors,
     statuses,
     onOpenTerminal: openTerminal,
     devices,
@@ -529,7 +565,7 @@ function SignedInWorkbench({
       )}
     </IconButton>
   );
-  function renderMain() {
+  function renderMain(): ReactElement {
     if (!route.valid)
       return (
         <div className="p-6">
@@ -546,7 +582,6 @@ function SignedInWorkbench({
         <Home
           devices={devices}
           loaded={devicesLoaded}
-          connectionError={connectionError}
           recents={recents}
           onNavigate={choose}
           onBind={openBinding}
@@ -605,6 +640,9 @@ function SignedInWorkbench({
             terminalView={terminalView}
             focusMode={terminalFocus}
             reports={navigationReports}
+            programStatuses={statuses}
+            deviceSessions={deviceSessions[device.id]}
+            sessionListErrors={sessionListErrors}
             onCliAttach={(target) => setCliDialog({ target })}
             store={drafts}
             actions={gitActions}
@@ -841,69 +879,104 @@ function SignedInWorkbench({
             >
               {workspace?.name ?? contextTitle}
             </strong>
+            {connectionStatus === "disconnected" && (
+              <Tooltip>
+                <TooltipTrigger
+                  render={<span />}
+                  role="img"
+                  className="flex size-8 shrink-0 items-center justify-center text-muted-foreground max-desk:size-11"
+                  aria-label={t(($) => $.common.eventDisconnected)}
+                >
+                  <WifiOff size={16} aria-hidden="true" />
+                </TooltipTrigger>
+                <TooltipContent>{t(($) => $.common.eventDisconnected)}</TooltipContent>
+              </Tooltip>
+            )}
+            {reminderCount > 0 && (
+              <ReminderButton
+                content={mainContent}
+                onClick={(event) => {
+                  const next = nextReminder(reminders, {
+                    deviceId: route.deviceId,
+                    workspaceId: route.workspaceId,
+                    sessionId: route.query.session,
+                  });
+                  if (next) openTerminal(next, event.detail === 0);
+                }}
+              />
+            )}
             <div ref={setWorkspaceControls} className="flex shrink-0 items-center gap-1" />
           </header>
-          {route.valid && !route.tasks && device && (!route.workspaceId || workspace) && (
-            <AgentReleaseNotice key={`agent-release:${device.id}`} device={device} />
-          )}
-          {!!(error || connectionError) && (
-            <div
-              role="alert"
-              data-list={error && "downloadFailures" in error ? "" : undefined}
-              className="workbench-notice flex shrink-0 items-start gap-2 border-b border-border bg-danger-soft px-4 py-2 text-sm text-destructive"
-            >
-              <div className="min-w-0 flex-1 break-words">
-                {error && "downloadFailures" in error ? (
-                  <ul className="scroll-area max-h-36 space-y-1 overflow-auto">
-                    {error.downloadFailures.map((failure) => {
-                      const device = devices.find((item) => item.id === failure.deviceId);
-                      const workspace = device?.snapshot?.workspaces.find(
-                        (item) => item.id === failure.workspaceId,
-                      );
-                      const cause = apiError(failure.error);
-                      return (
-                        <li
-                          key={JSON.stringify([
-                            failure.deviceId,
-                            failure.workspaceId,
-                            failure.path,
-                          ])}
-                        >
-                          {t(($) => $.shell.downloadFailed, {
-                            path: `${device?.name ?? failure.deviceId} / ${workspace?.name ?? failure.workspaceId} / ${failure.path}`,
-                            error: errorMessage(cause),
-                          })}
-                          <ErrorDetails error={cause} />
-                        </li>
-                      );
-                    })}
-                  </ul>
-                ) : (
-                  <>
-                    {errorMessage(error ? error.cause : connectionError)}
-                    <ErrorDetails error={error ? error.cause : connectionError} />
-                  </>
+          <div className="relative flex min-h-0 flex-1 flex-col">
+            {route.valid && !route.tasks && device && (!route.workspaceId || workspace) && (
+              <AgentReleaseNotice
+                key={`agent-release:${device.id}`}
+                device={device}
+                showOffline={!workspace}
+              />
+            )}
+            {!!error && (
+              <div
+                role="alert"
+                data-list={error && "downloadFailures" in error ? "" : undefined}
+                className="workbench-notice flex shrink-0 items-start gap-2 border-b border-border bg-danger-soft px-4 py-2 text-sm text-destructive"
+              >
+                <div className="min-w-0 flex-1 break-words">
+                  {error && "downloadFailures" in error ? (
+                    <ul className="scroll-area max-h-36 space-y-1 overflow-auto">
+                      {error.downloadFailures.map((failure) => {
+                        const device = devices.find((item) => item.id === failure.deviceId);
+                        const workspace = device?.snapshot?.workspaces.find(
+                          (item) => item.id === failure.workspaceId,
+                        );
+                        const cause = apiError(failure.error);
+                        return (
+                          <li
+                            key={JSON.stringify([
+                              failure.deviceId,
+                              failure.workspaceId,
+                              failure.path,
+                            ])}
+                          >
+                            {t(($) => $.shell.downloadFailed, {
+                              path: `${device?.name ?? failure.deviceId} / ${workspace?.name ?? failure.workspaceId} / ${failure.path}`,
+                              error: errorMessage(cause, { diagnostic: false }),
+                            })}
+                            <ErrorDetails error={cause} />
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : (
+                    <>
+                      {errorMessage(error.cause, { diagnostic: false })}
+                      <ErrorDetails error={error.cause} />
+                    </>
+                  )}
+                </div>
+                {!!error && (
+                  <IconButton
+                    label={t(($) => $.common.dismiss)}
+                    onClick={() => setError(undefined)}
+                  >
+                    <X />
+                  </IconButton>
                 )}
               </div>
-              {!!error && (
-                <IconButton label={t(($) => $.common.dismiss)} onClick={() => setError(undefined)}>
+            )}
+            {terminalFocus.error && (
+              <div
+                role="alert"
+                className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2 text-sm text-destructive"
+              >
+                <span className="flex-1">{t(($) => $.terminal[terminalFocus.error!])}</span>
+                <IconButton label={t(($) => $.common.dismiss)} onClick={terminalFocus.dismiss}>
                   <X />
                 </IconButton>
-              )}
-            </div>
-          )}
-          {terminalFocus.error && (
-            <div
-              role="alert"
-              className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2 text-sm text-destructive"
-            >
-              <span className="flex-1">{t(($) => $.terminal[terminalFocus.error!])}</span>
-              <IconButton label={t(($) => $.common.dismiss)} onClick={terminalFocus.dismiss}>
-                <X />
-              </IconButton>
-            </div>
-          )}
-          {renderMain()}
+              </div>
+            )}
+            {renderMain()}
+          </div>
         </main>
         <div ref={setWorkspaceTools} className="contents" />
       </div>
@@ -926,7 +999,6 @@ function SignedInWorkbench({
         {binding && (
           <BindingDialog
             devices={devices}
-            connected={connected}
             finalFocus={() => bindingReturnFocus.current}
             onDevice={(id) => {
               setBinding(false);

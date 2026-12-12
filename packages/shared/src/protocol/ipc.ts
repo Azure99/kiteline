@@ -50,6 +50,10 @@ export type BrowserTerminalInput =
   | { type: "paste"; text: string }
   | { type: "resize"; cols: number; rows: number }
   | { type: "consumed"; bytes: number };
+export const terminalSlowDisplayReason = "slow_display";
+export interface TerminalSlowDisplayDetails {
+  reason: typeof terminalSlowDisplayReason;
+}
 export type TerminalFrame =
   | {
       type: "restore.begin";
@@ -63,7 +67,7 @@ export type TerminalFrame =
   | { type: "resize"; cols: number; rows: number }
   | { type: "ready" }
   | { type: "ended"; exitCode: number | null }
-  | { type: "error"; code: string; message: string }
+  | { type: "error"; code: string; message: string; details?: TerminalSlowDisplayDetails }
   | { type: "input.error"; code: string; message: string; outcome: "failed" | "unknown" };
 export type TtyInput = Exclude<BrowserTerminalInput, { type: "paste" }>;
 export type TtyFrame = Extract<TerminalFrame, { type: "ended" | "error" }>;
