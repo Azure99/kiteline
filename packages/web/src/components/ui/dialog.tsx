@@ -1,3 +1,4 @@
+import type { ReactElement } from "react";
 import { Dialog as Primitive } from "@base-ui/react/dialog";
 import { X } from "lucide-react";
 import { cn } from "../../lib/utils";
@@ -9,7 +10,12 @@ export const DialogTrigger = Primitive.Trigger;
 export const DialogClose = Primitive.Close;
 export const DialogTitle = Primitive.Title;
 
-export function DialogContent({ className, children, ...props }: Primitive.Popup.Props) {
+export function DialogContent({
+  className,
+  children,
+  closeLabel,
+  ...props
+}: Primitive.Popup.Props & { closeLabel?: string }): ReactElement {
   const { t } = useTranslation();
   return (
     <Primitive.Portal>
@@ -24,7 +30,13 @@ export function DialogContent({ className, children, ...props }: Primitive.Popup
       >
         <div className="absolute right-2 top-2">
           <Primitive.Close
-            render={<Button variant="ghost" size="icon" aria-label={t(($) => $.common.close)} />}
+            render={
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label={closeLabel ?? t(($) => $.common.close)}
+              />
+            }
           >
             <X />
           </Primitive.Close>

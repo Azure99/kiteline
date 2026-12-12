@@ -1,3 +1,5 @@
+import { windowsNative } from "@kiteline/shared/windows/native";
+import { tmpdir } from "node:os";
 import { afterEach, expect, test, vi } from "vitest";
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
@@ -23,7 +25,7 @@ import {
   rename,
 } from "node:fs/promises";
 import { join } from "node:path";
-import { AppError, OperationError, limits } from "@kiteline/shared/protocol";
+import { AppError, OperationError, limits, type FileItemResult } from "@kiteline/shared/protocol";
 import { withPublicationLock } from "../src/files/publish.js";
 import { FileOperations } from "../src/files/operations.js";
 import { TemporaryFiles, type StagedFile } from "../src/files/temporary.js";
@@ -36,7 +38,7 @@ import { TextFiles } from "../src/files/save.js";
 import { FileChannels } from "../src/files/channels.js";
 import * as renameFiles from "../src/files/rename.js";
 import * as fileReads from "../src/files/read.js";
-import { stateFiles } from "../src/config.js";
+import { stateFiles, type AgentConfig } from "../src/config.js";
 import { CursorBudget } from "../src/cursor-budget.js";
 
 const exec = promisify(execFile);
@@ -47,8 +49,24 @@ afterEach(async () => {
   vi.useRealTimers();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
-async function setup(changed: (workspaceId: string) => void = vi.fn()) {
-  const data = await mkdtemp("/var/tmp/kiteline-file-operations-");
+async function setup(changed: (workspaceId: string) => void = vi.fn()): Promise<{
+  config: AgentConfig;
+  metadata: MetadataStore;
+  root: string;
+  data: string;
+  temporary: TemporaryFiles;
+  files: Files;
+  binary: BinaryFiles;
+  text: TextFiles;
+  operations: FileOperations;
+  id: string;
+  run: (
+    kind: "copy" | "move" | "delete",
+    inputs: unknown,
+    signal?: AbortSignal,
+  ) => Promise<{ items: FileItemResult[] }>;
+}> {
+  const data = await mkdtemp(join(tmpdir(), "kiteline-file-operations-"));
   cleanups.push(() => rm(data, { recursive: true, force: true }));
   const root = join(data, "workspace");
   await mkdir(root);
@@ -587,18 +605,19 @@ test("copy preserves regular permissions and links; explicit replacement changes
   await writeFile(join(root, "source/a"), Buffer.from([0, 1, 255, 10]));
   await chmod(join(root, "source/a"), 0o640);
   await symlink("a", join(root, "source/link"));
-  await symlink(Buffer.from([255]), join(root, "source/raw-link"));
+  await symlink("missing", join(root, "source/dangling-link"));
   await chmod(join(root, "source"), 0o750);
   await expect(run("copy", copy("source", "target"))).resolves.toMatchObject({
     items: [{ outcome: "succeeded", completedItems: 4 }],
   });
-  expect((await stat(join(root, "target"))).mode & 0o777).toBe(0o750);
+  // Windows files use ACLs instead of POSIX directory modes.
+  if (process.platform !== "win32")
+    expect((await stat(join(root, "target"))).mode & 0o777).toBe(0o750);
   expect(await readFile(join(root, "target/a"))).toEqual(Buffer.from([0, 1, 255, 10]));
-  expect((await stat(join(root, "target/a"))).mode & 0o777).toBe(0o640);
+  if (process.platform !== "win32")
+    expect((await stat(join(root, "target/a"))).mode & 0o777).toBe(0o640);
   expect(await readlink(join(root, "target/link"))).toBe("a");
-  expect(await readlink(join(root, "target/raw-link"), { encoding: "buffer" })).toEqual(
-    Buffer.from([255]),
-  );
+  expect(await readlink(join(root, "target/dangling-link"))).toBe("missing");
   await writeFile(join(root, "shared"), "keep");
   await symlink("shared", join(root, "config"));
   const inspection = await files.inspect(id, "config");
@@ -706,7 +725,16 @@ test("recursive failures retain successful siblings and deletion never follows a
   const { root, data, run } = await setup();
   await mkdir(join(root, "source"));
   await writeFile(join(root, "source/a"), "A");
-  await exec("mkfifo", [join(root, "source/pipe")]);
+  const blocked = join(root, "source/pipe");
+  if (process.platform === "win32") {
+    await writeFile(blocked, "locked");
+    const native = windowsNative();
+    // A native byte-range lock blocks reads, and its handle denies delete sharing.
+    const handle = native.lock(blocked);
+    cleanups.push(async () => native.closeHandle(handle));
+  } else {
+    await exec("mkfifo", [blocked]);
+  }
   await expect(run("copy", copy("source", "target"))).rejects.toMatchObject({
     outcome: "partial",
     result: { items: [{ outcome: "partial" }] },
@@ -717,7 +745,8 @@ test("recursive failures retain successful siblings and deletion never follows a
   await expect(run("delete", ["source"])).rejects.toMatchObject({ outcome: "partial" });
   expect(await readFile(join(data, "outside"), "utf8")).toBe("keep");
   await expect(lstat(join(root, "source/a"))).rejects.toMatchObject({ code: "ENOENT" });
-  expect((await lstat(join(root, "source/pipe"))).isFIFO()).toBe(true);
+  const retained = await lstat(blocked);
+  expect(process.platform === "win32" ? retained.isFile() : retained.isFIFO()).toBe(true);
   await expect(run("delete", ["."])).rejects.toMatchObject({
     outcome: "failed",
     code: "invalid_argument",
@@ -738,178 +767,192 @@ test("cancellation preserves published directory and stops scheduling its childr
   await expect(lstat(join(root, "target/a"))).rejects.toMatchObject({ code: "ENOENT" });
 });
 
-test("cross-filesystem move publishes before deleting only its copied source; bind deletion enters visible data", async (context) => {
-  const changed = vi.fn();
-  const { root, data, run, temporary, operations, id } = await setup(changed);
-  const disk = join(root, "disk");
-  await mkdir(disk);
-  try {
-    await exec("mount", ["-t", "tmpfs", "-o", "size=1m", "tmpfs", disk]);
-  } catch (error) {
-    if (
-      /permission denied|Operation not permitted|must be superuser to use mount/.test(String(error))
-    ) {
-      context.skip();
+// The fixture mounts Linux tmpfs and bind mounts and creates raw-byte symlinks.
+test.skipIf(process.platform !== "linux")(
+  "cross-filesystem move publishes before deleting only its copied source; bind deletion enters visible data",
+  async (context) => {
+    const changed = vi.fn();
+    const { root, data, run, temporary, operations, id } = await setup(changed);
+    const disk = join(root, "disk");
+    await mkdir(disk);
+    try {
+      await exec("mount", ["-t", "tmpfs", "-o", "size=1m", "tmpfs", disk]);
+    } catch (error) {
+      if (
+        /permission denied|Operation not permitted|must be superuser to use mount/.test(
+          String(error),
+        )
+      ) {
+        context.skip("Mount permission (CAP_SYS_ADMIN) is required for the EXDEV fixture");
+      }
+      throw error;
     }
-    throw error;
-  }
-  cleanups.push(async () => {
-    await exec("umount", [disk]);
-    expect((await stat(disk)).dev).toBe((await stat(root)).dev);
-    console.info("EXDEV fixture unmounted:", disk);
-  });
-  const sourceDevice = (await stat(disk)).dev;
-  const targetDevice = (await stat(root)).dev;
-  expect(sourceDevice).not.toBe(targetDevice);
-  console.info("EXDEV fixture:", { disk, root, sourceDevice, targetDevice });
-  await writeFile(join(disk, "source"), "cross-device");
-  await run("move", copy("disk/source", "moved"));
-  expect(await readFile(join(root, "moved"), "utf8")).toBe("cross-device");
-  await expect(lstat(join(disk, "source"))).rejects.toMatchObject({ code: "ENOENT" });
-  await symlink(Buffer.from([255]), join(disk, "link"));
-  await run("move", copy("disk/link", "moved-link"));
-  expect(await readlink(join(root, "moved-link"), { encoding: "buffer" })).toEqual(
-    Buffer.from([255]),
-  );
-  await symlink(disk, join(root, "disk-link"));
-  await run("move", copy("disk-link", "disk-link/relocated"));
-  expect(await readlink(join(disk, "relocated"))).toBe(disk);
-  await expect(lstat(join(root, "disk-link"))).rejects.toMatchObject({ code: "ENOENT" });
-  await mkdir(join(disk, "directory"), { mode: 0o750 });
-  await writeFile(join(disk, "directory/child"), "directory contents", { mode: 0o640 });
-  const directoryResult = await run("move", copy("disk/directory", "directory"));
-  expect(directoryResult).toMatchObject({
-    items: [{ outcome: "succeeded", completedItems: 2 }],
-  });
-  await expect(lstat(join(disk, "directory"))).rejects.toMatchObject({ code: "ENOENT" });
-  const directoryContent = await readFile(join(root, "directory/child"), "utf8");
-  const directoryMode = (await stat(join(root, "directory"))).mode & 0o777;
-  const childMode = (await stat(join(root, "directory/child"))).mode & 0o777;
-  expect(directoryContent).toBe("directory contents");
-  expect(directoryMode).toBe(0o750);
-  expect(childMode).toBe(0o640);
-  console.info("EXDEV directory result:", {
-    source: join(disk, "directory"),
-    target: join(root, "directory"),
-    sourceRemoved: true,
-    content: directoryContent,
-    directoryMode: directoryMode.toString(8),
-    childMode: childMode.toString(8),
-    completedItems: directoryResult.items[0]!.completedItems,
-  });
-
-  await mkdir(join(disk, "partial"));
-  await writeFile(join(disk, "partial/child"), "moved sibling");
-  await exec("mkfifo", [join(disk, "partial/pipe")]);
-  await expect(run("move", copy("disk/partial", "partial"))).rejects.toMatchObject({
-    outcome: "partial",
-    result: { items: [{ outcome: "partial", completedItems: 2 }] },
-  });
-  expect(await readFile(join(root, "partial/child"), "utf8")).toBe("moved sibling");
-  expect(await readdir(join(disk, "partial"))).toEqual(["pipe"]);
-  expect((await lstat(join(disk, "partial/pipe"))).isFIFO()).toBe(true);
-  expect(await readdir(join(root, "partial"))).toEqual(["child"]);
-
-  for (const change of ["replace", "rewrite"]) {
-    const path = `changed-${change}`;
-    await writeFile(join(disk, path), "copied version");
-    observeNextFile(temporary, (file) => {
-      const close = file.handle.close.bind(file.handle);
-      vi.spyOn(file.handle, "close").mockImplementationOnce(async () => {
-        await close();
-        if (change === "replace") await rename(join(disk, path), join(disk, `${path}-old`));
-        await writeFile(join(disk, path), "current source");
-      });
+    cleanups.push(async () => {
+      await exec("umount", [disk]);
+      expect((await stat(disk)).dev).toBe((await stat(root)).dev);
+      console.info("EXDEV fixture unmounted:", disk);
     });
-    await expect(run("move", copy(`disk/${path}`, path))).rejects.toMatchObject({
+    const sourceDevice = (await stat(disk)).dev;
+    const targetDevice = (await stat(root)).dev;
+    expect(sourceDevice).not.toBe(targetDevice);
+    console.info("EXDEV fixture:", { disk, root, sourceDevice, targetDevice });
+    await writeFile(join(disk, "source"), "cross-device");
+    await run("move", copy("disk/source", "moved"));
+    expect(await readFile(join(root, "moved"), "utf8")).toBe("cross-device");
+    await expect(lstat(join(disk, "source"))).rejects.toMatchObject({ code: "ENOENT" });
+    await symlink(Buffer.from([255]), join(disk, "link"));
+    await run("move", copy("disk/link", "moved-link"));
+    expect(await readlink(join(root, "moved-link"), { encoding: "buffer" })).toEqual(
+      Buffer.from([255]),
+    );
+    await symlink(disk, join(root, "disk-link"));
+    await run("move", copy("disk-link", "disk-link/relocated"));
+    expect(await readlink(join(disk, "relocated"))).toBe(disk);
+    await expect(lstat(join(root, "disk-link"))).rejects.toMatchObject({ code: "ENOENT" });
+    await mkdir(join(disk, "directory"), { mode: 0o750 });
+    await writeFile(join(disk, "directory/child"), "directory contents", { mode: 0o640 });
+    const directoryResult = await run("move", copy("disk/directory", "directory"));
+    expect(directoryResult).toMatchObject({
+      items: [{ outcome: "succeeded", completedItems: 2 }],
+    });
+    await expect(lstat(join(disk, "directory"))).rejects.toMatchObject({ code: "ENOENT" });
+    const directoryContent = await readFile(join(root, "directory/child"), "utf8");
+    const directoryMode = (await stat(join(root, "directory"))).mode & 0o777;
+    const childMode = (await stat(join(root, "directory/child"))).mode & 0o777;
+    expect(directoryContent).toBe("directory contents");
+    expect(directoryMode).toBe(0o750);
+    expect(childMode).toBe(0o640);
+    console.info("EXDEV directory result:", {
+      source: join(disk, "directory"),
+      target: join(root, "directory"),
+      sourceRemoved: true,
+      content: directoryContent,
+      directoryMode: directoryMode.toString(8),
+      childMode: childMode.toString(8),
+      completedItems: directoryResult.items[0]!.completedItems,
+    });
+
+    await mkdir(join(disk, "partial"));
+    await writeFile(join(disk, "partial/child"), "moved sibling");
+    await exec("mkfifo", [join(disk, "partial/pipe")]);
+    await expect(run("move", copy("disk/partial", "partial"))).rejects.toMatchObject({
       outcome: "partial",
-      code: "conflict",
-      result: { items: [{ completedItems: 1 }] },
+      result: { items: [{ outcome: "partial", completedItems: 2 }] },
     });
-    expect(await readFile(join(root, path), "utf8")).toBe("copied version");
-    expect(await readFile(join(disk, path), "utf8")).toBe("current source");
-    vi.restoreAllMocks();
-  }
+    expect(await readFile(join(root, "partial/child"), "utf8")).toBe("moved sibling");
+    expect(await readdir(join(disk, "partial"))).toEqual(["pipe"]);
+    expect((await lstat(join(disk, "partial/pipe"))).isFIFO()).toBe(true);
+    expect(await readdir(join(root, "partial"))).toEqual(["child"]);
 
-  const outside = join(data, "outside");
-  await mkdir(outside);
-  await writeFile(join(outside, "shared"), "delete");
-  const project = join(root, "project");
-  await mkdir(project);
-  const mounted = join(project, "data");
-  await mkdir(mounted);
-  await exec("mount", ["--bind", outside, mounted]);
-  cleanups.push(() => exec("umount", [mounted]));
-  let result: unknown;
-  try {
-    await run("delete", ["project"]);
-  } catch (error) {
-    result = error;
-  }
-  expect(result).toBeInstanceOf(OperationError);
-  expect(result).toMatchObject({ outcome: "partial" });
-  await expect(lstat(join(outside, "shared"))).rejects.toMatchObject({ code: "ENOENT" });
-  expect((await stat(mounted)).isDirectory()).toBe(true);
-
-  const source = join(disk, "unconfirmed-unlink");
-  await writeFile(source, "published before cancellation");
-  const unlink = fs.unlink.bind(fs);
-  let resume!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    resume = resolve;
-  });
-  let unlinked!: () => void;
-  const started = new Promise<void>((resolve) => {
-    unlinked = resolve;
-  });
-  vi.spyOn(fs, "unlink").mockImplementation(async (...args) => {
-    await unlink(...args);
-    if (args[0] === source) {
-      unlinked();
-      await gate;
+    for (const change of ["replace", "rewrite"]) {
+      const path = `changed-${change}`;
+      await writeFile(join(disk, path), "copied version");
+      observeNextFile(temporary, (file) => {
+        const close = file.handle.close.bind(file.handle);
+        vi.spyOn(file.handle, "close").mockImplementationOnce(async () => {
+          await close();
+          if (change === "replace") await rename(join(disk, path), join(disk, `${path}-old`));
+          await writeFile(join(disk, path), "current source");
+        });
+      });
+      await expect(run("move", copy(`disk/${path}`, path))).rejects.toMatchObject({
+        outcome: "partial",
+        code: "conflict",
+        result: { items: [{ completedItems: 1 }] },
+      });
+      expect(await readFile(join(root, path), "utf8")).toBe("copied version");
+      expect(await readFile(join(disk, path), "utf8")).toBe("current source");
+      vi.restoreAllMocks();
     }
-  });
-  syncBuiltinESMExports();
-  const controller = new AbortController();
-  const completedBefore = changed.mock.calls.length;
-  let snapshot: unknown;
-  try {
-    const response = operations.run(
-      "move",
-      id,
-      copy("disk/unconfirmed-unlink", "confirmed-target"),
-      controller.signal,
-    );
-    const rejected = response.catch((error: OperationError) => error);
-    await started;
-    controller.abort(new AppError("cancelled", "Cancel while unlink completion is held"));
-    const error = await rejected;
-    expect(error).toMatchObject({
-      outcome: "unknown",
-      result: { items: [{ outcome: "unknown", completedItems: 1 }] },
+
+    const outside = join(data, "outside");
+    await mkdir(outside);
+    await writeFile(join(outside, "shared"), "delete");
+    const project = join(root, "project");
+    await mkdir(project);
+    const mounted = join(project, "data");
+    await mkdir(mounted);
+    await exec("mount", ["--bind", outside, mounted]);
+    cleanups.push(() => exec("umount", [mounted]));
+    let result: unknown;
+    try {
+      await run("delete", ["project"]);
+    } catch (error) {
+      result = error;
+    }
+    expect(result).toBeInstanceOf(OperationError);
+    expect(result).toMatchObject({ outcome: "partial" });
+    await expect(lstat(join(outside, "shared"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await stat(mounted)).isDirectory()).toBe(true);
+
+    const source = join(disk, "unconfirmed-unlink");
+    await writeFile(source, "published before cancellation");
+    const unlink = fs.unlink.bind(fs);
+    let resume!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      resume = resolve;
     });
-    expect(error).toBeInstanceOf(OperationError);
-    snapshot = structuredClone((error as OperationError).result);
-    expect(await readFile(join(root, "confirmed-target"), "utf8")).toBe(
-      "published before cancellation",
-    );
-    await expect(lstat(source)).rejects.toMatchObject({ code: "ENOENT" });
-    let closed = false;
-    void operations.close().then(() => {
-      closed = true;
+    let unlinked!: () => void;
+    const started = new Promise<void>((resolve) => {
+      unlinked = resolve;
     });
-    await Promise.resolve();
-    expect(closed).toBe(false);
-    expect(changed).toHaveBeenCalledTimes(completedBefore);
-    resume();
-    await operations.close();
-    expect(changed).toHaveBeenCalledTimes(completedBefore + 1);
-    expect((error as OperationError).result).toEqual(snapshot);
-  } finally {
-    resume();
-    await operations.close();
-  }
-  console.info(
-    "EXDEV verified: file/link/directory moved; FIFO and changed sources retained; held unlink returned unknown and finished once",
-  );
+    vi.spyOn(fs, "unlink").mockImplementation(async (...args) => {
+      await unlink(...args);
+      if (args[0] === source) {
+        unlinked();
+        await gate;
+      }
+    });
+    syncBuiltinESMExports();
+    const controller = new AbortController();
+    const completedBefore = changed.mock.calls.length;
+    let snapshot: unknown;
+    try {
+      const response = operations.run(
+        "move",
+        id,
+        copy("disk/unconfirmed-unlink", "confirmed-target"),
+        controller.signal,
+      );
+      const rejected = response.catch((error: OperationError) => error);
+      await started;
+      controller.abort(new AppError("cancelled", "Cancel while unlink completion is held"));
+      const error = await rejected;
+      expect(error).toMatchObject({
+        outcome: "unknown",
+        result: { items: [{ outcome: "unknown", completedItems: 1 }] },
+      });
+      expect(error).toBeInstanceOf(OperationError);
+      snapshot = structuredClone((error as OperationError).result);
+      expect(await readFile(join(root, "confirmed-target"), "utf8")).toBe(
+        "published before cancellation",
+      );
+      await expect(lstat(source)).rejects.toMatchObject({ code: "ENOENT" });
+      let closed = false;
+      void operations.close().then(() => {
+        closed = true;
+      });
+      await Promise.resolve();
+      expect(closed).toBe(false);
+      expect(changed).toHaveBeenCalledTimes(completedBefore);
+      resume();
+      await operations.close();
+      expect(changed).toHaveBeenCalledTimes(completedBefore + 1);
+      expect((error as OperationError).result).toEqual(snapshot);
+    } finally {
+      resume();
+      await operations.close();
+    }
+    console.info(
+      "EXDEV verified: file/link/directory moved; FIFO and changed sources retained; held unlink returned unknown and finished once",
+    );
+  },
+);
+
+// POSIX links can retain target bytes that Windows Unicode paths cannot represent.
+test.skipIf(process.platform === "win32")("copy preserves raw-byte symlink targets", async () => {
+  const { root, run } = await setup();
+  await symlink(Buffer.from([255]), join(root, "source"));
+  await run("copy", copy("source", "target"));
+  expect(await readlink(join(root, "target"), { encoding: "buffer" })).toEqual(Buffer.from([255]));
 });

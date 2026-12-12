@@ -334,12 +334,11 @@ export interface ChannelParams {
   "file.read": { workspaceId: string; path: string; purpose: FileReadPurpose };
   "file.write": {
     workspaceId: string;
-    path: string;
     size: number;
-    createOnly: boolean;
   } & (
-    | { purpose: "save"; expectedRevision?: string }
-    | { purpose: "upload"; expectedTargetVersion?: string }
+    | { purpose: "save"; path: string; createOnly: boolean; expectedRevision?: string }
+    | { purpose: "upload"; path: string; createOnly: boolean; expectedTargetVersion?: string }
+    | { purpose: "attachment"; name: string }
   );
   "http.proxy": { port: number };
 }

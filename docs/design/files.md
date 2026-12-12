@@ -208,7 +208,7 @@ HTML 预览直接以当前稿件构造 `srcdoc`，只授予 iframe `sandbox="all
 
 ### 通道名额
 
-`open`、`text`、`image`、`download`、`save`、`upload` 共用每台设备 `transfersPerDevice` 个文件通道名额，通道清理完成前仍占用名额，超出时返回 `busy`。消费方变慢时来源暂停读取。帧格式、配对、server 的通道上限与空闲超时，以及读取完成的判定见[数据通道](protocol.md#数据通道)。
+`open`、`text`、`image`、`download`、`save`、`upload`、`attachment` 共用每台设备 `transfersPerDevice` 个文件通道名额，通道清理完成前仍占用名额，超出时返回 `busy`。消费方变慢时来源暂停读取。帧格式、配对、server 的通道上限与空闲超时，以及读取完成的判定见[数据通道](protocol.md#数据通道)。
 
 ## 变化监听
 

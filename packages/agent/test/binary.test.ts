@@ -1,4 +1,9 @@
-import { afterEach, expect, test } from "vitest";
+import type { AgentConfig } from "../src/config.js";
+import { tmpdir } from "node:os";
+import { afterEach, expect, test, vi } from "vitest";
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import { execFileSync } from "node:child_process";
 import {
   mkdtemp,
   mkdir,
@@ -25,8 +30,15 @@ const roots: string[] = [];
 afterEach(async () => {
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
 });
-async function setup() {
-  const home = await mkdtemp("/var/tmp/kiteline-binary-");
+async function setup(): Promise<{
+  home: string;
+  root: string;
+  config: AgentConfig;
+  id: string;
+  files: BinaryFiles;
+  signal: AbortSignal;
+}> {
+  const home = await mkdtemp(join(tmpdir(), "kiteline-binary-"));
   roots.push(home);
   const root = join(home, "project");
   await mkdir(root);
@@ -37,6 +49,272 @@ async function setup() {
   const files = new BinaryFiles(config, metadata, temporary);
   return { home, root, config, id, files, signal: new AbortController().signal };
 }
+
+function localDay(): string {
+  const date = new Date();
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+test("attachments use the device local date rather than the UTC day", async () => {
+  vi.stubEnv("TZ", "Pacific/Kiritimati");
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-01-01T12:30:00Z"));
+  try {
+    const { files, id, signal } = await setup();
+    const upload = await files.prepareAttachment(id, "image.png", 1, signal);
+    try {
+      expect(upload.path).toBe(".kiteline-attachments/2026-01-02/image.png");
+    } finally {
+      await upload.temporary.dispose();
+    }
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  }
+});
+
+test.each([
+  ["截图.png", "截图.png"],
+  ["报告 (1).pdf", "报告-1.pdf"],
+  ["截图_2026 + test.png", "截图-2026-test.png"],
+  ["日本語 한글 العربية e\u0301.png", "日本語-한글-العربية-e\u0301.png"],
+  ["a/b\\c?.png", "a-b-c.png"],
+  ["--résumé---日本語--.png", "résumé-日本語.png"],
+])("attachment name %s keeps international characters", async (name, expected) => {
+  const { files, id, signal } = await setup();
+  const upload = await files.prepareAttachment(id, name, 1, signal);
+  try {
+    expect(upload.path).toBe(`.kiteline-attachments/${localDay()}/${expected}`);
+  } finally {
+    await upload.temporary.dispose();
+  }
+});
+
+test("concurrent same-name attachments publish distinct final paths without overwriting", async () => {
+  const { files, id, root, signal } = await setup();
+  const uploads = await Promise.all(
+    ["one", "two", "tri"].map(async (body) => {
+      const upload = await files.prepareAttachment(id, "image.png", 3, signal);
+      await upload.temporary.write(Buffer.from(body), signal);
+      return upload;
+    }),
+  );
+  const folder = `.kiteline-attachments/${localDay()}`;
+  await writeFile(join(root, folder, "image-2.png"), "keep");
+  try {
+    const results = await Promise.all(uploads.map((upload) => files.save(upload, signal)));
+    expect(results.map((result) => result.path)).toEqual([
+      `${folder}/image.png`,
+      `${folder}/image-3.png`,
+      `${folder}/image-4.png`,
+    ]);
+    expect(
+      await Promise.all(results.map((result) => readFile(join(root, result.path), "utf8"))),
+    ).toEqual(["one", "two", "tri"]);
+    expect(await readFile(join(root, folder, "image-2.png"), "utf8")).toBe("keep");
+  } finally {
+    for (const upload of uploads) await upload.temporary.dispose();
+  }
+});
+
+const maximumAttachmentNameBytes = 255;
+const asciiExtensionPrefix = "a.";
+const unicodeExtensionPrefix = "文ab.";
+test.each([
+  {
+    label: "ASCII",
+    name:
+      asciiExtensionPrefix +
+      "b".repeat(maximumAttachmentNameBytes - Buffer.byteLength(asciiExtensionPrefix)),
+  },
+  {
+    label: "Unicode",
+    name:
+      unicodeExtensionPrefix +
+      "字".repeat(
+        (maximumAttachmentNameBytes - Buffer.byteLength(unicodeExtensionPrefix)) /
+          Buffer.byteLength("字"),
+      ),
+  },
+])(
+  "same-name attachments with a full-length $label extension publish both bodies",
+  async ({ name }) => {
+    const { files, id, root, signal } = await setup();
+    const bodies = ["first attachment", "second attachment"];
+    const uploads = await Promise.all(
+      bodies.map(async (body) => {
+        const upload = await files.prepareAttachment(id, name, Buffer.byteLength(body), signal);
+        await upload.temporary.write(Buffer.from(body), signal);
+        return upload;
+      }),
+    );
+    try {
+      const results = await Promise.all(uploads.map((upload) => files.save(upload, signal)));
+      expect(new Set(results.map((result) => result.path)).size).toBe(bodies.length);
+      expect(results.map((result) => result.path)).toContainEqual(
+        expect.stringMatching(/-2(?:\.|$)/),
+      );
+      for (const result of results) {
+        const filename = result.path.split("/").at(-1)!;
+        expect(Buffer.byteLength(filename)).toBeLessThanOrEqual(maximumAttachmentNameBytes);
+        expect(filename).not.toContain("\ufffd");
+      }
+      expect(
+        await Promise.all(results.map((result) => readFile(join(root, result.path), "utf8"))),
+      ).toEqual(bodies);
+    } finally {
+      for (const upload of uploads) await upload.temporary.dispose();
+    }
+  },
+);
+
+test.each([
+  [".", "file"],
+  ["..", "file"],
+  [".-", ".-"],
+  [". -", ".-"],
+  ["..-", "..-"],
+  [".. -", "..-"],
+])("attachment trimming preserves a valid component for %s", async (name, expected) => {
+  const { files, id, signal } = await setup();
+  const upload = await files.prepareAttachment(id, name, 1, signal);
+  try {
+    expect(upload.path).toBe(`.kiteline-attachments/${localDay()}/${expected}`);
+  } finally {
+    await upload.temporary.dispose();
+  }
+});
+
+// POSIX allows the device names that Windows must keep protected by the leading hyphen.
+test.skipIf(process.platform !== "win32").each(["-CON.txt", "-nul.txt", "-COM1.txt"])(
+  "attachment trimming does not create the Windows device name %s",
+  async (name) => {
+    const { files, id, signal } = await setup();
+    const upload = await files.prepareAttachment(id, name, 1, signal);
+    try {
+      expect(upload.path).toBe(`.kiteline-attachments/${localDay()}/${name}`);
+    } finally {
+      await upload.temporary.dispose();
+    }
+  },
+);
+
+test.each([
+  "a".repeat(400) + ".png",
+  "截图".repeat(100) + ".png",
+  "a." + "b".repeat(253),
+  "文ab." + "字".repeat(83),
+  "file." + "extension".repeat(40),
+  "截图",
+  "...",
+  "name.png...",
+])("attachment names remain valid complete components for %s", async (name) => {
+  const { files, id, root, signal } = await setup();
+  const upload = await files.prepareAttachment(id, name, 1, signal);
+  try {
+    const filename = upload.path.split("/").at(-1)!;
+    expect(Buffer.byteLength(filename)).toBeLessThanOrEqual(255);
+    expect(filename).toMatch(/^[\p{L}\p{M}\p{N}._-]+$/u);
+    expect(filename.endsWith(".")).toBe(false);
+    await upload.temporary.write(Buffer.from("x"), signal);
+    await files.save(upload, signal);
+    expect(await readFile(join(root, upload.path), "utf8")).toBe("x");
+  } finally {
+    await upload.temporary.dispose();
+  }
+});
+
+test.each(["root-file", "root-link", "ignore-directory", "ignore-link", "date-link"])(
+  "attachments reject an occupied %s without writing outside",
+  async (kind) => {
+    const { files, id, root, home, signal } = await setup();
+    const directory = join(root, ".kiteline-attachments");
+    const outside = join(home, "outside");
+    await mkdir(outside);
+    await writeFile(join(outside, "keep"), "keep");
+    if (kind === "root-file") await writeFile(directory, "keep");
+    else if (kind === "root-link")
+      await symlink(outside, directory, process.platform === "win32" ? "junction" : "dir");
+    else {
+      await mkdir(directory);
+      if (kind === "ignore-directory") await mkdir(join(directory, ".gitignore"));
+      if (kind === "ignore-link")
+        await symlink(join(outside, "keep"), join(directory, ".gitignore"), "file");
+      if (kind === "date-link")
+        await symlink(
+          outside,
+          join(directory, localDay()),
+          process.platform === "win32" ? "junction" : "dir",
+        );
+    }
+    await expect(files.prepareAttachment(id, "image.png", 1, signal)).rejects.toMatchObject({
+      code: "conflict",
+    });
+    expect(await readdir(outside)).toEqual(["keep"]);
+    expect(await readFile(join(outside, "keep"), "utf8")).toBe("keep");
+  },
+);
+
+test("attachment publication rejects a changed date directory", async () => {
+  const { files, id, root, signal } = await setup();
+  const upload = await files.prepareAttachment(id, "image.png", 1, signal);
+  try {
+    await upload.temporary.write(Buffer.from("x"), signal);
+    // Windows requires closing the staged file before its parent can be moved.
+    await upload.temporary.seal(0o600);
+    const directory = join(root, ".kiteline-attachments", localDay());
+    const originalEntries = await readdir(directory);
+    const movedDirectory = directory + "-old";
+    await rename(directory, movedDirectory);
+    await mkdir(directory);
+    await expect(files.save(upload, signal)).rejects.toMatchObject({ code: "conflict" });
+    expect(await readdir(directory)).toEqual([]);
+    expect(await readdir(movedDirectory)).toEqual(originalEntries);
+    expect(originalEntries).toHaveLength(1);
+    expect(await readFile(join(movedDirectory, originalEntries[0]!), "utf8")).toBe("x");
+  } finally {
+    await upload.temporary.dispose();
+  }
+});
+
+test("a partial ignore write cannot make the next attachment visible to ordinary Git staging", async () => {
+  const { files, id, root, signal } = await setup();
+  const ignore = join(root, ".kiteline-attachments/.gitignore");
+  const openFile = fs.open;
+  const opening = vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+    const file = await openFile(...args);
+    if (typeof args[0] === "string" && args[0].includes(".kiteline-ignore-") && args[1] === "wx") {
+      const writeFile = file.writeFile.bind(file);
+      file.writeFile = async () => {
+        await writeFile("partial");
+        throw Object.assign(new Error("No space left on device"), { code: "ENOSPC" });
+      };
+    }
+    return file;
+  });
+  syncBuiltinESMExports();
+  try {
+    await expect(files.prepareAttachment(id, "image.png", 1, signal)).rejects.toMatchObject({
+      code: "ENOSPC",
+    });
+    await expect(readFile(ignore)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    opening.mockRestore();
+    syncBuiltinESMExports();
+  }
+  const upload = await files.prepareAttachment(id, "image.png", 1, signal);
+  try {
+    await upload.temporary.write(Buffer.from("x"), signal);
+    await files.save(upload, signal);
+  } finally {
+    await upload.temporary.dispose();
+  }
+  expect(await readFile(ignore, "utf8")).toBe("*\n");
+  await writeFile(join(root, "keep.txt"), "keep");
+  execFileSync("git", ["init", "-q", root]);
+  execFileSync("git", ["-C", root, "add", "-A"]);
+  expect(execFileSync("git", ["-C", root, "ls-files"], { encoding: "utf8" })).toBe("keep.txt\n");
+});
 
 test("binary upload is independent of text limits and replaces only the confirmed link entry", async () => {
   const { root, id, files, signal } = await setup();
@@ -64,7 +342,8 @@ test("binary upload is independent of text limits and replaces only the confirme
   expect(await readFile(join(root, "shared"), "utf8")).toBe("original");
   const info = await lstat(join(root, "config"));
   expect(info.isFile()).toBe(true);
-  expect(info.mode & 0o777).toBe(0o666 & ~process.umask());
+  // Windows file permissions are governed by ACLs rather than POSIX mode bits.
+  if (process.platform !== "win32") expect(info.mode & 0o777).toBe(0o666 & ~process.umask());
   expect((await readdir(root)).filter((name) => name.startsWith(".kiteline-"))).toEqual([]);
   const competing = await files.prepare(id, "new", 3, true, undefined, signal);
   await competing.temporary.write(Buffer.from("new"), signal);
@@ -74,7 +353,8 @@ test("binary upload is independent of text limits and replaces only the confirme
   expect(await readFile(join(root, "new"), "utf8")).toBe("competitor");
 });
 
-test.each([0o600, 0o755, undefined])(
+// Windows files do not expose POSIX executable and group permission bits.
+test.skipIf(process.platform === "win32").each([0o600, 0o755, undefined])(
   "upload preserves regular target permissions: %s",
   async (mode) => {
     const { root, id, files, signal } = await setup();
@@ -119,7 +399,8 @@ test("upload cancellation and changed targets leave no published or temporary fi
   await expect(files.save(changed, signal)).rejects.toMatchObject({ code: "conflict" });
   await changed.temporary.dispose();
   expect(await readFile(path, "utf8")).toBe("external");
-  expect((await lstat(path)).mode & 0o777).toBe(0o600);
+  // Windows file permissions are governed by ACLs rather than POSIX mode bits.
+  if (process.platform !== "win32") expect((await lstat(path)).mode & 0o777).toBe(0o600);
   expect((await readdir(root)).filter((name) => name.startsWith(".kiteline-"))).toEqual([]);
 });
 

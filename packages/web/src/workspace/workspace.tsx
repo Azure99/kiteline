@@ -87,6 +87,7 @@ export function Workspace({
   controlsHost,
   toolsHost,
   navigationOpen,
+  uploadDialogOpen,
 }: {
   device: Device;
   workspace: WorkspaceInfo;
@@ -112,7 +113,8 @@ export function Workspace({
   controlsHost: HTMLDivElement | null;
   toolsHost: HTMLDivElement | null;
   navigationOpen: boolean;
-}) {
+  uploadDialogOpen: boolean;
+}): ReactNode {
   const { t } = useTranslation();
   const route = useRoute();
   const mobile = useMobile();

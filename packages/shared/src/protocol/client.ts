@@ -63,9 +63,10 @@ function httpError(status: number, body: unknown): ApiError {
 
 export function fileWriteReply(body: unknown, purpose: "upload"): UploadedFile;
 export function fileWriteReply(body: unknown, purpose: "save"): SavedFile;
+export function fileWriteReply(body: unknown, purpose: "attachment"): UploadedFile;
 export function fileWriteReply(
   body: unknown,
-  purpose: "save" | "upload",
+  purpose: "save" | "upload" | "attachment",
 ): UploadedFile | SavedFile {
   const reply = body as Reply<SavedFile> | null;
   if (isReply(reply)) {
@@ -74,7 +75,7 @@ export function fileWriteReply(
       if (
         typeof result?.path === "string" &&
         typeof result.size === "number" &&
-        (purpose === "upload" || typeof result.revision === "string")
+        (purpose !== "save" || typeof result.revision === "string")
       )
         return result;
     } else {
@@ -241,9 +242,9 @@ export function createApiClient(host: ClientHost): {
   async function fileChannel<K extends "file.read" | "file.write">(
     target: FileTarget,
     kind: K,
-    params: ContentParams<PublicChannelParams[K]>,
+    params: ContentParams<Exclude<PublicChannelParams[K], { purpose: "attachment" }>>,
     signal?: AbortSignal,
-  ) {
+  ): Promise<ChannelReady<FileMeta>> {
     const channelParams: PublicChannelParams["file.read" | "file.write"] = {
       workspaceId: target.workspaceId,
       path: target.path,

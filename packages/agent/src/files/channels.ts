@@ -19,22 +19,27 @@ import type { BinaryFiles, UploadWrite } from "./upload.js";
 import { connectChannel } from "../network.js";
 import type { MetadataStore } from "../metadata.js";
 
-type FileRequest = { workspaceId: string; path: string } & (
-  | { kind: "read"; purpose: FileReadPurpose }
+type FileRequest = { workspaceId: string } & (
+  | { kind: "read"; path: string; purpose: FileReadPurpose }
   | {
       kind: "save";
+      path: string;
       size: number;
       createOnly: boolean;
       expectedRevision?: string;
     }
   | {
       kind: "upload";
+      path: string;
       size: number;
       createOnly: boolean;
       expectedTargetVersion?: string;
     }
+  | { kind: "attachment"; name: string; size: number }
 );
-type WriteTransfer = { kind: "save"; value: TextWrite } | { kind: "upload"; value: UploadWrite };
+type WriteTransfer =
+  | { kind: "save"; value: TextWrite }
+  | { kind: "upload" | "attachment"; value: UploadWrite };
 type Transfer = { kind: "read"; value: FileRead } | WriteTransfer;
 type ChannelState = { phase: "preparing" } | { phase: "ready" | "streaming"; transfer: Transfer };
 interface Channel {
@@ -93,7 +98,11 @@ export class FileChannels {
     socket.on("error", () => this.cancel(id));
   }
 
-  private async prepare(channel: Channel, kind: string, params: Record<string, unknown>) {
+  private async prepare(
+    channel: Channel,
+    kind: string,
+    params: Record<string, unknown>,
+  ): Promise<void> {
     if (!channel.admitted) throw new AppError("busy", "Device file transfer limit reached");
     const request = parseRequest(kind, params);
     const signal = channel.controller.signal;
@@ -122,6 +131,16 @@ export class FileChannels {
             signal,
           ),
         };
+      } else if (request.kind === "attachment") {
+        transfer = {
+          kind: "attachment",
+          value: await this.binaryFiles.prepareAttachment(
+            request.workspaceId,
+            request.name,
+            request.size,
+            signal,
+          ),
+        };
       } else {
         transfer = {
           kind: "upload",
@@ -140,7 +159,7 @@ export class FileChannels {
         targetPath: transfer.value.path,
         contentType:
           request.kind === "save" ? "text/plain; charset=utf-8" : "application/octet-stream",
-        filename: request.path.split("/").at(-1)!,
+        filename: transfer.value.path.split("/").at(-1)!,
       };
     }
     // Keep late resources owned by the channel so cancellation can finish their cleanup.
@@ -194,17 +213,18 @@ export class FileChannels {
     this.finish(id, { graceful: true });
   }
 
-  private async completeWrite(id: string, channel: Channel, write: WriteTransfer) {
+  private async completeWrite(id: string, channel: Channel, write: WriteTransfer): Promise<void> {
     const signal = channel.controller.signal;
     let reply;
     try {
+      const result =
+        write.kind === "save"
+          ? await this.files.save(write.value, signal)
+          : await this.binaryFiles.save(write.value, signal);
       reply = {
         id,
         outcome: "succeeded",
-        result:
-          write.kind === "save"
-            ? await this.files.save(write.value, signal)
-            : await this.binaryFiles.save(write.value, signal),
+        result,
       };
     } catch (error) {
       reply = errorReply(id, error);
@@ -269,19 +289,29 @@ export class FileChannels {
 
 function parseRequest(kind: string, params: Record<string, unknown>): FileRequest {
   const workspaceId = string(params.workspaceId);
-  const path = string(params.path);
   const purpose = params.purpose;
   if (
     kind === "file.read" &&
     (purpose === "text" || purpose === "open" || purpose === "image" || purpose === "download")
   )
-    return { kind: "read", workspaceId, path, purpose };
-  if (kind !== "file.write" || (purpose !== "save" && purpose !== "upload"))
+    return { kind: "read", workspaceId, path: string(params.path), purpose };
+  if (
+    kind !== "file.write" ||
+    (purpose !== "save" && purpose !== "upload" && purpose !== "attachment")
+  )
     throw new AppError("unsupported", "Unsupported file channel purpose");
+  const size = integer(params.size, "size", 0, Number.MAX_SAFE_INTEGER);
+  if (purpose === "attachment")
+    return {
+      kind: "attachment",
+      workspaceId,
+      name: string(params.name),
+      size,
+    };
+  const path = string(params.path);
   const createOnly = params.createOnly;
   if (typeof createOnly !== "boolean")
     throw new AppError("invalid_argument", "Invalid save parameters");
-  const size = integer(params.size, "size", 0, Number.MAX_SAFE_INTEGER);
   if (purpose === "save") {
     if (params.expectedTargetVersion !== undefined)
       throw new AppError("invalid_argument", "Saving does not use a directory entry version");

@@ -1,4 +1,5 @@
-import { afterEach, expect, test, vi } from "vitest";
+import { tmpdir } from "node:os";
+import { afterEach, expect, test, vi, type Mock } from "vitest";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -12,8 +13,13 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-async function setup() {
-  const data = await mkdtemp("/var/tmp/kiteline-files-rpc-");
+async function setup(): Promise<{
+  root: string;
+  agent: Agent;
+  id: string;
+  changed: Mock<(workspaceId: string) => void>;
+}> {
+  const data = await mkdtemp(join(tmpdir(), "kiteline-files-rpc-"));
   cleanups.push(() => rm(data, { recursive: true, force: true }));
   const root = join(data, "workspace");
   await mkdir(root);

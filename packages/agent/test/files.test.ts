@@ -1,3 +1,4 @@
+import { tmpdir } from "node:os";
 import { afterEach, expect, test } from "vitest";
 import {
   mkdtemp,
@@ -5,6 +6,7 @@ import {
   writeFile,
   readFile,
   readlink,
+  readdir,
   lstat,
   rm,
   symlink,
@@ -21,8 +23,8 @@ const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
-async function setup() {
-  const data = await mkdtemp("/var/tmp/kiteline-files-test-");
+async function setup(): Promise<{ root: string; data: string; id: string; files: Files }> {
+  const data = await mkdtemp(join(tmpdir(), "kiteline-files-test-"));
   cleanups.push(() => rm(data, { recursive: true, force: true }));
   const root = join(data, "workspace");
   await mkdir(root);
@@ -40,15 +42,13 @@ async function setup() {
 
 test("Files preserves UTF-8 paths and browses accessible links outside its workspace", async () => {
   const { files, id, root, data } = await setup();
-  const name = "  中文\nnotes.txt ";
+  const name = "  中文 notes.txt";
   await files.create(id, name, "file");
-  await writeFile(Buffer.concat([Buffer.from(root + "/"), Buffer.from([255])]), "raw");
   await mkdir(join(data, "external"));
   await writeFile(join(data, "external/visible"), "outside");
   await symlink("../external", join(root, "link"));
   const page = await files.list(id, ".");
   expect(page.entries.items.find((entry) => entry.name === name)?.path).toBe(name);
-  expect(page.entries.items.find((entry) => entry.unavailableReason)?.path).toBeNull();
   const external = await files.list(id, "link");
   expect(external.resolvedPath).toBe(join(data, "external"));
   expect(external.entries.items[0]?.path).toBe("link/visible");
@@ -70,10 +70,17 @@ test("concurrent exclusive publications never replace an existing name or dangli
   expect(replies.filter((result) => result.status === "fulfilled")).toHaveLength(1);
   expect(await readFile(join(root, "target"), "utf8")).toBe("A");
   expect(await readFile(join(root, "b"), "utf8")).toBe("B");
+  await expect(files.create(id, "target", "file")).rejects.toMatchObject({ code: "EEXIST" });
+  expect(await readFile(join(root, "target"), "utf8")).toBe("A");
   await symlink("missing", join(root, "dangling"));
   await expect(files.rename(id, "b", "dangling")).rejects.toMatchObject({ code: "EEXIST" });
   await expect(files.create(id, "dangling", "file")).rejects.toMatchObject({ code: "EEXIST" });
   expect(await readlink(join(root, "dangling"))).toBe("missing");
+  await expect(lstat(join(root, "missing"))).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await readFile(join(root, "b"), "utf8")).toBe("B");
+  await files.create(id, "created", "file");
+  expect(await readFile(join(root, "created"), "utf8")).toBe("");
+  expect((await readdir(root)).sort()).toEqual(["b", "created", "dangling", "target"]);
 });
 
 test("root protection applies to the directory entry and copy names use actual directory contents", async () => {
@@ -124,7 +131,8 @@ test("pagination budgets final relative paths through long links without losing 
   const outside = join(data, "outside");
   await mkdir(outside);
   for (let i = 0; i < 500; i++) await writeFile(join(outside, `file-${i}`), "");
-  const prefix = Array.from({ length: 12 }, (_, i) => `${i}-${"\u0001".repeat(197)}`).join("/");
+  const segment = process.platform === "win32" ? "界".repeat(66) : "\u0001".repeat(197);
+  const prefix = Array.from({ length: 12 }, (_, i) => `${i}-${segment}`).join("/");
   await mkdir(join(root, prefix), { recursive: true });
   const path = prefix + "/link";
   await symlink(outside, join(root, path));
@@ -141,3 +149,17 @@ test("pagination budgets final relative paths through long links without losing 
   } while (cursor);
   expect(names.size).toBe(500);
 });
+
+// POSIX filenames can contain newline, trailing space and invalid UTF-8 bytes.
+test.skipIf(process.platform === "win32")(
+  "Files keeps POSIX names and raw-byte entries distinct",
+  async () => {
+    const { files, id, root } = await setup();
+    const name = "  中文\nnotes.txt ";
+    await files.create(id, name, "file");
+    await writeFile(Buffer.concat([Buffer.from(root + "/"), Buffer.from([255])]), "raw");
+    const page = await files.list(id, ".");
+    expect(page.entries.items.find((entry) => entry.name === name)?.path).toBe(name);
+    expect(page.entries.items.find((entry) => entry.unavailableReason)?.path).toBeNull();
+  },
+);

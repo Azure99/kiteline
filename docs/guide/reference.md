@@ -324,6 +324,10 @@ agent 数据目录中的 `agent.json`、`connection.json`、`temporary-files.jso
 | `%ProgramFiles%\kiteline-agent\deploy\kiteline-agent.xml`  | WinSW 示例                     |
 | `%LOCALAPPDATA%\kiteline-agent\`                           | 默认的 agent 数据目录          |
 
+### 工作区附件
+
+撰写框的附件保存在 `<工作区根>/.kiteline-attachments/YYYY-MM-DD/原名`（日期按设备本地时区）。新建附件根目录自带内容为 `*` 的 `.gitignore`，普通 Git 暂存不会纳入新附件；重名文件自动加序号，例如 `image-2.png`；文件名保留各国文字，空白和符号换成 `-`。
+
 ### agent 数据目录
 
 | 文件                               | 内容                                                       |

@@ -89,10 +89,12 @@ import { GitActions } from "./git/actions";
 import { DraftStore, isDirty } from "./files/drafts";
 import { DraftView } from "./files/draft-view";
 import { OpenFiles } from "./files/open-files";
+import { Uploads, uploadSummary } from "./files/uploads";
 import { UploadDialog } from "./files/upload-dialog";
-import { ComposeProvider, type ComposeUpload } from "./terminal/compose";
+import { attachmentResultLabel } from "./files/attachment-status";
+import { ComposeProvider } from "./terminal/compose";
+import { preventFileNavigation } from "./files/input";
 import { ComposeDrafts } from "./terminal/compose-drafts";
-import { deviceAbsolutePath } from "./files/paths";
 import { FileOperationDialog, type FileAction } from "./files/operation-dialog";
 import { PortDialog } from "./devices/port-dialog";
 import { ReleaseNotice } from "./components/release-notice";
@@ -177,6 +179,7 @@ export function Workbench({
     [drafts],
   );
   useEffect(trackViewport, []);
+  useEffect(preventFileNavigation, []);
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [sidebarWidth, setSidebarWidth] = useState<number>();
@@ -353,18 +356,29 @@ function SignedInWorkbench({
   const [action, setAction] = useState<DeviceAction>();
   const [portDevice, setPortDevice] = useState<string>();
   const [notificationsChanging, setNotificationsChanging] = useState(false);
-  const [uploads, setUploads] = useState<
-    {
-      id: string;
-      deviceId: string;
-      workspaceId: string;
-      folder: string;
-      files: File[];
-      label: string;
-      compose?: Pick<ComposeUpload, "onWritten" | "finalFocus">;
-    }[]
-  >([]);
-  const [activeUpload, setActiveUpload] = useState<string>();
+  const [uploads] = useState(
+    () =>
+      new Uploads((batch, result) => {
+        emit("kiteline:file-written", {
+          deviceId: batch.deviceId,
+          workspaceId: batch.workspaceId,
+          path: result.path,
+        });
+      }),
+  );
+  const uploadState = useSyncExternalStore(uploads.subscribe, uploads.snapshot);
+  useEffect(() => () => uploads.dispose(), [uploads]);
+  const uploadsBusy = uploadState.batches.some((batch) => batch.busy);
+  useEffect(() => {
+    if (!uploadsBusy) return;
+    const unload = (event: BeforeUnloadEvent): void => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", unload);
+    return () => window.removeEventListener("beforeunload", unload);
+  }, [uploadsBusy]);
+
   const [fileOperation, setFileOperation] = useState<{
     deviceId: string;
     workspaceId: string;
@@ -649,6 +663,7 @@ function SignedInWorkbench({
             controlsHost={workspaceControls}
             toolsHost={workspaceTools}
             navigationOpen={mobile && mobileNavigation}
+            uploadDialogOpen={uploadState.activeId !== undefined}
             onOperation={(action, folder) =>
               setFileOperation({
                 deviceId: device.id,
@@ -660,41 +675,31 @@ function SignedInWorkbench({
               })
             }
             onUpload={(files, folder) => {
-              const id = newId();
-              setUploads((old) => [
-                ...old,
+              const id = uploads.add(
                 {
-                  id,
                   deviceId: device.id,
                   workspaceId: workspace.id,
-                  folder,
                   files,
                   label: `${device.name} / ${workspace.name} / ${folder}`,
                 },
-              ]);
-              setActiveUpload(id);
+                { purpose: "upload", folder },
+              );
+              uploads.show(id);
             }}
           />
         </ViewBoundary>
       );
     }
-    return <DeviceDetail key={device.id} device={device} actions={deviceActions} />;
-  }
-  function startComposeUpload({ workspacePath, onWritten, finalFocus, ...request }: ComposeUpload) {
-    const id = newId();
-    setUploads((old) => [
-      ...old,
-      {
-        id,
-        folder: ".",
-        ...request,
-        compose: {
-          onWritten: (path) => onWritten(deviceAbsolutePath(workspacePath, path)),
-          finalFocus,
-        },
-      },
-    ]);
-    setActiveUpload(id);
+    return (
+      <DeviceDetail
+        key={device.id}
+        device={device}
+        actions={deviceActions}
+        sessions={deviceSessions[device.id]}
+        sessionListErrors={sessionListErrors}
+        covered={mainContentCovered}
+      />
+    );
   }
   return (
     <ComposeProvider drafts={composeDrafts} upload={startComposeUpload}>
@@ -782,12 +787,21 @@ function SignedInWorkbench({
               <MenuTrigger render={<Button variant="ghost" className="w-full justify-start" />}>
                 <Settings />
                 <span className="flex-1 text-left">{t(($) => $.shell.settings)}</span>
-                {!!uploads.length && (
+                {!!uploadState.batches.length && (
                   <span
-                    aria-label={t(($) => $.shell.uploadStatus, { count: uploads.length })}
-                    className="text-xs text-primary"
+                    aria-label={t(($) => $.shell.uploadStatus, {
+                      count: uploadState.batches.length,
+                    })}
+                    className={
+                      uploadState.batches.some((batch) => {
+                        const summary = uploadSummary(batch);
+                        return summary.failed + summary.unknown > 0;
+                      })
+                        ? "text-xs text-destructive"
+                        : "text-xs text-primary"
+                    }
                   >
-                    {uploads.length}
+                    {uploadState.batches.length}
                   </span>
                 )}
               </MenuTrigger>
@@ -838,14 +852,55 @@ function SignedInWorkbench({
                 <div className="my-1 border-t border-border" />
                 <AppearanceOptions />
                 <div className="my-1 border-t border-border" />
-                {uploads.map((item) => (
-                  <MenuItem key={item.id} onClick={() => setActiveUpload(item.id)}>
-                    <Upload />
-                    <span className="min-w-0 break-all" title={item.label}>
-                      {item.label} · {item.files.length.toLocaleString(i18n.resolvedLanguage)}
-                    </span>
-                  </MenuItem>
-                ))}
+                {uploadState.batches.map((item) => {
+                  const summary = uploadSummary(item);
+                  const failed = summary.failed + summary.unknown > 0;
+                  const destination =
+                    item.source.purpose === "attachment"
+                      ? t(($) => $.files.attachDestination, { target: item.label })
+                      : t(($) => $.files.uploadDestination, { target: item.label });
+                  let status: string;
+                  const attachmentLabel =
+                    item.source.purpose === "attachment"
+                      ? attachmentResultLabel(t, summary)
+                      : undefined;
+                  if (attachmentLabel) status = attachmentLabel;
+                  else if (item.busy) status = t(($) => $.files.batchInProgress);
+                  else if (summary.failed && summary.unknown)
+                    status = t(($) => $.files.batchMixedResults, {
+                      failed: summary.failed,
+                      unknown: summary.unknown,
+                    });
+                  else if (summary.unknown) status = t(($) => $.files.resultUnconfirmed);
+                  else if (summary.failed)
+                    status = t(($) => $.files.attachFailed, { count: summary.failed });
+                  else if (item.cancelled) status = t(($) => $.common.cancelled);
+                  else status = t(($) => $.files.notUploaded);
+                  return (
+                    <MenuItem key={item.id} onClick={() => uploads.show(item.id)}>
+                      {failed ? <CircleAlert className="text-destructive" /> : <Upload />}
+                      <span
+                        className="block min-w-0 max-w-[min(20rem,calc(100vw_-_5rem))] text-xs"
+                        title={item.label}
+                      >
+                        <span className="block truncate">{destination}</span>
+                        <span className="block truncate">
+                          {t(($) => $.files.batchFiles, {
+                            name: item.files[0]?.name ?? "",
+                            count: item.files.length,
+                          })}
+                        </span>
+                        <span
+                          className={
+                            failed ? "block text-destructive" : "block text-muted-foreground"
+                          }
+                        >
+                          {status}
+                        </span>
+                      </span>
+                    </MenuItem>
+                  );
+                })}
                 <MenuItem onClick={() => void onSignOut()}>
                   <LogOut />
                   {t(($) => $.shell.logout)}
@@ -1012,25 +1067,12 @@ function SignedInWorkbench({
           />
         )}
       </Dialog>
-      {uploads.map((item) => (
+      {uploadState.batches.map((batch) => (
         <UploadDialog
-          key={item.id}
-          {...item}
-          open={activeUpload === item.id}
-          onHide={() => setActiveUpload(undefined)}
-          onClose={() => {
-            setUploads((old) => old.filter((upload) => upload !== item));
-            setActiveUpload(undefined);
-          }}
-          finalFocus={item.compose?.finalFocus}
-          onWritten={(path) => {
-            emit("kiteline:file-written", {
-              deviceId: item.deviceId,
-              workspaceId: item.workspaceId,
-              path,
-            });
-            item.compose?.onWritten(path);
-          }}
+          key={batch.id}
+          batch={batch}
+          uploads={uploads}
+          open={uploadState.activeId === batch.id}
         />
       ))}
       {fileOperation && (

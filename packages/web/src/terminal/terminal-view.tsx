@@ -14,6 +14,9 @@ import {
 } from "react";
 import { ArrowDown, ClipboardPaste, Copy, PenLine, TextSelect, X } from "lucide-react";
 import { ComposePanel, isComposeShortcut, useComposeDraft } from "./compose";
+import { droppedFiles, hasFiles, pastedFiles } from "../files/input";
+import { startComposeUpload } from "./compose-files";
+import { attachmentResultLabel } from "../files/attachment-status";
 import { appModifier } from "../lib/app-modifier";
 import {
   TerminalScreens,
@@ -137,9 +140,31 @@ export function TerminalView({
     return () => window.clearTimeout(timer);
   }, [copyNotice]);
   const contextMenu = useRef<ContextMenuPrimitive.Root.Actions>(null);
-  const [composeOpen, setComposeOpen] = useState(false);
-  const composeEditor = useRef<HTMLTextAreaElement>(null);
-  const { draft, text: composeDraft } = useComposeDraft(deviceId, workspaceId, sessionId);
+  const {
+    draft,
+    text: composeDraft,
+    open: composeOpen,
+    uploads,
+  } = useComposeDraft(deviceId, workspaceId, sessionId);
+  const composeEditor = draft.editor;
+  useSyncExternalStore(uploads.subscribe, uploads.snapshot);
+  const attachment = uploads.attachmentSummary(draft.target);
+  const hasAttachmentProblem = attachment.failed > 0 || attachment.unknown > 0;
+  useLayoutEffect(() => draft.observeView(() => visible), [draft, visible]);
+  useEffect(() => () => draft.setOpen(false), [draft]);
+  const [directoryDrop, setDirectoryDrop] = useState(false);
+  function attachFiles(files: File[]): void {
+    if (!files.length) return;
+    setDirectoryDrop(false);
+    openCompose();
+    void startComposeUpload({
+      draft,
+      uploads,
+      workspacePath,
+      files,
+      label: `${deviceName} / ${sessionName} / ${workspacePath}`,
+    });
+  }
   function openCompose() {
     flushSync(() => setComposeOpen(true));
     composeEditor.current?.focus();
@@ -306,10 +331,60 @@ export function TerminalView({
     },
     [mobile, terminal],
   );
+  const noticeBatch = attachment.batch;
+  const attachmentLabel =
+    attachmentResultLabel(t, attachment) ??
+    t(($) => $.files.attaching, { count: attachment.pending });
+  const attachmentNotice = directoryDrop ? (
+    <div role="status">
+      <button
+        type="button"
+        className="block w-full whitespace-nowrap text-left text-xs text-destructive"
+        aria-label={t(($) => $.files.dismissDirectoryDrop)}
+        onClick={() => setDirectoryDrop(false)}
+      >
+        {t(($) => $.files.directoryDropUnsupported)}
+      </button>
+    </div>
+  ) : noticeBatch && (hasAttachmentProblem || attachment.pending > 0) ? (
+    <button
+      type="button"
+      className={cn(
+        "block w-full text-left text-xs",
+        hasAttachmentProblem ? "whitespace-normal break-words" : "whitespace-nowrap",
+        hasAttachmentProblem ? "text-destructive" : "text-muted-foreground",
+      )}
+      onClick={() => uploads.show(noticeBatch.id)}
+      title={attachmentLabel}
+    >
+      {attachmentLabel}
+    </button>
+  ) : undefined;
   return (
     <section
       className="terminal-surface relative flex min-h-0 flex-1 flex-col"
       aria-label={t(($) => $.terminal.display)}
+      onPasteCapture={(event) => {
+        const files = pastedFiles(event.clipboardData);
+        if (!files) return;
+        event.preventDefault();
+        event.stopPropagation();
+        attachFiles(files);
+      }}
+      onDragOver={(event) => {
+        if (hasFiles(event.dataTransfer)) event.preventDefault();
+      }}
+      onDrop={(event) => {
+        const dropped = droppedFiles(event.dataTransfer);
+        if (dropped.kind === "text") return;
+        event.preventDefault();
+        event.stopPropagation();
+        setDirectoryDrop(false);
+        if (dropped.kind === "directory") {
+          openCompose();
+          setDirectoryDrop(true);
+        } else attachFiles(dropped.files);
+      }}
       onKeyDownCapture={(event) => {
         if (!isComposeShortcut(event) || event.nativeEvent.isComposing) return;
         event.preventDefault();
@@ -492,10 +567,10 @@ export function TerminalView({
         <ComposePanel
           deviceId={deviceId}
           workspaceId={workspaceId}
-          workspacePath={workspacePath}
           sessionId={sessionId}
           sessionName={sessionName}
-          label={`${deviceName} / ${sessionName} / ${workspacePath}`}
+          onFiles={attachFiles}
+          attachmentNotice={attachmentNotice}
           mobile={mobile}
           onSend={
             inputAvailable

@@ -259,10 +259,12 @@ Agent 根据 `rpcTraits.deadline` 选择 `rpcTimeout`、`searchTimeout` 或 `git
 
 - `terminal.attach`：由 `POST …/channels` 创建，浏览器或 CLI 用 WebSocket `/api/channels/:channelId/terminal` 加入；agent 处理代码为 `packages/agent/src/terminal/channels.ts`。
 - `file.read`：`purpose` 为 `open`、`text`、`image` 时由 `POST …/channels` 创建，浏览器用 `GET /api/channels/:channelId/content` 接收；`purpose` 为 `download` 时由 `GET /api/devices/:deviceId/download` 在内部创建。agent 处理代码为 `packages/agent/src/files/channels.ts`。
-- `file.write`：`purpose` 为 `save`、`upload`，由 `POST …/channels` 创建，浏览器用 `PUT /api/channels/:channelId/content` 发送。
+- `file.write`：`purpose` 为 `save`、`upload`、`attachment`，由 `POST …/channels` 创建，浏览器用 `PUT /api/channels/:channelId/content` 发送。
 - `http.proxy`：由 `/proxy/`、`/absproxy/` 请求在内部创建；agent 处理代码为 `packages/agent/src/http/channels.ts`。
 
-公开的 `POST …/channels` 只接受前三种。文件 purpose 必须是字符串：读取接受 `open`、`text`、`image`，写入接受 `save`、`upload`；`download` 只由下载入口创建。不支持的 kind 或 purpose 在检查设备在线状态和通道配额前以 `unsupported` 拒绝。参数见 `packages/shared/src/protocol/index.ts` 的 `ChannelParams`，`meta` 见同文件的 `TerminalMeta` 和 `FileMeta`。
+公开的 `POST …/channels` 只接受前三种。文件 purpose 必须是字符串：读取接受 `open`、`text`、`image`，写入接受 `save`、`upload`、`attachment`；`download` 只由下载入口创建。不支持的 kind 或 purpose 在检查设备在线状态和通道配额前以 `unsupported` 拒绝。参数见 `packages/shared/src/protocol/index.ts` 的 `ChannelParams`，`meta` 见同文件的 `TerminalMeta` 和 `FileMeta`。
+
+撰写附件复用 `file.write` 的 `attachment` 用途：网页传工作区、原名及大小，设备按本地日期选择附件目录，在已有发布锁内为同名文件加序号；最终相对路径以成功回执为准，不依赖会话存续。网页用来源工作区的绝对目录拼接回执路径后插入草稿。
 
 ### 建立
 

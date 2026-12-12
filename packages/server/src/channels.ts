@@ -41,7 +41,7 @@ type FileWriteRequest = {
   kind: "file.write";
   params: Record<string, unknown> & {
     workspaceId: string;
-    path: string;
+    path?: string;
     purpose: FileWritePurpose;
     size: number;
   };
@@ -60,17 +60,26 @@ function parsePublicRequest(
     throw new AppError("unsupported", "Unsupported data channel");
   const workspaceId = string(params.workspaceId);
   if (kind === "terminal.attach") return { kind, params: { ...params, workspaceId } };
-  const path = string(params.path);
   const purpose = params.purpose;
   if (kind === "file.read") {
     if (purpose !== "open" && purpose !== "text" && purpose !== "image")
       throw new AppError("unsupported", "Unsupported file purpose");
-    return { kind, params: { ...params, workspaceId, path, purpose } };
+    return { kind, params: { ...params, workspaceId, path: string(params.path), purpose } };
   }
-  if (purpose !== "save" && purpose !== "upload")
+  if (purpose !== "save" && purpose !== "upload" && purpose !== "attachment")
     throw new AppError("unsupported", "Unsupported file purpose");
   const size = integer(params.size, "size", 0, Number.MAX_SAFE_INTEGER);
-  return { kind, params: { ...params, workspaceId, path, purpose, size } };
+  if (purpose === "attachment")
+    return {
+      kind,
+      params: {
+        workspaceId,
+        name: string(params.name),
+        purpose,
+        size,
+      },
+    };
+  return { kind, params: { ...params, workspaceId, path: string(params.path), purpose, size } };
 }
 
 function parseReady(text: string): Record<string, unknown> {

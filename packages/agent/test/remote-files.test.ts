@@ -1,12 +1,21 @@
+import { tmpdir } from "node:os";
+import { execFileSync } from "node:child_process";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
-import { limits, type Reply, type SavedFile, type UploadedFile } from "@kiteline/shared/protocol";
-import { fileDownloadPath } from "@kiteline/shared/protocol/client";
+import {
+  limits,
+  type Reply,
+  type SavedFile,
+  type UploadedFile,
+  type Workspace,
+} from "@kiteline/shared/protocol";
+import { fileDownloadPath, fileWriteReply } from "@kiteline/shared/protocol/client";
 import { client } from "../../cli/src/client.js";
 import { serverFixture } from "../../server/test/fixture.js";
 import { Agent } from "../src/agent.js";
-import { stateFiles } from "../src/config.js";
+import { stateFiles, type AgentConfig } from "../src/config.js";
+import { withPublicationLock } from "../src/files/publish.js";
 import { testConfig } from "./support/config.js";
 
 const cleanups: (() => Promise<unknown>)[] = [];
@@ -14,10 +23,20 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-async function fixture() {
+async function fixture(): Promise<{
+  api: ReturnType<typeof client>;
+  agent: Agent;
+  workspace: Workspace;
+  config: AgentConfig;
+  workspacePath: string;
+  target: (path: string) => { deviceId: string; workspaceId: string; path: string };
+  put: (channelId: string, body: Buffer) => Promise<Reply<SavedFile | UploadedFile>>;
+  temporaryRecords: () => Promise<unknown>;
+  online: () => "online" | "offline" | undefined;
+}> {
   const server = await serverFixture();
   cleanups.push(server.close);
-  const root = await mkdtemp("/var/tmp/kiteline-remote-files-");
+  const root = await mkdtemp(join(tmpdir(), "kiteline-remote-files-"));
   cleanups.push(() => rm(root, { recursive: true, force: true }));
   const workspacePath = join(root, "workspace");
   await mkdir(workspacePath);
@@ -53,10 +72,49 @@ async function fixture() {
       },
       (response) => response.json() as Promise<Reply<SavedFile | UploadedFile>>,
     );
-  const temporaryRecords = async () =>
-    JSON.parse(await readFile(join(config.dataDir, stateFiles.temporaryFiles), "utf8"));
-  return { api, config, workspacePath, target, put, temporaryRecords, online };
+  // This internal observer must not hold a Windows read handle across cleanup's rename.
+  const temporaryRecords = () =>
+    withPublicationLock(async () =>
+      JSON.parse(await readFile(join(config.dataDir, stateFiles.temporaryFiles), "utf8")),
+    );
+  return { api, agent, workspace, config, workspacePath, target, put, temporaryRecords, online };
 }
+
+test("attachment channels need no session and return their final dated relative paths", async () => {
+  const f = await fixture();
+  const open = (name: string) =>
+    f.api.openChannel(f.target("").deviceId, "file.write", {
+      workspaceId: f.workspace.id,
+      purpose: "attachment",
+      name,
+      size: 4,
+    });
+  const date = new Date();
+  const folder = `.kiteline-attachments/${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  const paths: string[] = [];
+  for (const filename of ["截图.png", "截图-2.png"]) {
+    const ready = await open("截图.png");
+    const result = fileWriteReply(
+      await f.put(ready.channelId, Buffer.from([0, 1, 2, 255])),
+      "attachment",
+    );
+    expect(result).toEqual({ path: `${folder}/${filename}`, size: 4 });
+    const path = join(f.workspace.path, result.path);
+    expect(await readFile(path)).toEqual(Buffer.from([0, 1, 2, 255]));
+    paths.push(path);
+    await expect.poll(f.temporaryRecords).toEqual([]);
+  }
+  expect(new Set(paths).size).toBe(2);
+  expect(await readFile(join(f.workspacePath, ".kiteline-attachments/.gitignore"), "utf8")).toBe(
+    "*\n",
+  );
+  await writeFile(join(f.workspacePath, "keep.txt"), "keep");
+  execFileSync("git", ["init", "-q", f.workspacePath]);
+  execFileSync("git", ["-C", f.workspacePath, "add", "-A"]);
+  expect(execFileSync("git", ["-C", f.workspacePath, "ls-files"], { encoding: "utf8" })).toBe(
+    "keep.txt\n",
+  );
+}, 15000);
 
 test.each([
   {

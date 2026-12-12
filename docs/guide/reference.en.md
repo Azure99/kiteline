@@ -324,6 +324,10 @@ See [Uninstall](devices.en.md#uninstall) for files retained after removal. If up
 | `%ProgramFiles%\kiteline-agent\deploy\kiteline-agent.xml`  | WinSW example                                               |
 | `%LOCALAPPDATA%\kiteline-agent\`                           | Default agent data directory                                |
 
+### Workspace attachments
+
+Draft attachments are saved in `<workspace root>/.kiteline-attachments/YYYY-MM-DD/original-name` using the device’s local date. A newly created attachment root includes a `.gitignore` containing `*`, so ordinary Git staging ignores new attachments. Duplicate names receive a number, such as `image-2.png`. Names retain international letters; whitespace and symbols become `-`.
+
 ### Agent data directory
 
 | File                               | Content                                                                                   |

@@ -332,25 +332,20 @@ export function FileBrowser({
     <div
       className={contentVisible ? "flex min-h-0 flex-1 flex-col" : "hidden"}
       onDragOverCapture={(event) => {
-        if (!event.dataTransfer.types.includes("Files")) return;
+        if (!hasFiles(event.dataTransfer)) return;
         event.preventDefault();
         event.stopPropagation();
         event.dataTransfer.dropEffect = enabled ? "copy" : "none";
       }}
       onDropCapture={(event) => {
-        if (!event.dataTransfer.types.includes("Files")) return;
+        if (!hasFiles(event.dataTransfer)) return;
         event.preventDefault();
         event.stopPropagation();
         if (!enabled) return;
-        if (
-          Array.from(event.dataTransfer.items).some((item) => item.webkitGetAsEntry()?.isDirectory)
-        ) {
-          setDirectoryDrop(true);
-          return;
-        }
-        setDirectoryDrop(false);
-        const files = Array.from(event.dataTransfer.files);
-        if (files.length) onUpload(files, folder);
+        const dropped = droppedFiles(event.dataTransfer);
+        if (dropped.kind === "text") return;
+        setDirectoryDrop(dropped.kind === "directory");
+        if (dropped.kind === "files" && dropped.files.length) onUpload(dropped.files, folder);
       }}
     >
       <ToolSidebar visible={searching}>

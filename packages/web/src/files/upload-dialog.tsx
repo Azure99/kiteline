@@ -1,6 +1,6 @@
 import { ErrorNotice } from "../components/error-notice";
 import { useTranslation } from "react-i18next";
-import { useEffect, useRef, useState, type ComponentProps } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Upload } from "lucide-react";
 import type { FileInspection } from "@kiteline/shared/protocol";
 import { Button } from "../components/ui/button";
@@ -12,149 +12,36 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../components/ui/dialog";
-import { ApiError, rpc } from "../lib/api";
+import { rpc } from "../lib/api";
 import { FileTargetActions, FileTargetConflictDialog } from "./conflict-dialog";
-import { uploadFile } from "./content";
-import { childPath } from "./paths";
+import { uploadSummary, type UploadBatch, type UploadRow, type Uploads } from "./uploads";
+import { attachmentResultLabel } from "./attachment-status";
 import { formatBytes } from "./format";
 
-interface UploadRow {
-  id: number;
-  file: File;
-  path: string;
-  version?: string;
-  sent: number;
-  status: "pending" | "sending" | "succeeded" | "failed" | "unknown" | "skipped";
-  error?: unknown;
-}
-
-interface ActiveUpload {
-  controller: AbortController;
-  rowId: number;
-  cancel?: () => Promise<unknown>;
-}
-
 export function UploadDialog({
-  deviceId,
-  workspaceId,
-  label,
-  folder,
-  files,
+  batch,
+  uploads,
   open,
-  onHide,
-  onClose,
-  onWritten,
-  finalFocus,
 }: {
-  deviceId: string;
-  workspaceId: string;
-  label: string;
-  folder: string;
-  files: File[];
+  batch: UploadBatch;
+  uploads: Uploads;
   open: boolean;
-  onHide: () => void;
-  onClose: () => void;
-  onWritten: (path: string) => void;
-  finalFocus?: ComponentProps<typeof DialogContent>["finalFocus"];
-}) {
+}): ReactNode {
   const { t } = useTranslation();
-
-  const [rows, setRows] = useState<UploadRow[]>(() =>
-    files.map((file, id) => ({
-      id,
-      file,
-      path: childPath(folder, file.name),
-      sent: 0,
-      status: "pending",
-    })),
-  );
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    if (!busy) return;
-    const unload = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-      event.returnValue = "";
-    };
-    window.addEventListener("beforeunload", unload);
-    return () => window.removeEventListener("beforeunload", unload);
-  }, [busy]);
+  const { id, deviceId, workspaceId, label, rows, busy, cancelled, source } = batch;
+  const attachment = source.purpose === "attachment";
+  const popup = useRef<HTMLDivElement>(null);
+  const returnFocus = useRef<HTMLElement>(undefined);
+  const summary = uploadSummary(batch);
+  const attachmentLabel = attachment ? attachmentResultLabel(t, summary) : undefined;
   const [checking, setChecking] = useState(false);
-  const [cancelled, setCancelled] = useState(false);
   const [error, setError] = useState<unknown>();
   const [conflict, setConflict] = useState<{ row: UploadRow; inspection: FileInspection }>();
-  const active = useRef<ActiveUpload>(undefined);
-  const stop = useRef(false);
-  const alive = useRef(true);
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-      stop.current = true;
-      active.current?.controller.abort();
-    };
-  }, []);
-  const editable = (row: UploadRow) => row.status === "pending" || row.status === "failed";
-  const update = (id: number, values: Partial<UploadRow>) => {
-    setRows((old) => old.map((row) => (row.id === id ? { ...row, ...values } : row)));
+  const editable = (row: UploadRow): boolean =>
+    row.status === "pending" || row.status === "failed" || row.status === "cancelled";
+  const update = (rowId: number, values: Partial<UploadRow>): void => {
+    uploads.updateRow(id, rowId, values);
   };
-  async function run() {
-    const selected = rows.filter(editable);
-    setBusy(true);
-    setError(undefined);
-    setCancelled(false);
-    stop.current = false;
-    for (const row of selected) {
-      if (stop.current) break;
-      const controller = new AbortController();
-      const request: ActiveUpload = { controller, rowId: row.id };
-      active.current = request;
-      update(row.id, { status: "sending", sent: 0, error: undefined });
-      try {
-        await uploadFile(
-          { deviceId, workspaceId, path: row.path },
-          row.file,
-          row.version,
-          controller.signal,
-          (sent) => update(row.id, { sent }),
-          (cancel) => {
-            request.cancel = cancel;
-          },
-        );
-        update(row.id, { status: "succeeded", error: undefined });
-        if (alive.current) onWritten(row.path);
-      } catch (reason) {
-        update(row.id, {
-          status: reason instanceof ApiError && reason.outcome === "unknown" ? "unknown" : "failed",
-          error:
-            controller.signal.aborted && !(reason instanceof ApiError)
-              ? new ApiError("cancelled", "Upload cancelled", "failed")
-              : reason,
-        });
-      } finally {
-        active.current = undefined;
-      }
-    }
-    setBusy(false);
-  }
-  async function cancel() {
-    stop.current = true;
-    setCancelled(true);
-    const request = active.current;
-    if (!request) return;
-    update(request.rowId, { error: undefined });
-    if (!request.cancel) {
-      request.controller.abort();
-      return;
-    }
-    try {
-      await request.cancel();
-    } catch (reason) {
-      if (active.current === request) {
-        update(request.rowId, { error: reason });
-        setCancelled(false);
-      }
-    }
-  }
   async function inspect(row: UploadRow) {
     setChecking(true);
     setError(undefined);
@@ -176,12 +63,43 @@ export function UploadDialog({
       <Dialog
         open={open}
         onOpenChange={(open) => {
-          if (!open) onHide();
+          if (!open) uploads.hide(id);
         }}
       >
-        <DialogContent finalFocus={finalFocus}>
+        <DialogContent
+          ref={popup}
+          tabIndex={-1}
+          initialFocus={
+            batch.prompt
+              ? () => {
+                  const previous = document.activeElement;
+                  returnFocus.current = previous instanceof HTMLElement ? previous : document.body;
+                  return popup.current;
+                }
+              : undefined
+          }
+          finalFocus={() => {
+            const previous = returnFocus.current;
+            returnFocus.current = undefined;
+            if (!previous) return true;
+            if (previous.isConnected && previous !== document.body) {
+              previous.focus({ preventScroll: true });
+              return false;
+            }
+            // The default fallback can select a control focused before the page body.
+            const active = document.activeElement;
+            if (active instanceof HTMLElement && popup.current?.contains(active)) active.blur();
+            return false;
+          }}
+          closeLabel={attachment ? t(($) => $.common.collapse) : undefined}
+        >
           <DialogHeader>
-            <DialogTitle>{t(($) => $.files.uploadCount, { count: rows.length })}</DialogTitle>
+            <DialogTitle>
+              {attachmentLabel ??
+                t(($) => (attachment ? $.files.attachmentCount : $.files.uploadCount), {
+                  count: rows.length,
+                })}
+            </DialogTitle>
           </DialogHeader>
           <div className="scroll-area min-h-0 space-y-3 overflow-auto p-4">
             <p className="break-all text-sm">{label}</p>
@@ -193,19 +111,21 @@ export function UploadDialog({
                     {formatBytes(row.file.size)}
                   </span>
                 </p>
-                <PathField
-                  aria-label={t(($) => $.files.uploadTarget, { name: row.file.name })}
-                  rows={1}
-                  value={row.path}
-                  disabled={busy || checking || !editable(row)}
-                  onChange={(event) =>
-                    update(row.id, {
-                      path: event.target.value,
-                      version: undefined,
-                      error: undefined,
-                    })
-                  }
-                />
+                {!attachment && (
+                  <PathField
+                    aria-label={t(($) => $.files.uploadTarget, { name: row.file.name })}
+                    rows={1}
+                    value={row.path}
+                    disabled={busy || checking || !editable(row)}
+                    onChange={(event) =>
+                      update(row.id, {
+                        path: event.target.value,
+                        version: undefined,
+                        error: undefined,
+                      })
+                    }
+                  />
+                )}
                 {row.status === "sending" && (
                   <div role="status" className="space-y-1 text-xs text-muted-foreground">
                     <progress
@@ -223,15 +143,24 @@ export function UploadDialog({
                 {row.status === "succeeded" && (
                   <p className="text-xs text-muted-foreground">{t(($) => $.files.uploaded)}</p>
                 )}
+                {row.status === "cancelled" && (
+                  <p className="text-xs text-muted-foreground">{t(($) => $.common.cancelled)}</p>
+                )}
+                {cancelled && row.status === "pending" && (
+                  <p className="text-xs text-muted-foreground">{t(($) => $.files.notUploaded)}</p>
+                )}
                 {row.status === "skipped" && (
                   <p className="text-xs text-muted-foreground">{t(($) => $.common.skipped)}</p>
                 )}
                 {!!row.error && (
-                  <div role="alert" className="break-words text-xs text-destructive">
+                  <div
+                    role={batch.prompt ? undefined : "alert"}
+                    className="break-words text-xs text-destructive"
+                  >
                     <ErrorNotice error={row.error} />
                   </div>
                 )}
-                {editable(row) && (
+                {!attachment && editable(row) && (
                   <FileTargetActions
                     busy={busy}
                     checking={checking}
@@ -251,22 +180,29 @@ export function UploadDialog({
           <DialogFooter>
             {busy ? (
               <>
-                <Button variant="outline" onClick={onHide}>
+                <Button variant="outline" onClick={() => uploads.hide(id)}>
                   {t(($) => $.common.collapse)}
                 </Button>
-                <Button variant="outline" disabled={cancelled} onClick={() => void cancel()}>
+                <Button
+                  variant="outline"
+                  disabled={cancelled}
+                  onClick={() => {
+                    popup.current?.focus({ preventScroll: true });
+                    void uploads.cancel(id);
+                  }}
+                >
                   {cancelled ? t(($) => $.common.cancelling) : t(($) => $.files.cancelUpload)}
                 </Button>
               </>
             ) : (
-              <Button variant="outline" onClick={onClose}>
-                {t(($) => $.common.close)}
+              <Button variant="outline" onClick={() => uploads.close(id)}>
+                {t(($) => (attachment ? $.files.discardBatch : $.common.close))}
               </Button>
             )}
             {!busy && rows.some(editable) && (
-              <Button disabled={checking} onClick={() => void run()}>
+              <Button disabled={checking} onClick={() => void uploads.run(id)}>
                 <Upload />
-                {t(($) => $.common.upload)}
+                {t(($) => (attachment ? $.common.retry : $.common.upload))}
               </Button>
             )}
           </DialogFooter>
