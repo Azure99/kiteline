@@ -282,6 +282,8 @@ export class Sessions {
     const unavailable = async (): Promise<never> => {
       for (;;) {
         if (recordingIsHealthy()) {
+          if (item.recordingInterrupted.signal.aborted)
+            item.recordingInterrupted = new AbortController();
           const interrupted = AbortSignal.any([item.recordingInterrupted.signal, finished.signal]);
           await new Promise<void>((resolve) => {
             if (interrupted.aborted) resolve();
@@ -498,7 +500,6 @@ export class Sessions {
         );
       item.session.state = "running";
       item.session.webStatus = "available";
-      item.recordingInterrupted = new AbortController();
       this.events.changed(workspaceId);
       return { ...item.session };
     } catch (error) {
@@ -578,8 +579,6 @@ export class Sessions {
       return { ended: true };
     } finally {
       item.ending = false;
-      if (!this.closing && !item.cleanup && item.session.webStatus === "available")
-        item.recordingInterrupted = new AbortController();
     }
   }
   recover(target: SessionTarget): Session {
@@ -612,7 +611,6 @@ export class Sessions {
           if (this.records.get(id) === item && !item.cleanup && !item.ending) {
             item.session.webStatus = "available";
             delete item.session.webReason;
-            item.recordingInterrupted = new AbortController();
             this.events.changed(workspaceId);
           }
         } catch (error) {
