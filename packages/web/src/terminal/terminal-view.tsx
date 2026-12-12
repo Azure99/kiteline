@@ -165,13 +165,13 @@ export function TerminalView({
       label: `${deviceName} / ${sessionName} / ${workspacePath}`,
     });
   }
-  function openCompose() {
-    flushSync(() => setComposeOpen(true));
+  function openCompose(): void {
+    flushSync(() => draft.setOpen(true));
     composeEditor.current?.focus();
   }
-  function composeFromMenu() {
+  function composeFromMenu(): void {
     // Mount the target before unmounting the modal menu so finalFocus can find it.
-    flushSync(() => setComposeOpen(true));
+    flushSync(() => draft.setOpen(true));
     flushSync(() => {
       contextMenu.current?.close();
       contextMenu.current?.unmount();
@@ -583,7 +583,8 @@ export function TerminalView({
           }
           editor={composeEditor}
           onClose={() => {
-            setComposeOpen(false);
+            draft.setOpen(false);
+            setDirectoryDrop(false);
             // Keep the phone keyboard closed so it does not cover the program's reply.
             if (!mobile) screens.current?.display?.focus();
           }}

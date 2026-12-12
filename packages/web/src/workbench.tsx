@@ -187,16 +187,16 @@ export function Workbench({
     setSession(undefined);
     drafts.setClosing();
   }, [setSession, drafts]);
-  async function signOut() {
+  async function signOut(): Promise<void> {
     if (drafts.snapshot().some(isDirty) && !window.confirm(t(($) => $.shell.discardLogout))) return;
     try {
-      await post("/api/logout");
-      memories.clear();
-      drafts.clear();
-      composeDrafts.clear();
-      gitActions.clear();
-      setSession(undefined);
-      await closeSystemNotifications();
+      await signOutBrowser(() => {
+        memories.clear();
+        drafts.clear();
+        gitActions.clear();
+        composeDrafts.clear();
+        setSession(undefined);
+      });
     } catch (error) {
       setError({ cause: error });
     }
@@ -283,7 +283,40 @@ export function Workbench({
       onSignOut={signOut}
     />
   ) : (
-    authentication
+    <>
+      <PageTitle title={title} />
+      {authentication}
+    </>
+  );
+}
+
+function PageTitle({ title, reminderCount = 0 }: { title: string; reminderCount?: number }): null {
+  useEffect(() => {
+    document.title = `${reminderCount ? `(${reminderCount}) ` : ""}${title}`;
+  }, [title, reminderCount]);
+  return null;
+}
+
+function ReminderButton({
+  content,
+  onClick,
+}: {
+  content: RefObject<HTMLElement | null>;
+  onClick(event: MouseEvent<HTMLButtonElement>): void;
+}): ReactNode {
+  const { t } = useTranslation();
+  const trigger = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const button = trigger.current;
+    const main = content.current;
+    return () => {
+      if (button && document.activeElement === button) main?.focus({ preventScroll: true });
+    };
+  }, [content]);
+  return (
+    <IconButton ref={trigger} label={t(($) => $.status.nextReminder)} onClick={onClick}>
+      <Bell />
+    </IconButton>
   );
 }
 
@@ -324,6 +357,7 @@ function SignedInWorkbench({
   workspace,
   unavailable,
   contextTitle,
+  title,
   recents,
   drafts,
   composeDrafts,
@@ -550,7 +584,7 @@ function SignedInWorkbench({
     tool: route.tool,
     onBind: openBinding,
   };
-  const navigationReminders = mobile && !navigationVisible ? reminderCount(statuses) : 0;
+  const navigationReminders = !navigationVisible ? reminderCount : 0;
   const navigationLabel = navigationVisible
     ? t(($) => $.shell.collapseSidebar)
     : t(($) => $.shell.expandSidebar);
@@ -702,7 +736,8 @@ function SignedInWorkbench({
     );
   }
   return (
-    <ComposeProvider drafts={composeDrafts} upload={startComposeUpload}>
+    <ComposeProvider drafts={composeDrafts} uploads={uploads}>
+      <PageTitle title={title} reminderCount={reminderCount} />
       <a
         href="#workbench-main"
         onClick={(event) => {

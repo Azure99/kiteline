@@ -1,11 +1,26 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { ComposeDrafts } from "../src/terminal/compose-drafts";
+import {
+  composeDraftsKey,
+  ComposeDrafts,
+  quoteTerminalSelection,
+} from "../src/terminal/compose-drafts";
+import { insertAttachments } from "../src/terminal/compose-files";
 import { ApiError } from "../src/lib/api";
 
 const target = { deviceId: "device", workspaceId: "workspace", sessionId: "session" };
 
+function memoryStorage(): Pick<Storage, "getItem" | "setItem" | "removeItem"> {
+  const values = new Map<string, string>();
+  return {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => void values.set(key, value),
+    removeItem: (key: string) => void values.delete(key),
+  };
+}
+
 beforeEach(() => {
   vi.stubGlobal("window", new EventTarget());
+  vi.stubGlobal("sessionStorage", memoryStorage());
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -41,6 +56,34 @@ test("draft text and caret belong to their device and terminal across view chang
   expect(drafts.get({ ...target, sessionId: "other" }).snapshot().text).toBe("second");
   expect(drafts.get({ ...target, deviceId: "other" }).snapshot().text).toBe("third");
 });
+
+test("quoted selections append to their own terminal draft with a blank line and caret at the end", () => {
+  const drafts = new ComposeDrafts();
+  const draft = drafts.get(target);
+  const other = drafts.get({ ...target, sessionId: "other" });
+  draft.setText("Already written", [0, 7]);
+  other.setText("Other terminal");
+
+  draft.append(quoteTerminalSelection("  first line\r\n\nlast line  "));
+
+  const expected = "Already written\n\n>   first line\n> \n> last line  ";
+  expect(draft.snapshot()).toMatchObject({ text: expected, open: false });
+  expect(draft.selection).toEqual([expected.length, expected.length]);
+  expect(other.snapshot().text).toBe("Other terminal");
+});
+
+test.each(["", "existing", "existing\n", "existing\n\n"])(
+  "appending a comment preserves the original draft %j and separates paragraphs",
+  (original) => {
+    const draft = new ComposeDrafts().get(target);
+    draft.setText(original);
+    draft.append("src/main.ts:2 (staged)\n+updated\n\nPlease check.");
+    const prefix = original ? "existing\n\n" : "";
+    expect(draft.snapshot().text).toBe(
+      prefix + "src/main.ts:2 (staged)\n+updated\n\nPlease check.",
+    );
+  },
+);
 
 test.each([false, true])(
   "paste with enter=%s sends the original target and clears delivered text",
@@ -107,7 +150,7 @@ test("a send already started finishes after its last view unsubscribes", async (
 
   succeed();
   expect(await sent).toBe(true);
-  expect(draft.snapshot()).toEqual({ text: "", sending: false });
+  expect(draft.snapshot()).toMatchObject({ text: "", sending: false });
   expect(draft.selection).toEqual([0, 0]);
   expect(fetch).toHaveBeenCalledTimes(1);
 });
@@ -135,6 +178,7 @@ test.each(["failed", "unknown"])(
       sending: false,
       error: { ...diagnostic, outcome },
     });
+    expect(new ComposeDrafts().get(target).snapshot().text).toBe("keep this\n草稿");
     expect(reopened.snapshot().error).toBeInstanceOf(ApiError);
     expect(reopened.selection).toEqual([4, 8]);
     expect(fetch).toHaveBeenCalledTimes(1);
@@ -156,51 +200,102 @@ test("a lost HTTP response keeps the paste as an unknown result", async () => {
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
-test("clearing page drafts leaves a late reply attached to the old draft", async () => {
+test("refresh restores text for each complete target without replaying a pending send", async () => {
+  const { fetch, succeed } = heldResponse();
+  const drafts = new ComposeDrafts();
+  drafts.get(target).setText("pending 草稿", [10, 10]);
+  drafts.get({ ...target, workspaceId: "other" }).setText("other workspace");
+  const sent = drafts.get(target).send(true);
+
+  const refreshed = new ComposeDrafts();
+  expect(refreshed.get(target).snapshot()).toEqual({
+    text: "pending 草稿",
+    sending: false,
+    open: false,
+  });
+  expect(refreshed.get({ ...target, workspaceId: "other" }).snapshot().text).toBe(
+    "other workspace",
+  );
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(sessionStorage.getItem(composeDraftsKey)!)).toEqual([
+    { ...target, text: "pending 草稿" },
+    { ...target, workspaceId: "other", text: "other workspace" },
+  ]);
+  succeed();
+  await sent;
+});
+
+test("success removes only an unchanged sent prefix and moves the selection", async () => {
+  const { succeed } = heldResponse();
+  const draft = new ComposeDrafts().get(target);
+  draft.setText("sent", [4, 4]);
+  const sent = draft.send(true);
+  draft.setText("sent new text", [6, 10]);
+  succeed();
+  expect(await sent).toBe(true);
+  expect(draft.snapshot().text).toBe(" new text");
+  expect(draft.selection).toEqual([2, 6]);
+});
+
+test("editing the sent prefix keeps the entire draft on success", async () => {
+  const { succeed } = heldResponse();
+  const draft = new ComposeDrafts().get(target);
+  draft.setText("before after", [12, 12]);
+  const sent = draft.send(true);
+  draft.setText("before BETTER after", [13, 13]);
+  succeed();
+  expect(await sent).toBe(true);
+  expect(draft.snapshot().text).toBe("before BETTER after");
+  expect(draft.selection).toEqual([13, 13]);
+});
+
+test("logout clears drafts without late send replies changing a new draft", async () => {
   const { succeed } = heldResponse();
   const drafts = new ComposeDrafts();
   const old = drafts.get(target);
-  old.setText("before sign-out");
+  old.setText("old");
   const sent = old.send(true);
   drafts.clear();
+  expect(sessionStorage.getItem(composeDraftsKey)).toBeNull();
   const next = drafts.get(target);
-  expect(next.snapshot()).toEqual({ text: "", sending: false });
-  next.setText("after sign-in", [5, 5]);
-
+  next.setText("new");
   succeed();
   expect(await sent).toBe(true);
-  expect(drafts.get(target).snapshot()).toEqual({ text: "after sign-in", sending: false });
-  expect(next.selection).toEqual([5, 5]);
+  expect(next.snapshot().text).toBe("new");
+  expect(new ComposeDrafts().get(target).snapshot().text).toBe("new");
 });
 
-test("inserting an uploaded path replaces the source selection without changing another draft", () => {
-  const drafts = new ComposeDrafts();
-  const source = drafts.get(target);
-  source.setText("read TARGET next", [5, 11]);
-  const other = drafts.get({ ...target, workspaceId: "other", sessionId: "other" });
-  other.setText("another draft", [3, 3]);
-  const path = "/workspace/project/files/说明's file.txt";
-
-  source.insert(path);
-  expect(drafts.get(target).snapshot().text).toBe(`read ${path} next`);
-  expect(source.selection).toEqual([5 + path.length, 5 + path.length]);
-  expect(other.snapshot().text).toBe("another draft");
-  expect(other.selection).toEqual([3, 3]);
-});
-
-test("a path inserted while sending remains in the source draft after the reply", async () => {
-  const { succeed } = heldResponse();
-  const drafts = new ComposeDrafts();
-  const source = drafts.get(target);
-  source.setText("first request", [13, 13]);
-  const sent = source.send(true);
-
-  source.insert("\n/workspace/next.txt");
-  expect(source.snapshot().sending).toBe(true);
-  succeed();
-  expect(await sent).toBe(true);
-  expect(drafts.get(target).snapshot()).toMatchObject({
-    text: "first request\n/workspace/next.txt",
-    sending: false,
+test("storage read, write and clear failures stay silent and preserve in-memory editing", () => {
+  const unavailable = () => {
+    throw new Error("storage unavailable");
+  };
+  const drafts = new ComposeDrafts({
+    getItem: unavailable,
+    setItem: unavailable,
+    removeItem: unavailable,
   });
+  const draft = drafts.get(target);
+  draft.setText("keep in memory", [4, 4]);
+  expect(drafts.get(target).snapshot()).toEqual({
+    text: "keep in memory",
+    sending: false,
+    open: false,
+  });
+  expect(draft.selection).toEqual([4, 4]);
+  expect(() => drafts.clear()).not.toThrow();
+  expect(drafts.get(target).snapshot().text).toBe("");
+});
+
+test("a completed attachment batch appends while sending and survives the sent prefix removal", async () => {
+  const { succeed } = heldResponse();
+  const draft = new ComposeDrafts().get(target);
+  draft.setOpen(true);
+  draft.setText("sent", [1, 3]);
+  const sent = draft.send(true);
+  insertAttachments(draft, ["/work/a.png", "/work/b.png"]);
+  expect(draft.snapshot().text).toBe("sent /work/a.png /work/b.png ");
+  succeed();
+  expect(await sent).toBe(true);
+  expect(draft.snapshot().text).toBe(" /work/a.png /work/b.png ");
+  expect(draft.selection).toEqual([25, 25]);
 });

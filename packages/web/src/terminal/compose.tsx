@@ -3,7 +3,6 @@ import {
   useContext,
   useLayoutEffect,
   useRef,
-  useState,
   useSyncExternalStore,
   type ReactNode,
   type RefObject,
@@ -18,7 +17,7 @@ import { cn } from "../lib/utils";
 import type { ComposeDraft, ComposeDrafts } from "./compose-drafts";
 import { type Uploads } from "../files/uploads";
 
-export function isComposeShortcut(event: KeyboardEvent | React.KeyboardEvent) {
+export function isComposeShortcut(event: KeyboardEvent | React.KeyboardEvent): boolean {
   return event.key === "Enter" && event.shiftKey && (event.ctrlKey || event.metaKey);
 }
 
@@ -73,7 +72,7 @@ export function ComposePanel({
   onSend?(enter: boolean): Promise<boolean>;
   editor: RefObject<HTMLTextAreaElement | null>;
   onClose(): void;
-}) {
+}): ReactNode {
   const { t } = useTranslation();
   const { draft, text, sending, error } = useComposeDraft(deviceId, workspaceId, sessionId);
   const panel = useRef<HTMLDivElement>(null);

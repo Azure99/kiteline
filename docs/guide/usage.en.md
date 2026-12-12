@@ -29,9 +29,9 @@ Device names, workspaces, files and folders, Git changes and work page tabs supp
 | Content                                                                                           | Storage                               |
 | ------------------------------------------------------------------------------------------------- | ------------------------------------- |
 | Language, appearance, recent workspaces, terminal font size, file font size, system notifications | Current browser                       |
-| Terminal groups and splits                                                                        | Current browser tab                   |
+| Terminal groups, splits and compose drafts                                                        | Current browser tab                   |
 | Work-page tabs, content mode and Together layout                                                  | Current page, per workspace           |
-| Unsaved changes, commit messages                                                                  | Current page; lost on reload or close |
+| Unsaved file changes, commit messages                                                             | Current page; lost on reload or close |
 | New-session scrollback lines, terminal shortcuts                                                  | Device; shared across origins         |
 | Device name                                                                                       | Server                                |
 | Workspace names and paths                                                                         | Device                                |
@@ -74,7 +74,7 @@ Pending reports live in server memory and synchronize when a page returns or rec
 
 System notifications are off by default. Enabling them requires a browser that supports notifications, HTTPS or localhost, and browser notification permission. The operating system must also allow the browser to display notifications. The setting applies to all workspaces at this origin and synchronizes across tabs.
 
-When no workbench page is visible, program notices and reported waiting-for-input, done and error states appear as system notifications. Delivery depends on a signed-in workbench page that is still running: closing all pages stops delivery, and a page frozen by the browser may also stop receiving notifications.
+When no workbench page is visible, program notices and reported waiting-for-input, done and error states appear as system notifications. Delivery depends on a signed-in workbench page that is still running: closing all pages stops delivery, and a page frozen by the browser no longer sends notifications.
 
 ### Create sessions and shortcuts
 
@@ -103,7 +103,7 @@ The phone shows two rows of terminal keys: a short tap sends a key once, and hol
 
 On desktop, press Ctrl/⌘+Shift+Enter inside the terminal or choose Compose from its context menu. On a phone, tap the pen button at the bottom right of the terminal keys. In the editor, Enter only adds a new line. Insert pastes the text into the program without Enter; Send or Ctrl/⌘+Enter pastes it and then presses Enter.
 
-Closing the editor keeps its draft; return to the original terminal to continue. Drafts live only in the current page; reloading, closing the page or signing out clears them, and they do not sync to another device. Failure or an unconfirmed result keeps the draft and error with the original terminal. Check the program's actual input before deciding to resend. Success means tmux handled the input, not that the program finished processing it.
+Closing the editor keeps its draft so you can continue in the original terminal, including after reloading the same tab. Signing out or clearing browser data clears drafts. Closing the tab usually clears them, but restoring a closed tab may also restore its drafts. They do not sync to another device and may also be lost if a mobile system discards the entire browser. On success, if the draft still starts with the sent text, that prefix is removed and the following content remains; otherwise the entire draft is kept. Failure or an unconfirmed result keeps the draft and error with the original terminal. Check the program's actual input before deciding to resend. Success means tmux handled the input, not that the program finished processing it. A draft remains after its session ends and can be copied, but cannot be sent.
 
 Attachments are saved in the source workspace's [attachment directory](reference.en.md#workspace-attachments). They are not deleted automatically and may contain sensitive information; delete them yourself when needed. When a paste into the terminal or draft contains both text and files, only the text is pasted. Files without text are uploaded as attachments. A drop containing folders is rejected in full, including any regular files in the same drop. Use the file panel's [upload dialog](#upload-and-download) to set a normal file's destination. When a batch finishes, the absolute paths of its successful attachments are inserted together, separated by spaces. With the editor open, paths are inserted at the caret or at the end of its selection. With the editor closed or sending, paths are appended. Paths are inserted as plain text; quote them according to your shell's rules when using them in a shell command.
 

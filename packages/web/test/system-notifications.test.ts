@@ -1,6 +1,6 @@
 import { setImmediate } from "node:timers/promises";
 import type { BrowserEvent, TerminalNotice } from "@kiteline/shared/protocol";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi, type Mock } from "vitest";
 
 const hooks = vi.hoisted(() => ({ useEffect: vi.fn(), useRef: vi.fn() }));
 vi.mock("react", async (importOriginal) => ({
@@ -58,7 +58,20 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function fixture() {
+function fixture(): {
+  current: Registration;
+  update: Mock<() => Promise<void>>;
+  register: Mock<() => Promise<Registration>>;
+  getRegistration: Mock<() => Promise<Registration | undefined>>;
+  deliveries: () => (string | undefined)[][];
+  mount(
+    onError?: Mock<(cause: unknown) => void>,
+    enabled?: boolean,
+  ): { unmount: () => void; setEnabled: (next: boolean) => void };
+  recovered(): void;
+  receive(message: BrowserEvent): void;
+  workerError(message: string): void;
+} {
   const posts: WorkerMessage[] = [];
   const update = vi.fn(async () => {});
   const current: Registration = {
@@ -96,6 +109,9 @@ function fixture() {
       setEnabled(enabled);
       unmounts.push(unmount);
       return { unmount, setEnabled };
+    },
+    recovered() {
+      browser.dispatchEvent(new Event("kiteline:connected"));
     },
     receive(message: BrowserEvent) {
       browser.dispatchEvent(new CustomEvent("kiteline:event", { detail: message }));
@@ -291,4 +307,18 @@ test("a redundant installation fails its show and later clears and shows continu
     ["clear", "N1"],
     ["notice", "N2"],
   ]);
+});
+
+test("a worker update lost to the network retries after recovery without a banner", async () => {
+  const page = fixture();
+  page.update.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  const errors = vi.fn();
+  page.mount(errors);
+  await setImmediate();
+  expect(errors).not.toHaveBeenCalled();
+  expect(page.update).toHaveBeenCalledTimes(1);
+  page.recovered();
+  await setImmediate();
+  expect(page.update).toHaveBeenCalledTimes(2);
+  expect(errors).not.toHaveBeenCalled();
 });

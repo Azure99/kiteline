@@ -250,8 +250,7 @@ export const en = {
     home: "Workbench",
     settings: "Settings",
     systemNotifications: "System notifications",
-    notificationsUnavailable:
-      "System notifications require HTTPS or localhost and browser support.",
+    notificationsUnavailable: "Requires HTTPS or localhost",
     notificationsPermissionRequired: "Allow notifications in this browser's site settings.",
     returnToContent: "Back to workspace content",
     skipToContent: "Skip to main content",
@@ -297,8 +296,9 @@ export const en = {
     partial: "The operation was only partially completed.",
   },
   status: {
-    reminders_one: "{{count, number}} session with reminders",
-    reminders_other: "{{count, number}} sessions with reminders",
+    nextReminder: "Next terminal needing attention",
+    reminders_one: "{{count, number}} terminal with reminders",
+    reminders_other: "{{count, number}} terminals with reminders",
     count_error_one: "{{count, number}} error",
     count_error_other: "{{count, number}} errors",
     count_blocked_one: "{{count, number}} waiting",

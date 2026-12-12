@@ -9,55 +9,100 @@ interface ComposeTarget {
 interface DraftState {
   text: string;
   sending: boolean;
+  open: boolean;
   error?: unknown;
 }
 
-class ComposeDraft {
-  private state: DraftState = { text: "", sending: false };
+interface SavedDraft extends ComposeTarget {
+  text: string;
+}
+
+export const composeDraftsKey = "kiteline.composeDrafts";
+type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+
+export function quoteTerminalSelection(text: string): string {
+  return text
+    .split(/\r?\n/)
+    .map((line) => `> ${line}`)
+    .join("\n");
+}
+
+export class ComposeDraft {
+  private state: DraftState;
   private listeners = new Set<() => void>();
-  selection: [number, number] = [0, 0];
+  readonly editor: { current: HTMLTextAreaElement | null } = { current: null };
+  selection: [number, number];
+  private viewVisible: () => boolean = () => false;
 
-  constructor(private target: ComposeTarget) {}
+  constructor(
+    readonly target: ComposeTarget,
+    text: string,
+    private save: () => void,
+  ) {
+    this.state = { text, sending: false, open: false };
+    this.selection = [text.length, text.length];
+  }
 
-  subscribe = (listener: () => void) => {
+  subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
     return () => void this.listeners.delete(listener);
   };
-  snapshot = () => this.state;
+  snapshot = (): DraftState => this.state;
 
-  private publish(state: DraftState) {
+  private publish(state: DraftState): void {
     this.state = state;
     for (const listener of this.listeners) listener();
   }
 
-  setText(text: string, selection = this.selection) {
+  setOpen(open: boolean): void {
+    this.publish({ ...this.state, open });
+  }
+
+  observeView(visible: () => boolean): () => void {
+    this.viewVisible = visible;
+    return () => {
+      this.viewVisible = () => false;
+    };
+  }
+
+  isComposeVisible(): boolean {
+    return this.state.open && this.viewVisible();
+  }
+
+  setText(text: string, selection = this.selection): void {
     this.selection = selection;
     this.publish({ ...this.state, text });
+    this.save();
   }
 
-  insert(value: string) {
-    const [start, end] = this.selection;
-    const position = start + value.length;
-    this.setText(this.state.text.slice(0, start) + value + this.state.text.slice(end), [
-      position,
-      position,
-    ]);
+  append(text: string): void {
+    const existing = this.state.text;
+    let separator = "";
+    if (existing && !existing.endsWith("\n\n")) {
+      separator = existing.endsWith("\n") ? "\n" : "\n\n";
+    }
+    const updated = existing + separator + text;
+    this.setText(updated, [updated.length, updated.length]);
   }
 
-  async send(enter: boolean) {
+  async send(enter: boolean): Promise<boolean> {
     const text = this.state.text;
     if (!text || this.state.sending) return false;
     this.publish({ ...this.state, sending: true, error: undefined });
     try {
-      // Not tied to the panel: closing it must not abandon input tmux may already have received.
       const { deviceId, workspaceId, sessionId } = this.target;
       await rpc(deviceId, "sessions.send", {
         workspaceId,
         sessionId,
         input: { type: "paste", text, enter },
       });
-      // Edits made while the request was in flight belong to the next input.
-      if (this.state.text === text) this.setText("", [0, 0]);
+      if (this.state.text.startsWith(text)) {
+        const selection: [number, number] = [
+          Math.max(0, this.selection[0] - text.length),
+          Math.max(0, this.selection[1] - text.length),
+        ];
+        this.setText(this.state.text.slice(text.length), selection);
+      }
       this.publish({ ...this.state, sending: false });
       return true;
     } catch (error) {
@@ -69,18 +114,46 @@ class ComposeDraft {
 
 export class ComposeDrafts {
   private drafts = new Map<string, ComposeDraft>();
+  private storage?: DraftStorage;
 
-  get(target: ComposeTarget) {
-    const key = `${target.deviceId}/${target.sessionId}`;
-    let draft = this.drafts.get(key);
-    if (!draft) {
-      draft = new ComposeDraft(target);
-      this.drafts.set(key, draft);
+  constructor(storage?: DraftStorage) {
+    try {
+      this.storage = storage ?? sessionStorage;
+      const saved: SavedDraft[] = JSON.parse(this.storage.getItem(composeDraftsKey) ?? "[]");
+      for (const { text, ...target } of saved) this.create(target, text);
+    } catch {
+      // Storage availability must not prevent editing drafts in this page.
     }
+  }
+
+  private key(target: ComposeTarget): string {
+    return JSON.stringify([target.deviceId, target.workspaceId, target.sessionId]);
+  }
+
+  private create(target: ComposeTarget, text = ""): ComposeDraft {
+    const draft = new ComposeDraft(target, text, () => this.save());
+    this.drafts.set(this.key(target), draft);
     return draft;
   }
 
-  clear() {
+  private save(): void {
+    try {
+      const entries = [...this.drafts.values()]
+        .filter((draft) => draft.snapshot().text)
+        .map((draft) => ({ ...draft.target, text: draft.snapshot().text }));
+      if (entries.length) this.storage?.setItem(composeDraftsKey, JSON.stringify(entries));
+      else this.storage?.removeItem(composeDraftsKey);
+    } catch {
+      // The in-memory drafts remain usable when session storage is unavailable.
+    }
+  }
+
+  get(target: ComposeTarget): ComposeDraft {
+    return this.drafts.get(this.key(target)) ?? this.create(target);
+  }
+
+  clear(): void {
     this.drafts.clear();
+    this.save();
   }
 }
