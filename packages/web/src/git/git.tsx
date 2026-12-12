@@ -38,6 +38,7 @@ import { HistoryView, type HistorySelection } from "./history-view";
 import { BranchesView } from "./branches-view";
 import {
   currentRoute,
+  type WorkspaceTarget,
   isWorkspaceRoute,
   navigateWorkspace,
   updateWorkspaceQuery,
@@ -74,6 +75,7 @@ export function GitTool({
   onDiff,
   onOpenContent,
   onTerminal,
+  onOpenWorkspace,
   activeDiff,
   saved,
   repositories,
@@ -87,6 +89,7 @@ export function GitTool({
   actions: GitActions;
   onDiff(repo: Repo, target: DiffTarget, focusContent?: boolean): void;
   onTerminal(): void;
+  onOpenWorkspace(target: WorkspaceTarget, origin: string): void;
   onOpenContent(focusContent?: boolean): void;
   activeDiff?: { repoId: string; target: DiffTarget };
   saved: Map<string, GitBrowseState>;
@@ -255,6 +258,7 @@ export function GitTool({
             picker,
             onDiff,
             onTerminal,
+            onOpenWorkspace,
             saved,
           }}
           target={activeDiff?.repoId === repo.id ? activeDiff.target : undefined}
@@ -295,6 +299,7 @@ function RepoView({
   target,
   onDiff,
   onTerminal,
+  onOpenWorkspace,
   saved,
 }: {
   device: Device;
@@ -311,6 +316,7 @@ function RepoView({
   target?: DiffTarget;
   onDiff(repo: Repo, target: DiffTarget, focusContent?: boolean): void;
   onTerminal(): void;
+  onOpenWorkspace(target: WorkspaceTarget, origin: string): void;
   saved: Map<string, GitBrowseState>;
 }) {
   const { t, i18n } = useTranslation();
@@ -624,6 +630,9 @@ function RepoView({
                 deviceId={device.id}
                 workspaceId={workspace.id}
                 repoId={repo.id}
+                rootPath={repo.rootPath}
+                workspaces={device.snapshot?.workspaces ?? []}
+                onOpenWorkspace={onOpenWorkspace}
                 active={visible && ready && branchesVisible}
                 actions={actions}
                 refreshKey={branchesRefresh}

@@ -57,6 +57,7 @@ import {
   workspacePath,
   tasksPath,
   workspaceDestination,
+  type WorkspaceTarget,
 } from "./lib/navigation";
 import { useBrowserControlConnection } from "./devices/use-browser-control-connection";
 import { Button } from "./components/ui/button";
@@ -552,6 +553,9 @@ function SignedInWorkbench({
       });
     showContent({ keyboard });
   }
+  function openWorkspace(target: WorkspaceTarget, origin: string): void {
+    if (currentPath() === origin) choose(workspacePath(target.deviceId, target.workspaceId));
+  }
   function showContent({ keyboard }: { keyboard: boolean }) {
     if (keyboard && mobile && mobileNavigation) focusContentAfterClose.current = true;
     setMobileNavigation(false);
@@ -684,6 +688,7 @@ function SignedInWorkbench({
             workspace={workspace}
             memory={memories.forTarget({ deviceId: device.id, workspaceId: workspace.id })}
             onLayout={memories.saveTerminalLayout}
+            onOpenWorkspace={openWorkspace}
             onActivateTerminal={activateTerminal}
             terminalView={terminalView}
             focusMode={terminalFocus}
@@ -1131,7 +1136,7 @@ function SignedInWorkbench({
           onAdded={(w) => {
             const id = directoryDevice.device.id;
             setDirectoryDevice(undefined);
-            if (currentPath() === directoryDevice.origin) choose(workspacePath(id, w.id));
+            openWorkspace({ deviceId: id, workspaceId: w.id }, directoryDevice.origin);
           }}
         />
       )}

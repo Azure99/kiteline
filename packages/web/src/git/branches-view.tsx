@@ -9,8 +9,9 @@ import {
   ArrowRightLeft,
   FolderGit2,
 } from "lucide-react";
-import type { Branch } from "@kiteline/shared/protocol";
+import type { Branch, Workspace } from "@kiteline/shared/protocol";
 import { IconButton } from "../components/icon-button";
+import { Button } from "../components/ui/button";
 import { rpc } from "../lib/api";
 import { useWorkspaceRefresh } from "../lib/use-workspace-refresh";
 import { type GitActions, useGitActivity } from "./actions";
@@ -19,6 +20,9 @@ export function BranchesView({
   deviceId,
   workspaceId,
   repoId,
+  rootPath,
+  workspaces,
+  onOpenWorkspace,
   active,
   actions,
   refreshKey,
@@ -26,6 +30,9 @@ export function BranchesView({
   deviceId: string;
   workspaceId: string;
   repoId: string;
+  rootPath: string;
+  workspaces: readonly Workspace[];
+  onOpenWorkspace(target: WorkspaceTarget, origin: string): void;
   active: boolean;
   actions: GitActions;
   refreshKey: number;
@@ -147,6 +154,15 @@ export function BranchesView({
                     {t(($) => $.git.worktree)} · {branch.worktreePath}
                   </p>
                 )}
+                <WorktreeWorkspaceAction
+                  key={branch.worktreePath}
+                  deviceId={deviceId}
+                  rootPath={rootPath}
+                  worktreePath={branch.worktreePath}
+                  workspaces={workspaces}
+                  onOpenWorkspace={onOpenWorkspace}
+                  disabled={!active}
+                />
               </div>
             )}
           </div>
@@ -157,6 +173,60 @@ export function BranchesView({
           </p>
         )}
       </div>
+    </div>
+  );
+}
+
+export function WorktreeWorkspaceAction({
+  deviceId,
+  rootPath,
+  worktreePath,
+  workspaces,
+  onOpenWorkspace,
+  disabled,
+}: {
+  deviceId: string;
+  rootPath: string;
+  worktreePath?: string;
+  workspaces: readonly Workspace[];
+  onOpenWorkspace(target: WorkspaceTarget, origin: string): void;
+  disabled: boolean;
+}): ReactElement | null {
+  const { t } = useTranslation();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>();
+  if (!worktreePath || worktreePath === rootPath) return null;
+
+  const registeredWorkspace = workspaces.find((workspace) => workspace.path === worktreePath);
+
+  async function open(absolutePath: string): Promise<void> {
+    if (disabled || busy) return;
+    const origin = currentPath();
+    setBusy(true);
+    setError(undefined);
+    try {
+      const workspace =
+        registeredWorkspace ?? (await rpc(deviceId, "workspaces.add", { absolutePath }));
+      onOpenWorkspace({ deviceId, workspaceId: workspace.id }, origin);
+    } catch (error) {
+      setError(error);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="mt-2 space-y-2">
+      <Button variant="outline" disabled={disabled || busy} onClick={() => void open(worktreePath)}>
+        {busy && t(($) => $.common.processing)}
+        {!busy && registeredWorkspace && t(($) => $.common.open)}
+        {!busy && !registeredWorkspace && t(($) => $.git.addWorktreeWorkspace)}
+      </Button>
+      {!!error && (
+        <div role="alert" className="text-destructive">
+          <ErrorNotice error={error} />
+        </div>
+      )}
     </div>
   );
 }

@@ -857,6 +857,7 @@ export const zhCN = {
     backToChanges: "打开 Git 面板",
     index: "暂存区",
     worktree: "工作树",
+    addWorktreeWorkspace: "添加为工作区",
     diffTruncated: "Diff 读取已截断",
     inlineComputing: "正在计算行内差异",
     inlineUnavailable: "行内差异不可用",

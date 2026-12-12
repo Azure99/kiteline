@@ -54,6 +54,8 @@ Removing a workspace deletes only the registration, keeping directories and file
 
 A workspace is not a sandbox. Terminal, file and Git operations use the project user's permissions and can access any path that user can access.
 
+An existing Git worktree can be registered as a separate workspace. Registration does not create a worktree; deleting the worktree outside Kiteline leaves its workspace registration, which you must remove yourself.
+
 Terminal sessions keep running when you switch tools, workspaces or devices; unsaved changes and Git commit messages remain until the page closes. Signing out clears saved terminal layouts.
 
 ## Terminal

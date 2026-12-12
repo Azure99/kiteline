@@ -29,7 +29,7 @@ import { IconButton } from "../components/icon-button";
 import { ToolLayout } from "../components/tool-layout";
 import { EdgePanel } from "../components/edge-panel";
 import { deferredView } from "../components/deferred-view";
-import { currentPath, navigateWorkspace, useRoute } from "../lib/navigation";
+import { currentPath, navigateWorkspace, useRoute, type WorkspaceTarget } from "../lib/navigation";
 import { useMobile } from "../lib/use-mobile";
 import type { SessionListErrorPresentation } from "../devices/session-list-error";
 import { TerminalArea } from "../terminal/terminal-area";
@@ -84,6 +84,7 @@ export function Workspace({
   actions,
   onUpload,
   onOperation,
+  onOpenWorkspace,
   controlsHost,
   toolsHost,
   navigationOpen,
@@ -108,6 +109,7 @@ export function Workspace({
   actions: GitActions;
   onUpload(files: File[], folder: string): void;
   onOperation(action: FileAction, folder: string): void;
+  onOpenWorkspace(target: WorkspaceTarget, origin: string): void;
   memory: WorkspaceRecord;
   onLayout(memory: WorkspaceRecord, layout: TerminalLayout): void;
   controlsHost: HTMLDivElement | null;
@@ -595,6 +597,8 @@ export function Workspace({
               actions={actions}
               saved={memory.browsing}
               repositories={repositories}
+              programStatuses={programStatuses}
+              onOpenWorkspace={onOpenWorkspace}
               selected={presentation.rightTool === "git"}
               visible={rightToolsVisible && presentation.rightTool === "git"}
               activeDiff={pages.activePage?.kind === "diff" ? pages.activePage : undefined}

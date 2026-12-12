@@ -864,6 +864,7 @@ export const en = {
     backToChanges: "Open Git panel",
     index: "Index",
     worktree: "Worktree",
+    addWorktreeWorkspace: "Add as workspace",
     diffTruncated: "Diff data was truncated",
     inlineComputing: "Computing inline differences",
     inlineUnavailable: "Inline differences unavailable",
