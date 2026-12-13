@@ -16,7 +16,7 @@ export async function terminal(plan: TerminalPlan, api: ReturnType<typeof client
         return await remote(api.rpc<typeof args>(string(selected.deviceId, "device"), ...args));
       } catch (error) {
         const [method] = args;
-        throw cliRequestFailure(error, "remote", rpcTraits[method].responseLoss);
+        throw cliRequestFailure(error, rpcTraits[method].responseLoss);
       }
     },
   });

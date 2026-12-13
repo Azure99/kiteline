@@ -1,15 +1,8 @@
 import { resolve } from "node:path";
-import {
-  string,
-  rpcTraits,
-  type Workspace,
-  type RpcMethod,
-  type RpcResult,
-} from "@kiteline/shared/protocol";
+import { string, type Workspace, type RpcMethod, type RpcResult } from "@kiteline/shared/protocol";
 import type { LocalMetadata } from "@kiteline/shared/protocol/ipc";
 import {
   CliInputError,
-  cliRequestFailure,
   writeResult,
   workspaceLines,
   reportFailure,
@@ -67,17 +60,7 @@ export async function terminalCli(
     params: Record<string, unknown> = {},
     signal?: AbortSignal,
   ): Promise<T> {
-    try {
-      return await localRequest<T>(config, method, params, signal);
-    } catch (error) {
-      throw cliRequestFailure(
-        error,
-        "local",
-        method === "metadata.get" || method === "workspaces.list"
-          ? "read-error"
-          : rpcTraits[method].responseLoss,
-      );
-    }
+    return localRequest<T>(config, method, params, signal);
   }
   if (plan.route === "terminal") {
     return executeTerminalCommand(plan, {

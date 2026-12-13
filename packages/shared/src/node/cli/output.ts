@@ -11,7 +11,6 @@ import {
   type ScreenWaitResult,
   type TerminalScreen,
 } from "../../protocol/index.js";
-import type { Transport } from "./options.js";
 import { ApiError } from "../../protocol/client.js";
 
 export interface OutputOptions {
@@ -30,19 +29,11 @@ export class CliInputError extends AppError {
   }
 }
 
-export function cliRequestFailure(
-  error: unknown,
-  entry: Transport,
-  responseLoss: "read-error" | "unknown",
-): unknown {
+export function cliRequestFailure(error: unknown, responseLoss: "read-error" | "unknown"): unknown {
   if (!(error instanceof ApiError) || error.code !== "offline") return error;
-  const message =
-    entry === "local"
-      ? "Local agent connection is unavailable. Start the agent."
-      : "Device connection is unavailable; reconnect and run the verification command.";
   return new ApiError(
     "offline",
-    message,
+    "Device connection is unavailable; reconnect and run the verification command.",
     responseLoss === "read-error" ? "failed" : error.outcome,
     error.details,
     error.result,
