@@ -65,7 +65,7 @@ export function useSessions(
   return {
     sessions:
       deviceSessions?.sessions.filter((session) => session.workspaceId === workspaceId) ?? [],
-    valid: deviceSessions?.snapshot?.valid ?? false,
+    valid: deviceSessions?.valid ?? false,
     refreshing: deviceSessions?.snapshot?.busy ?? false,
     busy,
     available: source !== undefined,

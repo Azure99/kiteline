@@ -45,7 +45,8 @@ export interface WorkspaceStatus {
 export interface DeviceSessions {
   sessions: Session[];
   loaded: boolean;
-  current: boolean;
+  valid: boolean;
+  usableAsCurrent: boolean;
   snapshot?: ReadSnapshot;
   error?: unknown;
   read?: DeviceSessionState;
@@ -82,6 +83,7 @@ export class DeviceSessionState implements SessionReadPrerequisite {
   ) {
     this.handle = controller.register(this.options({ enabled: false }));
     this.subscribeSource();
+    this.updateConnection();
   }
 
   private subscribeSource(): void {
@@ -89,11 +91,30 @@ export class DeviceSessionState implements SessionReadPrerequisite {
       this.synchronizeDependencies();
       this.publish();
     });
-    this.stopConnectionSubscription ??= this.connection.subscribe(() => {
-      const device = this.connection.snapshot().devices?.find((item) => item.id === this.deviceId);
-      const enabled = device?.status === "online";
-      this.updateEnabled({ enabled });
-    });
+    this.stopConnectionSubscription ??= this.connection.subscribe(this.updateConnection);
+  }
+
+  private updateConnection = (): void => {
+    const connection = this.connection.snapshot();
+    const device = connection.devices?.find((entry) => entry.id === this.deviceId);
+    this.updateEnabled({ enabled: device?.status === "online" });
+    this.publish();
+  };
+
+  view(): DeviceSessions {
+    const snapshot = this.handle.snapshot();
+    const connection = this.connection.snapshot();
+    const device = connection.devices?.find((entry) => entry.id === this.deviceId);
+    return {
+      sessions: this.sessions,
+      loaded: this.loaded,
+      valid: snapshot.valid,
+      usableAsCurrent:
+        snapshot.valid && connection.status === "connected" && device?.status === "online",
+      snapshot,
+      error: snapshot.error,
+      read: this,
+    };
   }
 
   private options({ enabled }: { enabled: boolean }): ReadOptions<{ sessions: Session[] }> {
@@ -201,7 +222,7 @@ export class DeviceSessionState implements SessionReadPrerequisite {
   observeVisible(): () => void {
     const observer = {};
     this.visibleObservers.add(observer);
-    this.refreshTimer ??= setInterval(this.handle.invalidate, sessionRefreshIntervalMs);
+    this.refreshTimer ??= setInterval(this.handle.queueRefresh, sessionRefreshIntervalMs);
     return () => {
       this.visibleObservers.delete(observer);
       if (this.visibleObservers.size > 0) return;
@@ -263,7 +284,7 @@ export class DeviceSessionState implements SessionReadPrerequisite {
 
   forget(handle: ReadHandle): void {
     this.dependencies.delete(handle);
-    handle.dispose();
+    handle.detach();
   }
 
   dispose(): void {
@@ -271,12 +292,12 @@ export class DeviceSessionState implements SessionReadPrerequisite {
     this.stopSubscription = undefined;
     this.stopConnectionSubscription?.();
     this.stopConnectionSubscription = undefined;
-    this.handle.dispose();
+    this.handle.detach();
     clearInterval(this.refreshTimer);
     this.refreshTimer = undefined;
     this.visibleObservers.clear();
     this.listeners.clear();
-    for (const handle of this.dependencies.keys()) handle.dispose();
+    for (const handle of this.dependencies.keys()) handle.detach();
   }
 }
 
@@ -286,14 +307,7 @@ interface DeviceSessionReader {
 }
 
 /** Reads session summaries without expanding workspace file or Git watches. */
-export function useDeviceSessions(
-  devices: Device[],
-  { connected }: { connected: boolean },
-): Record<string, DeviceSessions> {
-  const onlineIds = new Set(
-    devices.filter((device) => device.status === "online").map((device) => device.id),
-  );
-  const online = [...onlineIds].sort().join(",");
+export function useDeviceSessions(devices: Device[]): Record<string, DeviceSessions> {
   const deviceIds = devices
     .map((device) => device.id)
     .sort()
@@ -315,7 +329,6 @@ export function useDeviceSessions(
   useEffect(() => {
     const active = readers.current;
     const ids = new Set(deviceIds ? deviceIds.split(",") : []);
-    const available = new Set(online ? online.split(",") : []);
     for (const [id, reader] of active) {
       if (ids.has(id)) continue;
       reader.unsubscribe();
@@ -334,7 +347,6 @@ export function useDeviceSessions(
         };
         active.set(deviceId, reader);
       }
-      reader.state.updateEnabled({ enabled: available.has(deviceId) });
     }
     setLists((previous) =>
       Object.fromEntries(Object.entries(previous).filter(([id]) => ids.has(id))),
@@ -342,26 +354,23 @@ export function useDeviceSessions(
     const changed = (event: WindowEventMap["kiteline:event"]) => {
       const message = event.detail;
       if (message.type === "sessions.changed")
-        active.get(message.deviceId)?.state.handle.invalidate();
+        active.get(message.deviceId)?.state.handle.queueRefresh();
     };
     window.addEventListener("kiteline:event", changed);
     return () => window.removeEventListener("kiteline:event", changed);
-  }, [online, deviceIds]);
+  }, [deviceIds]);
 
   const ids = new Set([...Object.keys(lists), ...readers.current.keys()]);
   return Object.fromEntries(
     [...ids].map((id): [string, DeviceSessions] => {
       const reader = readers.current.get(id)?.state;
-      const snapshot = reader?.handle.snapshot();
       return [
         id,
-        {
-          sessions: reader?.sessions ?? [],
-          loaded: reader?.loaded ?? false,
-          snapshot,
-          current: connected && onlineIds.has(id) && snapshot?.valid === true,
-          error: snapshot?.error,
-          read: reader,
+        reader?.view() ?? {
+          sessions: [],
+          loaded: false,
+          valid: false,
+          usableAsCurrent: false,
         },
       ];
     }),
@@ -433,14 +442,14 @@ export function nextReminder(
 
 export function workspaceStatuses(
   devices: Device[],
-  lists: Record<string, Pick<DeviceSessions, "sessions" | "current" | "error" | "read">>,
+  lists: Record<string, Pick<DeviceSessions, "sessions" | "usableAsCurrent" | "read">>,
   reports: ReceivedReport[],
-) {
+): Map<string, WorkspaceStatus> {
   const result = new Map<string, WorkspaceStatus>();
   for (const device of devices) {
     const list = lists[device.id];
     const offline = device.status !== "online";
-    const stale = offline || !list?.current;
+    const stale = offline || !list?.usableAsCurrent;
     for (const workspace of device.snapshot?.workspaces ?? []) {
       const terminals: TerminalStatus[] = [];
       const workspaceReports = reports.filter(

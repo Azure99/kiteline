@@ -481,9 +481,7 @@ function SignedInWorkbench({
     },
     [terminalView.activations, reports, setError],
   );
-  const deviceSessions = useDeviceSessions(devices, {
-    connected: connectionStatus === "connected",
-  });
+  const deviceSessions = useDeviceSessions(devices);
   const statuses = workspaceStatuses(devices, deviceSessions, navigationReports);
   const reminders = reminderTerminals(statuses);
   const reminderCount = reminders.length;
