@@ -203,12 +203,7 @@ export function createDirectoryPages({
           throw error;
         }
         const cursor = takeReadCursor(request);
-        if (
-          cursor &&
-          failure.cursor !== "closed" &&
-          failure.cursor !== "expired" &&
-          failure.cursor !== "request-id-conflict"
-        )
+        if (cursor && failure.cursor !== "closed" && failure.cursor !== "expired")
           release(path, cursor);
         // A rejected request ID rebuilds paging; the directory dialog keeps its current page.
         const restart = failure.cursor === "expired" || failure.cursor === "request-id-conflict";
