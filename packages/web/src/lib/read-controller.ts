@@ -63,6 +63,7 @@ export interface ReadHandle {
   subscribe(listener: () => void): () => void;
   snapshot(): ReadSnapshot;
   update<T>(options: ReadOptions<T>): void;
+  prepareConnectionUpdate<T>(options: ReadOptions<T>): void;
   refresh(): Promise<void>;
   queueRefresh(): void;
   cancel(): void;
@@ -180,6 +181,18 @@ class ControlledRead implements ReadHandle {
   snapshot = (): ReadSnapshot => this.state;
 
   update<T>(options: ReadOptions<T>): void {
+    const nextRead = this.updateConfiguration(options, "clear-on-input-change");
+    if (nextRead === "resume") this.resume();
+  }
+
+  prepareConnectionUpdate<T>(options: ReadOptions<T>): void {
+    this.updateConfiguration(options, "preserve");
+  }
+
+  private updateConfiguration<T>(
+    options: ReadOptions<T>,
+    errorHandling: "clear-on-input-change" | "preserve",
+  ): "resume" | "wait" {
     const previous = this.options;
     this.options = configuredRead(options);
     const attaching = !this.attached;
@@ -196,10 +209,9 @@ class ControlledRead implements ReadHandle {
         this.options.initialResult?.();
         this.completedSuccessfully = true;
         this.publish({ ...this.state, valid: true });
-      } else {
-        this.resume();
+        return "wait";
       }
-      return;
+      return "resume";
     }
     const inputChanged =
       attaching ||
@@ -214,16 +226,17 @@ class ControlledRead implements ReadHandle {
       this.publish({
         ...this.state,
         valid: false,
-        error: inputChanged ? undefined : this.state.error,
+        error:
+          inputChanged && errorHandling === "clear-on-input-change" ? undefined : this.state.error,
       });
-      this.resume();
-      return;
+      return "resume";
     }
     const visibilityChanged = (previous.visible !== false) !== (options.visible !== false);
     if (visibilityChanged) {
       if (options.visible === false) this.suspend();
-      else this.resume();
+      else return "resume";
     }
+    return "wait";
   }
 
   beginWrite(): WriteCompletion {

@@ -97,7 +97,13 @@ export class DeviceSessionState implements SessionReadPrerequisite {
   private updateConnection = (): void => {
     const connection = this.connection.snapshot();
     const device = connection.devices?.find((entry) => entry.id === this.deviceId);
-    this.updateEnabled({ enabled: device?.status === "online" });
+    const enabled = device?.status === "online";
+    if (connection.status === "connected" && this.handle.enabled === enabled) {
+      // The opened event starts reads after every prerequisite has been invalidated.
+      this.handle.prepareConnectionUpdate(this.options({ enabled }));
+    } else {
+      this.updateEnabled({ enabled });
+    }
     this.publish();
   };
 

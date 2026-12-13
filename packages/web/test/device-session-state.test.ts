@@ -8,6 +8,7 @@ import {
   type SessionCreation,
 } from "../src/devices/workspace-status";
 import { ReadController } from "../src/lib/read-controller";
+import { rpc } from "../src/lib/api";
 import { serveRpc, succeed } from "./support/rpc-http";
 
 const states: DeviceSessionState[] = [];
@@ -294,6 +295,7 @@ test.each([
         else succeed(response, request, { sessions: [original] });
       },
       async () => {
+        const fetchRequests = vi.spyOn(globalThis, "fetch");
         const controller = new ReadController({
           visible: () => true,
           subscribe(recovered) {
@@ -326,14 +328,257 @@ test.each([
           expect(state.view().error).toBeUndefined();
         }
         expect(requests).toBe(4);
+        expect(fetchRequests).toHaveBeenCalledTimes(4);
         failLists = false;
         await vi.advanceTimersByTimeAsync(1500);
         sockets.at(-1)!.open();
         expect(connection.snapshot().status).toBe("connected");
         await state.handle.idle();
         expect(requests).toBe(5);
+        expect(fetchRequests.mock.calls.map(([, options]) => options?.signal?.aborted)).toEqual([
+          false,
+          false,
+          false,
+          false,
+          false,
+        ]);
         expect(state.view()).toMatchObject({ loaded: true, valid: true, usableAsCurrent: true });
         stopVisible();
+      },
+    );
+  },
+);
+
+test("recovery keeps the previous business error, and device enablement keeps the new error until success", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const events = new EventTarget();
+  const sockets: FakeSocket[] = [];
+  const device: Device = { id: "device", name: "Device", status: "online", lastSeenAt: null };
+  const connection = new BrowserConnection({
+    devices: async () => ({ devices: [device] }),
+    socket: () => {
+      const socket = new FakeSocket();
+      sockets.push(socket);
+      return socket.transport;
+    },
+    visible: () => false,
+    compatible: () => true,
+    message: () => {},
+    opened: (detail) => events.dispatchEvent(new CustomEvent("connected", { detail })),
+  });
+  connections.push(connection);
+  connection.start();
+  await Promise.resolve();
+  sockets[0]!.open();
+  let outcome: "success" | "disconnect-error" | "reconnect-error" = "success";
+  const reconnectReceived = deferred<void>();
+  const releaseReconnect = deferred<void>();
+  await serveRpc(
+    (request, response) => {
+      expect(request.method).toBe("sessions.list");
+      const receivedOutcome = outcome;
+      if (receivedOutcome === "success") {
+        succeed(response, request, { sessions: [original] });
+        return;
+      }
+      const rejectList = (): void => {
+        response.end(
+          JSON.stringify({
+            id: request.id,
+            outcome: "failed",
+            error: { code: "invalid_argument", message: receivedOutcome },
+          }),
+        );
+      };
+      if (receivedOutcome === "reconnect-error") {
+        reconnectReceived.resolve();
+        void releaseReconnect.promise.then(rejectList);
+      } else rejectList();
+    },
+    async () => {
+      const fetchRequests = vi.spyOn(globalThis, "fetch");
+      const controller = new ReadController({
+        visible: () => true,
+        subscribe(recovered) {
+          events.addEventListener("connected", recovered);
+          return () => events.removeEventListener("connected", recovered);
+        },
+      });
+      const state = new DeviceSessionState(device.id, controller, connection);
+      states.push(state);
+      await state.handle.idle();
+      outcome = "disconnect-error";
+      sockets[0]!.closed();
+      await state.handle.idle();
+      const previousError = state.view().error;
+      expect(previousError).toMatchObject({ message: "disconnect-error" });
+      await vi.advanceTimersByTimeAsync(1500);
+      outcome = "reconnect-error";
+      sockets[1]!.open();
+      expect(state.view()).toMatchObject({ valid: false, error: previousError });
+      await reconnectReceived.promise;
+      expect(fetchRequests).toHaveBeenCalledTimes(3);
+      releaseReconnect.resolve();
+      await state.handle.idle();
+      const currentError = state.view().error;
+      expect(currentError).toMatchObject({ message: "reconnect-error" });
+      sockets[1]!.receive(
+        JSON.stringify({ type: "devices.changed", devices: [{ ...device, status: "offline" }] }),
+      );
+      expect(state.view()).toMatchObject({ valid: false, error: currentError });
+      expect(fetchRequests).toHaveBeenCalledTimes(3);
+      outcome = "success";
+      sockets[1]!.receive(JSON.stringify({ type: "devices.changed", devices: [device] }));
+      await state.handle.idle();
+      expect(fetchRequests).toHaveBeenCalledTimes(4);
+      expect(state.view()).toMatchObject({ valid: true, error: undefined });
+      sockets[1]!.receive(JSON.stringify({ type: "devices.changed", devices: [device] }));
+      await state.handle.idle();
+      expect(fetchRequests).toHaveBeenCalledTimes(4);
+      expect(fetchRequests.mock.calls.map(([, options]) => options?.signal?.aborted)).toEqual([
+        false,
+        false,
+        false,
+        false,
+      ]);
+    },
+  );
+});
+
+test.each(["before first open", "already connected", "with an offline device"] as const)(
+  "a table created %s waits for visible recovery before enabling its dependent and rejects an old HTTP receipt",
+  async (initialConnection) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const events = new EventTarget();
+    const sockets: FakeSocket[] = [];
+    let device: Device = {
+      id: "device",
+      name: "Device",
+      status: initialConnection === "with an offline device" ? "offline" : "online",
+      lastSeenAt: null,
+    };
+    const connection = new BrowserConnection({
+      devices: async () => ({ devices: [device] }),
+      socket: () => {
+        const socket = new FakeSocket();
+        sockets.push(socket);
+        return socket.transport;
+      },
+      visible: () => false,
+      compatible: () => true,
+      message: () => {},
+      opened: (detail) => events.dispatchEvent(new CustomEvent("connected", { detail })),
+    });
+    connections.push(connection);
+    connection.start();
+    await Promise.resolve();
+    if (initialConnection !== "before first open") sockets[0]!.open();
+    let visible = true;
+    let listMode: "ordinary" | "old-read" | "current-read" = "ordinary";
+    const oldReadReceived = deferred<void>();
+    const releaseOldRead = deferred<void>();
+    const currentReadReceived = deferred<void>();
+    const releaseCurrentRead = deferred<void>();
+    const trace: string[] = [];
+    const confirmed = { ...original, name: "Confirmed after recovery" };
+    const obsolete = { ...original, name: "Obsolete receipt" };
+    await serveRpc(
+      (request, response) => {
+        expect(request.method).toBe("sessions.list");
+        if (request.params.workspaceId) {
+          trace.push("dependent");
+          succeed(response, request, { sessions: [confirmed] });
+          return;
+        }
+        trace.push("table");
+        if (listMode === "old-read") {
+          oldReadReceived.resolve();
+          void releaseOldRead.promise.then(() =>
+            succeed(response, request, { sessions: [obsolete] }),
+          );
+        } else if (listMode === "current-read") {
+          currentReadReceived.resolve();
+          void releaseCurrentRead.promise.then(() =>
+            succeed(response, request, { sessions: [confirmed] }),
+          );
+        } else succeed(response, request, { sessions: [original] });
+      },
+      async () => {
+        const fetchRequests = vi.spyOn(globalThis, "fetch");
+        const controller = new ReadController({
+          visible: () => visible,
+          subscribe(recovered, visibility) {
+            events.addEventListener("connected", recovered);
+            events.addEventListener("visible", visibility);
+            return () => {
+              events.removeEventListener("connected", recovered);
+              events.removeEventListener("visible", visibility);
+            };
+          },
+        });
+        const state = new DeviceSessionState(device.id, controller, connection);
+        states.push(state);
+        await state.handle.idle();
+        if (initialConnection === "with an offline device") {
+          expect(fetchRequests).not.toHaveBeenCalled();
+          expect(state.view()).toMatchObject({ loaded: false, valid: false });
+          device = { ...device, status: "online" };
+          sockets[0]!.receive(JSON.stringify({ type: "devices.changed", devices: [device] }));
+          await state.handle.idle();
+        }
+        expect(fetchRequests).toHaveBeenCalledTimes(1);
+        if (initialConnection === "before first open") {
+          sockets[0]!.open();
+          await state.handle.idle();
+          expect(fetchRequests).toHaveBeenCalledTimes(2);
+        }
+        expect(state.view()).toMatchObject({ valid: true, usableAsCurrent: true });
+        const dependentResults: Session[][] = [];
+        const dependent = state.register(workspaceId, original.id, {
+          enabled: true,
+          read: ({ signal }) => rpc("device", "sessions.list", { workspaceId }, signal),
+          receive: ({ sessions }) => dependentResults.push(sessions),
+        });
+        await dependent.idle();
+        expect(dependentResults).toEqual([[confirmed]]);
+        listMode = "old-read";
+        const oldRefresh = state.handle.refresh();
+        await oldReadReceived.promise;
+        const oldSignal = fetchRequests.mock.calls.at(-1)?.[1]?.signal;
+        const requestsBeforeHiding = fetchRequests.mock.calls.length;
+        visible = false;
+        events.dispatchEvent(new Event("visible"));
+        sockets[0]!.closed();
+        await vi.advanceTimersByTimeAsync(1500);
+        sockets[1]!.open();
+        await state.handle.idle();
+        expect(oldSignal?.aborted).toBe(true);
+        expect(fetchRequests).toHaveBeenCalledTimes(requestsBeforeHiding);
+        expect(state.view()).toMatchObject({ valid: false, usableAsCurrent: false });
+        expect(dependent.enabled).toBe(false);
+        trace.length = 0;
+        listMode = "current-read";
+        visible = true;
+        events.dispatchEvent(new Event("visible"));
+        await currentReadReceived.promise;
+        expect(trace).toEqual(["table"]);
+        expect(dependent.enabled).toBe(false);
+        releaseOldRead.resolve();
+        await oldRefresh;
+        expect(state.sessions).toEqual([original]);
+        expect(state.view().valid).toBe(false);
+        releaseCurrentRead.resolve();
+        await state.handle.idle();
+        await dependent.idle();
+        expect(trace).toEqual(["table", "dependent"]);
+        expect(state.sessions).toEqual([confirmed]);
+        expect(dependentResults).toEqual([[confirmed], [confirmed]]);
+        expect(state.view()).toMatchObject({ valid: true, error: undefined });
+        const requestsBeforeDisposal = fetchRequests.mock.calls.length;
+        state.dispose();
+        sockets[1]!.receive(JSON.stringify({ type: "devices.changed", devices: [device] }));
+        expect(fetchRequests).toHaveBeenCalledTimes(requestsBeforeDisposal);
+        expect(dependent.snapshot().valid).toBe(false);
       },
     );
   },
