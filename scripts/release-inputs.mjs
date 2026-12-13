@@ -148,7 +148,17 @@ export function fetchPinned(input, target) {
   mkdirSync(dirname(target), { recursive: true });
   const pending = `${target}.${process.pid}.pending`;
   try {
-    run("curl", ["--fail", "--location", "--output", pending, input.url]);
+    run("curl", [
+      "--fail",
+      "--location",
+      "--retry",
+      "2",
+      "--connect-timeout",
+      "30",
+      "--output",
+      pending,
+      input.url,
+    ]);
     if (digest(pending) !== input.sha256) throw new Error(`Checksum mismatch: ${input.url}`);
     renameSync(pending, target);
   } finally {

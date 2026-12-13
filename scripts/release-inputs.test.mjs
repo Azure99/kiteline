@@ -1,8 +1,13 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
-import { afterEach, expect, test } from "vitest";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
+import { afterEach, expect, onTestFinished, test } from "vitest";
 import { agentTargets } from "../packages/shared/src/artifacts.ts";
 import { linuxInputs } from "./build-linux-components.mjs";
 import {
@@ -87,6 +92,7 @@ test.each(["tar.gz", "zip"])(
 );
 
 const directories = [];
+const executeFile = promisify(execFile);
 
 afterEach(() => {
   for (const directory of directories.splice(0))
@@ -98,6 +104,97 @@ function temporaryDirectory() {
   directories.push(directory);
   return directory;
 }
+
+async function startDownloadServer(handleRequest) {
+  const server = createServer(handleRequest);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  onTestFinished(
+    () =>
+      new Promise((resolve, reject) => {
+        server.close((error) => {
+          if (error) reject(error);
+          else resolve();
+        });
+      }),
+  );
+  const address = server.address();
+  if (address === null || typeof address === "string")
+    throw new Error("Download fixture did not bind a TCP port");
+  return `http://127.0.0.1:${address.port}/pinned-input`;
+}
+
+function fetchPinnedInChild(input, target) {
+  return executeFile(
+    process.execPath,
+    [
+      fileURLToPath(new URL("./test-support/fetch-pinned.mjs", import.meta.url)),
+      JSON.stringify({ input, target }),
+    ],
+    {
+      env: { ...process.env, NO_PROXY: "127.0.0.1", no_proxy: "127.0.0.1" },
+      timeout: 10_000,
+    },
+  );
+}
+
+test("fetchPinned retries a transient HTTP response and publishes only the checked download", async () => {
+  const root = temporaryDirectory();
+  const target = join(root, "archive");
+  const contents = "pinned archive\n";
+  let requests = 0;
+  const url = await startDownloadServer((_request, response) => {
+    requests++;
+    if (requests === 1) {
+      response.writeHead(503);
+      response.end("temporarily unavailable");
+      return;
+    }
+    response.end(contents);
+  });
+  const input = { url, sha256: createHash("sha256").update(contents).digest("hex") };
+  await fetchPinnedInChild(input, target);
+  expect(requests).toBe(2);
+  expect(readFileSync(target, "utf8")).toBe(contents);
+  expect(readdirSync(root)).toEqual(["archive"]);
+
+  await fetchPinnedInChild(input, target);
+  expect(requests).toBe(2);
+});
+
+test.each([
+  {
+    failure: "persistent HTTP 503",
+    status: 503,
+    expectedRequests: 3,
+    expectedError: "curl exited with 22",
+  },
+  { failure: "HTTP 404", status: 404, expectedRequests: 1, expectedError: "curl exited with 22" },
+  {
+    failure: "checksum mismatch",
+    status: 200,
+    expectedRequests: 1,
+    expectedError: "Checksum mismatch:",
+  },
+])(
+  "fetchPinned preserves the old target and removes the pending file after $failure",
+  async ({ status, expectedRequests, expectedError }) => {
+    const root = temporaryDirectory();
+    const target = join(root, "archive");
+    writeFileSync(target, "previous archive\n");
+    let requests = 0;
+    const url = await startDownloadServer((_request, response) => {
+      requests++;
+      response.writeHead(status);
+      response.end("unexpected download contents\n");
+    });
+    const input = { url, sha256: createHash("sha256").update("pinned archive\n").digest("hex") };
+    await expect(fetchPinnedInChild(input, target)).rejects.toThrow(expectedError);
+    expect(requests).toBe(expectedRequests);
+    expect(readFileSync(target, "utf8")).toBe("previous archive\n");
+    expect(readdirSync(root)).toEqual(["archive"]);
+  },
+);
 
 test.each(["prepared directory", "shared cache"])(
   "prepareInputs preserves source paths and reuses checked downloads from %s",
