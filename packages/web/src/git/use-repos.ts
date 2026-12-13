@@ -17,6 +17,8 @@ import { browserConnection, type BrowserConnectionSnapshot } from "../lib/browse
 export interface DiscoveryConnection {
   generation: number;
   deviceLastSeenAt: string | null;
+  eventsStatus: BrowserConnectionSnapshot["status"];
+  deviceOnline: boolean;
 }
 
 export interface WorkspaceDiscoveryMemory {
@@ -31,12 +33,14 @@ interface DiscoveryRetention {
 export function currentDiscoveryConnection(
   deviceId: string,
   connection: BrowserConnectionSnapshot,
-): DiscoveryConnection | undefined {
+): DiscoveryConnection {
   const device = connection.devices?.find((entry) => entry.id === deviceId);
-  if (device?.status !== "online") return undefined;
-  const generation = connection.connectionGeneration ?? 0;
-  if (connection.status === "disconnected" && generation > 0) return undefined;
-  return { generation, deviceLastSeenAt: device.lastSeenAt };
+  return {
+    generation: connection.connectionGeneration ?? 0,
+    deviceLastSeenAt: device?.lastSeenAt ?? null,
+    eventsStatus: connection.status,
+    deviceOnline: device?.status === "online",
+  };
 }
 
 interface RepoDependency {
@@ -151,9 +155,16 @@ export class WorkspaceGitState implements RepoReadPrerequisite {
     };
   }
 
+  private discoveryConnection(): DiscoveryConnection | undefined {
+    const connection = this.retention?.connection();
+    if (!connection?.deviceOnline) return undefined;
+    if (connection.eventsStatus === "disconnected" && connection.generation > 0) return undefined;
+    return connection;
+  }
+
   private retainedDiscovery(): RepoDiscovery | undefined {
     const retained = this.retention?.memory.discovery;
-    const connection = this.retention?.connection();
+    const connection = this.discoveryConnection();
     if (!retained || !connection) return undefined;
     if (retained.connection.generation !== connection.generation) return undefined;
     if (retained.connection.deviceLastSeenAt !== connection.deviceLastSeenAt) return undefined;
@@ -210,7 +221,7 @@ export class WorkspaceGitState implements RepoReadPrerequisite {
     this.cleanup = releaseCursor(this.deviceId, "repo", cursor);
   }
   private async readDiscovery(io: ReadIO): Promise<void> {
-    const connection = this.retention?.connection();
+    const connection = this.discoveryConnection();
     if (io.recovered || !this.discovery.snapshot().valid) this.initialScan = true;
     else await this.cleanup;
     while (!io.signal.aborted) {

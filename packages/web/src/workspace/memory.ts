@@ -80,7 +80,6 @@ export class WorkspaceMemories {
   observeDevices(devices: Device[]): void {
     for (const [key, record] of this.records) {
       const device = devices.find((entry) => key.startsWith(`${entry.id}:`));
-      if (device?.status !== "online") record.discovery = undefined;
       if (device) {
         if (!device.snapshot) continue;
         const present = device.snapshot.workspaces.some(
