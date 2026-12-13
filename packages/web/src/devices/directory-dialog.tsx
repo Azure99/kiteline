@@ -11,7 +11,7 @@ import {
   type DirectoryListing,
   type Workspace,
 } from "@kiteline/shared/protocol";
-import { ApiError, rpc } from "../lib/api";
+import { rpc } from "../lib/api";
 import { cursorRpc, releaseCursor } from "../lib/cursors";
 import { classifyReadFailure } from "../lib/read-failure";
 import { Button } from "../components/ui/button";
@@ -135,9 +135,11 @@ export function DirectoryDialog({
           } catch (error) {
             if (signal.aborted) throw error;
             const failure = classifyReadFailure(error);
-            if (failure.rejectedBeforeForwarding) throw error;
+            // Rejection before forwarding keeps this page, including a duplicate request ID.
+            if (failure.cursor === "not-forwarded" || failure.cursor === "request-id-conflict")
+              throw error;
             releaseOwnedCursor();
-            if (!cursor || !(error instanceof ApiError) || error.code !== "conflict") throw error;
+            if (!cursor || failure.cursor !== "expired") throw error;
             requestedPage.current = 0;
             target = 0;
             cursor = undefined;

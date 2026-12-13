@@ -196,16 +196,23 @@ export function createDirectoryPages({
       } catch (error) {
         if (io.signal.aborted) throw error;
         const failure = classifyReadFailure(error);
-        if (appending && failure.cursor === "retain") {
+        if (appending && failure.cursor === "not-forwarded") {
           const cursor = takeReadCursor(request);
           read.request = undefined;
           io.commit(() => publish({ ...pages, [path]: { ...pages[path]!, cursor } }));
           throw error;
         }
         const cursor = takeReadCursor(request);
-        if (cursor && (failure.cursor === "release" || failure.cursor === "retain"))
+        if (
+          cursor &&
+          failure.cursor !== "closed" &&
+          failure.cursor !== "expired" &&
+          failure.cursor !== "request-id-conflict"
+        )
           release(path, cursor);
-        if (appending && failure.cursor === "restart") {
+        // A rejected request ID rebuilds paging; the directory dialog keeps its current page.
+        const restart = failure.cursor === "expired" || failure.cursor === "request-id-conflict";
+        if (appending && restart) {
           appending = false;
           items = [];
           minimum = previous?.entries.items.length ?? 0;
@@ -264,7 +271,7 @@ export function createDirectoryPages({
     const read = getRead(path);
     if (mode === "append" && read.handle.snapshot().busy) return;
     if (mode === "background" && read.handle.snapshot().busy) {
-      read.handle.invalidate();
+      read.handle.queueRefresh();
       return;
     }
     if (mode === "append") {
@@ -323,7 +330,7 @@ export function createDirectoryPages({
     },
     dispose(): void {
       setActive(false);
-      for (const read of reads.values()) read.handle.dispose();
+      for (const read of reads.values()) read.handle.detach();
       reads.clear();
     },
   };
