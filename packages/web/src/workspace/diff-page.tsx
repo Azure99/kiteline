@@ -3,6 +3,7 @@ import { useCallback, useRef, type ReactNode, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { Columns2, FilePenLine, RefreshCw, Rows2 } from "lucide-react";
 import { DiffView, type DiffTarget } from "../git/diff-view";
+import { diffSourceLabel } from "../git/diff-source-label";
 import type { DiffComposeTargets } from "../git/diff-comment";
 import type { Repo } from "@kiteline/shared/protocol";
 import { FileIcon } from "../components/file-icon";
@@ -60,14 +61,7 @@ export function DiffPageView({
   const repo = repositories.repos.find((repo) => repo.id === page.repoId);
   const resource = actions.get({ deviceId, workspaceId, repoId: page.repoId });
   const nextView = view === "unified" ? "split" : "unified";
-  let source: string;
-  if (page.target.side === "commit") {
-    source = `${page.target.commitOid.slice(0, 8)}${page.target.parentOid ? ` ← ${page.target.parentOid.slice(0, 8)}` : ""}`;
-  } else if (page.target.side === "compare") {
-    source = t(($) => $.git.compareBase, { base: page.target.baseName });
-  } else {
-    source = t(($) => (page.target.side === "staged" ? $.git.index : $.git.worktree));
-  }
+  const source = diffSourceLabel(t, page.target);
   let unavailableMessage: ReactNode;
   if (!active) {
     unavailableMessage = t(($) => $.common[displayState(deviceId).text]);

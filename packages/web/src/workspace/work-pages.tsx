@@ -14,6 +14,7 @@ import {
 } from "../components/ui/dialog";
 import { isDirty } from "../files/drafts";
 import { draftLabel } from "../files/draft-label";
+import { diffSourceLabel } from "../git/diff-source-label";
 import type { useWorkPages } from "./use-work-pages";
 
 export function WorkPages({
@@ -54,18 +55,8 @@ export function WorkPages({
           const draft = pages.draftFor(page);
           const path =
             page.kind === "file" ? (draft ? draftLabel(draft) : page.path) : page.target.path;
-          let source: string;
-          if (page.kind === "file") {
-            source = t(($) => $.common.files);
-          } else if (page.target.side === "commit") {
-            source = `${page.target.commitOid.slice(0, 8)}${page.target.parentOid ? ` ← ${page.target.parentOid.slice(0, 8)}` : ""}`;
-          } else if (page.target.side === "compare") {
-            source = t(($) => $.git.compareBase, { base: page.target.baseName });
-          } else if (page.target.side === "staged") {
-            source = t(($) => $.git.index);
-          } else {
-            source = t(($) => $.git.worktree);
-          }
+          const source =
+            page.kind === "file" ? t(($) => $.common.files) : diffSourceLabel(t, page.target);
           const fullPath =
             page.kind === "diff" && page.repoPath !== "." ? `${page.repoPath}/${path}` : path;
           const title = `${fullPath} · ${source}`;
