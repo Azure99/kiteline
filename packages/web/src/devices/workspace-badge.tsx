@@ -6,7 +6,7 @@ import { ChevronLeft, ChevronRight } from "lucide-react";
 import type { Device, ProgramStatusRecord } from "@kiteline/shared/protocol";
 import { ErrorNotice } from "../components/error-notice";
 import { apiError, rpc } from "../lib/api";
-import type { ReadOptions } from "../lib/read-controller";
+import type { ReadOptions, ReadSnapshot } from "../lib/read-controller";
 import { useRead, type ReadRegistration } from "../lib/use-read";
 import {
   badgeBuckets,
@@ -236,40 +236,61 @@ export interface RecordsReading {
   error?: unknown;
 }
 
-export function programRecordsOptions({
-  terminal,
-  revision,
-  entryReading,
-  receive,
-}: {
-  terminal: TerminalStatus;
-  revision: string;
-  entryReading?: { current: RecordsReading | undefined };
-  receive(reading: RecordsReading): undefined;
-}): ReadOptions<RecordsReading> {
-  const { deviceId, workspaceId, sessionId } = terminal;
-  return {
-    enabled: terminal.current,
-    dependencies: [deviceId, workspaceId, sessionId, revision],
-    initialResult: entryReading?.current ? { value: entryReading.current } : undefined,
-    foreground: entryReading?.current ? () => {} : undefined,
-    recovered: () => {
-      if (entryReading) entryReading.current = undefined;
-    },
-    read: async ({ signal }) => {
-      const snapshot = await rpc(deviceId, "sessions.snapshot", { workspaceId, sessionId }, signal);
-      if (snapshot.reason === "ended") {
-        const value: RecordsReading = { records: snapshot.snapshot?.programStatus };
-        if (snapshot.snapshotError) value.error = apiError(snapshot.snapshotError);
-        return value;
-      }
-      return { records: snapshot.programStatus };
-    },
-    receive(value) {
-      if (entryReading) entryReading.current = value;
-      receive(value);
-    },
-  };
+export class ProgramRecordsEntry {
+  constructor(public current?: RecordsReading) {}
+
+  readOptions({
+    terminal,
+    revision,
+    followSummary = false,
+    receive,
+  }: {
+    terminal: TerminalStatus;
+    revision: string;
+    followSummary?: boolean;
+    receive(reading: RecordsReading): void;
+  }): ReadOptions<RecordsReading> {
+    if (!terminal.current) this.current = undefined;
+    const { deviceId, workspaceId, sessionId } = terminal;
+    const retained = !followSummary ? this.current : undefined;
+    return {
+      enabled: terminal.current,
+      dependencies: [deviceId, workspaceId, sessionId, revision],
+      initialResult: retained ? { value: retained } : undefined,
+      foreground: retained ? "keep" : undefined,
+      recovered: () => {
+        this.current = undefined;
+      },
+      read: async ({ signal }) => {
+        const snapshot = await rpc(
+          deviceId,
+          "sessions.snapshot",
+          { workspaceId, sessionId },
+          signal,
+        );
+        if (snapshot.reason === "ended") {
+          const value: RecordsReading = { records: snapshot.snapshot?.programStatus };
+          if (snapshot.snapshotError) value.error = apiError(snapshot.snapshotError);
+          return value;
+        }
+        return { records: snapshot.programStatus };
+      },
+      receive: (value) => {
+        this.current = value;
+        receive(value);
+      },
+    };
+  }
+
+  currentEntry(
+    snapshot: ReadSnapshot,
+    rendered: RecordsReading | undefined,
+  ): RecordsReading | undefined {
+    if (!snapshot.valid) return;
+    // A receive can precede React's commit; don't seed a detail with the older rendered value.
+    if (this.current !== rendered) return;
+    return rendered;
+  }
 }
 
 /** List changes start a new reading; a detail retains its entry reading until reconnection. */
@@ -298,10 +319,7 @@ function useRecords(
     revision,
     value: current ? initialReading : undefined,
   }));
-  const entryReading = useRef(current ? initialReading : undefined);
-  useLayoutEffect(() => {
-    if (!current) entryReading.current = undefined;
-  }, [current]);
+  const [entry] = useState(() => new ProgramRecordsEntry(current ? initialReading : undefined));
   const { workspaceId, sessionId, read: source } = terminal;
   const registration = useMemo<ReadRegistration | undefined>(() => {
     if (!source) return;
@@ -312,12 +330,11 @@ function useRecords(
     };
   }, [source, workspaceId, sessionId]);
   const records = useRead(
-    programRecordsOptions({
+    entry.readOptions({
       terminal,
       revision,
-      entryReading: followSummary ? undefined : entryReading,
+      followSummary,
       receive(value) {
-        if (followSummary) entryReading.current = value;
         setReading({ revision, value });
       },
     }),
@@ -330,12 +347,7 @@ function useRecords(
     error: records.error ?? value?.error,
     busy: records.busy,
     hasCurrentReading: records.valid,
-    currentEntry() {
-      if (!records.handle.snapshot().valid) return;
-      // A receive can precede React's commit; don't seed a detail with the older rendered value.
-      if (entryReading.current !== value) return;
-      return value;
-    },
+    currentEntry: () => entry.currentEntry(records.handle.snapshot(), value),
   };
 }
 
