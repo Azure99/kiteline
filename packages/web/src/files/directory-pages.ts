@@ -318,8 +318,8 @@ export function createDirectoryPages({
         void read.handle.refresh();
       }
     },
-    invalidate(): void {
-      for (const read of reads.values()) read.handle.invalidate();
+    queueRefresh(): void {
+      for (const read of reads.values()) read.handle.queueRefresh();
     },
     dispose(): void {
       setActive(false);

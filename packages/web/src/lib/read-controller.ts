@@ -1,7 +1,6 @@
 import { confirmConnectionHealth } from "./read-error";
 import { classifyReadFailure } from "./read-failure";
 import type { BrowserConnectionOpened } from "./browser-connection";
-export { isConnectionFailure } from "./read-failure";
 
 export interface ReadIO {
   signal: AbortSignal;
@@ -20,8 +19,8 @@ export interface ReadOptions<T = unknown> {
   receive?(value: T): void;
   cancelled?(): void;
   recovered?(): void;
-  foreground?(): void;
-  freshness?: "events" | "snapshot";
+  foreground?: "keep" | (() => void);
+  initialConnection?: "keep-completed";
   initialResult?: { value: T };
 }
 
@@ -51,6 +50,7 @@ interface ReadRecoveryEvent extends Event {
 interface PendingRead {
   controller: AbortController;
   done: Promise<void>;
+  retryAfterFirstConnection?: true;
 }
 
 interface ConfiguredRead extends Omit<ReadOptions<void>, "read" | "receive" | "initialResult"> {
@@ -64,11 +64,11 @@ export interface ReadHandle {
   snapshot(): ReadSnapshot;
   update<T>(options: ReadOptions<T>): void;
   refresh(): Promise<void>;
-  invalidate(): void;
+  queueRefresh(): void;
   cancel(): void;
   stop(): void;
   idle(): Promise<void>;
-  dispose(): void;
+  detach(): void;
   dismissError(error: unknown): void;
   beginWrite(): WriteCompletion;
 }
@@ -103,8 +103,8 @@ export class ReadController {
 
   async notice(error: unknown, signal: AbortSignal): Promise<unknown> {
     const failure = classifyReadFailure(error);
-    if (failure.notice === "hidden") return undefined;
-    if (failure.notice === "response") return error;
+    if (failure.kind === "unavailable") return undefined;
+    if (failure.kind === "response") return error;
     const healthy = await this.host.confirmConnection?.(signal);
     return healthy ? error : undefined;
   }
@@ -117,7 +117,7 @@ export class ReadController {
       await Promise.all(
         [...this.handles]
           .filter((handle) => handle.resource === resource)
-          .map((handle) => handle.refill()),
+          .map((handle) => handle.rereadAfterWrite()),
       );
     };
     finish.commit = (receive) => {
@@ -155,7 +155,6 @@ class ControlledRead implements ReadHandle {
   private recovering = false;
   // Progressive commits can be valid before the complete read succeeds.
   private completedSuccessfully = false;
-  private initialConnectionPending = false;
   private request?: PendingRead;
   private state: ReadSnapshot = { busy: false, valid: false };
   private listeners = new Set<() => void>();
@@ -181,44 +180,50 @@ class ControlledRead implements ReadHandle {
   snapshot = (): ReadSnapshot => this.state;
 
   update<T>(options: ReadOptions<T>): void {
-    const initializeResult =
-      !this.initialized && options.enabled && options.initialResult !== undefined;
-    const previousCancellation = this.initialized ? this.options.cancelled : null;
-    this.initialized = true;
-    const reattached = !this.attached;
-    if (reattached) {
+    const previous = this.options;
+    this.options = configuredRead(options);
+    const attaching = !this.attached;
+    if (attaching) {
       this.attached = true;
       this.owner.restore(this);
     }
-    const inputChanged =
-      reattached ||
-      this.options.resource !== options.resource ||
-      !sameInputs(this.options.dependencies, options.dependencies);
-    const enabledChanged = this.options.enabled !== options.enabled;
-    const visibilityChanged = (this.options.visible !== false) !== (options.visible !== false);
-    this.options = configuredRead(options);
-    if (!inputChanged && !enabledChanged) {
-      if (visibilityChanged) {
-        if (options.visible === false) this.suspend();
-        else this.resume();
+    if (!this.initialized) {
+      this.initialized = true;
+      this.stopped = false;
+      this.queued = options.enabled;
+      if (options.enabled && options.initialResult !== undefined) {
+        this.queued = false;
+        this.options.initialResult?.();
+        this.completedSuccessfully = true;
+        this.publish({ ...this.state, valid: true });
+      } else {
+        this.resume();
       }
       return;
     }
-    this.stopped = false;
-    this.queued = options.enabled;
-    this.completedSuccessfully = false;
-    this.initialConnectionPending = false;
-    this.cancelRequest(previousCancellation);
-    this.publish({ ...this.state, valid: false });
-    if (inputChanged) this.publish({ ...this.state, error: undefined });
-    if (initializeResult) {
-      this.queued = false;
-      this.options.initialResult?.();
-      this.publish({ ...this.state, valid: true });
-      this.completedSuccessfully = true;
+    const inputChanged =
+      attaching ||
+      previous.resource !== options.resource ||
+      !sameInputs(previous.dependencies, options.dependencies);
+    const enabledChanged = previous.enabled !== options.enabled;
+    if (inputChanged || enabledChanged) {
+      this.stopped = false;
+      this.queued = options.enabled;
+      this.completedSuccessfully = false;
+      this.cancelRequest(previous.cancelled);
+      this.publish({
+        ...this.state,
+        valid: false,
+        error: inputChanged ? undefined : this.state.error,
+      });
+      this.resume();
       return;
     }
-    this.resume();
+    const visibilityChanged = (previous.visible !== false) !== (options.visible !== false);
+    if (visibilityChanged) {
+      if (options.visible === false) this.suspend();
+      else this.resume();
+    }
   }
 
   beginWrite(): WriteCompletion {
@@ -262,7 +267,7 @@ class ControlledRead implements ReadHandle {
     await this.idle();
   };
 
-  async refill(): Promise<void> {
+  async rereadAfterWrite(): Promise<void> {
     if (this.stopped || !this.options.enabled) return;
     this.queued = true;
     if (this.request) this.cancelRequest();
@@ -270,7 +275,7 @@ class ControlledRead implements ReadHandle {
     await this.idle();
   }
 
-  invalidate = (): void => {
+  queueRefresh = (): void => {
     this.queued = true;
     this.resume();
   };
@@ -322,14 +327,12 @@ class ControlledRead implements ReadHandle {
           report,
         });
         if (!current()) return;
-        if (current()) {
-          this.completedSuccessfully = !reportedFailure;
-          this.publish({
-            ...this.state,
-            valid: true,
-            error: reportedFailure ? this.state.error : undefined,
-          });
-        }
+        this.completedSuccessfully = !reportedFailure;
+        this.publish({
+          ...this.state,
+          valid: true,
+          error: reportedFailure ? this.state.error : undefined,
+        });
       } catch (error) {
         await report(error);
       }
@@ -342,10 +345,9 @@ class ControlledRead implements ReadHandle {
         this.request = undefined;
         this.publish({ ...this.state, busy: false });
         const refillInitial =
-          this.initialConnectionPending &&
+          pending.retryAfterFirstConnection &&
           !this.completedSuccessfully &&
           this.state.error === undefined;
-        this.initialConnectionPending = false;
         if (refillInitial) this.prepareRecovery();
         this.resume();
       }
@@ -353,7 +355,6 @@ class ControlledRead implements ReadHandle {
   }
 
   private cancelRequest(cancelled: (() => void) | null | undefined = this.options.cancelled): void {
-    this.initialConnectionPending = false;
     const request = this.request;
     this.request = undefined;
     request?.controller.abort();
@@ -382,8 +383,9 @@ class ControlledRead implements ReadHandle {
 
   resumeVisible(): void {
     if (this.stopped || !this.options.enabled || this.options.visible === false) return;
-    if (this.options.foreground) this.options.foreground();
-    else this.queued = true;
+    const foreground = this.options.foreground;
+    if (typeof foreground === "function") foreground();
+    else if (foreground !== "keep") this.queued = true;
     this.resume();
   }
 
@@ -395,17 +397,18 @@ class ControlledRead implements ReadHandle {
   }
 
   prepareConnection({ initial }: { initial: boolean }): void {
-    if (initial && this.options.freshness === "snapshot") {
+    if (initial && this.options.initialConnection === "keep-completed") {
       if (this.completedSuccessfully || this.state.error !== undefined) return;
       if (this.request) {
-        this.initialConnectionPending = true;
+        this.request.retryAfterFirstConnection = true;
         return;
       }
     }
     this.prepareRecovery();
   }
 
-  dispose(): void {
+  // React effect cleanup detaches; its next setup updates and reattaches the same handle.
+  detach(): void {
     this.attached = false;
     this.stop();
     this.owner.remove(this);

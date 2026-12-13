@@ -72,7 +72,7 @@ export function CliDialog({
         message.deviceId === target.deviceId &&
         message.workspaceId === target.session.workspaceId
       )
-        observation.handle.invalidate();
+        observation.handle.queueRefresh();
     };
     window.addEventListener("kiteline:event", changed);
     return () => window.removeEventListener("kiteline:event", changed);

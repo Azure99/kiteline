@@ -55,7 +55,7 @@ export function TasksPage({
     const changed = (event: WindowEventMap["kiteline:event"]) => {
       const message = event.detail;
       if (message.type === "tasks.changed" || message.type === "devices.changed")
-        handle.invalidate();
+        handle.queueRefresh();
     };
     window.addEventListener("kiteline:event", changed);
     return () => window.removeEventListener("kiteline:event", changed);
@@ -312,7 +312,7 @@ export function TasksPage({
           onClose={() => setEditor(undefined)}
           onSaved={(deviceId, taskId) => {
             setEditor(undefined);
-            handle.invalidate();
+            handle.queueRefresh();
             if (currentPath() === editor.origin)
               select({ filter: editor.filter, deviceId, taskId });
           }}

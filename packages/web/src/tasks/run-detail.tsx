@@ -55,7 +55,7 @@ export function RunDetail({
   }
   function schedulePoll(delay: number): void {
     cancelPoll();
-    pollTimer.current = setTimeout(() => handle.invalidate(), delay);
+    pollTimer.current = setTimeout(() => handle.queueRefresh(), delay);
   }
   const { error, handle, refresh } = useRead({
     enabled: online,

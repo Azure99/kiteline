@@ -24,7 +24,7 @@ export function manualSearchOptions(context: ManualSearchOptions): ReadOptions<v
     recovered() {
       context.receive(recoverFileSearch(context.current()));
     },
-    foreground() {},
+    foreground: "keep",
     cancelled() {
       if (submission?.status !== "pending" || !context.reading()) return;
       submission.status = context.unavailable() ? "unavailable" : "interrupted";

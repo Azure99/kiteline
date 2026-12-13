@@ -15,7 +15,7 @@ export interface ReadRegistration {
 const defaultRegistration: ReadRegistration = {
   register: (options) => readController.register(options),
   update: (handle, options) => handle.update(options),
-  dispose: (handle) => handle.dispose(),
+  dispose: (handle) => handle.detach(),
 };
 
 export function useRead<T>(

@@ -219,7 +219,7 @@ export function FileBrowser({
         target.workspaceId === workspace.id &&
         shownPaths.includes(parentPath(target.path))
       )
-        source.invalidate();
+        source.queueRefresh();
     };
     window.addEventListener("kiteline:file-written", written);
     return () => {

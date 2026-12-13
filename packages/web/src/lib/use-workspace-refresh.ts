@@ -6,11 +6,11 @@ export function useWorkspaceChanges(
   deviceId: string,
   workspaceId: string,
   active: boolean,
-  handle: Pick<ReadHandle, "invalidate">,
+  handle: Pick<ReadHandle, "queueRefresh">,
 ): void {
   useEffect(() => {
     if (!active) return;
-    return watchWorkspaceChanges({ deviceId, workspaceId, invalidate: handle.invalidate });
+    return watchWorkspaceChanges({ deviceId, workspaceId, invalidate: handle.queueRefresh });
   }, [deviceId, workspaceId, active, handle]);
 }
 
