@@ -191,14 +191,11 @@ export class WorkspaceGitState implements RepoReadPrerequisite {
     const discoveryVisible = git || diff;
     const previouslyDiscoveredVisible = previous?.git === true || previous?.diff === true;
     const openedGit = discoveryVisible && !previouslyDiscoveredVisible;
-    const enteredWorkspace = previous === undefined;
-    const deviceReturned = online && previous?.online === false;
-    const deviceWentOffline = !online && previous?.online === true;
-    if (enteredWorkspace || deviceReturned || deviceWentOffline || openedGit || !discoveryVisible) {
+    if (!online || !discoveryVisible) {
       clearInterval(this.discoveryTimer);
       this.discoveryTimer = undefined;
-      if (online && discoveryVisible)
-        this.discoveryTimer = setInterval(this.discovery.queueRefresh, defaultRefreshInterval);
+    } else {
+      this.discoveryTimer ??= setInterval(this.discovery.queueRefresh, defaultRefreshInterval);
     }
     const initialResult = !discoveryVisible ? this.retainedDiscovery() : undefined;
     this.discovery.update(
