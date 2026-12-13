@@ -351,7 +351,7 @@ function RepoView({
   const mobile = useMobile();
   const actionTarget = { deviceId: device.id, workspaceId: workspace.id, repoId: repo.id };
   const activity = useGitActivity(actions, actionTarget);
-  const state = useGitStatus(repo.id, activity, discovery);
+  const state = useGitStatus(repo.id, discovery);
   const [browsing] = useState(() => {
     const value = saved.get(repo.id) ?? {
       layout: createRepoLayout(),

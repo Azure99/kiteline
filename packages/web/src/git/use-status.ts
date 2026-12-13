@@ -4,7 +4,7 @@ import type { GitStatus } from "@kiteline/shared/protocol";
 import { ApiError, rpc } from "../lib/api";
 import { reconcileSelection, withoutSelection, type ChangeSelection } from "./selection";
 import { GitReadRefresh } from "./automatic-refresh";
-import { isConnectionFailure } from "../lib/read-controller";
+import { isConnectionFailure } from "../lib/read-failure";
 import type { ReadHandle, ReadIO, ReadOptions, ReadSnapshot } from "../lib/read-controller";
 import type { RepoReadPrerequisite } from "./use-repos";
 
@@ -135,6 +135,7 @@ export class GitStatusState {
     };
   }
   updateEnabled({ enabled }: { enabled: boolean }): void {
+    // StrictMode reruns setup after cleanup on this same status owner.
     this.detachAutomatic ??= this.automatic.attach(this.handle);
     this.discovery.update(this.handle, this.repoId, this.options({ enabled }));
   }
@@ -142,7 +143,7 @@ export class GitStatusState {
     if (this.handle.snapshot().busy) return;
     if (!this.handle.enabled) return;
     this.automatic.cancelPending();
-    this.handle.invalidate();
+    this.handle.queueRefresh();
   }
   dispose(): void {
     this.detachAutomatic?.();
@@ -209,12 +210,8 @@ export class GitStatusState {
   }
 }
 
-export function useGitStatus(
-  repoId: string,
-  resource: object,
-  discovery: RepoReadPrerequisite,
-): GitStatusView {
-  const state = discovery.status(repoId, resource);
+export function useGitStatus(repoId: string, discovery: RepoReadPrerequisite): GitStatusView {
+  const state = discovery.status(repoId);
   useSyncExternalStore(state.subscribe, state.snapshot);
 
   useLayoutEffect(

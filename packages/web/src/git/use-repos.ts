@@ -30,6 +30,20 @@ interface DiscoveryRetention {
   connection(): DiscoveryConnection | undefined;
 }
 
+interface WorkspaceGitOptions {
+  resourceFor(repoId: string): object;
+  controller?: ReadController;
+  retention?: DiscoveryRetention;
+}
+
+interface WorkspaceGitVisibility {
+  online: boolean;
+  files: boolean;
+  git: boolean;
+  diff?: boolean;
+  repoId?: string;
+}
+
 export function currentDiscoveryConnection(
   deviceId: string,
   connection: BrowserConnectionSnapshot,
@@ -52,8 +66,8 @@ export interface RepoReadPrerequisite {
   found(repoId: string): boolean;
   register<T>(repoId: string, options: ReadOptions<T>): ReadHandle;
   update<T>(handle: ReadHandle, repoId: string, options: ReadOptions<T>): void;
-  forget(handle: { dispose(): void }): void;
-  status(repoId: string, resource: object): GitStatusState;
+  forget(handle: { detach(): void }): void;
+  status(repoId: string): GitStatusState;
 }
 
 export interface WorkspaceGitView {
@@ -74,25 +88,24 @@ export class WorkspaceGitState implements RepoReadPrerequisite {
   private cursor?: string;
   private cleanup: Promise<void> = Promise.resolve();
   private initialScan = true;
-  private dependencies = new Map<{ dispose(): void }, RepoDependency>();
+  private dependencies = new Map<{ detach(): void }, RepoDependency>();
   private statuses = new Map<string, GitStatusState>();
   private listeners = new Set<() => void>();
   private version = 0;
   readonly discovery: ReadHandle;
   private stopDiscovery?: () => void;
-  private gitVisible = false;
   private discoveryTimer?: ReturnType<typeof setInterval>;
-  private discoveryEnabled = false;
+  private visibility?: WorkspaceGitVisibility;
   private selectedStatus?: GitStatusState;
-  private statusPanels = { files: false, git: false };
+  private controller: ReadController;
 
   constructor(
     readonly deviceId: string,
     readonly workspaceId: string,
-    private controller: ReadController = readController,
-    private retention?: DiscoveryRetention,
+    private context: WorkspaceGitOptions,
   ) {
-    this.discovery = controller.register(this.options({ enabled: false, visible: false }));
+    this.controller = context.controller ?? readController;
+    this.discovery = this.controller.register(this.options({ enabled: false, visible: false }));
     this.subscribeDiscovery();
   }
 
@@ -135,7 +148,7 @@ export class WorkspaceGitState implements RepoReadPrerequisite {
       enabled,
       visible,
       dependencies: [this.deviceId, this.workspaceId],
-      freshness: "snapshot",
+      initialConnection: "keep-completed",
       initialResult: initialResult ? { value: initialResult } : undefined,
       read: async (io) => {
         await this.readDiscovery(io);
@@ -150,68 +163,56 @@ export class WorkspaceGitState implements RepoReadPrerequisite {
       },
       cancelled: () => this.releaseDiscoveryCursor(),
       foreground: () => {
-        if (this.gitVisible) this.discovery.invalidate();
+        if (this.visibility?.git || this.visibility?.diff) this.discovery.queueRefresh();
       },
     };
   }
 
   private discoveryConnection(): DiscoveryConnection | undefined {
-    const connection = this.retention?.connection();
+    const connection = this.context.retention?.connection();
     if (!connection?.deviceOnline) return undefined;
     if (connection.eventsStatus === "disconnected" && connection.generation > 0) return undefined;
     return connection;
   }
 
   private retainedDiscovery(): RepoDiscovery | undefined {
-    const retained = this.retention?.memory.discovery;
+    const retained = this.context.retention?.memory.discovery;
     const connection = this.discoveryConnection();
     if (!retained || !connection) return undefined;
     if (retained.connection.generation !== connection.generation) return undefined;
     if (retained.connection.deviceLastSeenAt !== connection.deviceLastSeenAt) return undefined;
     return retained.result;
   }
-  updateVisibility({
-    online,
-    files,
-    git,
-  }: {
-    online: boolean;
-    files: boolean;
-    git: boolean;
-  }): void {
+  updateView(visibility: WorkspaceGitVisibility): void {
     this.subscribeDiscovery();
-    const openedGit = git && !this.gitVisible;
-    this.gitVisible = git;
-    if (this.discoveryEnabled !== online || openedGit || !git) {
+    const previous = this.visibility;
+    this.visibility = visibility;
+    const { online, files, git, diff = false, repoId } = visibility;
+    const discoveryVisible = git || diff;
+    const previouslyDiscoveredVisible = previous?.git === true || previous?.diff === true;
+    const openedGit = discoveryVisible && !previouslyDiscoveredVisible;
+    const enteredWorkspace = previous === undefined;
+    const deviceReturned = online && previous?.online === false;
+    const deviceWentOffline = !online && previous?.online === true;
+    if (enteredWorkspace || deviceReturned || deviceWentOffline || openedGit || !discoveryVisible) {
       clearInterval(this.discoveryTimer);
       this.discoveryTimer = undefined;
-      if (online && git)
-        this.discoveryTimer = setInterval(this.discovery.invalidate, defaultRefreshInterval);
+      if (online && discoveryVisible)
+        this.discoveryTimer = setInterval(this.discovery.queueRefresh, defaultRefreshInterval);
     }
-    this.discoveryEnabled = online;
-    const initialResult = !git ? this.retainedDiscovery() : undefined;
-    this.discovery.update(this.options({ enabled: online, visible: files || git, initialResult }));
-    if (online && openedGit && !this.discovery.snapshot().busy) this.discovery.invalidate();
-  }
-  updateSelectedStatus({
-    repoId,
-    resource,
-    active,
-    panels,
-  }: {
-    repoId?: string;
-    resource?: object;
-    active: boolean;
-    panels: { files: boolean; git: boolean };
-  }): void {
-    const openedPanel =
-      (panels.files && !this.statusPanels.files) || (panels.git && !this.statusPanels.git);
-    this.statusPanels = panels;
-    const state = repoId && resource ? this.status(repoId, resource) : undefined;
+    const initialResult = !discoveryVisible ? this.retainedDiscovery() : undefined;
+    this.discovery.update(
+      this.options({ enabled: online, visible: files || discoveryVisible, initialResult }),
+    );
+    // Enabling discovery starts its first request; opening Git only adds a missing request.
+    if (online && openedGit && !this.discovery.snapshot().busy) this.discovery.queueRefresh();
+
+    const openedPanel = (files && !previous?.files) || (git && !previous?.git);
+    const state = repoId ? this.status(repoId) : undefined;
     const changedRepository = this.selectedStatus !== state;
     if (changedRepository) this.selectedStatus?.updateEnabled({ enabled: false });
     this.selectedStatus = state;
-    state?.updateEnabled({ enabled: active });
+    state?.updateEnabled({ enabled: online && (files || discoveryVisible) });
     if (openedPanel && !changedRepository) state?.refreshForPanelOpen();
   }
   private releaseDiscoveryCursor(): void {
@@ -262,8 +263,8 @@ export class WorkspaceGitState implements RepoReadPrerequisite {
         );
         if (found.complete) {
           this.initialScan = false;
-          if (connection && this.retention)
-            this.retention.memory.discovery = {
+          if (connection && this.context.retention)
+            this.context.retention.memory.discovery = {
               connection,
               result: {
                 repos: this.observed,
@@ -302,14 +303,20 @@ export class WorkspaceGitState implements RepoReadPrerequisite {
     this.rememberDependency(handle, repoId, options);
     handle.update({ ...options, enabled: options.enabled && this.found(repoId) });
   }
-  forget(handle: { dispose(): void }): void {
+  forget(handle: { detach(): void }): void {
     this.dependencies.delete(handle);
-    handle.dispose();
+    handle.detach();
   }
-  status(repoId: string, resource: object): GitStatusState {
+  status(repoId: string): GitStatusState {
     let state = this.statuses.get(repoId);
     if (!state) {
-      state = new GitStatusState(this.deviceId, this.workspaceId, repoId, resource, this);
+      state = new GitStatusState(
+        this.deviceId,
+        this.workspaceId,
+        repoId,
+        this.context.resourceFor(repoId),
+        this,
+      );
       this.statuses.set(repoId, state);
     }
     return state;
@@ -332,11 +339,11 @@ export class WorkspaceGitState implements RepoReadPrerequisite {
   dispose(): void {
     this.stopDiscovery?.();
     this.stopDiscovery = undefined;
-    this.discovery.dispose();
+    this.discovery.detach();
     clearInterval(this.discoveryTimer);
     this.discoveryTimer = undefined;
     for (const status of this.statuses.values()) status.dispose();
-    for (const handle of this.dependencies.keys()) handle.dispose();
+    for (const handle of this.dependencies.keys()) handle.detach();
   }
 }
 
@@ -367,34 +374,28 @@ export function useRepos(
 ): WorkspaceGitView & { markerStatus?: GitStatus } {
   const [state] = useState(
     () =>
-      new WorkspaceGitState(
-        deviceId,
-        workspaceId,
-        readController,
-        memory
+      new WorkspaceGitState(deviceId, workspaceId, {
+        resourceFor,
+        retention: memory
           ? {
               memory,
               connection: () => currentDiscoveryConnection(deviceId, browserConnection.snapshot()),
             }
           : undefined,
-      ),
+      }),
   );
   useSyncExternalStore(state.subscribe, state.snapshot);
   const view = state.view();
   const repoId = selectedRepoId ?? view.defaultRepoId;
-  const status = repoId ? state.status(repoId, resourceFor(repoId)) : undefined;
+  const status = repoId ? state.status(repoId) : undefined;
   useSyncExternalStore(status?.subscribe ?? subscribeNothing, status?.snapshot ?? emptySnapshot);
   useLayoutEffect(() => {
-    state.updateVisibility({
+    state.updateView({
       online,
       files: visibility.files,
-      git: visibility.git || visibility.diff,
-    });
-    state.updateSelectedStatus({
+      git: visibility.git,
+      diff: visibility.diff,
       repoId,
-      resource: repoId ? resourceFor(repoId) : undefined,
-      active: online && (visibility.files || visibility.git || visibility.diff),
-      panels: { files: visibility.files, git: visibility.git },
     });
   });
   useLayoutEffect(() => () => state.dispose(), [state]);
