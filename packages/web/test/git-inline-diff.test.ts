@@ -27,12 +27,15 @@ test("a useCallback conversion aligns the unchanged calls despite the added para
     "     <section",
     '       className="terminal-surface flex min-h-0 flex-1 flex-col"',
   ]).hunks[0]!;
+
   const rows = inlineDiff(hunk).rows.map((row) =>
     row.map((index) => {
       const change = index === null ? null : hunk.changes[index]!;
+
       return change?.type === "normal" ? null : (change?.lineNumber ?? null);
     }),
   );
+
   expect(rows).toContainEqual([225, 234]);
   expect(rows).toContainEqual([226, 235]);
   expect(rows).toContainEqual([null, 233]);
@@ -58,7 +61,9 @@ test.each([
       ...old.map((line) => "-" + line),
       ...next.map((line) => "+" + line),
     ]).hunks[0]!;
+
     const result = inlineDiff(hunk);
+
     for (const [index, excluded] of [
       [0, "insert"],
       [1, "delete"],
@@ -67,6 +72,7 @@ test.each([
         .map((row) => row[index])
         .filter((change) => change !== null)
         .map((change) => hunk.changes[change]!);
+
       expect(projected).toEqual(hunk.changes.filter((change) => change.type !== excluded));
       expect(projected.map((change) => change.content)).toEqual(index === 0 ? old : next);
     }
@@ -86,18 +92,25 @@ test("context rows and hunk gaps keep their original correspondence and line num
     "-old();",
     "+new();",
   ]);
+
   for (const hunk of value.hunks) {
     const result = inlineDiff(hunk);
     const context = hunk.changes.findIndex((change) => change.type === "normal");
-    if (context !== -1) expect(result.rows).toContainEqual([context, context]);
+
+    if (context !== -1) {
+      expect(result.rows).toContainEqual([context, context]);
+    }
+
     for (const [side, excluded] of [
       [0, "insert"],
       [1, "delete"],
-    ] as const)
+    ] as const) {
       expect(result.rows.map((row) => row[side]).filter((index) => index !== null)).toEqual(
         hunk.changes.flatMap((change, index) => (change.type === excluded ? [] : [index])),
       );
+    }
   }
+
   expect(
     value.hunks[1]!.changes.map((change) => change.type !== "normal" && change.lineNumber),
   ).toEqual([30, 40]);

@@ -20,20 +20,25 @@ afterEach(async () => {
 });
 
 test("the first preferred language selects simplified Chinese only for zh tags", () => {
-  for (const locale of ["zh", "zh-CN", "zh-TW", "ZH-hant-HK"])
+  for (const locale of ["zh", "zh-CN", "zh-TW", "ZH-hant-HK"]) {
     expect(browserLanguage(locale)).toBe("zh-CN");
-  for (const locale of ["en", "en-GB", "de", "ja", "zhx", ""])
+  }
+
+  for (const locale of ["en", "en-GB", "de", "ja", "zhx", ""]) {
     expect(browserLanguage(locale)).toBe("en");
+  }
 });
 
 test("manual preference is stored but following the browser is not pinned", async () => {
   await i18nReady;
   const values = new Map<string, string>();
+
   vi.stubGlobal("localStorage", {
     getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => values.set(key, value),
     removeItem: (key: string) => values.delete(key),
   });
+
   vi.stubGlobal("navigator", { languages: ["zh-TW", "en-US"], language: "zh-TW" });
   await setLanguagePreference("en");
   expect(i18n.resolvedLanguage).toBe("en");
@@ -50,13 +55,16 @@ test("manual preference is stored but following the browser is not pinned", asyn
 test("static resources have nonempty translations and matching interpolation parameters", () => {
   const placeholders = (text: string) =>
     [...text.matchAll(/\{\{(\w+)(?:,[^}]+)?\}\}/g)].map((m) => m[1]).sort();
+
   for (const group of Object.keys(
     resources.en.translation,
   ) as (keyof typeof resources.en.translation)[]) {
     const source = resources.en.translation[group];
     const translated = resources["zh-CN"].translation[group];
+
     for (const [key, value] of Object.entries(source)) {
       const translation = translated[key as keyof typeof translated];
+
       expect(translation, `${group}.${key}`).toBeTruthy();
       if (group === "git" && key === "programsRunningMore") {
         // English names the remaining terminals; Chinese names the total.
@@ -64,6 +72,7 @@ test("static resources have nonempty translations and matching interpolation par
         expect(placeholders(translation)).toEqual(["count", "names"]);
         continue;
       }
+
       expect(placeholders(translation)).toEqual(placeholders(value));
     }
   }
@@ -79,6 +88,7 @@ test("interpolation preserves user text and plural selection uses the active lan
   expect(i18n.t(($) => $.git.commitStagedCount, { count: 1 })).toBe("1 staged file");
   expect(i18n.t(($) => $.git.commitStagedCount, { count: 2 })).toBe("2 staged files");
   const path = "项目/{{count}}/<config>.txt";
+
   expect(i18n.t(($) => $.shell.downloadFailed, { path, error: "original" })).toContain(path);
   await setLanguagePreference("zh-CN");
   expect(i18n.t(($) => $.shell.uploadStatus, { count: 2 })).toBe("上传状态 2");
@@ -125,12 +135,15 @@ test("error summaries distinguish unconfirmed results from failures", async () =
       "zh-CN": `${unknownResultMessage["zh-CN"]} [offline] Device connection lost`,
     },
   ] as const;
+
   for (const language of ["en", "zh-CN"] as const) {
     await setLanguagePreference(language);
-    for (const example of cases)
+    for (const example of cases) {
       expect(errorMessage(new ApiError(example.code, example.message, example.outcome))).toBe(
         example[language],
       );
+    }
+
     expect(errorMessage(new Error("Original diagnostic"))).toBe(
       language === "en"
         ? "The operation could not be completed. Original diagnostic"
@@ -140,28 +153,37 @@ test("error summaries distinguish unconfirmed results from failures", async () =
 });
 
 test("existing errors are translated at display time without changing diagnostics or metadata", async () => {
-  const details = { path: "原路径" },
-    result = { completed: ["one"] };
+  const details = { path: "原路径" };
+  const result = { completed: ["one"] };
+
   const error = new ApiError("conflict", "original diagnostic", "unknown", details, result);
   const commandError = new ApiError("command_failed", "git exited 1", "failed");
   const partialError = new ApiError("command_failed", "checkout rejected", "partial");
+
   await setLanguagePreference("en");
+
   expect(errorMessage(error).slice(0, unknownResultMessage.en.length)).toBe(
     unknownResultMessage.en,
   );
+
   expect(errorMessage(partialError)).toBe(
     "The operation was only partially completed. The command failed. [command_failed] checkout rejected",
   );
+
   expect(errorMessage(commandError)).toBe("The command failed. [command_failed] git exited 1");
   await setLanguagePreference("zh-CN");
+
   expect(errorMessage(error).slice(0, unknownResultMessage["zh-CN"].length)).toBe(
     unknownResultMessage["zh-CN"],
   );
+
   expect(errorMessage(partialError)).toBe(
     "操作部分完成。 命令执行失败。 [command_failed] checkout rejected",
   );
+
   expect(errorMessage(commandError)).toBe("命令执行失败。 [command_failed] git exited 1");
   expect(errorMessage(error)).toContain("[conflict] original diagnostic");
+
   expect(error).toMatchObject({
     code: "conflict",
     message: "original diagnostic",
@@ -169,6 +191,7 @@ test("existing errors are translated at display time without changing diagnostic
     details,
     result,
   });
+
   expect(
     errorMessage(new ApiError("unauthenticated", "bad password"), { context: "login" }),
   ).toContain("密码不正确");
@@ -177,21 +200,27 @@ test("existing errors are translated at display time without changing diagnostic
 test("notices can omit API diagnostics while retaining the full error for details", async () => {
   await setLanguagePreference("zh-CN");
   const error = new ApiError("conflict", "original diagnostic", "unknown");
+
   expect(errorMessage(error, { diagnostic: false })).toBe("结果未确认，可能已生效。");
+
   expect(
     errorMessage(new ApiError("conflict", "original diagnostic", "failed"), { diagnostic: false }),
   ).toBe("目标已存在或已被改动。");
+
   expect(error.message).toBe("original diagnostic");
 });
 
 test("recording faults retain their localized explanation without diagnostics", async () => {
   await setLanguagePreference("zh-CN");
+
   expect(
     errorMessage(new ApiError("recording_unavailable", "recorder exited", "failed"), {
       diagnostic: false,
     }),
   ).toBe("终端记录器不可用。");
+
   await setLanguagePreference("en");
+
   expect(
     errorMessage(new ApiError("recording_unavailable", "recorder exited", "failed"), {
       diagnostic: false,

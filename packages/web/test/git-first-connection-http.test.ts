@@ -23,12 +23,14 @@ interface PendingUpgrade {
 }
 
 const workspaceId = "application";
+
 const device: Device = {
   id: "development-device",
   name: "Development device",
   status: "online",
   lastSeenAt: null,
 };
+
 const repository: Repo = {
   id: "application",
   path: ".",
@@ -45,6 +47,7 @@ afterEach(() => {
 
 function connectionSocket(url: string): ConnectionSocket {
   const client = new WebSocket(url);
+
   const socket: ConnectionSocket = {
     get readyState(): number {
       return client.readyState;
@@ -56,11 +59,15 @@ function connectionSocket(url: string): ConnectionSocket {
     send: (data) => client.send(data),
     close: () => client.close(),
   };
+
   client.on("open", () => socket.onopen?.(new Event("open")));
+
   client.on("message", (data) =>
     socket.onmessage?.(new MessageEvent("message", { data: String(data) })),
   );
+
   client.on("error", () => socket.onerror?.(new Event("error")));
+
   client.on("close", (code, reason) => {
     socket.onclose?.(
       Object.assign(new Event("close"), {
@@ -70,6 +77,7 @@ function connectionSocket(url: string): ConnectionSocket {
       }),
     );
   });
+
   return socket;
 }
 
@@ -87,45 +95,61 @@ async function serveFirstConnection(
   const upgradeReceived = deferred<void>();
   let upgrade: PendingUpgrade | undefined;
   const sockets = new Set<Duplex>();
+
   const server = createRpcServer(
     (request, response) => {
       requests.push(request);
       options.rpc(request, response);
     },
     (request, response) => {
-      if (request.method !== "GET") return false;
+      if (request.method !== "GET") {
+        return false;
+      }
+
       response.setHeader("content-type", "application/json");
       response.end(JSON.stringify({ devices: [device] }));
+
       return true;
     },
   );
+
   server.on("connection", (socket) => {
     sockets.add(socket);
     socket.on("close", () => sockets.delete(socket));
   });
+
   const websocketServer = new WebSocketServer({ noServer: true });
+
   websocketServer.on("connection", (socket) => {
     socket.on("message", (data) => {
       const message = record(JSON.parse(String(data)));
-      if (message.type === "ping") socket.send(JSON.stringify({ type: "pong" }));
+
+      if (message.type === "ping") {
+        socket.send(JSON.stringify({ type: "pong" }));
+      }
     });
   });
+
   server.on("upgrade", (request, socket, head) => {
     upgrade = { request, socket, head };
     upgradeReceived.resolve();
     events.dispatchEvent(new Event("upgrade"));
   });
+
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const origin = routeFetchToServer(server);
   const eventsUrl = new URL("/api/events", origin);
+
   eventsUrl.protocol = "ws:";
   const page = createReadControllerFixture();
   const controller = page.controller;
+
   const workspace = new WorkspaceGitState(device.id, workspaceId, {
     controller,
     resourceFor: () => ({}),
   });
+
   const connection = new BrowserConnection({
     devices: (signal) => api("/api/devices", { signal }),
     socket: () => connectionSocket(eventsUrl.href),
@@ -133,35 +157,54 @@ async function serveFirstConnection(
     visible: () => true,
     message: () => {},
     opened: (detail) => {
-      if (detail.initial) page.firstConnection();
-      else page.recover();
+      if (detail.initial) {
+        page.firstConnection();
+      } else {
+        page.recover();
+      }
+
       events.dispatchEvent(new CustomEvent("connected", { detail }));
     },
   });
+
   const stopConnection = connection.subscribe(() => {
-    if (!connection.snapshot().devices) return;
+    if (!connection.snapshot().devices) {
+      return;
+    }
+
     workspace.updateView({
       online: true,
       files: true,
       git: options.gitVisible === true,
     });
   });
+
   connection.start();
   try {
     await upgradeReceived.promise;
+
     await run({
       workspace,
       connection,
       requests,
       async openEvents(): Promise<void> {
-        if (!upgrade) await once(events, "upgrade");
-        if (!upgrade) throw new Error("No pending events handshake");
+        if (!upgrade) {
+          await once(events, "upgrade");
+        }
+
+        if (!upgrade) {
+          throw new Error("No pending events handshake");
+        }
+
         const pending = upgrade;
+
         upgrade = undefined;
         const opened = once(events, "connected");
+
         websocketServer.handleUpgrade(pending.request, pending.socket, pending.head, (socket) => {
           websocketServer.emit("connection", socket, pending.request);
         });
+
         await opened;
       },
     });
@@ -169,14 +212,24 @@ async function serveFirstConnection(
     stopConnection();
     workspace.dispose();
     connection.dispose();
-    for (const socket of websocketServer.clients) socket.terminate();
-    for (const socket of sockets) socket.destroy();
+    for (const socket of websocketServer.clients) {
+      socket.terminate();
+    }
+
+    for (const socket of sockets) {
+      socket.destroy();
+    }
+
     await new Promise<void>((resolve, reject) => {
       server.close((error) => {
-        if (error) reject(error);
-        else resolve();
+        if (error) {
+          reject(error);
+        } else {
+          resolve();
+        }
       });
     });
+
     websocketServer.close();
   }
 }
@@ -202,6 +255,7 @@ test("a cold file-tree discovery completes over HTTP before events open and is n
 
 test("a quiet continuation failure after an issue page is refilled despite already valid partial discovery", async () => {
   let reads = 0;
+
   await serveFirstConnection(
     {
       rpc: (request, response) => {
@@ -215,9 +269,13 @@ test("a quiet continuation failure after an issue page is refilled despite alrea
             complete: false,
             scanCursor: "remaining-repositories",
           });
-        } else if (request.method === "cursors.release") succeed(response, request, {});
-        else if (request.params.scanCursor) response.destroy();
-        else succeed(response, request, { repos: [repository], issues: [], complete: true });
+        } else if (request.method === "cursors.release") {
+          succeed(response, request, {});
+        } else if (request.params.scanCursor) {
+          response.destroy();
+        } else {
+          succeed(response, request, { repos: [repository], issues: [], complete: true });
+        }
       },
     },
     async ({ workspace, requests, openEvents }) => {
@@ -229,11 +287,13 @@ test("a quiet continuation failure after an issue page is refilled despite alrea
       await openEvents();
       await workspace.discovery.idle();
       const scans = requests.filter((request) => request.method === "repos.discover");
+
       expect(scans.map((request) => request.params.scanCursor)).toEqual([
         undefined,
         "remaining-repositories",
         undefined,
       ]);
+
       expect(workspace.view().scanComplete).toBe(true);
     },
   );
@@ -243,6 +303,7 @@ test("a discovery ending without a cursor retains its path issues on first conne
   const issues = [
     { path: "private", error: { code: "permission_denied", message: "Cannot read the directory" } },
   ];
+
   await serveFirstConnection(
     {
       rpc: (request, response) =>
@@ -278,6 +339,7 @@ test("a cold visible Git panel also performs one discovery round", async () => {
 test("an issue page and its pending continuation complete across the first connection without a new round", async () => {
   const continuationReceived = deferred<void>();
   const completeContinuation = deferred<void>();
+
   await serveFirstConnection(
     {
       rpc: (request, response) => {
@@ -288,9 +350,12 @@ test("an issue page and its pending continuation complete across the first conne
             issues: [],
             scanCursor: "pending-continuation",
           });
+
           return;
         }
+
         continuationReceived.resolve();
+
         void completeContinuation.promise.then(() =>
           succeed(response, request, { repos: [repository], complete: true, issues: [] }),
         );
@@ -299,10 +364,12 @@ test("an issue page and its pending continuation complete across the first conne
     async ({ workspace, requests, openEvents }) => {
       await continuationReceived.promise;
       await openEvents();
+
       expect(requests.map((request) => request.params.scanCursor)).toEqual([
         undefined,
         "pending-continuation",
       ]);
+
       completeContinuation.resolve();
       await workspace.discovery.idle();
       expect(requests).toHaveLength(2);

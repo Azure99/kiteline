@@ -10,12 +10,17 @@ const device = vi.hoisted(() => ({
   agent: undefined as DirectoryAgent | undefined,
   afterResponse: undefined as (() => void) | undefined,
 }));
+
 vi.mock("../src/lib/cursors", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/lib/cursors")>();
   const abort = () => new DOMException("The operation was aborted", "AbortError");
+
   const releaseCursor = async (_device: string, _kind: string, id?: string) => {
-    if (id) await device.agent!.release(id).catch(() => {});
+    if (id) {
+      await device.agent!.release(id).catch(() => {});
+    }
   };
+
   return {
     ...actual,
     releaseCursor,
@@ -26,26 +31,37 @@ vi.mock("../src/lib/cursors", async (importOriginal) => {
       params: { path: string; cursor?: string },
       signal: AbortSignal,
     ) {
-      if (signal.aborted) throw abort();
+      if (signal.aborted) {
+        throw abort();
+      }
+
       const cancel = new AbortController();
       const onAbort = () => cancel.abort(abort());
+
       signal.addEventListener("abort", onAbort, { once: true });
       try {
         let result: FileListing;
+
         try {
           result = await device.agent!.list(params, cancel.signal);
         } catch (error) {
           await device.agent!.reply(params.path, params.cursor);
           throw error;
         }
+
         await device.agent!.reply(params.path, params.cursor);
         if (signal.aborted) {
           await releaseCursor("device", "directory", result.entries.nextCursor);
           throw abort();
         }
+
         const afterResponse = device.afterResponse;
+
         device.afterResponse = undefined;
-        if (afterResponse) queueMicrotask(afterResponse);
+        if (afterResponse) {
+          queueMicrotask(afterResponse);
+        }
+
         return result;
       } finally {
         signal.removeEventListener("abort", onAbort);
@@ -61,9 +77,11 @@ beforeEach(() => {
   vi.stubGlobal("window", new EventTarget());
   vi.stubGlobal("document", Object.assign(new EventTarget(), { hidden: false }));
 });
+
 afterEach(async () => {
   if (current) {
     const { agent, store } = current;
+
     current = undefined;
     try {
       await settle();
@@ -72,14 +90,19 @@ afterEach(async () => {
       store.dispose();
       await settle();
     }
+
     expect(agent.live()).toEqual([]);
   }
+
   vi.unstubAllGlobals();
 });
 
 async function settle() {
-  for (let i = 0; i < 30; i++) await setImmediate();
+  for (let i = 0; i < 30; i++) {
+    await setImmediate();
+  }
 }
+
 function names(count: number, prefix = "n") {
   return Array.from({ length: count }, (_, i) => `${prefix}${String(i).padStart(2, "0")}`);
 }
@@ -89,19 +112,30 @@ function problems(agent: DirectoryAgent, store: ReturnType<typeof createDirector
   const pages = store.snapshot();
   const held = Object.values(pages).flatMap(({ cursor }) => (cursor ? [cursor] : []));
   const live = agent.live();
+
   const found = [
     ...live.filter((id) => !held.includes(id)).map(() => "leaked cursor"),
     ...held.filter((id) => !live.includes(id)).map(() => "dangling cursor"),
     ...held.filter((id, index) => held.indexOf(id) !== index).map(() => "duplicate page cursor"),
   ];
+
   for (const [path, page] of Object.entries(pages)) {
-    if (!page.listing) continue;
+    if (!page.listing) {
+      continue;
+    }
+
     const shown = page.listing.entries.items.map(({ name }) => name);
     const all = agent.names(path);
-    if (shown.some((name, index) => name !== all[index])) found.push(`${path}: not a prefix`);
-    if (page.listing.entries.truncated !== shown.length < all.length)
+
+    if (shown.some((name, index) => name !== all[index])) {
+      found.push(`${path}: not a prefix`);
+    }
+
+    if (page.listing.entries.truncated !== shown.length < all.length) {
       found.push(`${path}: wrong truncation`);
+    }
   }
+
   return found;
 }
 
@@ -114,27 +148,39 @@ function fixture(directories: Record<string, string[]> = { ".": names(5) }): {
   reads: () => string[];
 } {
   const agent = createDirectoryAgent();
-  for (const [path, entries] of Object.entries(directories)) agent.set(path, entries);
+
+  for (const [path, entries] of Object.entries(directories)) {
+    agent.set(path, entries);
+  }
+
   device.agent = agent;
   const onListed = vi.fn<(listing: FileListing) => void>();
   const onResolved = vi.fn<(requested: string, actual: string) => void>();
+
   const store = createDirectoryPages({
     deviceId: "device",
     workspaceId: "workspace",
     onListed,
     onResolved,
   });
+
   current = { agent, store };
   store.setActive(true);
+
   const shown = (path = ".") =>
     store.snapshot()[path]?.listing?.entries.items.map(({ name }) => name);
+
   /** Device requests since the last call. */
   let seen = 0;
+
   const reads = () => {
     const next = agent.log.slice(seen).filter((line) => line.startsWith("read"));
+
     seen = agent.log.length;
+
     return next;
   };
+
   return { agent, store, onListed, onResolved, shown, reads };
 }
 
@@ -142,11 +188,14 @@ const busy = () => new ApiError("busy", "Too many pending requests for this devi
 
 test("More continues with the published cursor until the directory is complete", async () => {
   const { store, shown, reads } = fixture();
+
   await store.load(".", "refresh");
+
   expect(store.snapshot()["."]).toMatchObject({
     busy: false,
     listing: { entries: { truncated: true } },
   });
+
   await store.load(".", "append");
   await store.load(".", "append");
   expect(shown()).toEqual(names(5));
@@ -156,13 +205,16 @@ test("More continues with the published cursor until the directory is complete",
 
 test("stopping keeps an incomplete listing and reactivation rebuilds the shown window", async () => {
   const { store, shown, reads, onListed } = fixture();
+
   await store.load(".", "refresh");
   await store.load(".", "append");
   store.setActive(false);
+
   expect(store.snapshot()["."]).toMatchObject({
     cursor: undefined,
     listing: { entries: { truncated: true } },
   });
+
   expect(onListed.mock.calls[0]?.[0].entries).not.toHaveProperty("nextCursor");
   await settle();
   store.setActive(true);
@@ -177,6 +229,7 @@ test.each(["online", "offline"] as const)(
   "More without a cursor rebuilds the shown window and reads past it (%s release)",
   async (network) => {
     const { agent, store, shown } = fixture({ ".": names(5), child: ["file"] });
+
     await store.load(".", "refresh");
     await store.load("child", "refresh");
     agent.offline = network === "offline";
@@ -196,13 +249,16 @@ test.each(["online", "offline"] as const)(
 
 test("stopping detaches the cursor synchronously without changing earlier snapshots", async () => {
   const { agent, store } = fixture();
+
   await store.load(".", "refresh");
   const earlier = store.snapshot();
   const page = earlier["."]!;
   const cursor = page.cursor!;
   const open = agent.holdReleases();
+
   store.setActive(false);
   const stopped = store.snapshot();
+
   expect(stopped).not.toBe(earlier);
   expect(stopped["."]).not.toBe(page);
   expect(stopped["."]?.cursor).toBeUndefined();
@@ -217,8 +273,10 @@ test("stopping detaches the cursor synchronously without changing earlier snapsh
 
 test("a slow release does not block reading a different directory", async () => {
   const { agent, store, shown } = fixture({ a: names(3), b: names(3) });
+
   await store.load("a", "refresh");
   const open = agent.holdReleases();
+
   store.forget("a");
   await store.load("b", "refresh");
   expect(shown("b")).toEqual(names(2));
@@ -229,26 +287,31 @@ test.each(["background scope", "manual read"] as const)(
   "%s recovers an old release wait without dropping its cleanup",
   async (owner) => {
     const { agent, store, shown, reads } = fixture();
+
     await store.load(".", "refresh");
     const open = agent.holdReleases();
     const previous = new AbortController();
+
     const waiting = store.load(
       ".",
       "background",
       owner === "background scope" ? previous.signal : undefined,
     );
+
     await settle();
     expect(reads()).toEqual(["read . first"]);
     if (owner === "background scope") {
       previous.abort();
       window.dispatchEvent(new Event("kiteline:connected"));
       const current = new AbortController();
+
       await store.load(".", "background", current.signal);
     } else {
       window.dispatchEvent(new Event("kiteline:connected"));
       await waiting;
       await settle();
     }
+
     expect(shown()).toEqual(names(2));
     expect(reads()).toEqual(["read . first"]);
     expect(store.snapshot()["."]?.error).toBeUndefined();
@@ -260,8 +323,10 @@ test.each(["background scope", "manual read"] as const)(
 
 test("recovery while inactive retires an old release fence before reactivation", async () => {
   const { agent, store, shown, reads } = fixture();
+
   await store.load(".", "refresh");
   const open = agent.holdReleases();
+
   store.setActive(false);
   await settle();
   window.dispatchEvent(new Event("kiteline:connected"));
@@ -277,9 +342,14 @@ test("recovery while inactive retires an old release fence before reactivation",
 test("a group refresh waits for each unfinished directory's cleanup within the device budget", async () => {
   const paths = names(agentLimits.cursorsPerDevice, "d");
   const { agent, store } = fixture(Object.fromEntries(paths.map((path) => [path, names(3)])));
-  for (const path of paths) await store.load(path, "refresh");
+
+  for (const path of paths) {
+    await store.load(path, "refresh");
+  }
+
   expect(agent.live()).toHaveLength(agentLimits.cursorsPerDevice);
   const open = agent.holdReleases();
+
   try {
     store.setActive(false);
     store.setActive(true, paths);
@@ -289,18 +359,21 @@ test("a group refresh waits for each unfinished directory's cleanup within the d
   } finally {
     open();
   }
+
   await vi.waitFor(() => {
     for (const path of paths) {
       expect(store.snapshot()[path]?.busy).toBe(false);
       expect(store.snapshot()[path]?.error).toBeUndefined();
       expect(store.snapshot()[path]?.listing?.entries.items).toHaveLength(pageEntries);
     }
+
     expect(agent.live()).toHaveLength(agentLimits.cursorsPerDevice);
   });
 });
 
 test("a group refresh submits enabled children before a held parent finishes", async () => {
   const { agent, store, reads } = fixture({ ".": names(3), child: names(3), hidden: names(3) });
+
   await store.load(".", "refresh");
   await store.load("child", "refresh");
   await store.load("hidden", "refresh");
@@ -308,6 +381,7 @@ test("a group refresh submits enabled children before a held parent finishes", a
   await settle();
   reads();
   const finishParent = agent.holdReply(".");
+
   try {
     store.refresh();
     await settle();
@@ -318,6 +392,7 @@ test("a group refresh submits enabled children before a held parent finishes", a
   } finally {
     finishParent();
   }
+
   await settle();
   expect(store.snapshot()["."]?.busy).toBe(false);
 });
@@ -329,23 +404,30 @@ test.each([
   ["refresh during a refresh", "twice"],
 ] as const)("%s reads only after the earlier cursor closed", async (_label, action) => {
   const { agent, store, shown, reads } = fixture();
+
   await store.load(".", "refresh");
   await store.load(".", "append");
   reads();
   const open = agent.holdReleases();
   let earlier: Promise<unknown> = Promise.resolve();
-  if (action === "forget") store.forget(".");
-  else if (action === "twice") earlier = store.load(".", "refresh");
-  else {
+
+  if (action === "forget") {
+    store.forget(".");
+  } else if (action === "twice") {
+    earlier = store.load(".", "refresh");
+  } else {
     store.setActive(false);
     store.setActive(true);
   }
+
   const next = store.load(".", action === "append" ? "append" : "refresh");
+
   await settle();
   expect(reads()).toEqual([]);
   open();
   await Promise.all([earlier, next]);
   expect(reads()[0]).toBe("read . first");
+
   expect(shown()).toEqual(
     action === "forget" ? names(2) : action === "append" ? names(5) : names(4),
   );
@@ -353,11 +435,14 @@ test.each([
 
 test("More while a continuation is in flight shows contiguous pages after another event loop turn", async () => {
   const { agent, store, shown } = fixture({ ".": names(7) });
+
   await store.load(".", "refresh");
   const open = agent.hold(". next");
   const first = store.load(".", "append");
+
   await setImmediate();
   const second = store.load(".", "append");
+
   open();
   await Promise.all([first, second]);
   await settle();
@@ -367,8 +452,10 @@ test("More while a continuation is in flight shows contiguous pages after anothe
 
 test("More during a refresh is ignored and the refresh completes", async () => {
   const { store, shown } = fixture();
+
   await store.load(".", "refresh");
   const refresh = store.load(".", "refresh");
+
   await expect(store.load(".", "append")).resolves.toBeUndefined();
   await refresh;
   expect(shown()).toEqual(names(2));
@@ -376,10 +463,12 @@ test("More during a refresh is ignored and the refresh completes", async () => {
 
 test("stop aborts in-flight reads and ignores loads while inactive", async () => {
   const { agent, store, onListed } = fixture({ ".": names(3), child: names(3), pending: names(3) });
+
   await store.load(".", "refresh");
   await store.load("child", "refresh");
   const open = agent.hold("pending");
   const read = store.load("pending", "refresh");
+
   await settle();
   onListed.mockClear();
   store.setActive(false);
@@ -394,6 +483,7 @@ test("stop aborts in-flight reads and ignores loads while inactive", async () =>
 
 test("a continuation of a changed directory rereads from the first page", async () => {
   const { agent, store, shown, reads } = fixture();
+
   await store.load(".", "refresh");
   agent.set(".", ["a", ...names(5)]);
   await store.load(".", "append");
@@ -406,6 +496,7 @@ test("background events during a read coalesce into one follow-up", async () => 
   const { agent, store, shown, reads } = fixture();
   const open = agent.hold(".");
   const read = store.load(".", "refresh");
+
   await settle();
   await store.load(".", "background");
   await store.load(".", "background");
@@ -422,6 +513,7 @@ test("snapshot identity changes only on publication and unsubscribed listeners a
   const listener = vi.fn();
   const unsubscribe = store.subscribe(listener);
   const initial = store.snapshot();
+
   expect(store.snapshot()).toBe(initial);
   await store.load(".", "refresh");
   expect(store.snapshot()).not.toBe(initial);
@@ -434,12 +526,15 @@ test("snapshot identity changes only on publication and unsubscribed listeners a
 
 test("a canonical path refreshed during alias cleanup keeps its newer listing", async () => {
   const { agent, store, shown } = fixture({ canonical: names(3, "old") });
+
   agent.alias("alias", "canonical");
   await store.load("canonical", "refresh");
   const open = agent.holdReleases();
   const alias = store.load("alias", "refresh");
+
   await settle();
   const canonical = store.load("canonical", "refresh");
+
   agent.set("canonical", names(3, "new"));
   open();
   await Promise.all([alias, canonical]);
@@ -449,10 +544,12 @@ test("a canonical path refreshed during alias cleanup keeps its newer listing", 
 
 test("an alias read that started before a canonical refresh does not replace the newer page", async () => {
   const { agent, store, shown } = fixture({ canonical: names(3, "old") });
+
   agent.alias("alias", "canonical");
   await store.load("canonical", "refresh");
   const deliver = agent.holdReply("alias");
   const alias = store.load("alias", "refresh");
+
   await settle();
   agent.set("canonical", names(3, "new"));
   await store.load("canonical", "refresh");
@@ -467,12 +564,18 @@ test.each(["refresh", "append"] as const)(
   "an alias that finishes before a canonical %s does not take its page",
   async (mode) => {
     const { agent, store, shown, onListed, onResolved } = fixture({ canonical: names(5) });
+
     agent.alias("alias", "canonical");
-    if (mode === "append") await store.load("canonical", "refresh");
+    if (mode === "append") {
+      await store.load("canonical", "refresh");
+    }
+
     const open = agent.hold("canonical");
     const canonical = store.load("canonical", mode);
+
     await settle();
     const page = store.snapshot().canonical;
+
     onListed.mockClear();
     await store.load("alias", "refresh");
     expect(store.snapshot().alias).toBeUndefined();
@@ -494,29 +597,42 @@ test.each([
   "an abort at the response handoff of a %s releases its cursor after %s",
   async (phase, action) => {
     const { agent, store, shown, onListed } = fixture({ a: names(1), b: names(5) });
+
     if (phase === "loaded window") {
       await store.load("b", "refresh");
       await store.load("b", "append");
     }
+
     const openB = agent.holdReply("b first");
     const readingB = store.load("b", "refresh");
+
     await settle();
     const openA = agent.holdReply("a");
     const readingA = store.load("a", "refresh");
+
     await settle();
     onListed.mockClear();
+
     onListed.mockImplementation((value) => {
-      if (value.path !== "a") return;
-      if (action === "forget") store.forget("b");
-      else store.setActive(false);
+      if (value.path !== "a") {
+        return;
+      }
+
+      if (action === "forget") {
+        store.forget("b");
+      } else {
+        store.setActive(false);
+      }
     });
+
     // Both replies pass the helper's abort check before either store continuation runs.
     openA();
     openB();
     await Promise.all([readingA, readingB]);
     expect(onListed).toHaveBeenCalledOnce();
-    if (action === "forget") expect(store.snapshot().b).toBeUndefined();
-    else {
+    if (action === "forget") {
+      expect(store.snapshot().b).toBeUndefined();
+    } else {
       expect(store.snapshot().b?.busy).toBe(false);
       expect(shown("b")).toEqual(phase === "loaded window" ? names(4) : undefined);
     }
@@ -527,6 +643,7 @@ test.each(["refresh", "append"] as const)(
   "a busy continuation while rebuilding for %s releases its cursor and keeps the old window",
   async (mode) => {
     const { agent, store, onListed } = fixture();
+
     await store.load(".", "refresh");
     await store.load(".", "append");
     if (mode === "append") {
@@ -534,8 +651,10 @@ test.each(["refresh", "append"] as const)(
       await settle();
       store.setActive(true);
     }
+
     const previous = store.snapshot()["."]?.listing;
     const error = busy();
+
     agent.fail(". next", error);
     onListed.mockClear();
     await store.load(".", mode);
@@ -547,9 +666,11 @@ test.each(["refresh", "append"] as const)(
 
 test("a busy continuation keeps the published cursor for the next More", async () => {
   const { agent, store, shown, reads } = fixture();
+
   await store.load(".", "refresh");
   const cursor = store.snapshot()["."]?.cursor;
   const error = busy();
+
   agent.fail(". next", error);
   await store.load(".", "append");
   expect(store.snapshot()["."]).toMatchObject({ cursor, busy: false, error });
@@ -564,6 +685,7 @@ test.each(["refresh", "append"] as const)(
   "a refresh waits for a failed %s rebuild's cursor to close",
   async (mode) => {
     const { agent, store, shown, reads } = fixture({ ".": names(7) });
+
     await store.load(".", "refresh");
     await store.load(".", "append");
     if (mode === "append") {
@@ -571,15 +693,19 @@ test.each(["refresh", "append"] as const)(
       await settle();
       store.setActive(true);
     }
+
     reads();
     agent.fail(". next", busy());
     const open = agent.hold(". first");
     const failed = store.load(".", mode);
+
     await settle();
     const closing = agent.holdReleases();
+
     open();
     await settle();
     const refreshed = store.load(".", "refresh");
+
     await settle();
     expect(reads()).toEqual(["read . first"]);
     closing();
@@ -594,18 +720,25 @@ test.each(["refresh", "deactivate", "forget"] as const)(
   "%s closes a rebuild's cursor and reads after it closed",
   async (action) => {
     const { agent, store, shown, reads } = fixture({ ".": names(7) });
+
     await store.load(".", "refresh");
     await store.load(".", "append");
     const open = agent.hold(". next");
     const oldRead = store.load(".", "refresh");
+
     await settle();
     reads();
     const closing = agent.holdReleases();
+
     if (action === "deactivate") {
       store.setActive(false);
       store.setActive(true);
-    } else if (action === "forget") store.forget(".");
+    } else if (action === "forget") {
+      store.forget(".");
+    }
+
     const nextRead = store.load(".", "refresh");
+
     await settle();
     expect(reads()).toEqual([]);
     open();
@@ -619,10 +752,12 @@ test.each(["refresh", "deactivate", "forget"] as const)(
 
 test("forgetting an alias during canonical cleanup keeps the canonical listing", async () => {
   const { agent, store, shown, onListed } = fixture({ canonical: names(3, "old") });
+
   agent.alias("alias", "canonical");
   await store.load("canonical", "refresh");
   const closing = agent.holdReleases();
   const alias = store.load("alias", "refresh");
+
   await settle();
   store.forget("alias");
   closing();
@@ -634,15 +769,18 @@ test("forgetting an alias during canonical cleanup keeps the canonical listing",
 
 test("two aliases waiting on the same canonical release publish only one replacement", async () => {
   const { agent, store, onListed } = fixture({ canonical: names(5) });
+
   agent.alias("first", "canonical");
   agent.alias("second", "canonical");
   await store.load("canonical", "refresh");
   onListed.mockClear();
   const close = agent.holdReleases();
+
   store.setActive(false);
   store.setActive(true);
   const first = store.load("first", "refresh");
   const second = store.load("second", "refresh");
+
   await settle();
   expect(agent.live()).toHaveLength(3);
   close();
@@ -654,23 +792,32 @@ test("two aliases waiting on the same canonical release publish only one replace
 
 test("a replacement waits for an abandoned first response's cleanup at the device budget", async () => {
   const paths = [...names(15), "pending"];
+
   const { agent, store, reads } = fixture(
     Object.fromEntries(paths.map((path) => [path, names(5)])),
   );
-  for (const path of paths.slice(0, 15)) await store.load(path, "refresh");
+
+  for (const path of paths.slice(0, 15)) {
+    await store.load(path, "refresh");
+  }
+
   const deliver = agent.holdReply("pending");
   const old = store.load("pending", "refresh");
+
   await settle();
   expect(agent.live()).toHaveLength(16);
   store.forget("pending");
   const close = agent.holdReleases();
+
   deliver();
   await settle();
   expect(agent.log.at(-1)).toBe("release");
   reads();
   const next = store.load("pending", "refresh");
+
   await settle();
   const started = reads();
+
   close();
   await Promise.all([old, next]);
   expect(store.snapshot().pending?.error).toBeUndefined();
@@ -681,24 +828,37 @@ test.each(["immediate", "next microtask"] as const)(
   "cancellation at the %s first-response handoff keeps the release barrier",
   async (handoff) => {
     const paths = [...names(15), "pending"];
+
     const { agent, store, reads } = fixture(
       Object.fromEntries(paths.map((path) => [path, names(5)])),
     );
-    for (const path of paths.slice(0, 15)) await store.load(path, "refresh");
+
+    for (const path of paths.slice(0, 15)) {
+      await store.load(path, "refresh");
+    }
+
     reads();
     const close = agent.holdReleases();
     let next: Promise<unknown> | undefined;
+
     const replace = () => {
       next = store.load("pending", "refresh");
     };
+
     device.afterResponse = () => {
-      if (handoff === "next microtask") queueMicrotask(replace);
-      else replace();
+      if (handoff === "next microtask") {
+        queueMicrotask(replace);
+      } else {
+        replace();
+      }
     };
+
     const old = store.load("pending", "refresh");
+
     await settle();
     expect(agent.live()).toHaveLength(16);
     const started = reads();
+
     close();
     await Promise.all([old, next]);
     expect(store.snapshot().pending?.error).toBeUndefined();
@@ -708,18 +868,22 @@ test.each(["immediate", "next microtask"] as const)(
 
 test("closing a known rebuild cursor lets a replacement finish before the old response arrives", async () => {
   const { agent, store, shown } = fixture({ ".": names(7) });
+
   await store.load(".", "refresh");
   await store.load(".", "append");
   const deliver = agent.holdReply(". next");
   const old = store.load(".", "refresh");
+
   await settle();
   const close = agent.holdReleases();
   const next = store.load(".", "refresh");
+
   await settle();
   expect(agent.log.at(-1)).toBe("release");
   close();
   await settle();
   const result = store.snapshot()["."];
+
   deliver();
   await Promise.all([old, next]);
   expect(result?.busy).toBe(false);
@@ -728,12 +892,14 @@ test("closing a known rebuild cursor lets a replacement finish before the old re
 
 test("repeated inactive scopes keep the same directory snapshot", async () => {
   const { store } = fixture();
+
   await store.load(".", "refresh");
   store.setActive(false, ["."]);
   await settle();
   const snapshot = store.snapshot();
   const published = vi.fn();
   const unsubscribe = store.subscribe(published);
+
   store.setActive(false, ["."]);
   store.setActive(false, ["."]);
   expect(store.snapshot()).toBe(snapshot);
@@ -743,6 +909,7 @@ test("repeated inactive scopes keep the same directory snapshot", async () => {
 
 test("deactivation releases an alias page before its canonical reader is enabled", async () => {
   const { agent, store, shown } = fixture({ canonical: names(3) });
+
   agent.alias("alias", "canonical");
   await store.load("alias", "refresh");
   expect(store.snapshot().canonical?.cursor).toBeDefined();
@@ -757,6 +924,7 @@ test.each([false, true])(
   "reactivation and visible path changes keep the displayed window (mobile: %s)",
   async (mobile) => {
     const { store, shown, reads } = fixture({ ".": names(5), child: names(3) });
+
     store.setActive(true, ["."]);
     await settle();
     await store.load(".", "append");
@@ -764,11 +932,15 @@ test.each([false, true])(
     store.setActive(false, ["."]);
     store.setActive(false, ["."]);
     const paths = mobile ? ["child"] : [".", "child"];
+
     store.setActive(true, paths);
     await settle();
     expect(shown("child")).toEqual(names(2));
     expect(shown()).toEqual(names(4));
-    if (mobile) expect(store.snapshot()["."]?.cursor).toBeUndefined();
+    if (mobile) {
+      expect(store.snapshot()["."]?.cursor).toBeUndefined();
+    }
+
     reads();
     store.setActive(true, [...paths]);
     await settle();
@@ -782,8 +954,10 @@ test.each([false, true])(
 
 test("a duplicate request ID returns the unused continuation before rebuilding from the first page", async () => {
   const { agent, store, shown } = fixture();
+
   await store.load(".", "refresh");
   const previousCursor = store.snapshot()["."]?.cursor;
+
   expect(previousCursor).toBeDefined();
   agent.log.length = 0;
   agent.fail(". next", new ApiError("conflict", "Duplicate request ID"));
@@ -796,6 +970,7 @@ test("a duplicate request ID returns the unused continuation before rebuilding f
 
 test("cancelling an alias during canonical cleanup returns its handed-off cursor", async () => {
   const { agent, store, onListed } = fixture({ canonical: ["a", "b", "c"] });
+
   agent.alias("alias", "canonical");
   await store.load("canonical", "refresh");
   const original = store.snapshot().canonical!.listing;
@@ -803,6 +978,7 @@ test("cancelling an alias during canonical cleanup returns its handed-off cursor
   const closeCanonical = agent.holdRelease(canonicalCursor);
   const scope = new AbortController();
   const alias = store.load("alias", "refresh", scope.signal);
+
   try {
     await settle();
     expect(agent.live()).toHaveLength(2);
@@ -817,6 +993,7 @@ test("cancelling an alias during canonical cleanup returns its handed-off cursor
   } finally {
     closeCanonical();
   }
+
   await settle();
   expect(agent.live()).toEqual([]);
   expect(store.snapshot().canonical?.listing).toBe(original);
@@ -827,11 +1004,13 @@ test("cancelling an alias during canonical cleanup returns its handed-off cursor
 test("a late conflict cannot clear a newer directory More target across two recoveries", async () => {
   const entries = ["a", "b", "c", "d", "e", "f", "g", "h"];
   const { agent, store, shown } = fixture({ ".": entries });
+
   await store.load(".", "refresh");
   expect(shown()).toEqual(entries.slice(0, 2));
   agent.set(".", entries);
   const deliverConflict = agent.holdReply(". next");
   const old = store.load(".", "append");
+
   await settle();
   window.dispatchEvent(new Event("kiteline:connected"));
   await old;
@@ -840,6 +1019,7 @@ test("a late conflict cannot clear a newer directory More target across two reco
   const currentCursor = store.snapshot()["."]?.cursor;
   const deliverMore = agent.holdReply(". next");
   const current = store.load(".", "append");
+
   await settle();
   expect(store.snapshot()["."]?.busy).toBe(true);
   deliverConflict();

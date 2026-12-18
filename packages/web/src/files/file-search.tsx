@@ -31,6 +31,7 @@ import { useHistoricalFileLocation } from "./navigation";
 import { NavigationPeek } from "./navigation-peek";
 
 type NavigationGroup = CodeNavigationRequest["initialGroup"];
+
 export interface FileSearchHandle {
   navigateName(request: CodeNavigationRequest): void;
   showSearch(): void;
@@ -76,6 +77,7 @@ export function FileSearch({
   const input = useRef<HTMLInputElement>(null);
   const groupHeadings = useRef<Partial<Record<NavigationGroup, HTMLHeadingElement | null>>>({});
   const historical = useHistoricalFileLocation();
+
   const search = useFileSearch({
     memory,
     deviceId,
@@ -88,6 +90,7 @@ export function FileSearch({
     contentVisible,
     mobile,
   });
+
   const {
     manual,
     nameSearch,
@@ -101,28 +104,38 @@ export function FileSearch({
     previewAt,
     openDocumentAt,
   } = search;
+
   const pendingGroup = useRef<NavigationGroup | undefined>(undefined);
   const navigation = view === "navigation" ? session : undefined;
   const originLocation = session?.tracker.originLocation();
   const result = navigation ? nameSearch?.result : manual.result;
+
   const entries = useMemo(
     () => (navigation ? navigationEntries : navigationSearchEntries(manual.result)),
     [navigation, navigationEntries, manual.result],
   );
+
   const { mode, query, includeIgnored, wholeWord } = manual.input;
   const selection = nameSearch?.selection;
+
   const selectedIndex = selection
     ? navigationEntries.findIndex((entry) => entry.key === selection.entry.key)
     : -1;
+
   const selected = navigationEntries[selectedIndex] ?? selection?.entry;
   const selectionMissing = !!selection && selectedIndex < 0;
+
   const documentIndex =
     historical?.kind === "document" && historical.sessionId === session?.id ? selectedIndex : -1;
+
   const activeIndex = peekVisible ? selectedIndex : documentIndex;
+
   const nextIndex = selectionMissing
     ? -1
     : navigationEntries.findIndex((entry, index) => index > activeIndex && !entry.isOrigin);
+
   const definitionCount = navigationEntries.filter((entry) => entry.group === "definitions").length;
+
   const groups = [
     {
       key: "definitions" as const,
@@ -137,20 +150,31 @@ export function FileSearch({
       start: definitionCount,
     },
   ];
+
   const focusEmpty = useEffectEvent(() => {
     // A dialog may remain open when browser history reactivates search.
-    if (input.current?.closest('[aria-hidden="true"], [inert]')) return;
-    if (view === "manual" && !isMobile() && !query && !busy && !status && !result)
+    if (input.current?.closest('[aria-hidden="true"], [inert]')) {
+      return;
+    }
+
+    if (view === "manual" && !isMobile() && !query && !busy && !status && !result) {
       input.current?.focus({ preventScroll: true });
+    }
   });
+
   useEffect(() => {
-    if (active) focusEmpty();
+    if (active) {
+      focusEmpty();
+    }
   }, [active, view]);
+
   function openAt(index: number, focusContent = false) {
-    if (navigation) previewAt(index);
-    else {
+    if (navigation) {
+      previewAt(index);
+    } else {
       const entry = entries[index];
-      if (entry)
+
+      if (entry) {
         onOpen({
           kind: "search",
           entry,
@@ -158,44 +182,65 @@ export function FileSearch({
           wholeWord: manual.result?.wholeWord ?? false,
           focusContent,
         });
+      }
     }
   }
+
   function returnToOrigin() {
     if (!search.returnToOrigin()) {
       onShowContent();
       onCloseNavigation();
     }
   }
+
   function locateGroup(group: NavigationGroup) {
     const heading = groupHeadings.current[group];
+
     heading?.scrollIntoView({ block: "start", inline: "nearest" });
-    if (!isMobile()) heading?.focus({ preventScroll: true });
+    if (!isMobile()) {
+      heading?.focus({ preventScroll: true });
+    }
   }
+
   useLayoutEffect(() => {
     const group = pendingGroup.current;
+
     pendingGroup.current = undefined;
-    if (active && navigation && group) locateGroup(group);
+    if (active && navigation && group) {
+      locateGroup(group);
+    }
   }, [active, navigation]);
+
   useEffect(() => {
-    if (!active || !navigation || busy) return;
+    if (!active || !navigation || busy) {
+      return;
+    }
+
     const heading = Object.values(groupHeadings.current).find(
       (heading) => heading && heading.ownerDocument.activeElement === heading,
     );
+
     heading?.scrollIntoView({ block: "start", inline: "nearest" });
   }, [active, navigation, nameSearch, busy]);
+
   useImperativeHandle(actionRef, () => ({
     showSearch: search.showSearch,
     navigateName(next) {
-      if (disabled) return;
+      if (disabled) {
+        return;
+      }
+
       search.navigateName(next);
       pendingGroup.current = next.initialGroup;
     },
   }));
+
   function showCandidates() {
     search.showCandidates(isMobile());
     onShowCandidates();
     locateGroup(navigationEntries[activeIndex]?.group ?? "definitions");
   }
+
   function renderEntry(entry: NavigationSearchEntry, index: number) {
     return (
       <button
@@ -209,8 +254,10 @@ export function FileSearch({
             event.altKey ||
             event.metaKey ||
             event.shiftKey
-          )
+          ) {
             return;
+          }
+
           event.preventDefault();
           openAt(index, true);
         }}
@@ -232,6 +279,7 @@ export function FileSearch({
       </button>
     );
   }
+
   const navigationBody = navigation && peekVisible && selected && (
     <NavigationPeek
       deviceId={deviceId}
@@ -260,6 +308,7 @@ export function FileSearch({
       onClose={returnToOrigin}
     />
   );
+
   return (
     <>
       {navigationHost && navigationBody && createPortal(navigationBody, navigationHost)}
@@ -327,7 +376,10 @@ export function FileSearch({
                     aria-pressed={mode === value}
                     className={`min-h-8 px-3 text-xs max-desk:min-h-11 ${mode === value ? "rounded bg-background shadow-xs" : "text-muted-foreground"}`}
                     onClick={() => {
-                      if (mode === value) return;
+                      if (mode === value) {
+                        return;
+                      }
+
                       changeSearch({ mode: value });
                     }}
                   >
@@ -492,27 +544,37 @@ export function FileSearch({
     </>
   );
 }
+
 function MatchText({ match }: { match: SearchMatch }) {
   const { t } = useTranslation();
   const text = match.text ?? "";
   const ranges = match.ranges?.slice().sort(([left], [right]) => left - right);
   const firstMatch = ranges?.[0]?.[0] ?? 0;
+
   const context = Array.from(text.slice(Math.max(0, firstMatch - 24), firstMatch))
     .slice(-12)
     .join("");
+
   const snippetStart = firstMatch - context.length;
   // Draft candidates may carry whole lines. Bound displayed context, retaining the entire hit.
   let snippetEnd = Math.min(text.length, Math.max(snippetStart + 2048, ranges?.[0]?.[1] ?? 0));
-  if (snippetEnd < text.length && text.codePointAt(snippetEnd - 1)! > 0xffff) snippetEnd--;
+
+  if (snippetEnd < text.length && text.codePointAt(snippetEnd - 1)! > 0xffff) {
+    snippetEnd--;
+  }
+
   const visibleRanges = ranges?.filter(([start]) => start < snippetEnd);
   let from = snippetStart;
+
   return (
     <span className="mt-2 block overflow-x-auto whitespace-pre font-mono text-xs text-muted-foreground">
       {snippetStart > 0 && "…"}
       {visibleRanges?.map(([start, rangeEnd], index) => {
         const end = Math.min(rangeEnd, snippetEnd);
         const plain = text.slice(from, start);
+
         from = end;
+
         return (
           <Fragment key={index}>
             {plain}

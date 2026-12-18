@@ -10,8 +10,11 @@ import { record, string } from "@kiteline/shared/protocol";
 import { serverFixture } from "../../server/test/fixture.js";
 
 const cleanups: (() => Promise<unknown>)[] = [];
+
 afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  for (const cleanup of cleanups.splice(0).reverse()) {
+    await cleanup();
+  }
 });
 
 type BindingMode =
@@ -39,10 +42,13 @@ async function bindingFixture(mode: BindingMode): Promise<{
   }>;
 }> {
   const server = await serverFixture();
+
   cleanups.push(server.close);
   const root = await mkdtemp(join(tmpdir(), "kiteline-bind-cli-"));
+
   cleanups.push(() => rm(root, { recursive: true, force: true }));
   const dataDir = join(root, "data");
+
   const env = {
     ...process.env,
     HOME: join(root, "home"),
@@ -61,38 +67,66 @@ async function bindingFixture(mode: BindingMode): Promise<{
     NO_PROXY: "127.0.0.1",
     no_proxy: "127.0.0.1",
   };
-  for (const path of [env.HOME, env.TMPDIR]) await mkdir(path);
+
+  for (const path of [env.HOME, env.TMPDIR]) {
+    await mkdir(path);
+  }
+
   const binding = server.store.newBinding();
   let posted = 0;
   let identity: { deviceId: string; deviceToken: string } | undefined;
   let fixtureError: unknown;
+
   const proxy = createServer((request, response) => {
     void (async () => {
       let body = "";
-      for await (const chunk of request) body += chunk.toString();
+
+      for await (const chunk of request) {
+        body += chunk.toString();
+      }
+
       posted++;
+
       const upstream = await fetch(server.origin + request.url, {
         method: request.method,
         headers: { "content-type": "application/json" },
         body,
       });
+
       const result: unknown = await upstream.json();
+
       if (upstream.ok) {
         const value = record(result);
+
         identity = { deviceId: string(value.deviceId), deviceToken: string(value.deviceToken) };
-        if (mode === "save-failure") await mkdir(join(dataDir, "connection.json"));
+        if (mode === "save-failure") {
+          await mkdir(join(dataDir, "connection.json"));
+        }
       }
-      if (mode === "disconnect") return response.destroy();
+
+      if (mode === "disconnect") {
+        return response.destroy();
+      }
+
       response.setHeader("content-type", "application/json");
-      if (mode === "invalid-record") return response.end(JSON.stringify("invalid record"));
-      if (mode === "invalid-identity")
+      if (mode === "invalid-record") {
+        return response.end(JSON.stringify("invalid record"));
+      }
+
+      if (mode === "invalid-identity") {
         return response.end(JSON.stringify({ deviceId: identity?.deviceId }));
+      }
+
       if (mode === "invalid-rejection") {
         response.statusCode = 502;
+
         return response.end(JSON.stringify({ error: null }));
       }
-      if (mode === "invalid-json")
+
+      if (mode === "invalid-json") {
         return response.end(`{"deviceToken":"${identity?.deviceToken}" invalid JSON`);
+      }
+
       response.statusCode = upstream.status;
       response.end(JSON.stringify(result));
     })().catch((error: unknown) => {
@@ -100,7 +134,9 @@ async function bindingFixture(mode: BindingMode): Promise<{
       response.destroy();
     });
   });
+
   await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+
   cleanups.push(
     () =>
       new Promise<void>((resolve, reject) => {
@@ -108,7 +144,9 @@ async function bindingFixture(mode: BindingMode): Promise<{
         proxy.close((error) => (error ? reject(error) : resolve()));
       }),
   );
+
   const origin = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
+
   return {
     server,
     dataDir,
@@ -128,17 +166,23 @@ async function bindingFixture(mode: BindingMode): Promise<{
         [resolve("packages/agent/dist/main.js"), "bind", "--server", origin],
         { env, stdio: ["pipe", "pipe", "pipe"], timeout: 5000, killSignal: "SIGKILL" },
       );
+
       const closed = once(child, "close");
-      let stdout = "",
-        stderr = "";
+
+      let stdout = "";
+      let stderr = "";
+
       child.stdout.on("data", (chunk: Buffer) => {
         stdout += chunk.toString();
       });
+
       child.stderr.on("data", (chunk: Buffer) => {
         stderr += chunk.toString();
       });
+
       child.stdin.end(code);
       const [exitCode, signal] = await closed;
+
       return { exitCode, signal, stdout, stderr };
     },
   };
@@ -147,6 +191,7 @@ async function bindingFixture(mode: BindingMode): Promise<{
 test("binding disconnect after actual registration reports unknown and exit 3", async () => {
   const fixture = await bindingFixture("disconnect");
   const reply = await fixture.run();
+
   expect(fixture.fixtureError).toBeUndefined();
   expect(fixture.posted).toBe(1);
   expect(fixture.server.store.devices()).toHaveLength(1);
@@ -154,6 +199,7 @@ test("binding disconnect after actual registration reports unknown and exit 3", 
   expect(reply.stderr).toMatch(/^unknown \[io_error\] Binding result is unknown\./);
   expect(reply.stderr).not.toContain("deviceToken");
   expect(reply.stderr).not.toContain(fixture.identity!.deviceToken);
+
   await expect(readFile(join(fixture.dataDir, "connection.json"))).rejects.toMatchObject({
     code: "ENOENT",
   });
@@ -164,12 +210,14 @@ test.each(["invalid-record", "invalid-identity", "invalid-rejection", "invalid-j
   async (mode) => {
     const fixture = await bindingFixture(mode);
     const reply = await fixture.run();
+
     expect(fixture.fixtureError).toBeUndefined();
     expect(fixture.server.store.devices()).toHaveLength(1);
     expect(reply).toMatchObject({ exitCode: 3, signal: null, stdout: "" });
     expect(reply.stderr).toMatch(/^unknown \[io_error\] Binding result is unknown\./);
     expect(reply.stderr).not.toContain("deviceToken");
     expect(reply.stderr).not.toContain(fixture.identity!.deviceToken);
+
     await expect(readFile(join(fixture.dataDir, "connection.json"))).rejects.toMatchObject({
       code: "ENOENT",
     });
@@ -179,6 +227,7 @@ test.each(["invalid-record", "invalid-identity", "invalid-rejection", "invalid-j
 test("an explicit server binding rejection stays failed and creates no device", async () => {
   const fixture = await bindingFixture("reject");
   const reply = await fixture.run();
+
   expect(fixture.fixtureError).toBeUndefined();
   expect(fixture.posted).toBe(1);
   expect(fixture.server.store.devices()).toEqual([]);
@@ -190,6 +239,7 @@ test("an explicit server binding rejection stays failed and creates no device", 
 test("confirmed binding with a failed credential save is partial and retains only its device ID", async () => {
   const fixture = await bindingFixture("save-failure");
   const reply = await fixture.run();
+
   expect(fixture.fixtureError).toBeUndefined();
   expect(fixture.posted, JSON.stringify(reply)).toBe(1);
   expect(fixture.server.store.devices()).toHaveLength(1);
@@ -197,9 +247,11 @@ test("confirmed binding with a failed credential save is partial and retains onl
   expect(reply.stderr).toMatch(/^partial \[/);
   expect(reply.stderr).toContain(`Device ${fixture.identity!.deviceId} was registered`);
   const result = reply.stderr.split("\n").find((line) => line.startsWith("result="));
+
   expect(JSON.parse(result!.slice("result=".length))).toEqual({
     deviceId: fixture.identity!.deviceId,
   });
+
   expect(reply.stderr).not.toContain(fixture.identity!.deviceToken);
   expect((await stat(join(fixture.dataDir, "connection.json"))).isDirectory()).toBe(true);
 });
@@ -207,13 +259,16 @@ test("confirmed binding with a failed credential save is partial and retains onl
 test("successful binding keeps the established output and persists the received credentials", async () => {
   const fixture = await bindingFixture("success");
   const reply = await fixture.run();
+
   expect(fixture.fixtureError).toBeUndefined();
+
   expect(reply).toEqual({
     exitCode: 0,
     signal: null,
     stdout: `Device bound: ${fixture.identity!.deviceId}\n`,
     stderr: "",
   });
+
   expect(JSON.parse(await readFile(join(fixture.dataDir, "connection.json"), "utf8"))).toEqual({
     ...fixture.identity,
     server: fixture.origin,
@@ -223,6 +278,7 @@ test("successful binding keeps the established output and persists the received 
 test("oversized binding input remains a local usage error before posting", async () => {
   const fixture = await bindingFixture("success");
   const reply = await fixture.run("x".repeat(4097));
+
   expect(reply).toMatchObject({ exitCode: 2, signal: null, stdout: "" });
   expect(reply.stderr).toBe("failed [invalid_argument] Input is too long\n");
   expect(fixture.posted).toBe(0);

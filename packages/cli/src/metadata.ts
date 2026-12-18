@@ -17,13 +17,17 @@ export async function metadata(plan: MetadataPlan, api: ReturnType<typeof client
   async function device(selection: DeviceSelection): Promise<Device> {
     const { deviceId } = await target(selection);
     const selected = (await devices()).find((item) => item.id === deviceId);
-    if (!selected)
+
+    if (!selected) {
       throw new ApiError(
         "not_found",
         "Device is not in the authorized device list; run kiteline targets",
       );
+    }
+
     return selected;
   }
+
   return executeMetadataCommand(plan, {
     targets: async () => ({
       devices: (await devices()).map(

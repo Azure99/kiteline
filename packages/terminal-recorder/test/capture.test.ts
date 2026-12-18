@@ -23,6 +23,7 @@ test.each([
   const firstLine = sample.buffer.toUpperCase();
   const lastLine = "LAST-ROW-END";
   const faults: Error[] = [];
+
   const output =
     (sample.buffer === "alternate" ? "\x1b[?1049h" : "") +
     `\x1b[H\x1b[2J\x1b[1;31m${firstLine}\x1b[0m` +
@@ -31,6 +32,7 @@ test.each([
     `\x1b[${cursor.y + 1};${cursor.x + 1}H` +
     `\x1b[?25${sample.cursorVisible ? "h" : "l"}` +
     `\x1b[?1${sample.applicationCursor ? "h" : "l"}`;
+
   const options = {
     type: "create" as const,
     sessionId: "capture",
@@ -46,7 +48,9 @@ test.each([
     rows,
     historyLines: 100,
   };
+
   const stopServer = await prepareTerminal(options);
+
   const control = new Control(
     options,
     {
@@ -61,10 +65,12 @@ test.each([
     },
     3000,
   );
+
   const model = new Model(
     { cols: 1, rows: 1, historyLines: 100 },
     { fault: (error) => faults.push(error), backlogChanged: () => {} },
   );
+
   onTestFinished(async () => {
     try {
       await control.close();
@@ -77,14 +83,17 @@ test.each([
   }, 30000);
 
   const identity = await control.start();
+
   const stateFormat =
     "size=#{pane_width}x#{pane_height} buffer=#{?alternate_on,alternate,normal} " +
     "cursor=#{cursor_x},#{cursor_y} visible=#{?cursor_flag,yes,no} " +
     "keys=#{?keypad_cursor_flag,application,normal}";
+
   const expectedState =
     `size=${cols}x${rows} buffer=${sample.buffer} cursor=${cursor.x},${cursor.y} ` +
     `visible=${sample.cursorVisible ? "yes" : "no"} ` +
     `keys=${sample.applicationCursor ? "application" : "normal"}`;
+
   await expect
     .poll(
       async () => ({
@@ -100,6 +109,7 @@ test.each([
     .toEqual({ state: expectedState, lines: [firstLine, "READY", lastLine] });
 
   await control.capture();
+
   expect(await model.observe({ attrs: true }, true)).toMatchObject({
     cols,
     rows,
@@ -115,6 +125,7 @@ test.each([
       { text: lastLine, wrapped: false, attrs: [] },
     ],
   });
+
   expect(model.terminal.modes.applicationCursorKeysMode).toBe(sample.applicationCursor);
   expect(faults).toEqual([]);
 });

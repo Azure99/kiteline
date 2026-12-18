@@ -45,6 +45,7 @@ export function useDraftDiskCheck({
   const [dialog, setDialog] = useState<DiskDialog>();
   const inspection = useRef<AbortController | undefined>(undefined);
   const generation = useRef(0);
+
   useLayoutEffect(
     () => () => {
       generation.current++;
@@ -52,6 +53,7 @@ export function useDraftDiskCheck({
     },
     [],
   );
+
   const busy = draft.operation?.kind;
   const available = !!(draft.path || draft.unknownSave);
   const disabled = loading || !!busy || !!unavailable || !available;
@@ -68,35 +70,57 @@ export function useDraftDiskCheck({
   }
 
   async function check(intent: "inspect" | "resolve-conflict" = "inspect"): Promise<void> {
-    if (disabled || draft.operation) return;
+    if (disabled || draft.operation) {
+      return;
+    }
+
     const resolvingConflict = intent === "resolve-conflict";
     const confirmsWrite = resolvingConflict || requiresSaveConfirmation(draft);
     const requestGeneration = ++generation.current;
     const previous = dialog;
     const showDiskText = previous?.showDiskText ?? !resolvingConflict;
-    if (resolvingConflict || previous) setDialog({ ...previous, showDiskText });
+
+    if (resolvingConflict || previous) {
+      setDialog({ ...previous, showDiskText });
+    }
+
     const request = new AbortController();
-    if (!confirmsWrite) inspection.current = request;
+
+    if (!confirmsWrite) {
+      inspection.current = request;
+    }
+
     const result = confirmsWrite ? await store.check(draft) : await store.inspect(draft, request);
-    if (inspection.current === request) inspection.current = undefined;
-    if (requestGeneration !== generation.current || !store.has(draft)) return;
+
+    if (inspection.current === request) {
+      inspection.current = undefined;
+    }
+
+    if (requestGeneration !== generation.current || !store.has(draft)) {
+      return;
+    }
 
     switch (result.kind) {
       case "ignored":
         setDialog(previous);
+
         return;
       case "confirmed-save":
         close();
+
         return;
       case "read": {
         const changed = result.disk.meta.revision !== draft.revision;
+
         if (resolvingConflict || result.unconfirmedSave || changed) {
           setDialog({ disk: result.disk, showDiskText });
         } else {
           close();
         }
+
         return;
       }
+
       case "failed":
         setDialog({ showDiskText, error: result.error });
     }
@@ -105,29 +129,52 @@ export function useDraftDiskCheck({
   async function save() {
     const requestGeneration = generation.current;
     const result = await store.save(draft);
-    if (requestGeneration !== generation.current || !store.has(draft)) return;
-    if (result.kind === "saved") close();
-    else if (result.kind === "conflict") await check("resolve-conflict");
+
+    if (requestGeneration !== generation.current || !store.has(draft)) {
+      return;
+    }
+
+    if (result.kind === "saved") {
+      close();
+    } else if (result.kind === "conflict") {
+      await check("resolve-conflict");
+    }
   }
 
   async function overwrite() {
-    if (!dialog?.disk) return;
+    if (!dialog?.disk) {
+      return;
+    }
+
     const disk = dialog.disk;
     const requestGeneration = generation.current;
+
     const result = await store.save(draft, {
       kind: "overwrite",
       path: disk.target.path,
       revision: disk.meta.revision!,
     });
-    if (requestGeneration !== generation.current || !store.has(draft)) return;
-    if (result.kind === "saved") close();
-    else if (result.kind === "conflict" || result.kind === "failed")
+
+    if (requestGeneration !== generation.current || !store.has(draft)) {
+      return;
+    }
+
+    if (result.kind === "saved") {
+      close();
+    } else if (result.kind === "conflict" || result.kind === "failed") {
       setDialog({ ...dialog, error: result.error });
+    }
   }
 
   function loadDisk() {
-    if (!dialog?.disk) return;
-    if (isDirty(draft) && !window.confirm(t(($) => $.files.discardLoad))) return;
+    if (!dialog?.disk) {
+      return;
+    }
+
+    if (isDirty(draft) && !window.confirm(t(($) => $.files.discardLoad))) {
+      return;
+    }
+
     try {
       store.replaceSource(draft, dialog.disk);
       close();
@@ -145,7 +192,9 @@ export function useDraftDiskCheck({
       <Dialog
         open={!!dialog}
         onOpenChange={(open) => {
-          if (!open) close();
+          if (!open) {
+            close();
+          }
         }}
       >
         {dialog && (

@@ -116,6 +116,7 @@ export function GitTool({
   const selectedRepoId = requestedRepo ?? repositories.defaultRepoId;
   const repo = repos.find((repo) => repo.id === selectedRepoId);
   const activeRepoId = repo?.id;
+
   const programNames = repo
     ? programWarningTerminalNames({
         deviceId: device.id,
@@ -125,14 +126,22 @@ export function GitTool({
         os: device.environment?.os,
       })
     : [];
+
   const programWarning = programWarningMessage(t, programNames);
+
   useEffect(() => {
-    if (route.tool !== "git" || requestedRepo || !activeRepoId) return;
+    if (route.tool !== "git" || requestedRepo || !activeRepoId) {
+      return;
+    }
+
     const current = currentRoute();
     const target = { deviceId: device.id, workspaceId: workspace.id };
-    if (current.tool === "git" && isWorkspaceRoute(current, target) && !current.query.repo)
+
+    if (current.tool === "git" && isWorkspaceRoute(current, target) && !current.query.repo) {
       updateWorkspaceQuery(target, { repo: activeRepoId }, { replace: true });
+    }
   }, [route.tool, requestedRepo, activeRepoId, device.id, workspace.id]);
+
   function chooseRepo(id: string) {
     updateWorkspaceQuery(
       { deviceId: device.id, workspaceId: workspace.id },
@@ -140,18 +149,28 @@ export function GitTool({
       fileNavigationView(memory),
     );
   }
+
   function openFile(path: string, focusContent = false) {
-    if (!repo) return;
+    if (!repo) {
+      return;
+    }
+
     onOpenContent(focusContent);
+
     showFile({
       deviceId: device.id,
       workspaceId: workspace.id,
       path: childPath(repo.path, path),
     });
   }
+
   function locateFile(path: string) {
-    if (!repo) return;
+    if (!repo) {
+      return;
+    }
+
     const full = childPath(repo.path, path);
+
     navigateWorkspace(
       { deviceId: device.id, workspaceId: workspace.id },
       "files",
@@ -165,8 +184,10 @@ export function GitTool({
       fileNavigationView(memory),
     );
   }
+
   const repoLabel = (path: string) => (path === "." ? t(($) => $.git.workspaceRoot) : path);
   let unavailableMessage: string;
+
   if (deviceUnavailable) {
     unavailableMessage = t(($) => $.common[deviceState.text]);
   } else if (enabled && (busy || (!scan && !error))) {
@@ -182,6 +203,7 @@ export function GitTool({
   } else {
     unavailableMessage = t(($) => $.git.scanIncomplete);
   }
+
   const picker = (
     <Menu>
       <MenuTrigger
@@ -224,6 +246,7 @@ export function GitTool({
       </MenuContent>
     </Menu>
   );
+
   return (
     <div className={selected ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
       <div className="shrink-0">
@@ -352,14 +375,18 @@ function RepoView({
   const actionTarget = { deviceId: device.id, workspaceId: workspace.id, repoId: repo.id };
   const activity = useGitActivity(actions, actionTarget);
   const state = useGitStatus(repo.id, discovery);
+
   const [browsing] = useState(() => {
     const value = saved.get(repo.id) ?? {
       layout: createRepoLayout(),
       history: {},
     };
+
     saved.set(repo.id, value);
+
     return value;
   });
+
   const {
     layout,
     split,
@@ -376,9 +403,11 @@ function RepoView({
     toggleReading,
     onLayoutChanged,
   } = useRepoLayout(browsing, mobile);
+
   const historyReader = useRef<HistoryViewHandle>(null);
   const branchesReader = useRef<BranchesViewHandle>(null);
   const comparisonReader = useRef<CompareViewHandle>(null);
+
   browsing.comparison ??= {};
   const selectTarget = (next: DiffTarget, focusContent = false) => onDiff(repo, next, focusContent);
   const { value, selected, setSelected } = state;
@@ -387,6 +416,7 @@ function RepoView({
   const [terminalOpen, setTerminalOpen] = useState(false);
   const drafts = useDrafts(store);
   const disabled = !ready || !!activity.request;
+
   const changeActions = createChangeActions({
     actions,
     target: actionTarget,
@@ -395,25 +425,42 @@ function RepoView({
     selected,
     consume: state.consume,
   });
+
   function refreshView(view: GitView): void {
     void state.load({ mode: "refresh" });
-    if (view === "history") historyReader.current?.refresh();
-    if (view === "branches") branchesReader.current?.refresh();
-    if (view === "compare") comparisonReader.current?.refresh();
+    if (view === "history") {
+      historyReader.current?.refresh();
+    }
+
+    if (view === "branches") {
+      branchesReader.current?.refresh();
+    }
+
+    if (view === "compare") {
+      comparisonReader.current?.refresh();
+    }
   }
+
   const createBranch =
     value?.head.oid && !disabled ? () => setBranchStart(value.head.oid!) : undefined;
+
   const select = (entry: GitEntry, side: ChangeSide) => {
-    if (entry.path === undefined) return;
+    if (entry.path === undefined) {
+      return;
+    }
+
     const item = selectionOf(entry, side);
+
     setSelected((old) =>
       old.some((x) => x.path === item.path && x.side === side)
         ? old.filter((x) => x.path !== item.path || x.side !== side)
         : [...old, item],
     );
   };
+
   const branchLabel =
     value?.branch ?? (value?.head.oid ? value.head.oid.slice(0, 8) : t(($) => $.common.git));
+
   const counts = (
     <>
       {!!value?.ahead && (
@@ -428,6 +475,7 @@ function RepoView({
       )}
     </>
   );
+
   return (
     <>
       <div className="shrink-0">
@@ -667,7 +715,9 @@ function RepoView({
                 onTarget={selectTarget}
                 selection={browsing.history}
                 onBranch={(oid) => {
-                  if (!disabled) setBranchStart(oid);
+                  if (!disabled) {
+                    setBranchStart(oid);
+                  }
                 }}
               />
             </div>
@@ -767,6 +817,7 @@ function RepoTerminalTarget({
 }) {
   const { t } = useTranslation();
   const { copy, copied, error, pending } = useCopyFeedback();
+
   return (
     <div className="space-y-2 text-xs">
       <p className="break-all text-muted-foreground">

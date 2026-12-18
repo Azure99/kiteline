@@ -13,9 +13,14 @@ export function deviceDisplayState(
   connection: BrowserConnectionSnapshot["status"],
 ): DeviceDisplayState {
   const operable = device?.status === "online";
-  if (device && agentVersionMismatch(device))
+
+  if (device && agentVersionMismatch(device)) {
     return { status: "versionMismatch", text: "versionMismatch", operable };
-  if (!device || connection === "disconnected")
+  }
+
+  if (!device || connection === "disconnected") {
     return { status: "unknown", text: "connectionUnknown", operable };
+  }
+
   return { status: device.status, text: device.status, operable };
 }

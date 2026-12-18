@@ -26,16 +26,20 @@ test("both layouts preserve each side's source and use its filename after a rena
     " \t",
     "",
   ].join("\n");
+
   for (const options of [undefined, { nearbySequences: "zip" as const }]) {
     const file = parseDiff(patch, options)[0]!;
+
     const tokens = diffTokens(
       file,
       await codeLanguage(file.oldPath)!.load(),
       await codeLanguage(file.newPath)!.load(),
     );
+
     expect(tokens.old.map(text).join("\n")).toBe(
       "// old comment\n\nconst message = `中文 😀`;\n\t",
     );
+
     expect(tokens.new.map(text).join("\n")).toBe("# new comment\n\nmessage = '中文 😀'\n\t");
     expect(tokens.old[0]!.some((token) => token.className === "tok-comment")).toBe(true);
     expect(tokens.new[0]!.some((token) => token.className === "tok-comment")).toBe(true);
@@ -59,8 +63,10 @@ test("multiline syntax stays within its hunk without leaking across missing cont
       "",
     ].join("\n"),
   )[0]!;
+
   const support = await codeLanguage("a.js")!.load();
   const tokens = diffTokens(file, support, support);
+
   expect(tokens.new[1]!.some((token) => token.className === "tok-comment")).toBe(true);
   expect(tokens.new[19]!.some((token) => token.className === "tok-keyword")).toBe(true);
   expect(text(tokens.new[19]!)).toBe("const other = 2;");
@@ -69,6 +75,7 @@ test("multiline syntax stays within its hunk without leaking across missing cont
 test("inline emphasis preserves text and syntax colors while covering complete graphemes", async () => {
   const old = 'const message = "👩🏽‍💻 é";';
   const next = 'const message = "👩🏻‍💻 è";';
+
   const file = parseDiff(
     [
       "diff --git a/a.js b/a.js",
@@ -80,9 +87,12 @@ test("inline emphasis preserves text and syntax colors while covering complete g
       "",
     ].join("\n"),
   )[0]!;
+
   const inline = file.hunks.map(inlineDiff);
+
   for (const support of [undefined, await codeLanguage("a.js")!.load()]) {
     const tokens = diffTokens(file, support, support, inline);
+
     expect(text(tokens.old[0]!)).toBe(old);
     expect(text(tokens.new[0]!)).toBe(next);
     for (const [side, emoji, combining] of [
@@ -90,10 +100,12 @@ test("inline emphasis preserves text and syntax colors while covering complete g
       ["new", "👩🏻‍💻", "è"],
     ] as const) {
       const marked = tokens[side][0]!.filter((token) => token.className?.includes("inline-edit"));
+
       expect(text(marked)).toContain(emoji);
       expect(text(marked)).toContain(combining);
       if (support) {
         expect(marked.every((token) => token.className.includes("tok-string"))).toBe(true);
+
         expect(
           tokens[side][0]!.some(
             (token) => token.className === "tok-keyword" && token.value === "const",
@@ -120,10 +132,13 @@ test("whole-line additions, deletions and actual empty lines keep only the row e
         "",
       ].join("\n"),
     )[0]!;
+
     const tokens = diffTokens(file, undefined, undefined, file.hunks.map(inlineDiff));
+
     expect(tokens.old.map(text)).toEqual(old);
     expect(tokens.new.map(text)).toEqual(next);
     const populated = old!.length ? tokens.old : tokens.new;
+
     expect(populated[0]).toEqual([{ type: "empty" }]);
     expect(populated.flat().some((token) => token.className?.includes("inline-edit"))).toBe(false);
   }

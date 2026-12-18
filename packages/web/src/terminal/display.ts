@@ -46,6 +46,7 @@ export interface TerminalTarget {
   sessionId: string;
 }
 export type ProgramCopyRequest = { text: string } | { error: unknown };
+
 interface DisplayOptions {
   host: HTMLElement;
   target: TerminalTarget;
@@ -60,6 +61,7 @@ interface DisplayOptions {
     copyRequest?: (request: ProgramCopyRequest) => void;
   };
 }
+
 export class TerminalDisplay {
   terminal?: Terminal;
   private fitAddon = new FitAddon();
@@ -84,10 +86,12 @@ export class TerminalDisplay {
   state: DisplayState = { status: "connecting" };
   constructor(private options: DisplayOptions) {
     const { host, history = "retained" } = options;
+
     this.observer = new ResizeObserver(() => this.syncViewportAndInput());
     this.observer.observe(host);
     window.addEventListener("kiteline:viewport", this.viewportChanged);
     host.addEventListener("paste", this.onPaste, true);
+
     this.connection = new TerminalConnection({
       open: (signal) =>
         openTerminalChannel(
@@ -101,14 +105,18 @@ export class TerminalDisplay {
         ),
       socket: (channel) => {
         this.meta = channel.meta;
+
         const url = new URL(
           versionedPath(`/api/channels/${encodeURIComponent(channel.channelId)}/terminal`),
           location.href,
         );
+
         url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
         const socket = new WebSocket(url);
+
         socket.binaryType = "arraybuffer";
         this.socket = socket;
+
         return socket;
       },
       cancel: (channelId) => {
@@ -117,23 +125,34 @@ export class TerminalDisplay {
       message: (data) => this.receive(data),
       failed: (error, { transport }) => (transport ? this.disconnected() : this.fail(error)),
     });
+
     void this.connection.start();
   }
+
   private change(state: DisplayState) {
     this.state = state;
-    if (!this.disposed) this.options.events.state(state);
+    if (!this.disposed) {
+      this.options.events.state(state);
+    }
   }
+
   private get ready() {
     return this.state.status === "ready" && !this.disposed;
   }
+
   get acceptsInput() {
     return this.ready && !this.stopped;
   }
+
   private receive(data: ArrayBuffer | string): void {
-    if (this.disposed || this.stopped) return;
+    if (this.disposed || this.stopped) {
+      return;
+    }
+
     try {
       if (data instanceof ArrayBuffer) {
         const bytes = new Uint8Array(data);
+
         this.queue = this.queue
           .then(() => this.output(bytes))
           .catch(async (error: unknown) => {
@@ -145,13 +164,22 @@ export class TerminalDisplay {
         const frame = record(JSON.parse(data));
         const credit = terminalOutputCost(encoder.encode(data).length);
         const countsTowardCredit = frame.type !== "input.error" && frame.type !== "error";
-        if (frame.type === "ended" || frame.type === "error") this.stopReceiving();
+
+        if (frame.type === "ended" || frame.type === "error") {
+          this.stopReceiving();
+        }
+
         this.queue = this.queue
           .then(async () => {
             await this.parsed;
-            if (this.disposed || this.state.status === "error") return;
+            if (this.disposed || this.state.status === "error") {
+              return;
+            }
+
             await this.frame(frame);
-            if (countsTowardCredit) this.acknowledge(credit);
+            if (countsTowardCredit) {
+              this.acknowledge(credit);
+            }
           })
           .catch((error: unknown) => this.fail(error));
       }
@@ -159,9 +187,11 @@ export class TerminalDisplay {
       this.fail(error);
     }
   }
+
   disconnect(): void {
     this.connection.disconnect();
   }
+
   async disconnectAndRetainScreen(): Promise<void> {
     this.disconnect();
     this.retainScreen();
@@ -169,24 +199,42 @@ export class TerminalDisplay {
     // Output already handed to the parser must settle before its buffer is trimmed.
     await this.queue;
     await this.parsed;
-    if (this.disposed || !this.terminal) return;
+    if (this.disposed || !this.terminal) {
+      return;
+    }
+
     this.retainScreen();
     this.terminal.options.scrollback = 0;
     this.terminal.options.cursorBlink = false;
     this.scrollToBottom();
   }
+
   private stopReceiving() {
     const wasAcceptingInput = this.acceptsInput;
+
     this.stopped = true;
-    if (this.terminal) this.terminal.options.disableStdin = true;
-    if (wasAcceptingInput) this.options.events.inputChanged?.();
+    if (this.terminal) {
+      this.terminal.options.disableStdin = true;
+    }
+
+    if (wasAcceptingInput) {
+      this.options.events.inputChanged?.();
+    }
   }
+
   private disconnected(): void {
-    if (this.stopped || this.disposed) return;
+    if (this.stopped || this.disposed) {
+      return;
+    }
+
     this.stopReceiving();
+
     this.queue = this.queue.then(async () => {
       await this.parsed;
-      if (this.disposed || this.state.status === "error") return;
+      if (this.disposed || this.state.status === "error") {
+        return;
+      }
+
       this.change({
         ...this.state,
         status: "error",
@@ -195,40 +243,55 @@ export class TerminalDisplay {
       });
     });
   }
+
   private frame(frame: Record<string, unknown>): void {
     switch (frame.type) {
       case "restore.begin": {
-        if (this.terminal) throw new Error("Invalid terminal restoration boundary");
+        if (this.terminal) {
+          throw new Error("Invalid terminal restoration boundary");
+        }
+
         this.snapshotRemaining = integer(
           frame.snapshotBytes,
           "snapshotBytes",
           0,
           limits.terminalSnapshotBytes,
         );
+
         const styles = getComputedStyle(document.documentElement);
+
         const openLink = (event: MouseEvent, uri: string) => {
-          if (!(event.ctrlKey || event.metaKey) || terminal.hasSelection()) return;
-          if (/^https?:\/\//i.test(uri))
+          if (!(event.ctrlKey || event.metaKey) || terminal.hasSelection()) {
+            return;
+          }
+
+          if (/^https?:\/\//i.test(uri)) {
             window.open(
               deviceServiceLink(uri, this.options.target.deviceId)?.url ?? uri,
               "_blank",
               "noopener,noreferrer",
             );
+          }
         };
+
         const hoverLink = (_event: MouseEvent, uri: string) => {
           const target = deviceServiceLink(uri, this.options.target.deviceId);
+
           this.options.host.title = i18n.t(($) => $.terminal.openLinkHint, {
             key: appModifier,
             url: target ? i18n.t(($) => $.devices.openDevicePort, { port: target.port }) : uri,
           });
         };
+
         const leaveLink = () => this.options.host.removeAttribute("title");
         let savedFontSize = 0;
+
         try {
           savedFontSize = Number(localStorage.getItem(fontSizeKey));
         } catch {
           // Font preferences are optional when browser storage is unavailable.
         }
+
         const terminal = new Terminal({
           ...terminalOptions(
             integer(frame.historyLines, "historyLines", 0, limits.terminalHistoryLines),
@@ -249,83 +312,124 @@ export class TerminalDisplay {
           },
           linkHandler: { activate: openLink, hover: hoverLink, leave: leaveLink },
         });
+
         this.terminal = terminal;
+
         const clipboard = terminal.parser.registerOscHandler(52, (body) => {
           // Snapshot and tail bytes replay old requests before the ordered ready frame.
           // Use ready, not acceptsInput: live output received before the stop still drains.
-          if (!this.ready) return true;
+          if (!this.ready) {
+            return true;
+          }
+
           const separator = body.indexOf(";");
           const encoded = body.slice(separator + 1);
-          if (separator === -1 || encoded === "?") return true;
+
+          if (separator === -1 || encoded === "?") {
+            return true;
+          }
+
           let request: ProgramCopyRequest;
+
           try {
             const bytes = Uint8Array.from(atob(encoded), (character) => character.charCodeAt(0));
+
             request = {
               text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes),
             };
           } catch (error) {
             request = { error };
           }
+
           this.options.events.copyRequest?.(request);
+
           return true;
         });
+
         this.cleanups.push(() => clipboard.dispose());
         initializeTerminalUnicode(terminal);
         terminal.loadAddon(this.fitAddon);
         terminal.loadAddon(new WebLinksAddon(openLink, { hover: hoverLink, leave: leaveLink }));
         adaptTerminalProfile(terminal);
+
         forwardUserInput(terminal, (text) => {
           const value = this.auxiliary ? this.auxiliary.forward(text) : text;
-          if (value !== undefined) this.bytes(new TextEncoder().encode(value));
+
+          if (value !== undefined) {
+            this.bytes(new TextEncoder().encode(value));
+          }
         });
+
         const binary = terminal.onBinary((value) =>
           this.bytes(Uint8Array.from(value, (character) => character.charCodeAt(0))),
         );
+
         this.cleanups.push(() => binary.dispose());
         terminal.open(this.options.host);
         this.configureKeyboard({ mobile: isMobile() });
         this.cleanups.push(() => this.keyboard?.dispose());
+
         this.auxiliary = new AuxiliaryInput(terminal, (value) =>
           this.options.events.modifiers?.(value),
         );
+
         this.keyboardViewport = new KeyboardViewport(terminal, this.reportReading);
         const selectionResize = terminal.onResize(() => terminal.clearSelection());
+
         this.cleanups.push(() => selectionResize.dispose());
+
         const readingEvents = [
           terminal.onScroll(this.reportReading),
           terminal.onWriteParsed(this.reportReading),
           terminal.buffer.onBufferChange(this.reportReading),
         ];
+
         this.options.host.addEventListener("scroll", this.reportReading);
+
         this.cleanups.push(() =>
           this.options.host.removeEventListener("scroll", this.reportReading),
         );
+
         this.cleanups.push(() => readingEvents.forEach((event) => event.dispose()));
+
         const titleSubscription = terminal.onTitleChange((title) =>
           this.options.events.title?.(title),
         );
+
         this.cleanups.push(() => titleSubscription.dispose());
         this.options.events.opened?.(terminal);
+
         this.change({
           status: "connecting",
           historyGap: !!frame.historyGap,
           historyLimited: !!frame.historyLimited,
         });
+
         break;
       }
+
       case "resize":
         {
           const cols = integer(frame.cols, "cols", 1, maxReceivedDimension);
           const rows = integer(frame.rows, "rows", 1, maxReceivedDimension);
-          if (cols !== this.proposed?.cols || rows !== this.proposed?.rows)
+
+          if (cols !== this.proposed?.cols || rows !== this.proposed?.rows) {
             this.proposed = undefined;
+          }
+
           this.terminal?.resize(cols, rows);
         }
+
         break;
       case "ready":
-        if (this.stopped) return;
-        if (!this.terminal || this.snapshotRemaining)
+        if (this.stopped) {
+          return;
+        }
+
+        if (!this.terminal || this.snapshotRemaining) {
           throw new Error("Terminal restoration is incomplete");
+        }
+
         this.connection.ready();
         this.change({ ...this.state, status: "ready" });
         break;
@@ -346,111 +450,171 @@ export class TerminalDisplay {
           ),
           notice: undefined,
         });
+
         break;
       default:
         throw new Error("Invalid terminal message");
     }
   }
+
   retainScreen() {
-    if (!this.terminal) return;
+    if (!this.terminal) {
+      return;
+    }
+
     this.terminal.options.disableStdin = true;
     freezeMouse(this.terminal);
     this.keyboardViewport?.dispose();
     this.keyboardViewport = undefined;
     // A retained recovery screen may subsequently receive sessionMissing/end.
-    if (!this.options.host.classList.contains("terminal-readonly"))
+    if (!this.options.host.classList.contains("terminal-readonly")) {
       this.cleanups.push(retainReadonlyViewport(this.terminal));
+    }
+
     // The read-only viewport may now scroll; show "Back to bottom" without waiting for a resize.
     this.reportReading();
   }
+
   private end(result: Pick<DisplayState, "exitCode" | "missing">) {
     this.retainScreen();
     this.change({ ...this.state, status: "ended", ...result, notice: undefined, error: undefined });
   }
+
   /** Keeps a disconnected display's last screen read-only once its session no longer exists. */
   sessionMissing() {
-    if (this.disposed || this.state.status !== "error") return;
+    if (this.disposed || this.state.status !== "error") {
+      return;
+    }
+
     this.end({ exitCode: null, missing: true });
   }
+
   private output(bytes: Uint8Array) {
     const terminal = this.terminal;
-    if (this.disposed || this.state.status === "error") return;
-    if (!terminal) throw new Error("Missing terminal restoration boundary");
+
+    if (this.disposed || this.state.status === "error") {
+      return;
+    }
+
+    if (!terminal) {
+      throw new Error("Missing terminal restoration boundary");
+    }
+
     if (this.snapshotRemaining) {
-      if (bytes.length > this.snapshotRemaining)
+      if (bytes.length > this.snapshotRemaining) {
         throw new Error("Terminal snapshot length mismatch");
+      }
+
       this.snapshotRemaining -= bytes.length;
     }
+
     // Keep write's synchronous throw in the queue catch, which waits for earlier parsed writes.
     let written!: () => void;
+
     const parsed = new Promise<void>((resolve) => {
       written = resolve;
     });
+
     terminal.write(bytes, written);
+
     this.parsed = parsed
       .then(() => this.acknowledge(terminalOutputCost(bytes.length)))
       .catch((error: unknown) => this.fail(error));
   }
+
   private acknowledge(credit: number) {
     this.consumed += credit;
     this.send({ type: "consumed", bytes: this.consumed });
   }
+
   private send(value: BrowserTerminalInput) {
-    if (this.socket?.readyState !== WebSocket.OPEN) return;
+    if (this.socket?.readyState !== WebSocket.OPEN) {
+      return;
+    }
+
     const text = JSON.stringify(value);
+
     if (
       this.socket.bufferedAmount + new TextEncoder().encode(text).length >
       limits.terminalPendingBytes
-    )
+    ) {
       throw new Error("Terminal send queue exceeds its limit");
+    }
+
     this.socket.send(text);
   }
+
   private bytes(data: Uint8Array) {
     const socket = this.syncViewportAndInput();
-    if (!socket) return;
+
+    if (!socket) {
+      return;
+    }
+
     this.keyboardViewport?.followInput();
     if (
       data.length > limits.dataChunkBytes ||
       socket.bufferedAmount + data.length > limits.terminalPendingBytes
     ) {
       this.change({ ...this.state, notice: "inputLimit", error: undefined });
+
       return;
     }
+
     socket.send(data);
   }
+
   key(key: string, modifiers?: Modifiers) {
     this.auxiliary?.key(key, modifiers);
   }
+
   toggleModifier(key: keyof Modifiers) {
     this.auxiliary?.toggle(key);
   }
+
   releaseModifiers() {
     this.auxiliary?.release();
   }
+
   changeFontSize(delta: number) {
-    if (!this.terminal) return;
+    if (!this.terminal) {
+      return;
+    }
+
     const size = clampFontSize((this.terminal.options.fontSize ?? 13) + delta);
+
     this.terminal.options.fontSize = size;
     try {
       localStorage.setItem(fontSizeKey, String(size));
     } catch {
       // The current terminal still uses the selected size.
     }
+
     this.syncViewportAndInput();
   }
+
   paste(text: string) {
-    if (!this.acceptsInput || this.terminal?.options.disableStdin || !this.meta) return;
+    if (!this.acceptsInput || this.terminal?.options.disableStdin || !this.meta) {
+      return;
+    }
+
     this.releaseModifiers();
     const encoder = new TextEncoder();
+
     if (
       encoder.encode(normalizePaste(text)).length > this.meta.terminalInputBytes ||
       encoder.encode(JSON.stringify({ type: "paste", text })).length > limits.controlMessageBytes
     ) {
       this.change({ ...this.state, notice: "pasteLimit", error: undefined });
+
       return;
     }
+
     try {
-      if (!this.syncViewportAndInput()) return;
+      if (!this.syncViewportAndInput()) {
+        return;
+      }
+
       this.send({ type: "paste", text });
       this.keyboardViewport?.followInput();
       this.terminal?.scrollToBottom();
@@ -458,23 +622,31 @@ export class TerminalDisplay {
       this.change({ ...this.state, error, notice: undefined });
     }
   }
+
   private onPaste = (event: ClipboardEvent) => {
     event.preventDefault();
     event.stopImmediatePropagation();
     this.paste(event.clipboardData?.getData("text/plain") ?? "");
   };
+
   focus() {
     this.terminal?.focus();
   }
+
   activateKeyboard(): void {
     this.keyboard?.activate();
   }
+
   configureKeyboard({ mobile }: { mobile: boolean }): void {
     this.keyboard?.dispose();
-    if (this.terminal) this.keyboard = terminalKeyboard(this.terminal, mobile);
+    if (this.terminal) {
+      this.keyboard = terminalKeyboard(this.terminal, mobile);
+    }
   }
+
   private reportReading = () => {
     const buffer = this.terminal?.buffer.active;
+
     this.options.events.reading?.(
       !!buffer &&
         ((buffer.type === "normal" && buffer.viewportY < buffer.baseY) ||
@@ -484,23 +656,40 @@ export class TerminalDisplay {
               this.options.host.scrollHeight - 1)),
     );
   };
+
   scrollToBottom() {
     this.keyboardViewport?.followInput(true);
     this.terminal?.scrollToBottom();
-    if (this.options.host.classList.contains("terminal-readonly"))
+    if (this.options.host.classList.contains("terminal-readonly")) {
       this.options.host.scrollTop = this.options.host.scrollHeight;
+    }
+
     this.reportReading();
   }
+
   syncViewportAndInput() {
     this.reportReading();
     const socket = this.socket;
-    if (!this.acceptsInput || !this.terminal || socket?.readyState !== WebSocket.OPEN) return;
+
+    if (!this.acceptsInput || !this.terminal || socket?.readyState !== WebSocket.OPEN) {
+      return;
+    }
+
     const bounds = this.options.host.getBoundingClientRect();
-    if (!bounds.width || !bounds.height) return;
+
+    if (!bounds.width || !bounds.height) {
+      return;
+    }
+
     let size = this.fitAddon.proposeDimensions();
-    if (!size) return;
+
+    if (!size) {
+      return;
+    }
+
     const font = this.terminal.options.fontSize!;
     const keyboard = isKeyboardOpen();
+
     if (keyboard) {
       if (
         this.effective &&
@@ -508,8 +697,11 @@ export class TerminalDisplay {
         this.effective.font === font
       ) {
         size = { cols: this.effective.cols, rows: this.effective.rows };
-      } else if (!this.effective) size.rows = this.terminal.rows;
+      } else if (!this.effective) {
+        size.rows = this.terminal.rows;
+      }
     }
+
     size.cols = Math.min(limits.terminalMaxCols, size.cols);
     size.rows = Math.min(limits.terminalMaxRows, size.rows);
     this.effective = { ...size, width: bounds.width, font };
@@ -520,20 +712,32 @@ export class TerminalDisplay {
         this.proposed = size;
       } catch (error) {
         this.fail(error);
+
         return;
       }
     }
+
     this.terminal.options.disableStdin = false;
+
     return socket;
   }
+
   private viewportChanged = () => {
     this.syncViewportAndInput();
   };
+
   private fail(error: unknown): void {
-    if (this.disposed) return;
+    if (this.disposed) {
+      return;
+    }
+
     this.stopped = true;
-    if (this.terminal) this.terminal.options.disableStdin = true;
+    if (this.terminal) {
+      this.terminal.options.disableStdin = true;
+    }
+
     this.connection.dispose();
+
     this.change({
       ...this.state,
       status: "error",
@@ -541,6 +745,7 @@ export class TerminalDisplay {
       notice: undefined,
     });
   }
+
   dispose(): void {
     this.disposed = true;
     this.observer.disconnect();
@@ -549,7 +754,10 @@ export class TerminalDisplay {
     this.auxiliary?.dispose();
     this.connection.dispose();
     this.options.host.removeEventListener("paste", this.onPaste, true);
-    for (const cleanup of this.cleanups) cleanup();
+    for (const cleanup of this.cleanups) {
+      cleanup();
+    }
+
     this.terminal?.dispose();
     this.options.host.replaceChildren();
   }

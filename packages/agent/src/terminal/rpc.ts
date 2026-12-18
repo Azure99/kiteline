@@ -23,9 +23,14 @@ export async function terminalRpc(
   switch (method) {
     case "sessions.list": {
       const workspaceId = optionalString(params.workspaceId);
-      if (workspaceId) metadata.workspace(workspaceId);
+
+      if (workspaceId) {
+        metadata.workspace(workspaceId);
+      }
+
       return sessions.list(workspaceId) satisfies RpcResult<typeof method>;
     }
+
     case "sessions.create":
       return sessions.create(
         {

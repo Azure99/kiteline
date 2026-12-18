@@ -30,6 +30,7 @@ const device: Device = {
     settings: { historyLines: 5000 },
   },
 };
+
 const report: ReceivedReport = {
   type: "terminal.notice",
   deviceId: device.id,
@@ -40,6 +41,7 @@ const report: ReceivedReport = {
   receivedAt: 1,
   notice: { title: "Earlier question", body: "Approve?", state: "blocked" },
 };
+
 function session(programStatus: ProgramStatusSummary, overrides: Partial<Session> = {}): Session {
   return {
     id: "terminal",
@@ -87,6 +89,7 @@ test.each<{
       },
       notified ? [report] : [],
     );
+
     expect(reminderTerminals(statuses).length).toBe(expected);
   },
 );
@@ -124,6 +127,7 @@ test("reminders include online devices across workspaces and exclude offline dev
     },
     [{ ...report, deviceId: "other-device", sessionId: "ended" }],
   );
+
   expect(reminderTerminals(statuses).length).toBe(1);
 });
 
@@ -144,6 +148,7 @@ test("each terminal counts once, in the state its row leads with", () => {
     },
     [report],
   ).get("device/workspace")!;
+
   // An open wait or error leads over newer states; otherwise the newest state leads.
   expect(
     status.terminals.map((terminal) => [terminal.sessionId, terminalBucket(terminal)]),
@@ -153,11 +158,13 @@ test("each terminal counts once, in the state its row leads with", () => {
     ["done", "done"],
     ["working", "working"],
   ]);
+
   expect(status.terminals[1]).toMatchObject({
     summary: { states: ["working", "done", "blocked", "error"], records: 4 },
     current: true,
     report,
   });
+
   expect(badgeCounts(status)).toEqual({ error: 1, blocked: 1, done: 1, working: 1 });
 });
 
@@ -170,6 +177,7 @@ test.each<{ states: ProgramStatusRecord["state"][]; expected?: string }>([
   { states: ["blocked", "error", "working"], expected: "error" },
 ])("badge, list and summary agree for $states", ({ states, expected }) => {
   const records = states.map((state, index) => ({ id: String(index), state }));
+
   const terminal: TerminalStatus = {
     deviceId: "device",
     workspaceId: "workspace",
@@ -178,7 +186,9 @@ test.each<{ states: ProgramStatusRecord["state"][]; expected?: string }>([
     current: true,
     summary: summarizeProgramStatus(records),
   };
+
   const shown = entryState(statusEntries(terminal, records).lead);
+
   expect(terminalBucket(terminal)).toBe(expected);
   expect(shown).toBe(expected ?? "idle");
   expect(entryState(statusEntries(terminal, undefined).lead)).toBe(shown);
@@ -195,12 +205,15 @@ test("idle and history remain distinct from completion and running", () => {
     },
     [report, { ...report, sessionId: "ended", noticeId: "ended-notice" }],
   ).get("device/workspace")!;
+
   expect(status.terminals).toHaveLength(2);
+
   expect(status.terminals[0]).toMatchObject({
     summary: { states: ["idle"], records: 1 },
     report,
     current: true,
   });
+
   expect(status.terminals[1]).toMatchObject({ sessionId: "ended", current: false });
   expect(status.terminals[1]?.summary).toBeUndefined();
   expect(badgeCounts(status)).toEqual({ error: 0, blocked: 0, done: 2, working: 0 });
@@ -210,6 +223,7 @@ test("idle and history remain distinct from completion and running", () => {
     { device: { sessions: [session({ states: ["idle"], records: 1 })], usableAsCurrent: true } },
     [],
   ).get("device/workspace")!;
+
   expect(badgeCounts(idle)).toEqual({ error: 0, blocked: 0, done: 0, working: 0 });
 });
 
@@ -233,7 +247,9 @@ test("recorder failure and an earlier connection's list preserve observations as
       },
       [],
     ).get("device/workspace")!;
+
     expect(status).toMatchObject({ offline: false, stale: true });
+
     expect(status.terminals[0]).toMatchObject({
       current: false,
       summary: { states: ["idle", "blocked"], records: 2 },
@@ -252,6 +268,7 @@ test("an unread notification does not outrank the program's current state", () =
     },
     [report],
   ).get("device/workspace")!;
+
   expect(badgeCounts(status)).toEqual({ error: 0, blocked: 0, done: 0, working: 1 });
 });
 
@@ -269,11 +286,14 @@ test("one unavailable recorder does not make a healthy terminal's status previou
     },
     [report],
   ).get("device/workspace")!;
+
   expect(status).toMatchObject({ stale: true, offline: false });
+
   expect(status.terminals).toMatchObject([
     { sessionId: "terminal", current: false, report },
     { sessionId: "healthy", current: true },
   ]);
+
   expect(badgeCounts(status)).toEqual({ error: 0, blocked: 1, done: 0, working: 1 });
 });
 
@@ -283,7 +303,9 @@ test("an offline device retains summaries and historical reports as previous obs
     { device: { sessions: [session({ states: ["working"], records: 1 })], usableAsCurrent: true } },
     [report],
   ).get("device/workspace")!;
+
   expect(status).toMatchObject({ stale: true, offline: true });
+
   expect(status.terminals).toMatchObject([
     { current: false, summary: { states: ["working"], records: 1 }, report },
   ]);
@@ -308,16 +330,21 @@ test("reminders and next terminal share one list across devices, workspaces and 
     },
     [report],
   );
+
   const reminders = reminderTerminals(statuses);
+
   expect(reminders.map(({ deviceId, sessionId }) => [deviceId, sessionId])).toEqual([
     ["device", "question"],
     ["device", "terminal"],
   ]);
+
   expect(nextReminder(reminders, {})).toBe(reminders[0]);
-  for (let index = 0; index < reminders.length; index++)
+  for (let index = 0; index < reminders.length; index++) {
     expect(nextReminder(reminders, reminders[index]!)).toBe(
       reminders[(index + 1) % reminders.length],
     );
+  }
+
   expect(nextReminder([], {})).toBeUndefined();
 
   const cleared = new Map(
@@ -329,7 +356,9 @@ test("reminders and next terminal share one list across devices, workspaces and 
       },
     ]),
   );
+
   expect(reminderTerminals(cleared).map(({ sessionId }) => sessionId)).toEqual(["question"]);
+
   expect(nextReminder(reminderTerminals(cleared), reminders[0]!)).toMatchObject({
     deviceId: "device",
     sessionId: "question",

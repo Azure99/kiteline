@@ -119,9 +119,11 @@ export function TerminalArea({
   const route = useRoute();
   const routeSession = route.query.session ?? null;
   const [layout, setLayout] = useState(() => initialLayout ?? emptyLayout());
+
   const [mobileSession, setMobileSession] = useState(
     () => route.query.session ?? currentGroup(layout)?.active,
   );
+
   const lastRouteSession = useRef<string | null | undefined>(undefined);
   const { request: viewRequest, clearRequest } = terminalView;
   const lastViewRequest = useRef<TerminalViewRequest>(undefined);
@@ -130,11 +132,13 @@ export function TerminalArea({
   const selectionEpoch = useRef(0);
   const revealRequest = useRef<string>(undefined);
   const displays = useRef(new Map<string, TerminalActions>());
+
   const [pendingFocus, setPendingFocus] = useState<{
     id?: string;
     epoch: number;
     menuClosed: boolean;
   }>();
+
   const [mainSearchHost, setMainSearchHost] = useState<HTMLDivElement | null>(null);
   const [capabilities, setCapabilities] = useState<Record<string, TerminalCapabilities>>({});
   const [opened, setOpened] = useState(() => new Set(memory.terminalScreens.keys()));
@@ -143,11 +147,13 @@ export function TerminalArea({
   const group = currentGroup(layout);
   const selected = mobile ? mobileSession : group?.active;
   const sessions = remote.sessions;
+
   const sessionReports = new Map(
     reports
       .filter((report) => report.deviceId === device.id && report.workspaceId === workspace.id)
       .map((report) => [report.sessionId, report]),
   );
+
   const find = (id?: string) => sessions.find((session) => session.id === id);
   const retainedIds = new Set([...sessions.map((session) => session.id), ...opened]);
   const groups = remote.valid ? retainSessions(layout, retainedIds).groups : layout.groups;
@@ -159,29 +165,41 @@ export function TerminalArea({
   const targetPending = !!routeSession && (!targetKnown || selected !== routeSession);
   const targetMissing = remote.valid && !targetKnown;
   let visibleIds: string[];
-  if (!visible || targetPending) visibleIds = [];
-  else if (mobile) visibleIds = selected ? [selected] : [];
-  else visibleIds = members.filter((id) => !group?.maximized || id === selected);
+
+  if (!visible || targetPending) {
+    visibleIds = [];
+  } else if (mobile) {
+    visibleIds = selected ? [selected] : [];
+  } else {
+    visibleIds = members.filter((id) => !group?.maximized || id === selected);
+  }
+
   const searchOpen =
     !!selected && visibleIds.includes(selected) && !!capabilities[selected]?.searchOpen;
+
   useLayoutEffect(() => {
     setOpened((old) =>
       visibleIds.every((id) => old.has(id)) ? old : new Set([...old, ...visibleIds]),
     );
   }, [visibleIds]);
+
   const [pageVisible, setPageVisible] = useState(() => !document.hidden);
+
   useEffect(() => {
     const change = () => setPageVisible(!document.hidden);
     const hide = () => setPageVisible(false);
+
     document.addEventListener("visibilitychange", change);
     window.addEventListener("pageshow", change);
     window.addEventListener("pagehide", hide);
+
     return () => {
       document.removeEventListener("visibilitychange", change);
       window.removeEventListener("pageshow", change);
       window.removeEventListener("pagehide", hide);
     };
   }, []);
+
   const confirmedTarget =
     pageVisible && visible
       ? routeSession && targetMissing && device.status === "online"
@@ -190,17 +208,24 @@ export function TerminalArea({
           ? selected
           : undefined
       : undefined;
+
   useLayoutEffect(() => {
-    if (!viewRequest) return;
+    if (!viewRequest) {
+      return;
+    }
+
     const id = viewRequest.sessionId ?? selected;
+
     if (
       !id ||
       viewRequest.deviceId !== device.id ||
       viewRequest.workspaceId !== workspace.id ||
       viewRequest.tool !== route.tool ||
       confirmedTarget !== id
-    )
+    ) {
       return;
+    }
+
     clearRequest(viewRequest);
     onActivateTerminal(device.id, workspace.id, id);
   }, [
@@ -214,43 +239,69 @@ export function TerminalArea({
     clearRequest,
     onActivateTerminal,
   ]);
+
   const activateVisible = useEffectEvent(() => {
-    if (!pageVisible || !visible) return;
-    for (const id of visibleIds) onActivateTerminal(device.id, workspace.id, id);
+    if (!pageVisible || !visible) {
+      return;
+    }
+
+    for (const id of visibleIds) {
+      onActivateTerminal(device.id, workspace.id, id);
+    }
   });
+
   useEffect(() => {
     return terminalView.activations.watchVisible(activateVisible);
   }, [terminalView.activations]);
+
   const enabled = device.status === "online" && remote.available && !remote.busy;
+
   function name(id: string): string {
     return find(id)?.name ?? memory.terminalScreens.get(id)?.name ?? t(($) => $.terminal.ended);
   }
+
   useEffect(() => {
     onLayout(layout);
   }, [layout, onLayout]);
+
   useEffect(() => {
-    if (!remote.valid) return;
+    if (!remote.valid) {
+      return;
+    }
+
     const kept = new Set([...sessions.map((session) => session.id), ...opened]);
+
     setLayout((old) => retainSessions(old, kept));
   }, [sessions, remote.valid, opened]);
+
   const publishSelection = useCallback(
     (id: string | undefined, options?: NavigationOptions) => {
       lastRouteSession.current = id ?? null;
       const target = { deviceId: device.id, workspaceId: workspace.id };
+
       updateWorkspaceQuery(target, { session: id }, { ...fileNavigationView(memory), ...options });
     },
     [device.id, workspace.id, memory],
   );
+
   const commitSelection = useCallback(
     (id: string | undefined, { reveal }: { reveal?: "show" | "clear" } = {}) => {
       selectionEpoch.current++;
-      if (reveal === "clear") revealRequest.current = undefined;
-      else if (reveal === "show" && !mobile) revealRequest.current = id;
-      if (mobile) setMobileSession(id);
-      else setLayout((old) => (id ? selectSession(old, id) : { ...old, current: undefined }));
+      if (reveal === "clear") {
+        revealRequest.current = undefined;
+      } else if (reveal === "show" && !mobile) {
+        revealRequest.current = id;
+      }
+
+      if (mobile) {
+        setMobileSession(id);
+      } else {
+        setLayout((old) => (id ? selectSession(old, id) : { ...old, current: undefined }));
+      }
     },
     [mobile],
   );
+
   const selectAndPublish = useCallback(
     (id: string | undefined, reveal?: "show" | "clear", options?: NavigationOptions) => {
       commitSelection(id, { reveal });
@@ -258,37 +309,64 @@ export function TerminalArea({
     },
     [commitSelection, publishSelection],
   );
+
   const previousSelection = useRef({ mobile, selected });
+
   useLayoutEffect(() => {
     const before = previousSelection.current;
+
     previousSelection.current = { mobile, selected };
-    if (before.mobile === mobile) return;
+    if (before.mobile === mobile) {
+      return;
+    }
+
     // An explicit unresolved route remains authoritative during the handoff.
-    if (routeSession && (!targetKnown || lastRouteSession.current !== routeSession)) return;
+    if (routeSession && (!targetKnown || lastRouteSession.current !== routeSession)) {
+      return;
+    }
+
     const id = before.selected;
+
     selectAndPublish(id, "show", { replace: true });
   }, [mobile, selected, routeSession, targetKnown, selectAndPublish]);
+
   useLayoutEffect(() => {
     // An explicit entry can reveal the same route again; local choices activate without requests.
     const viewChanged = viewRequest !== undefined && lastViewRequest.current !== viewRequest;
+
     lastViewRequest.current = viewRequest;
-    if (!remote.valid && !targetKnown) return;
+    if (!remote.valid && !targetKnown) {
+      return;
+    }
+
     // Mobile selection and desktop groups share the URL, not their layout state.
     const returning = route.tool === "terminal" && lastTool.current !== "terminal";
+
     lastTool.current = route.tool;
     if (returning && !routeSession && selected) {
       publishSelection(selected, { replace: true });
+
       return;
     }
-    if (lastRouteSession.current === routeSession && !viewChanged) return;
+
+    if (lastRouteSession.current === routeSession && !viewChanged) {
+      return;
+    }
+
     const previous = lastRouteSession.current;
+
     if (routeSession) {
-      if (!targetKnown) return;
+      if (!targetKnown) {
+        return;
+      }
+
       lastRouteSession.current = routeSession;
       commitSelection(routeSession, { reveal: "show" });
     } else {
       lastRouteSession.current = routeSession;
-      if (route.tool === "terminal" && previous !== undefined) commitSelection(undefined);
+      if (route.tool === "terminal" && previous !== undefined) {
+        commitSelection(undefined);
+      }
     }
   }, [
     routeSession,
@@ -303,32 +381,51 @@ export function TerminalArea({
     publishSelection,
     opened,
   ]);
+
   const register = useCallback((id: string, value: TerminalActions | null) => {
-    if (value) displays.current.set(id, value);
-    else displays.current.delete(id);
+    if (value) {
+      displays.current.set(id, value);
+    } else {
+      displays.current.delete(id);
+    }
   }, []);
+
   const reportCapabilities = useCallback((id: string, value: TerminalCapabilities | undefined) => {
     setCapabilities((old) => {
       const previous = old[id];
+
       if (
         previous?.inputAvailable === value?.inputAvailable &&
         previous?.hasTerminal === value?.hasTerminal &&
         previous?.title === value?.title &&
         previous?.searchOpen === value?.searchOpen
-      )
+      ) {
         return old;
+      }
+
       const next = { ...old };
-      if (value === undefined) delete next[id];
-      else next[id] = value;
+
+      if (value === undefined) {
+        delete next[id];
+      } else {
+        next[id] = value;
+      }
+
       return next;
     });
   }, []);
+
   useLayoutEffect(() => {
-    if (!pendingFocus) return;
-    if (mobile || !visible || !pageVisible || selectionEpoch.current !== pendingFocus.epoch) {
-      setPendingFocus(undefined);
+    if (!pendingFocus) {
       return;
     }
+
+    if (mobile || !visible || !pageVisible || selectionEpoch.current !== pendingFocus.epoch) {
+      setPendingFocus(undefined);
+
+      return;
+    }
+
     if (
       !pendingFocus.id ||
       routeSession !== pendingFocus.id ||
@@ -336,11 +433,20 @@ export function TerminalArea({
       targetPending ||
       selected !== pendingFocus.id ||
       !capabilities[pendingFocus.id]?.inputAvailable
-    )
+    ) {
       return;
-    if (uploadDialogOpen) return;
+    }
+
+    if (uploadDialogOpen) {
+      return;
+    }
+
     const display = displays.current.get(pendingFocus.id);
-    if (!display) return;
+
+    if (!display) {
+      return;
+    }
+
     setPendingFocus(undefined);
     display.focus();
   }, [
@@ -354,72 +460,104 @@ export function TerminalArea({
     capabilities,
     uploadDialogOpen,
   ]);
+
   useEffect(() => {
-    if (!pendingFocus) return;
+    if (!pendingFocus) {
+      return;
+    }
+
     const cancel = () => setPendingFocus(undefined);
+
     document.addEventListener("pointerdown", cancel, true);
     document.addEventListener("keydown", cancel, true);
+
     return () => {
       document.removeEventListener("pointerdown", cancel, true);
       document.removeEventListener("keydown", cancel, true);
     };
   }, [pendingFocus]);
+
   function activateSelection(id: string) {
     terminalView.discardRequest();
     onActivateTerminal(device.id, workspace.id, id);
   }
+
   function applyUserLayout(next: TerminalLayout) {
     selectionEpoch.current++;
     setLayout(next);
     const nextSelected = currentGroup(next)?.active;
+
     publishSelection(nextSelected);
-    if (nextSelected && nextSelected !== selected) activateSelection(nextSelected);
+    if (nextSelected && nextSelected !== selected) {
+      activateSelection(nextSelected);
+    }
   }
+
   function choose(
     id: string,
     { menu = "closed", focus = true }: { menu?: "closed" | "closing"; focus?: boolean } = {},
   ): void {
-    if (!find(id) && !opened.has(id)) return;
+    if (!find(id) && !opened.has(id)) {
+      return;
+    }
+
     onSelectTerminal();
     selectAndPublish(id, "show");
     activateSelection(id);
+
     setPendingFocus(
       focus && !mobile
         ? { id, epoch: selectionEpoch.current, menuClosed: menu === "closed" }
         : undefined,
     );
   }
+
   function focus(id: string) {
     if (selected !== id) {
       selectAndPublish(id, "clear", { replace: true });
     }
   }
+
   function interact(id: string, operation: PaneOperation) {
     // Selecting another pane is an explicit selection; other operations are deduplicated.
     const selecting = operation === "select" && selected !== id;
-    if (operation === "select") focus(id);
+
+    if (operation === "select") {
+      focus(id);
+    }
+
     onActivateTerminal(device.id, workspace.id, id, !selecting);
   }
+
   function close(id: string): void {
     memory.terminalScreens.get(id)?.screens.dispose();
     memory.terminalScreens.delete(id);
+
     setOpened((old) => {
       const next = new Set(old);
+
       next.delete(id);
+
       return next;
     });
+
     if (mobile) {
       if (selected === id) {
         selectAndPublish(undefined);
       }
+
       return;
     }
+
     applyUserLayout(closeSession(layout, id));
   }
+
   function move(id: string, target?: string, position?: MemberPosition) {
     applyUserLayout(moveSession(layout, id, target, position));
   }
+
   const drag = useTerminalDrag(move);
+
   async function create({
     shortcutId,
     split,
@@ -429,54 +567,79 @@ export function TerminalArea({
   } = {}): Promise<void> {
     const intent = selectionEpoch.current;
     const focusRequest = { epoch: intent, menuClosed: true };
-    if (!mobile) setPendingFocus(focusRequest);
+
+    if (!mobile) {
+      setPendingFocus(focusRequest);
+    }
+
     const session = await remote.create(shortcutId);
+
     if (!session) {
       setPendingFocus((pending) => (pending === focusRequest ? undefined : pending));
+
       return;
     }
+
     const current = currentRoute();
+
     const activate =
       selectionEpoch.current === intent &&
       (!isWorkspaceRoute(current, { deviceId: device.id, workspaceId: workspace.id }) ||
         (current.query.session ?? null) === routeSession);
+
     if (mobile) {
       if (activate) {
         onSelectTerminal();
         selectAndPublish(session.id);
         activateSelection(session.id);
       }
+
       return;
     }
+
     setLayout((old) => placeCreatedSession(old, session.id, { activate, split }));
     if (activate) {
       onSelectTerminal();
       publishSelection(session.id);
       activateSelection(session.id);
+
       setPendingFocus((pending) =>
         pending === focusRequest ? { ...pending, id: session.id } : pending,
       );
     }
   }
+
   function createSplit(id: string | undefined, direction: SplitDirection) {
     const owner = id ? groupFor(layout, id) : undefined;
+
     void create({ split: owner && id ? { groupId: owner.id, anchor: id, direction } : undefined });
   }
+
   function command(kind: TerminalCommand, id: string): void {
     const display = displays.current.get(id);
-    if (kind === "redraw") display?.redraw();
-    else if (kind === "larger" || kind === "smaller") display?.fontSize(kind === "larger" ? 1 : -1);
-    else if (kind === "close") close(id);
-    else {
+
+    if (kind === "redraw") {
+      display?.redraw();
+    } else if (kind === "larger" || kind === "smaller") {
+      display?.fontSize(kind === "larger" ? 1 : -1);
+    } else if (kind === "close") {
+      close(id);
+    } else {
       const session = find(id);
-      if (!session) return;
-      if (kind === "attach") onCliAttach({ deviceId: device.id, workspace, session });
-      else {
+
+      if (!session) {
+        return;
+      }
+
+      if (kind === "attach") {
+        onCliAttach({ deviceId: device.id, workspace, session });
+      } else {
         remote.clearOperationError();
         setAction({ kind, session });
       }
     }
   }
+
   function menuProps(id: string): SessionMenuProps {
     return {
       id,
@@ -492,9 +655,11 @@ export function TerminalArea({
       onMove: move,
     };
   }
+
   function objectMenu(id: string, trigger: ReactElement) {
     return <SessionObjectMenu {...menuProps(id)}>{trigger}</SessionObjectMenu>;
   }
+
   function picker(variant: SessionPickerVariant, menu: "closed" | "closing"): ReactElement {
     return (
       <SessionPicker
@@ -519,6 +684,7 @@ export function TerminalArea({
       />
     );
   }
+
   function newButtons(showLabel = false) {
     return (
       <NewSessionButtons
@@ -529,6 +695,7 @@ export function TerminalArea({
       />
     );
   }
+
   const sessionNotice = (
     <>
       <SessionListErrorSlot
@@ -550,6 +717,7 @@ export function TerminalArea({
       )}
     </>
   );
+
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       {!watchDismissed && (
@@ -567,10 +735,13 @@ export function TerminalArea({
             event.metaKey ||
             !(event.target instanceof HTMLTextAreaElement) ||
             !event.target.classList.contains("xterm-helper-textarea")
-          )
+          ) {
             return;
+          }
+
           event.preventDefault();
           event.stopPropagation();
+
           event.currentTarget
             .querySelector<HTMLButtonElement>(
               '.terminal-toolbar:not([hidden]) button:not([disabled]), [role="search"]:not([hidden]) button:not([disabled])',
@@ -628,8 +799,12 @@ export function TerminalArea({
                 onCommand={command}
                 onSplit={(direction) => createSplit(selected, direction)}
                 onMaximize={() => {
-                  if (!group || !selected) return;
+                  if (!group || !selected) {
+                    return;
+                  }
+
                   const next = selectSession(layout, selected);
+
                   currentGroup(next)!.maximized = !group.maximized;
                   applyUserLayout(next);
                 }}
@@ -700,8 +875,9 @@ export function TerminalArea({
               actions: register,
               capabilities: reportCapabilities,
               requestFocus: (id) => {
-                if (!mobile)
+                if (!mobile) {
                   setPendingFocus({ id, epoch: selectionEpoch.current, menuClosed: true });
+                }
               },
               focus: (id) => {
                 onFocusTerminal(id);

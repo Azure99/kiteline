@@ -36,6 +36,7 @@ export function EdgePanel({
   onDesktopWidthChange(width: number): void;
 }) {
   const [host, setHost] = useState<HTMLDivElement | null>(null);
+
   return (
     <>
       <div className="contents" ref={setHost} />
@@ -44,9 +45,13 @@ export function EdgePanel({
         modal={mobile}
         disablePointerDismissal={!mobile}
         onOpenChange={(value, eventDetails) => {
-          if (value) return;
-          if (mobile) onClose();
-          else {
+          if (value) {
+            return;
+          }
+
+          if (mobile) {
+            onClose();
+          } else {
             eventDetails.cancel();
             eventDetails.allowPropagation();
           }
@@ -67,19 +72,25 @@ export function EdgePanel({
                   ? () => {
                       const target =
                         typeof returnFocus === "function" ? returnFocus() : returnFocus.current;
+
                       const active = document.activeElement;
+
                       // Leave focus alone when another drawer is open or the user moved it out.
                       if (
                         document.querySelector('.edge-panel[data-mobile="true"][data-open]') ||
                         (active &&
                           active !== document.body &&
                           !document.getElementById(id)?.contains(active))
-                      )
-                        return false;
-                      if (target?.tabIndex === -1) {
-                        target.focus({ preventScroll: true });
+                      ) {
                         return false;
                       }
+
+                      if (target?.tabIndex === -1) {
+                        target.focus({ preventScroll: true });
+
+                        return false;
+                      }
+
                       return target;
                     }
                   : false
@@ -124,16 +135,20 @@ function WidthHandle({
   const handle = useRef<HTMLDivElement>(null);
   const drag = useRef<{ x: number; width: number }>(undefined);
   const [size, setSize] = useState({ current: 0, min: 0, max: 0 });
+
   const measure = useCallback(() => {
     const panel = handle.current!.closest<HTMLElement>(".edge-panel")!;
+
     const other = document.querySelector<HTMLElement>(
       '.edge-panel[data-mobile="false"][data-edge="' +
         (side === "left" ? "right" : "left") +
         '"]:not([hidden])',
     );
+
     const main = document.getElementById("workbench-main")!;
     const style = getComputedStyle(panel);
     const min = parseFloat(style.minWidth);
+
     return {
       current: panel.getBoundingClientRect().width,
       min,
@@ -148,24 +163,34 @@ function WidthHandle({
       ),
     };
   }, [side]);
+
   const updateSize = useEffectEvent(() => {
     const next = measure();
+
     setSize(next);
     // Adopt the constrained width so a narrowed window does not spring back when widened again.
-    if (requestedWidth !== undefined && next.current + 0.5 < requestedWidth) onChange(next.current);
+    if (requestedWidth !== undefined && next.current + 0.5 < requestedWidth) {
+      onChange(next.current);
+    }
   });
+
   useLayoutEffect(() => {
     const panel = handle.current!.closest<HTMLElement>(".edge-panel")!;
     const observer = new ResizeObserver(() => updateSize());
+
     observer.observe(panel);
     observer.observe(document.getElementById("workbench-main")!);
     updateSize();
+
     return () => observer.disconnect();
   }, [measure]);
+
   function resize(width: number) {
     const bounds = measure();
+
     onChange(Math.min(bounds.max, Math.max(bounds.min, width)));
   }
+
   return (
     <div
       ref={handle}
@@ -178,14 +203,20 @@ function WidthHandle({
       aria-valuenow={Math.round(size.current)}
       className="edge-width-handle"
       onPointerDown={(event) => {
-        if (event.button !== 0) return;
+        if (event.button !== 0) {
+          return;
+        }
+
         event.preventDefault();
         event.currentTarget.focus();
         drag.current = { x: event.clientX, width: measure().current };
         event.currentTarget.setPointerCapture(event.pointerId);
       }}
       onPointerMove={(event) => {
-        if (!drag.current) return;
+        if (!drag.current) {
+          return;
+        }
+
         resize(drag.current.width + (event.clientX - drag.current.x) * (side === "left" ? 1 : -1));
       }}
       onPointerUp={() => {
@@ -196,13 +227,19 @@ function WidthHandle({
       }}
       onKeyDown={(event) => {
         const bounds = measure();
-        if (event.key === "Home") resize(bounds.min);
-        else if (event.key === "End") resize(bounds.max);
-        else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+
+        if (event.key === "Home") {
+          resize(bounds.min);
+        } else if (event.key === "End") {
+          resize(bounds.max);
+        } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
           resize(
             bounds.current + (event.key === "ArrowRight" ? 10 : -10) * (side === "left" ? 1 : -1),
           );
-        } else return;
+        } else {
+          return;
+        }
+
         event.preventDefault();
       }}
     />

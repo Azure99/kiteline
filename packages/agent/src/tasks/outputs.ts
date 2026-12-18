@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { asError, type TaskOutput, type TaskRun } from "@kiteline/shared/protocol";
 
 type OutputBytes = Pick<TaskRun["output"], "stdoutBytes" | "stderrBytes">;
+
 const outputSuffix = /\.(stdout|stderr)$/;
 
 export class TaskOutputs {
@@ -22,17 +23,28 @@ export class TaskOutputs {
 
   async load(files: string[]) {
     const outputs = new Map<string, OutputBytes>();
+
     for (const file of files) {
       const match = outputSuffix.exec(file);
-      if (!match) continue;
+
+      if (!match) {
+        continue;
+      }
+
       const path = join(this.directory, file);
+
       try {
-        if (!(await lstat(path)).isFile()) throw new Error("Output is not a regular file");
+        if (!(await lstat(path)).isFile()) {
+          throw new Error("Output is not a regular file");
+        }
+
         const output = await open(path, "r");
+
         try {
           const id = file.replace(outputSuffix, "");
           const bytes = outputs.get(id) ?? { stdoutBytes: 0, stderrBytes: 0 };
           const key = match[1] === "stdout" ? "stdoutBytes" : "stderrBytes";
+
           bytes[key] = (await output.stat()).size;
           outputs.set(id, bytes);
         } finally {
@@ -42,7 +54,11 @@ export class TaskOutputs {
         throw new Error(`${path}: ${asError(error).message}`, { cause: error });
       }
     }
-    for (const [id, bytes] of outputs) this.adjustBytes(id, bytes.stdoutBytes + bytes.stderrBytes);
+
+    for (const [id, bytes] of outputs) {
+      this.adjustBytes(id, bytes.stdoutBytes + bytes.stderrBytes);
+    }
+
     return outputs;
   }
 
@@ -57,8 +73,12 @@ export class TaskOutputs {
   private adjustBytes(id: string, delta: number) {
     this.usedBytes += delta;
     const size = this.bytes(id) + delta;
-    if (size) this.sizes.set(id, size);
-    else this.sizes.delete(id);
+
+    if (size) {
+      this.sizes.set(id, size);
+    } else {
+      this.sizes.delete(id);
+    }
   }
 
   forRun(id: string) {
@@ -70,7 +90,9 @@ export class TaskOutputs {
           Math.max(0, this.runLimit - this.bytes(id)),
           Math.max(0, this.totalLimit - this.usedBytes),
         );
+
         this.adjustBytes(id, bytes);
+
         return bytes;
       },
       release: (unwritten: number) => this.adjustBytes(id, -unwritten),
@@ -78,11 +100,14 @@ export class TaskOutputs {
   }
 
   markResidual(id: string) {
-    if (!this.residuals.has(id)) this.residuals.set(id, undefined);
+    if (!this.residuals.has(id)) {
+      this.residuals.set(id, undefined);
+    }
   }
 
   hasResidualId(id: string) {
     const key = id.toLowerCase();
+
     return [...this.residuals.keys()].some((existing) => existing.toLowerCase() === key);
   }
 
@@ -97,19 +122,28 @@ export class TaskOutputs {
     try {
       for (const stream of ["stdout", "stderr"] as const) {
         const path = this.path(id, stream);
+
         const bytes = await lstat(path).then(
           (info) => {
-            if (!info.isFile()) throw new Error(`Task output is not a regular file: ${path}`);
+            if (!info.isFile()) {
+              throw new Error(`Task output is not a regular file: ${path}`);
+            }
+
             return info.size;
           },
           (error: NodeJS.ErrnoException) => {
-            if (error.code === "ENOENT") return 0;
+            if (error.code === "ENOENT") {
+              return 0;
+            }
+
             throw error;
           },
         );
+
         await rm(path, { force: true });
         this.adjustBytes(id, -Math.min(bytes, this.bytes(id)));
       }
+
       this.adjustBytes(id, -this.bytes(id));
       this.residuals.delete(id);
     } catch (error) {
@@ -144,35 +178,58 @@ export class TaskOutputs {
     signal: AbortSignal;
   }): Promise<Omit<TaskOutput, "truncated">> {
     let file;
+
     try {
       file = await open(this.path(id, stream), "r");
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        throw error;
+      }
+
       return { text: "", offset: 0, nextOffset: 0, storedBytes: 0, finished };
     }
+
     try {
       const size = (await file.stat()).size;
-      if (offset > size) offset = 0;
+
+      if (offset > size) {
+        offset = 0;
+      }
+
       const bytes = Buffer.alloc(Math.min(limit, size - offset));
       const { bytesRead } = await file.read(bytes, 0, bytes.length, offset);
+
       signal.throwIfAborted();
       const flush = finished && offset + bytesRead === size;
       let completeBytes = bytesRead;
+
       if (!flush && bytesRead) {
         let sequenceStart = bytesRead - 1;
+
         while (
           sequenceStart > 0 &&
           bytesRead - sequenceStart < 4 &&
           (bytes[sequenceStart]! & 0xc0) === 0x80
-        )
+        ) {
           sequenceStart--;
+        }
+
         const leadByte = bytes[sequenceStart]!;
         let sequenceBytes = 1;
-        if (leadByte >= 0xc2 && leadByte <= 0xdf) sequenceBytes = 2;
-        else if (leadByte >= 0xe0 && leadByte <= 0xef) sequenceBytes = 3;
-        else if (leadByte >= 0xf0 && leadByte <= 0xf4) sequenceBytes = 4;
-        if (bytesRead - sequenceStart < sequenceBytes) completeBytes = sequenceStart;
+
+        if (leadByte >= 0xc2 && leadByte <= 0xdf) {
+          sequenceBytes = 2;
+        } else if (leadByte >= 0xe0 && leadByte <= 0xef) {
+          sequenceBytes = 3;
+        } else if (leadByte >= 0xf0 && leadByte <= 0xf4) {
+          sequenceBytes = 4;
+        }
+
+        if (bytesRead - sequenceStart < sequenceBytes) {
+          completeBytes = sequenceStart;
+        }
       }
+
       return {
         text: bytes.subarray(0, completeBytes).toString("utf8"),
         offset,

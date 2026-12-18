@@ -13,18 +13,23 @@ import type { BrowserConnectionSnapshot } from "../src/lib/browser-connection";
 
 const connection = vi.hoisted(() => {
   const value: Pick<BrowserConnectionSnapshot, "status"> = { status: "connected" };
+
   return value;
 });
+
 vi.mock("../src/devices/use-device-connection-status", async () => {
   const { deviceDisplayState } = await import("../src/devices/device-display-state");
+
   return {
     useDeviceDisplayStates: () => (device: Device) => deviceDisplayState(device, connection.status),
   };
 });
+
 vi.mock("../src/lib/navigation", async (original) => ({
   ...(await original<typeof import("../src/lib/navigation")>()),
   useRoute: () => ({ tool: "git", query: {} }),
 }));
+
 vi.mock("../src/lib/use-mobile", () => ({ useMobile: () => false, isMobile: () => false }));
 
 afterEach(async () => {
@@ -39,24 +44,30 @@ test.each([
 ] as const)("a cold Git panel displays only $label when unavailable", async (example) => {
   await setLanguagePreference("en");
   connection.status = example.connection;
+
   const device: Device = {
     id: "device",
     name: "Device",
     status: example.status,
     lastSeenAt: null,
   };
-  if ("mismatch" in example && example.mismatch)
+
+  if ("mismatch" in example && example.mismatch) {
     device.release = {
       agentVersion: "old",
       serverVersion: "new",
       observedAt: "2026-12-10T00:00:00Z",
     };
+  }
+
   const workspace: Workspace = { id: "workspace", name: "Workspace", path: "/workspace" };
   const controller = new ReadController({ visible: () => false, subscribe: () => () => {} });
+
   const git = new WorkspaceGitState(device.id, workspace.id, {
     controller,
     resourceFor: () => ({}),
   });
+
   const repositories: ComponentProps<typeof GitTool>["repositories"] = {
     repos: [],
     scan: { repos: [], complete: false, issues: [] },
@@ -68,7 +79,9 @@ test.each([
     markerStatus: undefined,
     read: git,
   };
+
   const memories = new WorkspaceMemories();
+
   const markup = renderToStaticMarkup(
     createElement(GitTool, {
       memory: memories.forTarget({ deviceId: device.id, workspaceId: workspace.id }),
@@ -87,6 +100,7 @@ test.each([
       onOpenWorkspace() {},
     }),
   );
+
   git.dispose();
   expect(markup).toContain(example.label);
   expect(markup.match(/role="status"/g)).toHaveLength(1);

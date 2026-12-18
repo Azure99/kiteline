@@ -18,12 +18,16 @@ test.each([
   const textarea = new EventTarget();
   const forwarded: string[] = [];
   let modifiers = { shiftKey: false, ctrlKey: false, altKey: false };
+
   // xterm registers first and forwards the committed textarea text on its queued callback.
   textarea.addEventListener("compositionend", () => {
     setTimeout(() => {
-      if (text) forwarded.push(auxiliary.forward(text)!);
+      if (text) {
+        forwarded.push(auxiliary.forward(text)!);
+      }
     }, 0);
   });
+
   const terminal = {
     element,
     textarea,
@@ -31,9 +35,12 @@ test.each([
     modes: { applicationCursorKeysMode: false },
     attachCustomKeyEventHandler() {},
   } as unknown as Terminal;
+
   const auxiliary = new AuxiliaryInput(terminal, (value) => (modifiers = value));
+
   const input = (data: string | null, isComposing: boolean) => {
     const event = new Event("input");
+
     Object.assign(event, { data, isComposing });
     element.dispatchEvent(event);
   };

@@ -19,13 +19,21 @@ export class GitAutomaticRefresh {
   readStarted(): () => void {
     this.cancelPending();
     const read = { startedAt: performance.now() };
+
     this.currentRead = read;
+
     return () => {
-      if (this.currentRead !== read) return;
+      if (this.currentRead !== read) {
+        return;
+      }
+
       const finishedAt = performance.now();
+
       this.lastRead = { finishedAt, duration: finishedAt - read.startedAt };
       this.currentRead = undefined;
-      if (this.pending) this.schedule();
+      if (this.pending) {
+        this.schedule();
+      }
     };
   }
 
@@ -35,17 +43,25 @@ export class GitAutomaticRefresh {
   };
 
   private schedule(): void {
-    if (this.currentRead || this.timer !== undefined) return;
+    if (this.currentRead || this.timer !== undefined) {
+      return;
+    }
+
     let delay = 0;
+
     if (this.lastRead) {
       const interval = Math.max(minimumAutomaticInterval, this.lastRead.duration);
+
       delay = Math.max(0, this.lastRead.finishedAt + interval - performance.now());
     }
+
     if (!delay) {
       this.pending = false;
       this.invalidate();
+
       return;
     }
+
     // Browser timers truncate fractional millisecond delays.
     this.timer = setTimeout(() => {
       this.timer = undefined;
@@ -74,7 +90,9 @@ export class GitReadRefresh {
   attach(reader: ReadHandle): () => void {
     this.reader = reader;
     const unsubscribe = reader.subscribe(() => this.synchronizeWatching());
+
     this.synchronizeWatching();
+
     return () => {
       unsubscribe();
       this.stopWatching?.();
@@ -91,15 +109,19 @@ export class GitReadRefresh {
         workspaceId: this.workspaceId,
         invalidate: this.request,
       });
+
       return;
     }
+
     this.stopWatching?.();
     this.stopWatching = undefined;
     this.automatic.cancelPending();
   }
 
   request = (): void => {
-    if (this.reader?.enabled) this.automatic.request();
+    if (this.reader?.enabled) {
+      this.automatic.request();
+    }
   };
 
   cancelled = (): void => {

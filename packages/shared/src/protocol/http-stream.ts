@@ -7,26 +7,40 @@ export function httpStream(socket: WebSocket, failed: (error: Error) => void): D
     failed(error);
     source.destroy(error);
   }
+
   // Classify frames and EOF before ws can expose them to the HTTP parser.
   socket.prependListener("message", (_data, binary) => {
-    if (!binary) fail(new AppError("io_error", "HTTP data channel received a text frame"));
+    if (!binary) {
+      fail(new AppError("io_error", "HTTP data channel received a text frame"));
+    }
   });
+
   socket.prependListener("close", (code: number) => {
-    if (code !== 1000 && code !== 1005)
+    if (code !== 1000 && code !== 1005) {
       fail(new AppError("io_error", `HTTP data connection closed abnormally (${code})`));
+    }
   });
+
   const source = createWebSocketStream(socket, { highWaterMark: limits.dataChunkBytes });
+
   source.on("error", failed);
+
   const sink = new Writable({
     highWaterMark: limits.dataChunkBytes,
     write(chunk: Buffer, _encoding, callback) {
       let offset = 0;
+
       function next(error?: Error | null) {
-        if (error || offset === chunk.length) return callback(error);
+        if (error || offset === chunk.length) {
+          return callback(error);
+        }
+
         const part = chunk.subarray(offset, offset + limits.dataChunkBytes);
+
         offset += part.length;
         source.write(part, next);
       }
+
       next();
     },
     final(callback) {
@@ -37,7 +51,10 @@ export function httpStream(socket: WebSocket, failed: (error: Error) => void): D
       callback(error);
     },
   });
+
   const stream = Duplex.from({ readable: source, writable: sink });
+
   stream.on("error", failed);
+
   return stream;
 }

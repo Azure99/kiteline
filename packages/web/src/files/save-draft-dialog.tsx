@@ -24,35 +24,50 @@ export function SaveDraftDialog({
   onSaved(): void;
 }) {
   const { t } = useTranslation();
+
   const [path, setPath] = useState(() => {
-    if (draft.path) return draft.path;
+    if (draft.path) {
+      return draft.path;
+    }
+
     const { folder } = draft.untitled!;
+
     return folder === "." ? "" : folder + "/";
   });
+
   const [error, setError] = useState<unknown>();
   const generation = useRef(0);
   const field = useRef<HTMLTextAreaElement>(null);
+
   useEffect(
     () => () => {
       generation.current++;
     },
     [],
   );
+
   function close() {
     generation.current++;
     onClose();
   }
+
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open) close();
+        if (!open) {
+          close();
+        }
       }}
     >
       <DialogContent
         initialFocus={() => {
           const input = field.current!;
-          if (!draft.path) input.setSelectionRange(input.value.length, input.value.length);
+
+          if (!draft.path) {
+            input.setSelectionRange(input.value.length, input.value.length);
+          }
+
           return input;
         }}
       >
@@ -67,14 +82,23 @@ export function SaveDraftDialog({
         <form
           onSubmit={(event) => {
             event.preventDefault();
-            if (!store.canSave(draft)) return;
+            if (!store.canSave(draft)) {
+              return;
+            }
+
             setError(undefined);
             const submitted = ++generation.current;
+
             void store.save(draft, { kind: "create", path }).then((result) => {
-              if (submitted !== generation.current || !store.has(draft)) return;
-              if (result.kind === "saved") onSaved();
-              else if (result.kind === "conflict" || result.kind === "failed")
+              if (submitted !== generation.current || !store.has(draft)) {
+                return;
+              }
+
+              if (result.kind === "saved") {
+                onSaved();
+              } else if (result.kind === "conflict" || result.kind === "failed") {
                 setError(result.error);
+              }
             });
           }}
           className="flex min-h-0 flex-col"

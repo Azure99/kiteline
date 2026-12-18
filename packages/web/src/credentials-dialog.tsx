@@ -29,6 +29,7 @@ export function Credentials({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
   const { copied, copy, error: copyError, reset } = useCopyFeedback();
+
   const {
     busy: reading,
     error: readError,
@@ -42,11 +43,16 @@ export function Credentials({
       setCredentials(result.credentials);
     },
   });
+
   async function create(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
-    if (busy) return;
+    if (busy) {
+      return;
+    }
+
     const data = new FormData(event.currentTarget);
     const finish = handle.beginWrite();
+
     setBusy(true);
     setError(undefined);
     try {
@@ -57,6 +63,7 @@ export function Credentials({
           ? null
           : new Date(Date.now() + Number(data.get("days")) * 86_400_000).toISOString(),
       });
+
       setIssued(result);
       reset();
       setCredentials((current) => [result.credential, ...(current ?? [])]);
@@ -67,15 +74,22 @@ export function Credentials({
       void finish();
     }
   }
+
   async function revoke(id: string): Promise<void> {
-    if (busy) return;
+    if (busy) {
+      return;
+    }
+
     const finish = handle.beginWrite();
+
     setBusy(true);
     setError(undefined);
     try {
       await api(`/api/credentials/${encodeURIComponent(id)}`, { method: "DELETE" });
       setCredentials((current) => current?.filter((item) => item.id !== id));
-      if (issued?.credential.id === id) setIssued(undefined);
+      if (issued?.credential.id === id) {
+        setIssued(undefined);
+      }
     } catch (error) {
       setError(error);
     } finally {
@@ -83,6 +97,7 @@ export function Credentials({
       void finish();
     }
   }
+
   return (
     <div className="space-y-5">
       {issued ? (

@@ -17,12 +17,18 @@ import {
 } from "./fixture.js";
 
 const cleanups: (() => Promise<unknown> | void)[] = [];
+
 afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  for (const cleanup of cleanups.splice(0).reverse()) {
+    await cleanup();
+  }
 });
+
 async function fixture() {
   const base = await apiFixture();
+
   cleanups.push(base.close);
+
   return base;
 }
 
@@ -30,21 +36,26 @@ test("RPC preserves UTF-8 parameters at the envelope limit and rejects an extra 
   const f = await fixture();
   const peer = await f.device();
   const login = f.store.createLogin(60_000);
+
   const message = {
     type: "rpc.request",
     id: "envelope-limit",
     method: "files.inspect",
     params: { workspaceId: "work", path: "文🙂.txt", padding: "" },
   };
+
   const remaining = limits.controlMessageBytes - Buffer.byteLength(JSON.stringify(message));
+
   message.params.padding = "界".repeat(Math.floor(remaining / 3)) + "x".repeat(remaining % 3);
   expect(Buffer.byteLength(JSON.stringify(message))).toBe(limits.controlMessageBytes);
+
   expect(() =>
     f.app.connections.rpc(peer.deviceId, login, message.id, message.method, {
       ...message.params,
       padding: message.params.padding + "x",
     }),
   ).toThrow("Request exceeds the size limit");
+
   const pending = f.app.connections.rpc(
     peer.deviceId,
     login,
@@ -52,9 +63,11 @@ test("RPC preserves UTF-8 parameters at the envelope limit and rejects an extra 
     message.method,
     message.params,
   );
+
   await expect.poll(() => peer.messages.some((item) => item.id === message.id)).toBe(true);
   expect(peer.messages.find((item) => item.id === message.id)).toEqual(message);
   const reply = { id: message.id, outcome: "succeeded", result: {} };
+
   peer.socket.send(JSON.stringify({ type: "rpc.result", reply }));
   expect(await pending).toEqual(reply);
 });
@@ -63,12 +76,15 @@ test("last connected records successful hello, not metadata updates or disconnec
   const f = await fixture();
   const peer = await f.device();
   const connected = f.store.devices()[0]!.lastSeenAt;
+
   expect(connected).not.toBeNull();
   expect(f.app.connections.devices()[0]!.environment).toEqual(environment);
   const snapshot = f.app.connections.devices()[0]!.snapshot!;
+
   peer.socket.send(
     JSON.stringify({ type: "metadata.snapshot", snapshot: { ...snapshot, revision: 1 } }),
   );
+
   await expect.poll(() => f.store.devices()[0]!.snapshot?.revision).toBe(1);
   expect(f.store.devices()[0]!.lastSeenAt).toBe(connected);
   expect(f.app.connections.devices()[0]!.environment).toEqual(environment);
@@ -77,17 +93,21 @@ test("last connected records successful hello, not metadata updates or disconnec
   expect(f.app.connections.devices()[0]!.environment).toBeUndefined();
   expect(f.store.devices()[0]).not.toHaveProperty("environment");
   expect(f.store.devices()[0]!.lastSeenAt).toBe(connected);
+
   const next = new WebSocket(f.origin.replace("http:", "ws:") + agentPath, {
     headers: { authorization: `Bearer ${peer.deviceToken}` },
   });
+
   await once(next, "open");
   expect(f.store.devices()[0]!.lastSeenAt).toBe(connected);
+
   const windows: AgentEnvironment = {
     os: "windows",
     homePath: "C:\\Users\\Project",
     rootPaths: ["C:\\", "D:\\"],
     dataDir: "C:\\kiteline-state",
   };
+
   next.send(
     JSON.stringify({
       ...hello(),
@@ -95,6 +115,7 @@ test("last connected records successful hello, not metadata updates or disconnec
       snapshot,
     }),
   );
+
   await expect.poll(() => f.app.connections.devices()[0]!.status).toBe("online");
   expect(f.store.devices()[0]!.lastSeenAt! > connected!).toBe(true);
   expect(f.app.connections.devices()[0]!.environment).toEqual(windows);
@@ -105,6 +126,7 @@ test("subscribed workspace events and request progress retain their defined fiel
   const peer = await f.device();
   const login = f.store.createLogin(60_000);
   const snapshot = f.app.connections.devices()[0]!.snapshot!;
+
   peer.socket.send(
     JSON.stringify({
       type: "metadata.snapshot",
@@ -115,19 +137,25 @@ test("subscribed workspace events and request progress retain their defined fiel
       },
     }),
   );
+
   await expect.poll(() => f.store.devices()[0]!.snapshot?.revision).toBe(1);
+
   const browser = new WebSocket(f.origin.replace("http:", "ws:") + webPath("/api/events"), {
     headers: { cookie: `kiteline_session_http=${login.token}`, origin: f.origin },
   });
+
   const received: Record<string, unknown>[] = [];
+
   browser.on("message", (data) => received.push(JSON.parse(data.toString())));
   await once(browser, "open");
+
   browser.send(
     JSON.stringify({
       type: "watch.set",
       targets: [{ deviceId: peer.deviceId, workspaceId: "work" }],
     }),
   );
+
   await expect
     .poll(() =>
       peer.messages.some(
@@ -138,9 +166,11 @@ test("subscribed workspace events and request progress retain their defined fiel
       ),
     )
     .toBe(true);
+
   const pending = f.app.connections.rpc(peer.deviceId, login, "progress", "files.copy", {
     workspaceId: "work",
   });
+
   const events: AgentEvent[] = [
     { type: "request.progress", id: "progress", phase: "queued" },
     {
@@ -156,8 +186,11 @@ test("subscribed workspace events and request progress retain their defined fiel
     { type: "watch.status", workspaceId: "work", status: "degraded", reason: "" },
     { type: "watch.status", workspaceId: "work", status: "normal" },
   ];
-  for (const event of events)
+
+  for (const event of events) {
     peer.socket.send(JSON.stringify({ ...event, diagnostic: "local detail" }));
+  }
+
   await expect
     .poll(() =>
       received.filter(
@@ -165,9 +198,11 @@ test("subscribed workspace events and request progress retain their defined fiel
       ),
     )
     .toEqual(events.map((event) => ({ ...event, deviceId: peer.deviceId })));
+
   peer.socket.send(
     JSON.stringify({ type: "rpc.result", reply: { id: "progress", outcome: "succeeded" } }),
   );
+
   await expect(pending).resolves.toMatchObject({ outcome: "succeeded" });
 });
 
@@ -200,6 +235,7 @@ test.each(malformedRequestMessages)(
     const path = `/api/devices/${owner.deviceId}/rpc`;
     const input = { id: "owned-request", method: "files.copy", params: {} };
     const pending = f.call(path, "POST", input, cookie);
+
     await expect
       .poll(() =>
         owner.messages.some((value) => value.type === "rpc.request" && value.id === input.id),
@@ -209,13 +245,16 @@ test.each(malformedRequestMessages)(
     sender.socket.send(JSON.stringify(message("unknown-request")));
     sender.socket.send(JSON.stringify(message(input.id)));
     const pong = once(sender.socket, "pong");
+
     sender.socket.ping();
     await pong;
     const duplicate = await f.call(path, "POST", input, cookie);
+
     expect(duplicate.status).toBe(409);
     expect(await duplicate.json()).toMatchObject({ error: { code: "conflict" } });
 
     const reply = { id: input.id, outcome: "succeeded", result: { completed: 1 } };
+
     owner.socket.send(JSON.stringify({ type: "rpc.result", reply }));
     expect(await (await pending).json()).toEqual(reply);
     expect(sender.socket.readyState).toBe(WebSocket.OPEN);
@@ -229,22 +268,28 @@ test.each(malformedRequestMessages)(
     const peer = await f.device();
     const login = f.store.createLogin(60_000);
     const input = { id: "current-request", method: "files.copy", params: {} };
+
     const pending = f.call(
       `/api/devices/${peer.deviceId}/rpc`,
       "POST",
       input,
       `kiteline_session_http=${login.token}`,
     );
+
     await expect
       .poll(() =>
         peer.messages.some((value) => value.type === "rpc.request" && value.id === input.id),
       )
       .toBe(true);
+
     const closed = once(peer.socket, "close");
+
     peer.socket.send(JSON.stringify(message(input.id)));
     const [code, reason] = await closed;
+
     expect(code).toBe(1008);
     expect(reason.toString()).toBe("invalid_control_message");
+
     expect(await (await pending).json()).toMatchObject({
       id: input.id,
       outcome: "unknown",
@@ -258,13 +303,17 @@ test.each(["rpc.result", "request.progress"])(
   async (type) => {
     const f = await fixture();
     const peer = await f.device();
+
     const message =
       type === "rpc.result"
         ? { type, reply: { id: "", outcome: "succeeded" } }
         : { type, id: "", phase: "running" };
+
     const closed = once(peer.socket, "close");
+
     peer.socket.send(JSON.stringify(message));
     const [code, reason] = await closed;
+
     expect(code).toBe(1008);
     expect(reason.toString()).toBe("invalid_control_message");
   },
@@ -273,19 +322,24 @@ test.each(["rpc.result", "request.progress"])(
 test("unknown control types require hello and are ignored after it", async () => {
   const f = await fixture();
   const peer = await f.device();
+
   const candidate = new WebSocket(f.origin.replace("http:", "ws:") + agentPath, {
     headers: { authorization: `Bearer ${peer.deviceToken}` },
   });
+
   await once(candidate, "open");
   const message = JSON.stringify({ type: "future.event", payload: null });
   const closed = once(candidate, "close");
+
   candidate.send(message);
   const [code, reason] = await closed;
+
   expect(code).toBe(1008);
   expect(reason.toString()).toBe("invalid_control_message");
 
   peer.socket.send(message);
   const pong = once(peer.socket, "pong");
+
   peer.socket.ping();
   await pong;
   expect(f.app.connections.devices()[0]!.status).toBe("online");
@@ -295,6 +349,7 @@ test("long RPC diagnostics preserve the reply and the device connection", async 
   const f = await fixture();
   const peer = await f.device();
   const login = f.store.createLogin(60_000);
+
   const pending = f.call(
     `/api/devices/${peer.deviceId}/rpc`,
     "POST",
@@ -305,8 +360,10 @@ test("long RPC diagnostics preserve the reply and the device connection", async 
     },
     `kiteline_session_http=${login.token}`,
   );
+
   await expect.poll(() => peer.messages.some((m) => m.type === "rpc.request")).toBe(true);
   const diagnostic = "hook output\n".repeat(1000) + "\u0000";
+
   peer.socket.send(
     JSON.stringify({
       type: "rpc.result",
@@ -317,10 +374,12 @@ test("long RPC diagnostics preserve the reply and the device connection", async 
       },
     }),
   );
+
   expect(await (await pending).json()).toMatchObject({
     outcome: "unknown",
     error: { message: diagnostic },
   });
+
   expect(f.app.connections.devices()[0]!.status).toBe("online");
 });
 
@@ -330,19 +389,24 @@ test("version refusal is visible, blocks all device tools, and does not replace 
   const login = f.store.createLogin(60_000);
   const cookie = `kiteline_session_http=${login.token}`;
   const events: Record<string, unknown>[] = [];
+
   const browser = new WebSocket(f.origin.replace("http:", "ws:") + webPath("/api/events"), {
     headers: { cookie, origin: f.origin },
   });
+
   browser.on("message", (data) => events.push(JSON.parse(data.toString())));
   await once(browser, "open");
   await expect.poll(() => events.some((event) => event.type === "devices.changed")).toBe(true);
   events.length = 0;
+
   async function rejectVersion(token: string) {
     const rejected = await rejectedUpgrade(
       f.origin.replace("http:", "ws:") + "/api/agent/control?appVersion=0.0.0-test",
       { authorization: `Bearer ${token}` },
     );
+
     expect(rejected.status).toBe(426);
+
     expect(JSON.parse(rejected.body)).toMatchObject({
       error: {
         code: "version_mismatch",
@@ -350,16 +414,20 @@ test("version refusal is visible, blocks all device tools, and does not replace 
       },
     });
   }
+
   await rejectVersion(identity.deviceToken);
   const device = f.app.connections.devices()[0]!;
+
   expect(device).toMatchObject({
     status: "offline",
     lastSeenAt: null,
     release: { agentVersion: "0.0.0-test", serverVersion: appVersion },
   });
+
   await expect
     .poll(() => events.filter((event) => event.type === "devices.changed"))
     .toEqual([{ type: "devices.changed", devices: [device] }]);
+
   for (const [path, method, input] of [
     [
       `/api/devices/${identity.deviceId}/rpc`,
@@ -378,13 +446,18 @@ test("version refusal is visible, blocks all device tools, and does not replace 
     [`/proxy/${identity.deviceId}/5173/`, "GET", undefined],
   ] as const) {
     const response = await f.call(path, method, input, cookie);
+
     expect(response.status).toBe(426);
-    if (path.startsWith("/proxy/"))
+    if (path.startsWith("/proxy/")) {
       expect(await response.text()).toContain("does not match server");
-    else expect(await response.json()).toMatchObject({ error: { code: "version_mismatch" } });
+    } else {
+      expect(await response.json()).toMatchObject({ error: { code: "version_mismatch" } });
+    }
   }
+
   const healthy = await f.device("Healthy");
   const before = f.app.connections.devices().find((d) => d.id === healthy.deviceId)!;
+
   await rejectVersion(healthy.deviceToken);
   expect(healthy.socket.readyState).toBe(WebSocket.OPEN);
   expect(f.app.connections.devices().find((d) => d.id === healthy.deviceId)).toEqual(before);
@@ -394,6 +467,7 @@ test("invalid hello fields cannot replace a healthy connection", async () => {
   const f = await fixture();
   const peer = await f.device();
   const before = f.app.connections.devices()[0]!;
+
   for (const invalid of [
     { environment: undefined },
     { environment: { ...environment, os: "windows", homePath: "C:relative" } },
@@ -405,7 +479,9 @@ test("invalid hello fields cannot replace a healthy connection", async () => {
     const socket = new WebSocket(f.origin.replace("http:", "ws:") + agentPath, {
       headers: { authorization: `Bearer ${peer.deviceToken}` },
     });
+
     await once(socket, "open");
+
     socket.send(
       JSON.stringify({
         ...hello(),
@@ -413,6 +489,7 @@ test("invalid hello fields cannot replace a healthy connection", async () => {
         ...invalid,
       }),
     );
+
     await once(socket, "close");
     expect(peer.socket.readyState).toBe(WebSocket.OPEN);
     expect(f.app.connections.devices()[0]).toEqual(before);
@@ -422,26 +499,33 @@ test("invalid hello fields cannot replace a healthy connection", async () => {
 test("pending device handshakes are owned by deletion and server shutdown", async () => {
   const f = await fixture();
   const identity = f.store.bind(f.store.newBinding().code, "Pending");
+
   const socket = new WebSocket(f.origin.replace("http:", "ws:") + agentPath, {
     headers: { authorization: `Bearer ${identity.deviceToken}` },
   });
+
   await once(socket, "open");
   const messages: unknown[] = [];
+
   socket.on("message", (data) => messages.push(JSON.parse(data.toString())));
   f.app.connections.deleteDevice(identity.deviceId);
+
   socket.send(
     JSON.stringify({
       ...hello(),
       editorBytes: 1000,
     }),
   );
+
   await once(socket, "close");
   expect(messages).toEqual([]);
   expect(f.app.connections.devices()).toEqual([]);
   const second = f.store.bind(f.store.newBinding().code, "Shutdown");
+
   const pending = new WebSocket(f.origin.replace("http:", "ws:") + agentPath, {
     headers: { authorization: `Bearer ${second.deviceToken}` },
   });
+
   await once(pending, "open");
   await f.close();
   await expect.poll(() => pending.readyState).toBe(WebSocket.CLOSED);
@@ -452,17 +536,20 @@ test("absolute expiry forwards RPC cancellation without an event socket and stil
   const peer = await f.device();
   const login = f.store.createLogin(150);
   const cookie = `kiteline_session_http=${login.token}`;
+
   const reply = f.call(
     `/api/devices/${peer.deviceId}/rpc`,
     "POST",
     { id: "expires", method: "directories.list", params: { absolutePath: "/" } },
     cookie,
   );
+
   await expect
     .poll(() => peer.messages.some((m) => m.type === "rpc.cancel" && m.id === "expires"), {
       timeout: 2500,
     })
     .toBe(true);
+
   peer.socket.send(
     JSON.stringify({
       type: "rpc.result",
@@ -473,8 +560,11 @@ test("absolute expiry forwards RPC cancellation without an event socket and stil
       },
     }),
   );
+
   const response = await reply;
+
   expect(response.status).toBe(200);
+
   expect(await response.json()).toMatchObject({
     id: "expires",
     outcome: "failed",
@@ -492,43 +582,54 @@ test("logout forwards cancellation while the global RPC ID stays reserved until 
   const otherCookie = `kiteline_session_http=${otherLogin.token}`;
   const input = { id: "shared-id", method: "directories.mkdir", params: { absolutePath: "/test" } };
   const original = f.call(`/api/devices/${first.deviceId}/rpc`, "POST", input, originalCookie);
+
   await expect
     .poll(() =>
       first.messages.some((message) => message.type === "rpc.request" && message.id === input.id),
     )
     .toBe(true);
+
   const duplicate = await f.call(`/api/devices/${second.deviceId}/rpc`, "POST", input, otherCookie);
+
   expect(duplicate.status).toBe(409);
   expect(await duplicate.json()).toMatchObject({ error: { code: "conflict" } });
 
   expect((await f.call("/api/logout", "POST", {}, originalCookie)).status).toBe(200);
+
   await expect
     .poll(() =>
       first.messages.some((message) => message.type === "rpc.cancel" && message.id === input.id),
     )
     .toBe(true);
+
   const afterCancel = await f.call(
     `/api/devices/${second.deviceId}/rpc`,
     "POST",
     input,
     otherCookie,
   );
+
   expect(afterCancel.status).toBe(409);
   expect(await afterCancel.json()).toMatchObject({ error: { code: "conflict" } });
 
   const originalReply = { id: input.id, outcome: "succeeded", result: { device: "first" } };
+
   first.socket.send(JSON.stringify({ type: "rpc.result", reply: originalReply }));
   const originalResponse = await original;
+
   expect(originalResponse.status).toBe(200);
   expect(await originalResponse.json()).toEqual(originalReply);
 
   const reused = f.call(`/api/devices/${second.deviceId}/rpc`, "POST", input, otherCookie);
+
   await expect
     .poll(() =>
       second.messages.some((message) => message.type === "rpc.request" && message.id === input.id),
     )
     .toBe(true);
+
   const reusedReply = { id: input.id, outcome: "succeeded", result: { device: "second" } };
+
   second.socket.send(JSON.stringify({ type: "rpc.result", reply: reusedReply }));
   expect(await (await reused).json()).toEqual(reusedReply);
 });
@@ -536,25 +637,32 @@ test("logout forwards cancellation while the global RPC ID stays reserved until 
 test("replacement broadcasts offline then online and isolates ready channels and late old replies", async () => {
   const f = await fixture();
   const peer = await f.device("Replaced");
+
   cleanups.push(() => {
     peer.socket.resume();
     peer.socket.terminate();
   });
+
   const login = f.store.createLogin(60_000);
   const cookie = `kiteline_session_http=${login.token}`;
   const oldConnection = f.app.connections.online(peer.deviceId)!;
 
   const deviceStates: string[] = [];
+
   const browser = new WebSocket(f.origin.replace("http:", "ws:") + webPath("/api/events"), {
     headers: { cookie, origin: f.origin },
   });
+
   browser.on("message", (data) => {
     const event = JSON.parse(data.toString());
-    if (event.type === "devices.changed")
+
+    if (event.type === "devices.changed") {
       deviceStates.push(
         event.devices.find((device: { id: string }) => device.id === peer.deviceId).status,
       );
+    }
   });
+
   await once(browser, "open");
   await expect.poll(() => deviceStates).toEqual(["online"]);
   deviceStates.length = 0;
@@ -562,6 +670,7 @@ test("replacement broadcasts offline then online and isolates ready channels and
   const fileParams = { workspaceId: "work", path: "file", purpose: "text" };
   const oldChannel = f.app.channels.create(peer.deviceId, login, "file.read", fileParams);
   const oldData = await f.dataChannel(peer.deviceToken, oldChannel.id, oldConnection.connectionId);
+
   const fileReady = {
     type: "ready",
     meta: {
@@ -571,43 +680,54 @@ test("replacement broadcasts offline then online and isolates ready channels and
       contentType: "text/plain; charset=utf-8",
     },
   };
+
   oldData.send(JSON.stringify(fileReady));
   await oldChannel.ready;
   const oldDataClosed = once(oldData, "close");
+
   const input = {
     id: "generation-id",
     method: "directories.mkdir",
     params: { absolutePath: "/test" },
   };
+
   const original = f.call(`/api/devices/${peer.deviceId}/rpc`, "POST", input, cookie);
+
   await expect
     .poll(() =>
       peer.messages.some((message) => message.type === "rpc.request" && message.id === input.id),
     )
     .toBe(true);
+
   peer.socket.pause();
 
   const replacement = new WebSocket(f.origin.replace("http:", "ws:") + agentPath, {
     headers: { authorization: `Bearer ${peer.deviceToken}` },
   });
+
   const replacementMessages: Record<string, unknown>[] = [];
+
   replacement.on("message", (data) => replacementMessages.push(JSON.parse(data.toString())));
   await once(replacement, "open");
   replacement.send(JSON.stringify(hello()));
+
   await expect
     .poll(() => replacementMessages.some((message) => message.type === "welcome"))
     .toBe(true);
+
   expect(await (await original).json()).toMatchObject({
     id: input.id,
     outcome: "unknown",
     error: { code: "offline" },
   });
+
   await oldDataClosed;
   await expect.poll(() => deviceStates).toEqual(["offline", "online"]);
   expect(oldConnection.socket.readyState).toBe(WebSocket.CLOSING);
   expect(peer.socket.readyState).toBe(WebSocket.OPEN);
 
   const reused = f.call(`/api/devices/${peer.deviceId}/rpc`, "POST", input, cookie);
+
   await expect
     .poll(() =>
       replacementMessages.some(
@@ -615,38 +735,50 @@ test("replacement broadcasts offline then online and isolates ready channels and
       ),
     )
     .toBe(true);
+
   const lateReply = {
     type: "rpc.result",
     reply: { id: input.id, outcome: "succeeded", result: "old" },
   };
+
   const oldFrameReceived = once(oldConnection.socket, "message");
+
   peer.socket.send(JSON.stringify(lateReply));
   const [oldFrame, binary] = await oldFrameReceived;
+
   expect(binary).toBe(false);
   expect(JSON.parse(oldFrame.toString())).toEqual(lateReply);
   const afterLateReply = await f.call(`/api/devices/${peer.deviceId}/rpc`, "POST", input, cookie);
+
   expect(afterLateReply.status).toBe(409);
   expect(await afterLateReply.json()).toMatchObject({ error: { code: "conflict" } });
   const newReply = { id: input.id, outcome: "succeeded", result: "new" };
+
   replacement.send(JSON.stringify({ type: "rpc.result", reply: newReply }));
   expect(await (await reused).json()).toEqual(newReply);
 
   const oldClosed = once(peer.socket, "close");
+
   peer.socket.resume();
   const [, reason] = await oldClosed;
+
   expect(reason.toString()).toBe("connection_replaced");
 
   const newChannel = f.app.channels.create(peer.deviceId, login, "file.read", fileParams);
+
   const rejected = await rejectedUpgrade(
     f.origin.replace("http:", "ws:") +
       `/api/agent/channels/${newChannel.id}?connectionId=${oldConnection.connectionId}`,
     { authorization: `Bearer ${peer.deviceToken}` },
   );
+
   expect(rejected.status).toBe(403);
   expect(JSON.parse(rejected.body)).toMatchObject({ error: { code: "forbidden" } });
   const newConnection = f.app.connections.online(peer.deviceId)!;
+
   expect(newConnection.connectionId).not.toBe(oldConnection.connectionId);
   const newData = await f.dataChannel(peer.deviceToken, newChannel.id, newConnection.connectionId);
+
   newData.send(JSON.stringify(fileReady));
   await newChannel.ready;
 });
@@ -656,9 +788,11 @@ test("session changes and reports reach permitted devices without subscribing to
   const peers = [await f.device("First"), await f.device("Second")];
   const received: Record<string, unknown>[][] = [[], [], []];
   const owner = f.store.createLogin(60_000);
+
   const tokens = peers.map(
     (peer) => f.store.createCredential("Reports", [peer.deviceId], null).token,
   );
+
   for (let i = 0; i < received.length; i++) {
     const socket = new WebSocket(f.origin.replace("http:", "ws:") + webPath("/api/events"), {
       headers:
@@ -666,17 +800,21 @@ test("session changes and reports reach permitted devices without subscribing to
           ? { cookie: `kiteline_session_http=${owner.token}`, origin: f.origin }
           : { authorization: `Bearer ${tokens[i]}`, origin: f.origin },
     });
+
     socket.on("message", (data) => received[i]!.push(JSON.parse(data.toString())));
     await once(socket, "open");
     await expect.poll(() => received[i]!.length).toBe(2);
   }
+
   for (const peer of peers) {
     for (const event of [
       { type: "sessions.changed", workspaceId: "work" },
       { type: "workspace.changed", workspaceId: "work" },
       { type: "watch.status", workspaceId: "work", status: "normal" },
-    ])
+    ]) {
       peer.socket.send(JSON.stringify({ ...event, deviceId: "spoofed", diagnostic: "local" }));
+    }
+
     peer.socket.send(
       JSON.stringify({
         type: "terminal.notice",
@@ -689,8 +827,10 @@ test("session changes and reports reach permitted devices without subscribing to
       }),
     );
   }
+
   const reports = (index: number) =>
     received[index]!.filter((event) => event.type === "terminal.notice");
+
   await expect.poll(() => reports(2)).toHaveLength(2);
   for (let i = 0; i < 2; i++) {
     await expect
@@ -707,22 +847,28 @@ test("session changes and reports reach permitted devices without subscribing to
           notice: { title: "", body: "A report; with text" },
         },
       ]);
+
     expect(received[i]!.filter((event) => event.type === "sessions.changed")).toEqual([
       { type: "sessions.changed", deviceId: peers[i]!.deviceId, workspaceId: "work" },
     ]);
+
     expect(
       received[i]!.filter((event) =>
         ["workspace.changed", "watch.status"].includes(String(event.type)),
       ),
     ).toEqual([]);
+
     expect(
       peers[i]!.messages.filter((message) => message.type === "watch.set").every(
         (message) => (message.workspaceIds as string[]).length === 0,
       ),
     ).toBe(true);
   }
+
   const ownerChanges = received[2]!.filter((event) => event.type === "sessions.changed");
+
   expect(ownerChanges).toHaveLength(2);
+
   expect(ownerChanges).toEqual(
     expect.arrayContaining(
       peers.map((peer) => ({
@@ -738,12 +884,16 @@ test("oversized browser report is dropped without disconnecting the device; malf
   const f = await fixture();
   const peer = await f.device();
   const login = f.store.createLogin(60_000);
+
   const socket = new WebSocket(f.origin.replace("http:", "ws:") + webPath("/api/events"), {
     headers: { cookie: `kiteline_session_http=${login.token}`, origin: f.origin },
   });
+
   const received: Record<string, unknown>[] = [];
+
   socket.on("message", (data) => received.push(JSON.parse(data.toString())));
   await once(socket, "open");
+
   const event = {
     type: "terminal.notice",
     workspaceId: "work",
@@ -751,24 +901,30 @@ test("oversized browser report is dropped without disconnecting the device; malf
     name: "Shell",
     notice: { title: "", body: "" },
   };
+
   event.notice.body = "x".repeat(
     limits.controlMessageBytes - Buffer.byteLength(JSON.stringify(event)),
   );
+
   expect(Buffer.byteLength(JSON.stringify(event))).toBe(limits.controlMessageBytes);
   await expect.poll(() => received.some((message) => message.type === "notices.reset")).toBe(true);
   peer.socket.send(JSON.stringify(event));
   const processed = once(peer.socket, "pong");
+
   peer.socket.ping();
   await processed;
   const synced = once(socket, "pong");
+
   socket.send(JSON.stringify({ type: "notices.sync" }));
   socket.ping();
   await synced;
   expect(received.filter((message) => message.type === "notices.reset")).toHaveLength(2);
   expect(received.filter((message) => message.type === "terminal.notice")).toEqual([]);
+
   peer.socket.send(
     JSON.stringify({ ...event, notice: { title: "", body: "after oversized", state: "blocked" } }),
   );
+
   await expect
     .poll(() => received.filter((message) => message.type === "terminal.notice"))
     .toEqual([
@@ -780,8 +936,10 @@ test("oversized browser report is dropped without disconnecting the device; malf
         notice: { title: "", body: "after oversized", state: "blocked" },
       },
     ]);
+
   expect(f.app.connections.devices()[0]!.status).toBe("online");
   const closed = once(peer.socket, "close");
+
   peer.socket.send(JSON.stringify({ ...event, notice: { title: "", body: 1, state: "blocked" } }));
   expect((await closed)[0]).toBe(1008);
 });
@@ -789,11 +947,14 @@ test("oversized browser report is dropped without disconnecting the device; malf
 test("browser ping receives pong without changing its watch", async () => {
   const f = await fixture();
   const login = f.store.createLogin(60_000);
+
   const browser = new WebSocket(f.origin.replace("http:", "ws:") + webPath("/api/events"), {
     headers: { cookie: `kiteline_session_http=${login.token}`, origin: f.origin },
   });
+
   cleanups.push(() => browser.close());
   const messages: { type: string }[] = [];
+
   browser.on("message", (data) => messages.push(JSON.parse(data.toString()) as { type: string }));
   await once(browser, "open");
   browser.send(JSON.stringify({ type: "ping" }));

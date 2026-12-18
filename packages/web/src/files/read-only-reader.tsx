@@ -69,10 +69,12 @@ export function ReadOnlyReader({
   const dark = useTheme() === "dark";
   const mobile = useMobile();
   const fontSize = useFileFontSize(mobile);
+
   const document = useMemo(
     () => (typeof text === "string" ? Text.of(text.split("\n")) : text),
     [text],
   );
+
   const sourceDoc = useRef(document);
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView>(undefined);
@@ -85,8 +87,12 @@ export function ReadOnlyReader({
   const currentDocument = useEffectEvent(() => document);
 
   useLayoutEffect(() => {
-    if (!host.current) return;
+    if (!host.current) {
+      return;
+    }
+
     const initialDocument = currentDocument();
+
     const editor = new EditorView({
       parent: host.current,
       state: EditorState.create({
@@ -111,9 +117,11 @@ export function ReadOnlyReader({
         ],
       }),
     });
+
     editor.dom.style.fontSize = `${getFileFontSize(isMobile())}px`;
     view.current = editor;
     sourceDoc.current = initialDocument;
+
     return () => {
       editor.destroy();
       view.current = undefined;
@@ -122,13 +130,19 @@ export function ReadOnlyReader({
 
   useLayoutEffect(() => {
     const editor = view.current;
-    if (!editor || sourceDoc.current === document) return;
+
+    if (!editor || sourceDoc.current === document) {
+      return;
+    }
+
     const snapshot = scrollSnapshot(editor);
+
     editor.dispatch({
       changes: { from: 0, to: editor.state.doc.length, insert: document },
       selection: selectionForDocument(editor.state, document),
       effects: snapshot ? scrollTarget(document, snapshot) : [],
     });
+
     sourceDoc.current = document;
   }, [document, path]);
 
@@ -136,25 +150,39 @@ export function ReadOnlyReader({
     ref,
     () => ({
       openSearch() {
-        if (view.current) openSearchPanel(view.current);
+        if (view.current) {
+          openSearchPanel(view.current);
+        }
       },
       applyTransactions(transactions) {
         const editor = view.current;
         const first = transactions[0];
-        if (!editor || !first || first.startState.doc !== sourceDoc.current) return;
+
+        if (!editor || !first || first.startState.doc !== sourceDoc.current) {
+          return;
+        }
+
         let changes = first.changes;
-        for (const transaction of transactions.slice(1))
+
+        for (const transaction of transactions.slice(1)) {
           changes = changes.compose(transaction.changes);
+        }
+
         editor.dispatch({ changes, effects: editor.scrollSnapshot().map(changes) });
         sourceDoc.current = transactions[transactions.length - 1]!.newDoc;
       },
     }),
     [],
   );
+
   useLayoutEffect(() => {
     const editor = view.current;
-    if (editor) resizeEditorFont(editor, fontSize);
+
+    if (editor) {
+      resizeEditorFont(editor, fontSize);
+    }
   }, [fontSize, path]);
+
   useLayoutEffect(() => {
     view.current?.dispatch({
       effects: [
@@ -165,42 +193,66 @@ export function ReadOnlyReader({
       ],
     });
   }, [path, label, dark, appearance]);
+
   useLayoutEffect(() => {
     const editor = view.current;
-    if (!editor) return;
+
+    if (!editor) {
+      return;
+    }
+
     const position = editor.scrollSnapshot();
+
     editor.dispatch({ effects: phrases.reconfigure(EditorState.phrases.of(editorPhrases())) });
     // Changing phrases rebuilds CodeMirror's document view; that dispatch does not apply scroll effects.
     editor.dispatch({ effects: position });
   }, [path, i18n.resolvedLanguage, phrases]);
+
   const resolveLocation = useEffectEvent(() => {
     const editor = view.current;
-    if (!editor || !location || location.unmapped) return;
+
+    if (!editor || !location || location.unmapped) {
+      return;
+    }
+
     const line =
       location.line <= editor.state.doc.lines ? editor.state.doc.line(location.line) : undefined;
+
     const anchor =
       line && location.column !== undefined && location.column <= line.length
         ? line.from + location.column
         : undefined;
+
     const head = anchor === undefined ? undefined : anchor + location.query.length;
+
     if (
       anchor === undefined ||
       head === undefined ||
       head > editor.state.doc.length ||
       editor.state.sliceDoc(anchor, head) !== location.query
-    )
+    ) {
       return;
+    }
+
     return { anchor, head };
   });
+
   useLayoutEffect(() => {
     setLocationMissing(!!location && !resolveLocation());
   }, [path, document, location]);
+
   const applyLocation = useEffectEvent(() => {
     const editor = view.current;
-    if (!editor || !location) return;
+
+    if (!editor || !location) {
+      return;
+    }
+
     const target = resolveLocation();
+
     if (!target) {
       openSearchPanel(editor);
+
       editor.dispatch({
         effects: setSearchQuery.of(
           new SearchQuery({
@@ -213,10 +265,14 @@ export function ReadOnlyReader({
           }),
         ),
       });
+
       return;
     }
+
     const { anchor, head } = target;
+
     editor.scrollDOM.scrollLeft = 0;
+
     editor.dispatch({
       selection: { anchor, head },
       effects: EditorView.scrollIntoView(EditorSelection.range(anchor, head), {
@@ -226,24 +282,33 @@ export function ReadOnlyReader({
       }),
     });
   });
+
   useLayoutEffect(() => {
     applyLocation();
   }, [path, locationRequestId]);
+
   useEffect(() => {
     let active = true;
     const editor = view.current;
     const description = codeLanguage(path);
+
     setLanguageError(undefined);
     editor?.dispatch({ effects: language.reconfigure([]) });
-    if (description && editor)
+    if (description && editor) {
       void description.load().then(
         (support) => {
-          if (active) editor.dispatch({ effects: language.reconfigure(support) });
+          if (active) {
+            editor.dispatch({ effects: language.reconfigure(support) });
+          }
         },
         (error) => {
-          if (active) setLanguageError(error);
+          if (active) {
+            setLanguageError(error);
+          }
         },
       );
+    }
+
     return () => {
       active = false;
     };

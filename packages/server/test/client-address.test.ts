@@ -4,16 +4,21 @@ import { serverConfig } from "../src/config.js";
 import { serverFixture, webPath } from "./fixture.js";
 
 const cleanups: (() => Promise<unknown>)[] = [];
+
 afterEach(async () => {
   vi.unstubAllEnvs();
-  for (const close of cleanups.splice(0).reverse()) await close();
+  for (const close of cleanups.splice(0).reverse()) {
+    await close();
+  }
 });
 
 async function fixture(trusted?: string, hostname = "127.0.0.1") {
   vi.stubEnv("KITELINE_TRUSTED_PROXIES", trusted);
   const f = await serverFixture({ hostname });
+
   cleanups.push(f.close);
   f.config.trustedProxies = serverConfig().trustedProxies;
+
   function post({
     headers = {},
     peer = "127.0.0.1",
@@ -42,16 +47,19 @@ async function fixture(trusted?: string, hostname = "127.0.0.1") {
         },
         (res) => {
           let text = "";
+
           res.setEncoding("utf8");
           res.on("data", (part: string) => (text += part));
           res.on("error", reject);
           res.on("end", () => resolve({ status: res.statusCode!, text }));
         },
       );
+
       req.on("error", reject);
       req.end(JSON.stringify(input));
     });
   }
+
   return { ...f, post };
 }
 
@@ -59,8 +67,9 @@ test.each([undefined, "127.0.0.2"])(
   "untrusted peers ignore forwarding headers (%s)",
   async (trusted) => {
     const f = await fixture(trusted);
+
     await f.store.setup(f.store.newSetupToken(), "test-password");
-    for (let i = 0; i < 10; i++)
+    for (let i = 0; i < 10; i++) {
       expect(
         (
           await f.post({
@@ -72,7 +81,10 @@ test.each([undefined, "127.0.0.2"])(
           })
         ).status,
       ).toBe(400);
+    }
+
     expect((await f.post({ input: { password: "test-password" } })).status).toBe(429);
+
     expect(
       (
         await f.post({
@@ -88,6 +100,7 @@ test.each([undefined, "127.0.0.2"])(
 test("trusted clients have separate source budgets and setup/login retain the global 30", async () => {
   const f = await fixture(" 127.0.0.1, ::1/128 ");
   const headers = { "x-real-ip": "198.51.100.1", "x-forwarded-for": "203.0.113.9" };
+
   expect(
     (
       await f.post({
@@ -97,14 +110,24 @@ test("trusted clients have separate source budgets and setup/login retain the gl
       })
     ).status,
   ).toBe(200);
-  for (let i = 0; i < 9; i++) expect((await f.post({ headers })).status).toBe(400);
+
+  for (let i = 0; i < 9; i++) {
+    expect((await f.post({ headers })).status).toBe(400);
+  }
+
   expect((await f.post({ headers, input: { password: "test-password" } })).status).toBe(429);
   expect((await f.post({ headers, path: "/api/setup" })).status).toBe(429);
   headers["x-real-ip"] = "198.51.100.2";
   expect((await f.post({ headers, input: { password: "test-password" } })).status).toBe(200);
-  for (let i = 0; i < 9; i++) expect((await f.post({ headers })).status).toBe(400);
+  for (let i = 0; i < 9; i++) {
+    expect((await f.post({ headers })).status).toBe(400);
+  }
+
   headers["x-real-ip"] = "198.51.100.3";
-  for (let i = 0; i < 10; i++) expect((await f.post({ headers })).status).toBe(400);
+  for (let i = 0; i < 10; i++) {
+    expect((await f.post({ headers })).status).toBe(400);
+  }
+
   headers["x-real-ip"] = "198.51.100.4";
   expect((await f.post({ headers, input: { password: "test-password" } })).status).toBe(429);
   expect((await f.post({ headers, path: "/api/setup" })).status).toBe(429);
@@ -112,6 +135,7 @@ test("trusted clients have separate source budgets and setup/login retain the gl
 
 test("trusted peers must supply one valid client IP without falling back to other headers", async () => {
   const f = await fixture("127.0.0.1");
+
   expect(
     (
       await f.post({
@@ -120,6 +144,7 @@ test("trusted peers must supply one valid client IP without falling back to othe
       })
     ).status,
   ).toBe(200);
+
   for (const value of [
     undefined,
     "",
@@ -136,13 +161,20 @@ test("trusted peers must supply one valid client IP without falling back to othe
         "x-forwarded-for": "192.0.2.1",
       },
     });
+
     expect(result.status).toBe(400);
+
     expect(JSON.parse(result.text).error.message).toBe(
       "Expected one valid X-Real-IP from the trusted proxy",
     );
   }
+
   const headers = { "x-real-ip": "192.0.2.1" };
-  for (let i = 0; i < 10; i++) expect((await f.post({ headers })).status).toBe(400);
+
+  for (let i = 0; i < 10; i++) {
+    expect((await f.post({ headers })).status).toBe(400);
+  }
+
   expect((await f.post({ headers })).status).toBe(429);
 });
 
@@ -153,7 +185,8 @@ test.each([
   "IPv6 listeners trust $trusted and count equivalent client IPs together",
   async ({ trusted, peer }) => {
     const f = await fixture(trusted, "::");
-    for (let i = 0; i < 10; i++)
+
+    for (let i = 0; i < 10; i++) {
       expect(
         (
           await f.post({
@@ -162,7 +195,10 @@ test.each([
           })
         ).status,
       ).toBe(400);
+    }
+
     expect((await f.post({ peer, headers: { "x-real-ip": "2001:db8::1" } })).status).toBe(429);
+
     expect(
       (
         await f.post({

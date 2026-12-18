@@ -32,12 +32,14 @@ export function TasksPage({
   const { status: connectionStatus } = useBrowserConnection();
   const displayState = useDeviceDisplayStates();
   const [summaries, setSummaries] = useState<DeviceTaskSummary[]>();
+
   const [editor, setEditor] = useState<{
     deviceId?: string;
     task?: ScheduledTask;
     origin: string;
     filter?: string;
   }>();
+
   const {
     busy: loading,
     error,
@@ -51,48 +53,68 @@ export function TasksPage({
       setSummaries(next.devices);
     },
   });
+
   useEffect(() => {
     const changed = (event: WindowEventMap["kiteline:event"]) => {
       const message = event.detail;
-      if (message.type === "tasks.changed" || message.type === "devices.changed")
+
+      if (message.type === "tasks.changed" || message.type === "devices.changed") {
         handle.queueRefresh();
+      }
     };
+
     window.addEventListener("kiteline:event", changed);
+
     return () => window.removeEventListener("kiteline:event", changed);
   }, [handle]);
+
   const selected = devices.find((d) => d.id === route.deviceId);
   const available = summaries !== undefined;
+
   const summary =
     available && selected && displayState(selected).operable
       ? summaries.find((s) => s.deviceId === route.deviceId)
       : undefined;
+
   const storageError = summary?.snapshot?.storageError;
+
   const manageableIds = webCompatible()
     ? devices
         .filter((device) => {
           const group = summaries?.find((item) => item.deviceId === device.id);
+
           return displayState(device).operable && !group?.snapshot.storageError;
         })
         .map((device) => device.id)
     : [];
+
   const online = route.deviceId !== undefined && manageableIds.includes(route.deviceId);
   const hasDetail = !!route.deviceId && !!route.taskId;
   const origin = currentPath();
+
   function select(next: TasksRoute) {
     navigate(tasksPath(next));
   }
+
   function selectRun(runId: string) {
-    if (currentPath() === origin) select({ ...route, runId });
+    if (currentPath() === origin) {
+      select({ ...route, runId });
+    }
   }
+
   const filter =
     !devicesLoaded || devices.some((device) => device.id === route.filter)
       ? route.filter
       : undefined;
+
   useEffect(() => {
-    if (devicesLoaded && route.filter && !filter)
+    if (devicesLoaded && route.filter && !filter) {
       navigate(tasksPath({ ...route, filter: undefined }));
+    }
   }, [route, filter, devicesLoaded]);
+
   const filtered = devices.filter((device) => !filter || device.id === filter);
+
   return (
     <section className="flex min-h-0 flex-1 flex-col" aria-label={t(($) => $.schedules.title)}>
       <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-4 py-2">
@@ -157,6 +179,7 @@ export function TasksPage({
               summaries &&
               filtered.map((device) => {
                 const group = summaries.find((s) => s.deviceId === device.id);
+
                 return (
                   <div key={device.id} className="border-b border-border">
                     <div className="space-y-1 bg-muted px-3 py-2">
@@ -181,6 +204,7 @@ export function TasksPage({
                     ) : (
                       group.snapshot.items.map((task) => {
                         const result = task.currentRun ?? task.latestRun;
+
                         return (
                           <button
                             key={task.id}
@@ -284,7 +308,9 @@ export function TasksPage({
                   }
                   onRun={selectRun}
                   onDelete={() => {
-                    if (currentPath() === origin) select({ filter: route.filter });
+                    if (currentPath() === origin) {
+                      select({ filter: route.filter });
+                    }
                   }}
                 />
               )}
@@ -313,8 +339,9 @@ export function TasksPage({
           onSaved={(deviceId, taskId) => {
             setEditor(undefined);
             handle.queueRefresh();
-            if (currentPath() === editor.origin)
+            if (currentPath() === editor.origin) {
               select({ filter: editor.filter, deviceId, taskId });
+            }
           }}
         />
       )}

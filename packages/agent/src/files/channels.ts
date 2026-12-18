@@ -37,11 +37,15 @@ type FileRequest = { workspaceId: string } & (
     }
   | { kind: "attachment"; name: string; size: number }
 );
+
 type WriteTransfer =
   | { kind: "save"; value: TextWrite }
   | { kind: "upload" | "attachment"; value: UploadWrite };
+
 type Transfer = { kind: "read"; value: FileRead } | WriteTransfer;
+
 type ChannelState = { phase: "preparing" } | { phase: "ready" | "streaming"; transfer: Transfer };
+
 interface Channel {
   socket: WebSocket;
   controller: AbortController;
@@ -63,21 +67,27 @@ export class FileChannels {
     private identity: Identity,
     private readonly notifyWritten: (workspaceId: string) => void,
   ) {}
+
   get count() {
     return this.cleaningCount + [...this.entries.values()].filter((item) => item.admitted).length;
   }
+
   open(id: string, connectionId: string, kind: string, params: Record<string, unknown>) {
     const admitted = this.count < this.config.limits.transfersPerDevice;
+
     const socket = connectChannel(this.identity, id, connectionId, {
       maxPayload: limits.controlMessageBytes,
     });
+
     const controller = new AbortController();
+
     const pump = consumeFileFrames(
       socket,
       ({ data, binary }) => this.receive(id, channel, data, binary),
       (error) => this.fail(id, error),
       controller.signal,
     );
+
     const channel: Channel = {
       socket,
       controller,
@@ -85,15 +95,21 @@ export class FileChannels {
       state: { phase: "preparing" },
       closeFrames: pump.close,
     };
+
     this.entries.set(id, channel);
+
     socket.on("upgrade", (response) =>
       response.socket.setKeepAlive(true, limits.tcpKeepAliveDelayMs),
     );
+
     socket.on("open", () => {
       channel.preparation = this.prepare(channel, kind, params).catch((error: unknown) => {
-        if (!controller.signal.aborted) this.fail(id, error);
+        if (!controller.signal.aborted) {
+          this.fail(id, error);
+        }
       });
     });
+
     socket.on("close", () => this.cancel(id));
     socket.on("error", () => this.cancel(id));
   }
@@ -103,11 +119,15 @@ export class FileChannels {
     kind: string,
     params: Record<string, unknown>,
   ): Promise<void> {
-    if (!channel.admitted) throw new AppError("busy", "Device file transfer limit reached");
+    if (!channel.admitted) {
+      throw new AppError("busy", "Device file transfer limit reached");
+    }
+
     const request = parseRequest(kind, params);
     const signal = channel.controller.signal;
     let transfer: Transfer;
     let meta: FileMeta;
+
     if (request.kind === "read") {
       const read = await readWorkspaceFile(
         this.metadata.workspace(request.workspaceId).path,
@@ -116,6 +136,7 @@ export class FileChannels {
         this.config.limits,
         signal,
       );
+
       transfer = { kind: "read", value: read };
       meta = read.meta;
     } else {
@@ -154,6 +175,7 @@ export class FileChannels {
           ),
         };
       }
+
       meta = {
         size: request.size,
         targetPath: transfer.value.path,
@@ -162,6 +184,7 @@ export class FileChannels {
         filename: transfer.value.path.split("/").at(-1)!,
       };
     }
+
     // Keep late resources owned by the channel so cancellation can finish their cleanup.
     channel.state = { phase: "ready", transfer };
     signal.throwIfAborted();
@@ -171,28 +194,45 @@ export class FileChannels {
   private async receive(id: string, channel: Channel, data: Buffer, binary: boolean) {
     const frame = binary ? undefined : record(JSON.parse(data.toString()));
     const state = channel.state;
-    if (state.phase === "preparing")
+
+    if (state.phase === "preparing") {
       throw new AppError("invalid_argument", "File channel is not ready");
+    }
+
     const { transfer } = state;
+
     if (state.phase === "ready") {
-      if (frame?.type !== "start")
+      if (frame?.type !== "start") {
         throw new AppError("invalid_argument", "File channel is not ready");
+      }
+
       channel.state = { phase: "streaming", transfer };
-      if (transfer.kind === "read") await this.streamRead(id, channel, transfer.value);
+      if (transfer.kind === "read") {
+        await this.streamRead(id, channel, transfer.value);
+      }
+
       return;
     }
-    if (transfer.kind === "read")
+
+    if (transfer.kind === "read") {
       throw new AppError("invalid_argument", "File reads do not accept a body");
+    }
+
     if (binary) {
       const item = transfer.value;
       const signal = channel.controller.signal;
+
       signal.throwIfAborted();
-      if (item.temporary.bytesWritten + data.length > item.size)
+      if (item.temporary.bytesWritten + data.length > item.size) {
         throw new AppError("invalid_argument", "Received body exceeds the declared length");
+      }
+
       await item.temporary.write(data, signal);
     } else if (frame?.type === "end") {
       await this.completeWrite(id, channel, transfer);
-    } else throw new AppError("invalid_argument", "Invalid file control frame");
+    } else {
+      throw new AppError("invalid_argument", "Invalid file control frame");
+    }
   }
 
   private async streamRead(id: string, channel: Channel, read: FileRead) {
@@ -201,26 +241,35 @@ export class FileChannels {
     const { size } = read.meta;
     const last = Math.max(0, size - limits.dataChunkBytes);
     let offset = 0;
+
     while (offset < last) {
       const end = Math.min(last, offset + limits.dataChunkBytes);
+
       await send(await read.read(offset, end - offset));
       offset = end;
     }
+
     // Receiving exactly size bytes means success, so verify before sending the last block.
     const tail = await read.read(last, size - last);
+
     await read.finish();
-    if (size) await send(tail);
+    if (size) {
+      await send(tail);
+    }
+
     this.finish(id, { graceful: true });
   }
 
   private async completeWrite(id: string, channel: Channel, write: WriteTransfer): Promise<void> {
     const signal = channel.controller.signal;
     let reply;
+
     try {
       const result =
         write.kind === "save"
           ? await this.files.save(write.value, signal)
           : await this.binaryFiles.save(write.value, signal);
+
       reply = {
         id,
         outcome: "succeeded",
@@ -229,41 +278,68 @@ export class FileChannels {
     } catch (error) {
       reply = errorReply(id, error);
     }
-    if (write.value.temporary.mayHaveChangedTarget) this.notifyWritten(write.value.workspaceId);
+
+    if (write.value.temporary.mayHaveChangedTarget) {
+      this.notifyWritten(write.value.workspaceId);
+    }
+
     await sendFileFrame(channel.socket, JSON.stringify({ type: "result", reply }), signal);
     this.finish(id, { graceful: true });
   }
 
   private fail(id: string, error: unknown) {
     const channel = this.entries.get(id);
-    if (!channel) return;
-    if (channel.socket.readyState === WebSocket.OPEN)
+
+    if (!channel) {
+      return;
+    }
+
+    if (channel.socket.readyState === WebSocket.OPEN) {
       channel.socket.send(JSON.stringify({ type: "error", ...asError(error) }));
+    }
+
     this.finish(id, { error, graceful: true });
   }
+
   cancel(id: string) {
     this.finish(id, {
       error: new AppError("cancelled", "File request cancelled"),
       graceful: false,
     });
   }
+
   private finish(id: string, { error, graceful }: { error?: unknown; graceful: boolean }) {
     const channel = this.entries.get(id);
-    if (!channel) return;
+
+    if (!channel) {
+      return;
+    }
+
     this.entries.delete(id);
-    if (channel.admitted) this.cleaningCount++;
+    if (channel.admitted) {
+      this.cleaningCount++;
+    }
+
     channel.controller.abort(error ?? new AppError("cancelled", "File request completed"));
     if (graceful && channel.socket.readyState === WebSocket.OPEN) {
       channel.socket.resume();
       channel.socket.close(1000);
-    } else channel.socket.terminate();
+    } else {
+      channel.socket.terminate();
+    }
+
     const cleanup = this.cleanupChannel(channel);
+
     this.cleanup.add(cleanup);
+
     void cleanup.finally(() => {
       this.cleanup.delete(cleanup);
-      if (channel.admitted) this.cleaningCount--;
+      if (channel.admitted) {
+        this.cleaningCount--;
+      }
     });
   }
+
   private async cleanupChannel(channel: Channel) {
     const finish = async (action: () => unknown) => {
       try {
@@ -272,17 +348,27 @@ export class FileChannels {
         console.error("File cleanup:", error);
       }
     };
+
     await finish(() => channel.preparation);
     await finish(() => channel.closeFrames());
     const { state } = channel;
-    if (state.phase === "preparing") return;
+
+    if (state.phase === "preparing") {
+      return;
+    }
+
     const { transfer } = state;
+
     await finish(() =>
       transfer.kind === "read" ? transfer.value.close() : transfer.value.temporary.dispose(),
     );
   }
+
   async close() {
-    for (const id of this.entries.keys()) this.cancel(id);
+    for (const id of this.entries.keys()) {
+      this.cancel(id);
+    }
+
     await Promise.all([...this.cleanup]);
   }
 }
@@ -290,31 +376,44 @@ export class FileChannels {
 function parseRequest(kind: string, params: Record<string, unknown>): FileRequest {
   const workspaceId = string(params.workspaceId);
   const purpose = params.purpose;
+
   if (
     kind === "file.read" &&
     (purpose === "text" || purpose === "open" || purpose === "image" || purpose === "download")
-  )
+  ) {
     return { kind: "read", workspaceId, path: string(params.path), purpose };
+  }
+
   if (
     kind !== "file.write" ||
     (purpose !== "save" && purpose !== "upload" && purpose !== "attachment")
-  )
+  ) {
     throw new AppError("unsupported", "Unsupported file channel purpose");
+  }
+
   const size = integer(params.size, "size", 0, Number.MAX_SAFE_INTEGER);
-  if (purpose === "attachment")
+
+  if (purpose === "attachment") {
     return {
       kind: "attachment",
       workspaceId,
       name: string(params.name),
       size,
     };
+  }
+
   const path = string(params.path);
   const createOnly = params.createOnly;
-  if (typeof createOnly !== "boolean")
+
+  if (typeof createOnly !== "boolean") {
     throw new AppError("invalid_argument", "Invalid save parameters");
+  }
+
   if (purpose === "save") {
-    if (params.expectedTargetVersion !== undefined)
+    if (params.expectedTargetVersion !== undefined) {
       throw new AppError("invalid_argument", "Saving does not use a directory entry version");
+    }
+
     return {
       kind: "save",
       workspaceId,
@@ -324,8 +423,11 @@ function parseRequest(kind: string, params: Record<string, unknown>): FileReques
       expectedRevision: optionalString(params.expectedRevision),
     };
   }
-  if (params.expectedRevision !== undefined)
+
+  if (params.expectedRevision !== undefined) {
     throw new AppError("invalid_argument", "Uploading does not use a text revision");
+  }
+
   return {
     kind: "upload",
     workspaceId,

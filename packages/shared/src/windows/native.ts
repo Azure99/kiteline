@@ -4,6 +4,7 @@ import { nativeDirectory } from "../node/paths.js";
 
 export type NativeHandle = object;
 export type JobStdio = "pipe" | "ignore";
+
 interface WindowsNative {
   installationDirectories(): {
     programFiles: string;
@@ -49,8 +50,12 @@ interface WindowsNative {
 }
 
 let binding: WindowsNative | undefined;
+
 export function windowsNative(): WindowsNative {
-  if (process.platform !== "win32") throw new Error("Windows native API requires Windows");
+  if (process.platform !== "win32") {
+    throw new Error("Windows native API requires Windows");
+  }
+
   return (binding ??= createRequire(import.meta.url)(
     resolve(nativeDirectory, "kiteline-windows.node"),
   ) as WindowsNative);

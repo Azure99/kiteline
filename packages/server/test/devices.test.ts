@@ -7,6 +7,7 @@ import { Store } from "../src/store.js";
 async function withStore(run: (store: Store) => void): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), "kiteline-device-delete-"));
   const store = new Store(root);
+
   try {
     run(store);
   } finally {
@@ -27,10 +28,12 @@ test("device deletion removes its associations and preserves other devices and p
 
     expect(store.devices().map((device) => device.id)).toEqual([other.deviceId]);
     expect(() => store.binding(binding.bindingId)).toThrow("Binding record not found");
+
     expect(store.binding(otherBinding.bindingId)).toMatchObject({
       status: "consumed",
       deviceId: other.deviceId,
     });
+
     expect(store.binding(pending.bindingId)).toMatchObject({ status: "pending" });
     expect(() => store.deleteDevice(first.deviceId)).toThrow("Device not found");
   });
@@ -40,6 +43,7 @@ test("a failed device deletion rolls back its binding associations together", as
   await withStore((store) => {
     const binding = store.newBinding();
     const device = store.bind(binding.code, "Retained");
+
     store.db.exec(`CREATE TRIGGER fail_delete BEFORE DELETE ON devices
       BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END;`);
 
@@ -56,22 +60,28 @@ test("a failed device deletion rolls back its binding associations together", as
 test("upgrading a database with offline task summaries preserves devices and permits deletion", async () => {
   const root = await mkdtemp(join(tmpdir(), "kiteline-summary-upgrade-"));
   let store = new Store(root);
+
   try {
     const binding = store.newBinding();
     const device = store.bind(binding.code, "Existing");
+
     store.db.exec(
       `CREATE TABLE taskSummaries (deviceId TEXT PRIMARY KEY REFERENCES devices(id), snapshot TEXT NOT NULL, observedAt TEXT NOT NULL);`,
     );
+
     store.db
       .prepare("INSERT INTO taskSummaries VALUES(?,?,?)")
       .run(device.deviceId, JSON.stringify({ revision: 1, items: [] }), new Date().toISOString());
+
     store.close();
     store = new Store(root);
     expect(store.devices()).toHaveLength(1);
     expect(store.binding(binding.bindingId)).toMatchObject({ deviceId: device.deviceId });
+
     expect(
       store.db.prepare("SELECT name FROM sqlite_master WHERE name='taskSummaries'").all(),
     ).toEqual([]);
+
     store.deleteDevice(device.deviceId);
     expect(store.devices()).toEqual([]);
     expect(() => store.binding(binding.bindingId)).toThrow("Binding record not found");

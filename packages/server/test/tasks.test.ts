@@ -26,12 +26,14 @@ async function fixture() {
   const identity = store.bind(store.newBinding().code, "Scheduled Linux");
   const login = store.createLogin(60000);
   const cookie = `kiteline_session_http=${login.token}`;
+
   const call = (path: string, method = "GET", body?: unknown) =>
     fetch(`${origin}${path}${path.includes("?") ? "&" : "?"}appVersion=${appVersion}`, {
       method,
       headers: { origin, cookie, "content-type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
+
   const rpc = async <T>(method: string, params = {}) =>
     (await (
       await call(`/api/devices/${identity.deviceId}/rpc`, "POST", {
@@ -40,8 +42,10 @@ async function fixture() {
         params,
       })
     ).json()) as Reply<T>;
+
   const summaries = async () =>
     ((await (await call("/api/tasks")).json()) as { devices: DeviceTaskSummary[] }).devices;
+
   return {
     root,
     store,
@@ -59,33 +63,45 @@ async function fixture() {
 
 test("real device CLI/RPC share tasks, snapshots expose only live summaries, and remote loss does not own execution", async () => {
   const f = await fixture();
+
   const config = {
     dataDir: join(f.root, "agent"),
     runDir: join(f.root, "run"),
     shell: testConfig(f.root).shell,
     limits: defaultAgentLimits,
   };
+
   const agent = new Agent(config, { ...f.identity, server: f.origin });
   let events: WebSocket | undefined;
+
   try {
     expect(await f.summaries()).toEqual([]);
     expect((await fetch(`${f.origin}/api/tasks?appVersion=${appVersion}`)).status).toBe(401);
+
     expect(
       (await fetch(f.origin + "/api/tasks?appVersion=other", { headers: { cookie: f.cookie } }))
         .status,
     ).toBe(426);
-    for (const path of [agent.config.dataDir, agent.config.runDir]) await privateDirectory(path);
+
+    for (const path of [agent.config.dataDir, agent.config.runDir]) {
+      await privateDirectory(path);
+    }
+
     await agent.start();
     await expect.poll(async () => !!(await f.summaries())[0]).toBe(true);
     expect((await f.summaries())[0]?.snapshot?.items).toEqual([]);
     expect(await (await f.call("/api/tasks?deviceId=")).json()).toEqual({ devices: [] });
+
     events = new WebSocket(
       `${f.origin.replace("http:", "ws:")}/api/events?appVersion=${appVersion}`,
       { headers: { cookie: f.cookie, origin: f.origin } },
     );
+
     const received: { type: string; deviceId?: string }[] = [];
+
     events.on("message", (data) => received.push(JSON.parse(data.toString())));
     await once(events, "open");
+
     const task = await localRequest<ScheduledTask>(config, "tasks.create", {
       taskId: "shared",
       input: {
@@ -98,11 +114,14 @@ test("real device CLI/RPC share tasks, snapshots expose only live summaries, and
         schedule: { kind: "cron", expression: "0 9 * * *" },
       },
     });
+
     await expect.poll(() => received.some((event) => event.type === "tasks.changed")).toBe(true);
+
     expect(await f.rpc("tasks.get", { taskId: task.id })).toMatchObject({
       outcome: "succeeded",
       result: task,
     });
+
     expect(
       await f.rpc("tasks.update", {
         taskId: task.id,
@@ -110,9 +129,11 @@ test("real device CLI/RPC share tasks, snapshots expose only live summaries, and
         changes: { name: "From Web" },
       }),
     ).toMatchObject({ outcome: "succeeded" });
+
     expect((await localRequest<ScheduledTask>(config, "tasks.get", { taskId: task.id })).name).toBe(
       "From Web",
     );
+
     expect(
       await f.rpc("tasks.update", {
         taskId: task.id,
@@ -120,10 +141,13 @@ test("real device CLI/RPC share tasks, snapshots expose only live summaries, and
         changes: { name: "stale" },
       }),
     ).toMatchObject({ outcome: "failed", error: { code: "conflict" } });
+
     const connection = f.app.connections.online(f.identity.deviceId)!;
     let interrupted = false;
+
     connection.socket.on("message", (data) => {
       const message = JSON.parse(data.toString()) as AgentControlMessage;
+
       if (
         message.type === "tasks.snapshot" &&
         message.items.some(
@@ -134,32 +158,44 @@ test("real device CLI/RPC share tasks, snapshots expose only live summaries, and
         connection.socket.terminate();
       }
     });
+
     const lost = await f.rpc("tasks.run", { taskId: task.id, runId: "lost" });
+
     expect(interrupted).toBe(true);
     expect(lost).toMatchObject({ outcome: "unknown" });
+
     await expect
       .poll(async () => (await localRequest<TaskRun>(config, "runs.get", { runId: "lost" })).state)
       .toBe("succeeded");
+
     await expect.poll(async () => !!(await f.summaries())[0], { timeout: 5000 }).toBe(true);
+
     expect(await f.rpc("runs.get", { runId: "lost" })).toMatchObject({
       outcome: "succeeded",
       result: { id: "lost", state: "succeeded" },
     });
+
     expect(
       await f.rpc("runs.output", { runId: "lost", stream: "stdout", offset: 0 }),
     ).toMatchObject({ outcome: "succeeded", result: { text: "DEVICE_ONLY_SENTINELdone" } });
+
     const saved = JSON.stringify(await f.summaries());
+
     expect(saved).not.toMatch(/DEVICE_ONLY_SENTINEL|parameters|command|cwd|stdout|diagnostic/);
     const run = await f.rpc<TaskRun>("tasks.run", { taskId: task.id, runId: "logout" });
+
     expect(run.outcome).toBe("succeeded");
     const sessionEnded = once(events, "close");
+
     await f.call("/api/logout", "POST", {});
     await sessionEnded;
+
     await expect
       .poll(
         async () => (await localRequest<TaskRun>(config, "runs.get", { runId: "logout" })).state,
       )
       .toBe("succeeded");
+
     await localRequest(config, "tasks.create", {
       taskId: "after-delete",
       input: {
@@ -169,13 +205,17 @@ test("real device CLI/RPC share tasks, snapshots expose only live summaries, and
         schedule: { kind: "once", at: new Date(Date.now() + 400).toISOString() },
       },
     });
+
     await expect
       .poll(() => f.app.connections.taskSummaries(f.login)[0]?.snapshot.items.length)
       .toBe(2);
+
     f.app.connections.deleteDevice(f.identity.deviceId);
+
     await expect
       .poll(() => agent.schedules.listRuns("after-delete").items[0]?.state)
       .toBe("succeeded");
+
     expect(f.app.connections.taskSummaries(f.login)).toEqual([]);
   } finally {
     events?.terminate();
@@ -186,16 +226,23 @@ test("real device CLI/RPC share tasks, snapshots expose only live summaries, and
 
 test("startup storage faults replace active summaries without exposing local diagnostics or disabling the device", async () => {
   const f = await fixture();
+
   const config = {
     dataDir: join(f.root, "agent"),
     runDir: join(f.root, "run"),
     shell: testConfig(f.root).shell,
     limits: defaultAgentLimits,
   };
+
   let agent = new Agent(config, { ...f.identity, server: f.origin });
+
   try {
-    for (const path of [agent.config.dataDir, agent.config.runDir]) await privateDirectory(path);
+    for (const path of [agent.config.dataDir, agent.config.runDir]) {
+      await privateDirectory(path);
+    }
+
     await agent.start();
+
     await localRequest(config, "tasks.create", {
       taskId: "good",
       input: {
@@ -205,40 +252,57 @@ test("startup storage faults replace active summaries without exposing local dia
         schedule: { kind: "cron", expression: "0 9 * * *" },
       },
     });
+
     await expect
       .poll(async () => (await f.summaries())[0]?.snapshot?.items[0]?.state)
       .toBe("active");
+
     await agent.close();
     const path = join(config.dataDir, "tasks", "LOCAL_ONLY_SENTINEL.json");
+
     await writeFile(path, "invalid JSON with LOCAL_ONLY_SENTINEL");
     agent = new Agent(config, { ...f.identity, server: f.origin });
-    for (const path of [agent.config.dataDir, agent.config.runDir]) await privateDirectory(path);
+    for (const path of [agent.config.dataDir, agent.config.runDir]) {
+      await privateDirectory(path);
+    }
+
     await agent.start();
+
     await expect
       .poll(async () => (await f.summaries())[0])
       .toMatchObject({ snapshot: { revision: 0, storageError: true, items: [] } });
+
     const reply = await f.rpc("tasks.get", { taskId: "good" });
+
     expect(reply).toEqual({
       id: expect.any(String),
       outcome: "failed",
       error: { code: "io_error", message: "Scheduled task storage is unavailable" },
     });
+
     expect(await f.rpc("sessions.list")).toMatchObject({
       outcome: "succeeded",
       result: { sessions: [] },
     });
+
     expect(JSON.stringify([await f.summaries(), reply])).not.toMatch(
       /LOCAL_ONLY_SENTINEL|DEVICE_ONLY_SENTINEL|diagnostic|parameters/,
     );
+
     expect(f.app.connections.online(f.identity.deviceId)).toBeDefined();
     await agent.close();
     await rm(path);
     agent = new Agent(config, { ...f.identity, server: f.origin });
-    for (const path of [agent.config.dataDir, agent.config.runDir]) await privateDirectory(path);
+    for (const path of [agent.config.dataDir, agent.config.runDir]) {
+      await privateDirectory(path);
+    }
+
     await agent.start();
+
     await expect
       .poll(async () => (await f.summaries())[0]?.snapshot?.items[0]?.state)
       .toBe("active");
+
     expect((await f.summaries())[0]?.snapshot?.storageError).toBeUndefined();
   } finally {
     await agent.close();
@@ -249,14 +313,17 @@ test("startup storage faults replace active summaries without exposing local dia
 test("summary DWORD results, ownership, revision and nested whitelist are independent of metadata", async () => {
   const f = await fixture();
   const sockets: WebSocket[] = [];
+
   const connect = async () => {
     const socket = new WebSocket(
       `${f.origin.replace("http:", "ws:")}/api/agent/control?appVersion=${appVersion}`,
       { headers: { authorization: `Bearer ${f.identity.deviceToken}` } },
     );
+
     sockets.push(socket);
     await once(socket, "open");
     const welcome = once(socket, "message");
+
     socket.send(
       JSON.stringify({
         ...hello(),
@@ -272,12 +339,16 @@ test("summary DWORD results, ownership, revision and nested whitelist are indepe
         },
       }),
     );
+
     await welcome;
+
     return socket;
   };
+
   try {
     const first = await connect();
     const at = new Date().toISOString();
+
     const currentRun = {
       id: "current",
       taskId: "task",
@@ -288,6 +359,7 @@ test("summary DWORD results, ownership, revision and nested whitelist are indepe
       exitCode: null,
       signal: null,
     };
+
     const latestRun = {
       id: "latest",
       taskId: "task",
@@ -301,6 +373,7 @@ test("summary DWORD results, ownership, revision and nested whitelist are indepe
       signal: "SIGTERM",
       reasonCode: "exit_nonzero",
     };
+
     const item = {
       id: "task",
       name: "Task",
@@ -311,6 +384,7 @@ test("summary DWORD results, ownership, revision and nested whitelist are indepe
       currentRun,
       latestRun,
     };
+
     const snapshot = {
       type: "tasks.snapshot",
       revision: 9,
@@ -335,32 +409,41 @@ test("summary DWORD results, ownership, revision and nested whitelist are indepe
         },
       ],
     };
+
     first.send(JSON.stringify(snapshot));
     await expect.poll(async () => (await f.summaries())[0]?.snapshot?.revision).toBe(9);
     const expected = { revision: 9, items: [item] };
+
     expect((await f.summaries())[0]?.snapshot).toEqual(expected);
     first.send(JSON.stringify({ ...snapshot, revision: 8, items: [] }));
     // Snapshot handling is synchronous, so this pong follows the preceding snapshot.
     const pong = once(first, "pong");
+
     first.ping();
     await pong;
     expect((await f.summaries())[0]).toMatchObject({ snapshot: { revision: 9 } });
     const oldConnection = f.app.connections.online(f.identity.deviceId)!;
     const second = await connect();
+
     expect(await f.summaries()).toEqual([]);
+
     oldConnection.socket.emit(
       "message",
       Buffer.from(JSON.stringify({ type: "tasks.snapshot", revision: 99, items: [] })),
       false,
     );
+
     expect(await f.summaries()).toEqual([]);
     second.send(JSON.stringify({ type: "tasks.snapshot", revision: 0, items: [] }));
+
     await expect
       .poll(async () => (await f.summaries())[0])
       .toMatchObject({ snapshot: { revision: 0, items: [] } });
+
     second.close();
     await expect.poll(async () => !!(await f.summaries())[0]).toBe(false);
     const fault = await connect();
+
     fault.send(
       JSON.stringify({
         type: "tasks.snapshot",
@@ -370,11 +453,15 @@ test("summary DWORD results, ownership, revision and nested whitelist are indepe
         diagnostic: "LOCAL_ONLY_SENTINEL",
       }),
     );
+
     await expect
       .poll(async () => (await f.summaries())[0]?.snapshot)
       .toEqual({ revision: 0, storageError: true, items: [] });
   } finally {
-    for (const socket of sockets) socket.terminate();
+    for (const socket of sockets) {
+      socket.terminate();
+    }
+
     await f.close();
   }
 });
@@ -382,24 +469,30 @@ test("summary DWORD results, ownership, revision and nested whitelist are indepe
 test("task summary envelopes and nested runs retain their object boundaries", () => {
   const item = { id: "task", name: "Task", state: "active", nextRunAt: null };
   const snapshot = { revision: 0, items: [item] };
+
   for (const invalid of [null, [], "invalid"]) {
     for (const value of [
       invalid,
       { ...snapshot, items: [invalid] },
       { ...snapshot, items: [{ ...item, currentRun: invalid }] },
       { ...snapshot, items: [{ ...item, latestRun: invalid }] },
-    ])
+    ]) {
       expect(() => projectTaskSnapshot(value)).toThrow(
         expect.objectContaining({ code: "invalid_argument" }),
       );
+    }
   }
+
   expect(() => projectTaskSnapshot({ ...snapshot, revision: -1 })).toThrow(
     expect.objectContaining({ code: "invalid_argument" }),
   );
+
   expect(() => projectTaskSnapshot({ ...snapshot, items: null, storageError: true })).toThrow(
     expect.objectContaining({ code: "invalid_argument" }),
   );
+
   expect(projectTaskSnapshot(snapshot)).toEqual(snapshot);
+
   expect(
     projectTaskSnapshot({
       revision: 0,

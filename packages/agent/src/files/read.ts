@@ -28,7 +28,9 @@ export async function readWorkspaceFile(
 ): Promise<FileRead> {
   path = await logicalPath(root, path, false, signal);
   const result = await readFile(join(root, path), purpose, capacity, signal);
+
   result.meta.targetPath = path;
+
   return result;
 }
 
@@ -41,19 +43,31 @@ async function readFile(
   const resolvedPath = await realPath(path);
   const handle = await open(resolvedPath, constants.O_RDONLY | constants.O_NONBLOCK);
   let closing: Promise<void> | undefined;
+
   const close = async () => {
     closing ??= handle.close();
     await closing;
   };
+
   try {
     signal.throwIfAborted();
     const info = await handle.stat({ bigint: true });
-    if (!info.isFile()) throw new AppError("unsupported", "Only regular files can be read");
+
+    if (!info.isFile()) {
+      throw new AppError("unsupported", "Only regular files can be read");
+    }
+
     const size = Number(info.size);
-    if (!Number.isSafeInteger(size)) throw new AppError("limit_exceeded", "File is too large");
+
+    if (!Number.isSafeInteger(size)) {
+      throw new AppError("limit_exceeded", "File is too large");
+    }
+
     let resolvedPurpose: Exclude<FileReadPurpose, "open">;
+
     if (purpose === "open") {
       const header = await readExact(handle, Math.min(size, 32), signal);
+
       try {
         resolvedPurpose = [PNG, JPG, GIF, WEBP].some((type) => type.validate(header))
           ? "image"
@@ -61,7 +75,10 @@ async function readFile(
       } catch {
         throw new AppError("unsupported", "Image format is corrupt or unsupported");
       }
-    } else resolvedPurpose = purpose;
+    } else {
+      resolvedPurpose = purpose;
+    }
+
     const { maxBytes, message } = {
       text: { maxBytes: capacity.editorBytes, message: "File exceeds the text editing size limit" },
       image: { maxBytes: capacity.imageBytes, message: "Image exceeds the preview size limit" },
@@ -70,23 +87,31 @@ async function readFile(
         message: "File exceeds the transfer size limit",
       },
     }[resolvedPurpose];
-    if (size > maxBytes) throw new AppError("limit_exceeded", message);
+
+    if (size > maxBytes) {
+      throw new AppError("limit_exceeded", message);
+    }
+
     const filename = basename(path);
     let meta: FileMeta;
     let bytes: Buffer | undefined;
+
     if (resolvedPurpose === "text") {
       bytes = await readExact(handle, size, signal);
       const { text, format } = decodeText(bytes);
+
       // text.ts normalizes CRLF/CR to LF; only mixed text saved as CRLF can grow in bytes.
       if (
         format.mixedLineEndings &&
         format.lineEnding === "crlf" &&
         encodeText(text, format).length > capacity.editorBytes
-      )
+      ) {
         throw new AppError(
           "limit_exceeded",
           "Content encoded with the saved line ending format exceeds the editing size limit",
         );
+      }
+
       meta = {
         size,
         filename,
@@ -99,29 +124,42 @@ async function readFile(
     } else if (resolvedPurpose === "image") {
       bytes = await readExact(handle, size, signal);
       let dimensions;
+
       try {
         dimensions = imageSize(bytes);
       } catch {
         throw new AppError("unsupported", "Image format is corrupt or unsupported");
       }
+
       const { type, width, height } = dimensions;
+
       const mime = { png: "image/png", jpg: "image/jpeg", webp: "image/webp", gif: "image/gif" }[
         type ?? ""
       ];
-      if (!mime || !width || !height)
+
+      if (!mime || !width || !height) {
         throw new AppError("unsupported", "Only PNG, JPEG, WebP, and GIF images are supported");
-      if (width * height > capacity.imagePixels)
+      }
+
+      if (width * height > capacity.imagePixels) {
         throw new AppError("limit_exceeded", "Image dimensions exceed the preview limit");
+      }
+
       meta = { size, filename, contentType: mime, width, height };
     } else {
       meta = { size, filename, contentType: "application/octet-stream" };
     }
+
     if (bytes) {
       const after = await handle.stat({ bigint: true });
-      if (after.size !== info.size || after.mtimeNs !== info.mtimeNs)
+
+      if (after.size !== info.size || after.mtimeNs !== info.mtimeNs) {
         throw new AppError("conflict", "File changed while being read; try again");
+      }
+
       await close();
     }
+
     const finish = async () => {
       try {
         signal.throwIfAborted();
@@ -129,8 +167,12 @@ async function readFile(
         await close();
       }
     };
+
     // Close before ready because the server can complete an empty response without receiving data.
-    if (!size) await finish();
+    if (!size) {
+      await finish();
+    }
+
     return {
       meta,
       read: async (position, length) =>
@@ -154,22 +196,31 @@ export async function readExact(
 ) {
   const result = Buffer.alloc(size);
   let offset = 0;
+
   while (offset < size) {
     signal.throwIfAborted();
+
     const { bytesRead } = await handle.read(
       result,
       offset,
       Math.min(size - offset, limits.dataChunkBytes),
       position + offset,
     );
-    if (!bytesRead) throw new AppError("io_error", "File read is incomplete");
+
+    if (!bytesRead) {
+      throw new AppError("io_error", "File read is incomplete");
+    }
+
     offset += bytesRead;
   }
+
   return result;
 }
+
 export function revisionOf(path: string, dev: bigint, content: Buffer) {
   return revisionDigest(path, dev, createHash("sha256").update(content).digest());
 }
+
 export function revisionDigest(path: string, dev: bigint, digest: Buffer) {
   // Ignore inode changes from identical atomic replacements; path and filesystem bind the revision.
   return createHash("sha256")

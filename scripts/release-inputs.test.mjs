@@ -28,6 +28,7 @@ test.each(["amd64", "arm64"])(
   "Linux %s components do not download a duplicate musl license",
   (architecture) => {
     const { downloads } = linuxInputs(architecture);
+
     expect(downloads).not.toHaveProperty("licenses/musl-COPYRIGHT");
   },
 );
@@ -35,11 +36,13 @@ test.each(["amd64", "arm64"])(
 test.each(agentTargets)("%s has pinned Node and ripgrep inputs", (target) => {
   const node = nodeInput(release.node, target);
   const ripgrep = ripgrepInput(release.ripgrep, target);
+
   for (const input of [node, ripgrep]) {
     expect(input.download.url).toMatch(/^https:\/\//);
     expect(input.download.sha256).toMatch(/^[a-f0-9]{64}$/);
     expect(input.archiveRoot).toMatch(/^\S+$/);
   }
+
   expect(node.archiveName).toMatch(/\.(?:tar\.xz|zip)$/);
   expect(node.architecture).toMatch(/^(?:x64|arm64)$/);
 });
@@ -54,6 +57,7 @@ test.each([
       example: { archiveSuffix: `example.${extension}`, sha256: "node-sha256", architecture },
     },
   };
+
   expect(nodeInput(node, "example")).toEqual({
     download: {
       url: `https://nodejs.org/dist/v1.2.3/node-v1.2.3-example.${extension}`,
@@ -81,6 +85,7 @@ test.each(["tar.gz", "zip"])(
         example: { archiveSuffix: `example.${extension}`, sha256: "ripgrep-sha256" },
       },
     };
+
     expect(ripgrepInput(ripgrep, "example")).toEqual({
       download: {
         url: `https://github.com/BurntSushi/ripgrep/releases/download/1.2.3/ripgrep-1.2.3-example.${extension}`,
@@ -95,32 +100,44 @@ const directories = [];
 const executeFile = promisify(execFile);
 
 afterEach(() => {
-  for (const directory of directories.splice(0))
+  for (const directory of directories.splice(0)) {
     rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 function temporaryDirectory() {
   const directory = mkdtempSync(join(tmpdir(), "kiteline-release-inputs-"));
+
   directories.push(directory);
+
   return directory;
 }
 
 async function startDownloadServer(handleRequest) {
   const server = createServer(handleRequest);
+
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
+
   onTestFinished(
     () =>
       new Promise((resolve, reject) => {
         server.close((error) => {
-          if (error) reject(error);
-          else resolve();
+          if (error) {
+            reject(error);
+          } else {
+            resolve();
+          }
         });
       }),
   );
+
   const address = server.address();
-  if (address === null || typeof address === "string")
+
+  if (address === null || typeof address === "string") {
     throw new Error("Download fixture did not bind a TCP port");
+  }
+
   return `http://127.0.0.1:${address.port}/pinned-input`;
 }
 
@@ -143,16 +160,21 @@ test("fetchPinned retries a transient HTTP response and publishes only the check
   const target = join(root, "archive");
   const contents = "pinned archive\n";
   let requests = 0;
+
   const url = await startDownloadServer((_request, response) => {
     requests++;
     if (requests === 1) {
       response.writeHead(503);
       response.end("temporarily unavailable");
+
       return;
     }
+
     response.end(contents);
   });
+
   const input = { url, sha256: createHash("sha256").update(contents).digest("hex") };
+
   await fetchPinnedInChild(input, target);
   expect(requests).toBe(2);
   expect(readFileSync(target, "utf8")).toBe(contents);
@@ -181,14 +203,18 @@ test.each([
   async ({ status, expectedRequests, expectedError }) => {
     const root = temporaryDirectory();
     const target = join(root, "archive");
+
     writeFileSync(target, "previous archive\n");
     let requests = 0;
+
     const url = await startDownloadServer((_request, response) => {
       requests++;
       response.writeHead(status);
       response.end("unexpected download contents\n");
     });
+
     const input = { url, sha256: createHash("sha256").update("pinned archive\n").digest("hex") };
+
     await expect(fetchPinnedInChild(input, target)).rejects.toThrow(expectedError);
     expect(requests).toBe(expectedRequests);
     expect(readFileSync(target, "utf8")).toBe("previous archive\n");
@@ -203,30 +229,37 @@ test.each(["prepared directory", "shared cache"])(
     const directory = join(root, "prepared");
     const download = join(root, "download");
     const recipe = "scripts/recipe.sh";
+
     mkdirSync(join(root, "scripts"));
     writeFileSync(join(root, recipe), "printf 'prepared recipe\\n'\n");
     writeFileSync(download, "pinned archive\n");
+
     const expected = {
       downloads: {
         "archives/input.tar": { url: pathToFileURL(download).href, sha256: digest(download) },
       },
       files: { [recipe]: digest(join(root, recipe)) },
     };
+
     const downloadCache = location === "shared cache" ? join(root, "cache") : undefined;
     const options = downloadCache ? { downloadCache } : undefined;
+
     prepareInputs(directory, root, [recipe], expected, options);
     expect(readFileSync(join(directory, recipe), "utf8")).toBe("printf 'prepared recipe\\n'\n");
     verifyPreparedInputs(directory, expected, "test");
 
     rmSync(download);
     const reused = downloadCache ? join(root, "reused") : directory;
+
     prepareInputs(reused, root, [recipe], expected, options);
     verifyPreparedInputs(reused, expected, "test");
 
     const archive = expected.downloads["archives/input.tar"];
+
     const cached = downloadCache
       ? join(downloadCache, archive.sha256)
       : join(directory, "archives/input.tar");
+
     writeFileSync(cached, "damaged archive\n");
     writeFileSync(download, "pinned archive\n");
     prepareInputs(directory, root, [recipe], expected, options);
@@ -237,6 +270,7 @@ test.each(["prepared directory", "shared cache"])(
 
 test("run preserves cwd, stdout bytes and the caller's capture options", () => {
   const cwd = temporaryDirectory();
+
   const output = run(
     process.execPath,
     ["-e", 'process.stdout.write(process.cwd() + "\\ntext\\n")'],
@@ -247,15 +281,19 @@ test("run preserves cwd, stdout bytes and the caller's capture options", () => {
       maxBuffer: 4096,
     },
   );
+
   expect(output).toBe(`${cwd}\ntext\n`);
+
   const bytes = run(process.execPath, ["-e", "process.stdout.write(Buffer.from([0, 128, 255]))"], {
     stdio: "pipe",
   });
+
   expect(bytes).toEqual(Buffer.from([0, 128, 255]));
 });
 
 test("capture trims UTF-8 output and preserves cwd and stdin options", () => {
   const cwd = temporaryDirectory();
+
   const output = capture(
     process.execPath,
     [
@@ -264,6 +302,7 @@ test("capture trims UTF-8 output and preserves cwd and stdin options", () => {
     ],
     { cwd, stdio: ["pipe", "pipe", "inherit"], input: "中文  \n" },
   );
+
   expect(output).toBe(`${cwd}\n中文`);
 });
 
@@ -283,6 +322,7 @@ test("run reports a nonzero exit status", () => {
 
 test("run preserves the native spawn error", () => {
   const missing = join(temporaryDirectory(), "missing-command");
+
   expect(() => run(missing, [], { stdio: "pipe" })).toThrow(
     expect.objectContaining({ code: "ENOENT", path: missing, syscall: `spawnSync ${missing}` }),
   );

@@ -7,7 +7,11 @@ import { Button } from "./ui/button";
 export function ReleaseNotice() {
   const { t } = useTranslation();
   const serverVersion = useServerVersion();
-  if (webCompatible()) return null;
+
+  if (webCompatible()) {
+    return null;
+  }
+
   return (
     <div
       role="alert"

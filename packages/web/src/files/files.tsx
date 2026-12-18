@@ -74,25 +74,31 @@ export function Files({
   const draft = page && store.find({ ...target, path: page.path }, page.draftId);
   const enabled = device.status === "online";
   const observing = contentVisible && enabled && !!draft?.path && !draft.operation;
+
   const diskReader = useRead({
     read: async (io) => {
-      if (draft) await store.observe(draft, io);
+      if (draft) {
+        await store.observe(draft, io);
+      }
     },
     enabled: observing,
     dependencies: [device.id, workspace.id, draft?.id],
     resource: deviceFilesResource(device.id),
   });
+
   useWorkspaceChanges(device.id, workspace.id, observing, diskReader.handle);
   const search = useRef<FileSearchHandle>(null);
   const draftView = useRef<DraftViewHandle>(null);
   const [navigationHost, setNavigationHost] = useState<HTMLDivElement | null>(null);
   const historical = useHistoricalFileLocation();
+
   function showNavigationResults() {
     flushSync(() => {
       onOpenSearch();
       updateWorkspaceQuery(target, { search: true }, { replace: true });
     });
   }
+
   function navigateName(request: CodeNavigationRequest) {
     setPending(undefined);
     showNavigationResults();
@@ -104,27 +110,40 @@ export function Files({
     path: string;
     position: TextLocation;
   }>();
+
   const [appliedHistoricalId, setAppliedHistoricalId] = useState<string>();
+
   const queryLine =
     route.query.file === page?.path && route.query.draft === page?.draftId
       ? route.query.line
       : undefined;
+
   const routeLocation = useMemo(
     () => (page?.id && queryLine !== undefined ? { line: queryLine } : undefined),
     [page?.id, queryLine],
   );
+
   const navigationSession = memory.fileNavigation?.session;
   const draftReady = !!draft?.state;
+
   // A location is resolved for this visit only; editing must not repeat its selection or focus.
   const historicalPosition = useMemo(() => {
-    if (!historical || !draftReady || historical.sessionId !== navigationSession?.id) return;
-    if (historical.kind === "origin") return navigationSession.tracker.originLocation();
-    if (historical.kind === "document" && historical.entryKey)
+    if (!historical || !draftReady || historical.sessionId !== navigationSession?.id) {
+      return;
+    }
+
+    if (historical.kind === "origin") {
+      return navigationSession.tracker.originLocation();
+    }
+
+    if (historical.kind === "document" && historical.entryKey) {
       return navigationSession.tracker.entryLocation(
         historical.entryKey,
         historical.restoreReading,
       );
+    }
   }, [historical, navigationSession, draftReady]);
+
   const historicalLocation =
     page?.id &&
     historical?.deviceId === target.deviceId &&
@@ -134,57 +153,90 @@ export function Files({
     historical.requestId !== appliedHistoricalId
       ? historicalPosition
       : undefined;
+
   const position =
     routeLocation ??
     historicalLocation ??
     (pending?.pageId === page?.id && pending?.path === page?.path ? pending?.position : undefined);
+
   useEffect(() => {
     const opened = (event: PopStateEvent) => {
-      if (navigationIntent(event) !== "view") setPending(undefined);
+      if (navigationIntent(event) !== "view") {
+        setPending(undefined);
+      }
     };
+
     window.addEventListener("popstate", opened);
+
     return () => window.removeEventListener("popstate", opened);
   }, []);
+
   useEffect(() => {
     setPending((current) => {
-      if (!current) return current;
-      if (route.query.file !== current.path || route.query.line !== undefined) return undefined;
-      if (current.pageId !== undefined) return current.pageId === page?.id ? current : undefined;
-      if (page?.path === current.path && route.query.draft === page.draftId && contentVisible)
+      if (!current) {
+        return current;
+      }
+
+      if (route.query.file !== current.path || route.query.line !== undefined) {
+        return undefined;
+      }
+
+      if (current.pageId !== undefined) {
+        return current.pageId === page?.id ? current : undefined;
+      }
+
+      if (page?.path === current.path && route.query.draft === page.draftId && contentVisible) {
         return { ...current, pageId: page.id };
+      }
+
       return current;
     });
   }, [contentVisible, page, pending, route.query.file, route.query.draft, route.query.line]);
+
   useEffect(() => {
-    if (!contentVisible || !page || !draft) return;
+    if (!contentVisible || !page || !draft) {
+      return;
+    }
+
     const target = { deviceId: device.id, workspaceId: workspace.id };
     const current = currentRoute();
+
     if (
       current.tool === "files" &&
       isWorkspaceRoute(current, target) &&
       current.query.file === page.path &&
       current.query.draft !== draft.id
-    )
+    ) {
       updateWorkspaceQuery(target, { file: draft.path, draft: draft.id }, { replace: true });
+    }
   }, [contentVisible, page, draft, device.id, workspace.id]);
+
   function resolvePath(requested: string, actual: string, loadedDraft?: Draft) {
-    if (!page || page.path !== requested) return;
+    if (!page || page.path !== requested) {
+      return;
+    }
+
     if (actual !== requested) {
       onResolvePath(page.id, requested, actual);
+
       setPending((current) =>
         current?.pageId === page.id && current.path === requested
           ? { ...current, path: actual }
           : current,
       );
     }
+
     const current = currentRoute();
+
     if (
       current.tool !== "files" ||
       !isWorkspaceRoute(current, target) ||
       current.query.file !== requested ||
       current.query.draft !== page.draftId
-    )
+    ) {
       return;
+    }
+
     updateWorkspaceQuery(
       target,
       {
@@ -195,6 +247,7 @@ export function Files({
       { replace: true },
     );
   }
+
   return (
     <FileBrowser
       memory={memory}
@@ -206,12 +259,15 @@ export function Files({
       navigationHost={navigationHost}
       onShowNavigationResults={showNavigationResults}
       onCloseNavigation={() => {
-        if (!mobile) draftView.current?.focus();
+        if (!mobile) {
+          draftView.current?.focus();
+        }
       }}
       onOpenFile={(request) => {
         onOpenContent(request.focusContent);
         if (request.kind === "lookup") {
           const destinationDraft = store.find({ ...target, path: request.path }, request.draftId);
+
           openFileLocation(
             {
               ...target,
@@ -224,6 +280,7 @@ export function Files({
         } else {
           // The open notification consumes the old request before installing this position.
           showFile({ ...target, path: request.path }, undefined, request.keepSearch);
+
           setPending(
             request.position ? { path: request.path, position: request.position } : undefined,
           );
@@ -255,8 +312,10 @@ export function Files({
               historical.entryKey
                 ? (reading) => {
                     const session = memory.fileNavigation?.session;
-                    if (session?.id === historical.sessionId)
+
+                    if (session?.id === historical.sessionId) {
                       session.tracker.captureReading(historical.entryKey!, reading);
+                    }
                   }
                 : undefined
             }
@@ -275,17 +334,28 @@ export function Files({
             }
             onLocationFinished={(applied, focusEditor) => {
               setPending((current) => (current?.position === applied ? undefined : current));
-              if (applied === historicalLocation) setAppliedHistoricalId(historical!.requestId);
-              if (!mobile && applied === historicalLocation) focusEditor?.();
-              if (applied !== routeLocation || !page) return;
+              if (applied === historicalLocation) {
+                setAppliedHistoricalId(historical!.requestId);
+              }
+
+              if (!mobile && applied === historicalLocation) {
+                focusEditor?.();
+              }
+
+              if (applied !== routeLocation || !page) {
+                return;
+              }
+
               const current = currentRoute();
+
               if (
                 current.tool === "files" &&
                 isWorkspaceRoute(current, target) &&
                 current.query.file === page.path &&
                 current.query.line === queryLine
-              )
+              ) {
                 updateWorkspaceQuery(target, { line: undefined }, { replace: true });
+              }
             }}
             unavailable={!enabled ? t(($) => $.common[displayState(device).text]) : undefined}
           />

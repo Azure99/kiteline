@@ -17,7 +17,9 @@ const readiness: ReadinessOptions = { timeoutMs: 5000, intervalMs: 10 };
 
 async function createScenarioDirectory(): Promise<string> {
   const root: string = await mkdtemp(join(tmpdir(), "kiteline-watch-budget-"));
+
   onTestFinished((): Promise<void> => rm(root, { recursive: true, force: true }));
+
   return root;
 }
 
@@ -39,8 +41,11 @@ function repository(id: string, rootPath: string, metadata: string): Repo {
 
 function directoryPaths(parent: string, prefix: string, count: number): string[] {
   const paths: string[] = [];
-  for (let index: number = 0; index < count; index++)
+
+  for (let index: number = 0; index < count; index++) {
     paths.push(join(parent, `${prefix}-${index}`));
+  }
+
   return paths;
 }
 
@@ -55,9 +60,11 @@ async function runScenario<Input extends WatchBudgetInput>(
     ],
     { timeout: 15_000 },
   );
+
   const observed: Extract<WatchBudgetObservation, { scenario: Input["scenario"] }> = JSON.parse(
     result.stdout,
   );
+
   return observed;
 }
 
@@ -81,6 +88,7 @@ test.skipIf(process.platform !== "linux")(
     const limited: Workspace = workspace("limited", join(root, "limited"));
     const metadata: string = join(root, "metadata");
     const nativeWatchLimit: number = 12;
+
     const observed: Extract<WatchBudgetObservation, { scenario: "owners" }> = await runScenario({
       scenario: "owners",
       nativeWatchLimit,
@@ -108,9 +116,11 @@ test.skipIf(process.platform !== "linux")(
     expect(observed.degraded.nativeWatches).toEqual(expect.any(Number));
     expect(observed.degraded.nativeWatches).toBeLessThanOrEqual(nativeWatchLimit);
     expect(statusEvents(observed.reconciled, limited.id, "normal")).toEqual([]);
+
     expect(observed.reconciled.events).toContainEqual(
       expect.objectContaining({ type: "workspace.changed", workspaceId: normal.id }),
     );
+
     expect(statusEvents(observed.restored, limited.id, "normal")).not.toEqual([]);
     expect(observed.closed).toBe(0);
   },
@@ -124,6 +134,7 @@ test.skipIf(process.platform !== "linux")(
     const parent: Workspace = workspace("parent", join(root, "project"));
     const child: Workspace = workspace("child", join(parent.path, "child"));
     const metadata: string = join(root, "metadata");
+
     const observed: Extract<WatchBudgetObservation, { scenario: "shared" }> = await runScenario({
       scenario: "shared",
       nativeWatchLimit: 8,
@@ -144,13 +155,16 @@ test.skipIf(process.platform !== "linux")(
       expect(statusEvents(observed.initial, owner.id, "normal")).not.toEqual([]);
       expect(statusEvents(observed.degraded, owner.id, "degraded")).not.toEqual([]);
     }
+
     expect(observed.degraded.nativeWatches).toBe(0);
+
     expect(
       observed.reconciled.events.filter(
         (event: WorkspaceEvent): boolean =>
           event.type === "watch.status" && event.status === "normal",
       ),
     ).toEqual([]);
+
     expect(observed.closed).toBe(0);
   },
   20_000,
@@ -163,6 +177,7 @@ test.skipIf(process.platform !== "linux")(
     const normal: Workspace = workspace("normal", join(root, "normal"));
     const limited: Workspace = workspace("limited", join(root, "limited"));
     const metadata: string = join(normal.path, "metadata");
+
     const observed: Extract<WatchBudgetObservation, { scenario: "metadata-boundary" }> =
       await runScenario({
         scenario: "metadata-boundary",
@@ -185,9 +200,11 @@ test.skipIf(process.platform !== "linux")(
     expect(statusEvents(observed.degraded, limited.id, "degraded")).not.toEqual([]);
     expect(statusEvents(observed.reconciled, normal.id, "degraded")).toEqual([]);
     expect(observed.reconciled.nativeWatches).toBe(observed.degraded.nativeWatches);
+
     expect(observed.reconciled.events).toContainEqual(
       expect.objectContaining({ type: "workspace.changed", workspaceId: normal.id }),
     );
+
     expect(observed.closed).toBe(0);
   },
   20_000,
@@ -199,11 +216,14 @@ test.skipIf(process.platform !== "linux")(
     const root: string = await createScenarioDirectory();
     const project: string = join(root, "project");
     const literalDirectories: string[] = [];
+
     for (let slashCount: number = 1; slashCount <= 6; slashCount++) {
       literalDirectories.push(join(project, `a${"\\".repeat(slashCount)}b`));
     }
+
     const missing: Workspace = workspace("missing", join(root, "missing", "middle", "project"));
     const nativeWatchLimit: number = 4;
+
     const observed: Extract<WatchBudgetObservation, { scenario: "paths" }> = await runScenario({
       scenario: "paths",
       nativeWatchLimit,

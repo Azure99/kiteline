@@ -31,6 +31,7 @@ export function UpgradeDialog({
   const [upgrade, setUpgrade] = useState<Upgrade>();
   const [platform, setPlatform] = useState<AgentPlatform | undefined>(initialPlatform);
   const { copied, error: copyError, copy, pending } = useCopyFeedback();
+
   const { error, refresh } = useRead({
     enabled: true,
     read: ({ signal }) => api<Upgrade>("/api/agent/upgrade-command", { signal }),
@@ -41,11 +42,14 @@ export function UpgradeDialog({
 
   const command = platform && upgrade?.commands[platform];
   const visibleCopyError = copyError?.id === command ? copyError?.error : undefined;
+
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open) onClose();
+        if (!open) {
+          onClose();
+        }
       }}
     >
       <DialogContent finalFocus={trigger}>

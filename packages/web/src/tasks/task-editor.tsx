@@ -37,6 +37,7 @@ export const scheduleSelectClass =
   "min-h-9 w-full min-w-0 rounded border border-border bg-background px-2 text-sm max-desk:min-h-11";
 
 type TaskEditorError = { kind: "cwdRequired" } | { kind: "request"; cause: unknown };
+
 type SchedulePreview = { timezone: string; nextRunAts: string[] };
 
 export function TaskEditor({
@@ -79,45 +80,65 @@ export function TaskEditor({
   const [uncertain, setUncertain] = useState(false);
   const [conflict, setConflict] = useState(false);
   const alive = useRef(true);
+
   useEffect(() => {
     alive.current = true;
+
     return () => {
       alive.current = false;
       currentRequest.current?.abort();
     };
   }, []);
+
   const schedule = useMemo(
     () => formSchedule(form, task?.schedule, initialOnce.current),
     [form, task?.schedule],
   );
+
   useEffect(() => {
     setPreview(undefined);
   }, [deviceId, schedule, timezone]);
+
   let unchangedOncePreview: SchedulePreview | undefined;
+
   if (schedule?.kind === "once" && baseline) {
     const unchanged = sameSchedule(baseline.schedule, schedule);
     const elapsed = new Date(schedule.at).valueOf() <= Date.now();
-    if (unchanged && elapsed)
+
+    if (unchanged && elapsed) {
       unchangedOncePreview = { timezone: timezone || baseline.timezone, nextRunAts: [] };
+    }
   }
+
   const preview = unchangedOncePreview ?? receivedPreview;
+
   const { error: previewReadError, handle: previewRead } = useRead({
     enabled: !!schedule && enabled && unchangedOncePreview === undefined,
     resource,
     dependencies: [deviceId, schedule, timezone, baseline?.schedule, baseline?.timezone],
     read: async ({ signal, wait }) => {
-      if (!schedule) throw new Error("A task schedule is required for preview");
+      if (!schedule) {
+        throw new Error("A task schedule is required for preview");
+      }
+
       await wait(250);
+
       return rpc(deviceId, "tasks.preview", { schedule, timezone: timezone || undefined }, signal);
     },
     receive(value) {
       setPreview(value);
     },
   });
+
   const previewError = unchangedOncePreview ? undefined : previewReadError;
+
   async function readCurrent(): Promise<void> {
-    if (!enabled || readingCurrent || busy) return;
+    if (!enabled || readingCurrent || busy) {
+      return;
+    }
+
     const request = new AbortController();
+
     currentRequest.current = request;
     setReadingCurrent(true);
     setCurrentError(undefined);
@@ -126,32 +147,53 @@ export function TaskEditor({
         signal: request.signal,
         request: (signal) => rpc(deviceId, "tasks.get", { taskId }, signal),
       });
-      if (!alive.current || currentRequest.current !== request) return;
+
+      if (!alive.current || currentRequest.current !== request) {
+        return;
+      }
+
       setBaseline(result);
       setCurrent(result);
       if (!baseline) {
-        if (!cwd) setCwd(result.cwd);
-        if (!timezone) setTimezone(result.timezone);
+        if (!cwd) {
+          setCwd(result.cwd);
+        }
+
+        if (!timezone) {
+          setTimezone(result.timezone);
+        }
       }
+
       setUncertain(false);
       setConflict(false);
       setError(undefined);
     } catch (cause) {
-      if (alive.current && currentRequest.current === request) setCurrentError(cause);
+      if (alive.current && currentRequest.current === request) {
+        setCurrentError(cause);
+      }
     } finally {
       if (currentRequest.current === request) {
         currentRequest.current = undefined;
-        if (alive.current) setReadingCurrent(false);
+        if (alive.current) {
+          setReadingCurrent(false);
+        }
       }
     }
   }
+
   async function save(): Promise<void> {
-    if (!schedule || !enabled || busy || uncertain || textTooLong) return;
-    if (baseline && !cwd) {
-      setError({ kind: "cwdRequired" });
+    if (!schedule || !enabled || busy || uncertain || textTooLong) {
       return;
     }
+
+    if (baseline && !cwd) {
+      setError({ kind: "cwdRequired" });
+
+      return;
+    }
+
     const finish = previewRead.beginWrite();
+
     currentRequest.current?.abort();
     currentRequest.current = undefined;
     setReadingCurrent(false);
@@ -165,28 +207,42 @@ export function TaskEditor({
         timezone: timezone || preview?.timezone,
         schedule,
       };
-      if (baseline)
+
+      if (baseline) {
         await rpc(deviceId, "tasks.update", {
           taskId,
           expectedRevision: baseline.revision,
           changes: taskChanges(baseline, input),
         });
-      else await rpc(deviceId, "tasks.create", { taskId, input });
-      if (alive.current) onSaved(deviceId, taskId);
+      } else {
+        await rpc(deviceId, "tasks.create", { taskId, input });
+      }
+
+      if (alive.current) {
+        onSaved(deviceId, taskId);
+      }
     } catch (cause) {
       setError({ kind: "request", cause });
-      if (cause instanceof ApiError && cause.outcome === "unknown") setUncertain(true);
-      if (cause instanceof ApiError && cause.code === "conflict") setConflict(true);
+      if (cause instanceof ApiError && cause.outcome === "unknown") {
+        setUncertain(true);
+      }
+
+      if (cause instanceof ApiError && cause.code === "conflict") {
+        setConflict(true);
+      }
     } finally {
       setBusy(false);
       void finish();
     }
   }
+
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !busy) onClose();
+        if (!open && !busy) {
+          onClose();
+        }
       }}
     >
       <DialogContent>

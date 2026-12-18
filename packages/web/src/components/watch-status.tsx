@@ -15,6 +15,7 @@ export function WatchStatus({
   onDismiss?: () => void;
 }): ReactElement | null {
   const { t } = useTranslation();
+
   return reason !== undefined ? (
     <div
       className={

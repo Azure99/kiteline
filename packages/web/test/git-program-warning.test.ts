@@ -38,10 +38,12 @@ test.each([
   },
 ])("program warning wording in $language with $names", async ({ language, names, expected }) => {
   const translation = createInstance();
+
   await translation.init({ resources, lng: language, interpolation: { escapeValue: false } });
   expect(programWarningMessage(translation.t, names)).toBe(expected);
   expect(programWarningMessage(translation.t, [])).toBeUndefined();
 });
+
 const application: Workspace = {
   id: "application",
   name: "Application",
@@ -143,6 +145,7 @@ test("a notice without program status does not imply a program is working or wai
     receivedAt: Date.parse("2026-12-15T08:00:00Z"),
     notice: { state: "blocked", title: "Earlier permission request", body: "Approve the command?" },
   };
+
   const statuses = new Map<string, WorkspaceStatus>([
     [
       `${deviceId}/${application.id}`,
@@ -165,16 +168,19 @@ test("a notice without program status does not imply a program is working or wai
 
 test("only terminals on this device in known equal, enclosing, or enclosed workspaces warn", () => {
   const projects: Workspace = { id: "projects", name: "Projects", path: "/projects" };
+
   const library: Workspace = {
     id: "library",
     name: "Library",
     path: "/projects/application/packages/library",
   };
+
   const sibling: Workspace = {
     id: "application-backup",
     name: "Backup",
     path: "/projects/application-backup",
   };
+
   const statuses = new Map<string, WorkspaceStatus>([
     [
       `${deviceId}/${projects.id}`,
@@ -370,6 +376,7 @@ test("all qualifying terminal names retain the existing workspace and terminal o
     name: "Library",
     path: "/projects/application/packages/library",
   };
+
   const statuses = new Map<string, WorkspaceStatus>([
     [
       `${deviceId}/${library.id}`,

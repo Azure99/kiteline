@@ -47,6 +47,7 @@ export function useWorkPages(
   const [state, setState] = useState<WorkPagesState>(() => memory.pages ?? { items: [] });
   const path = currentPath();
   const previousPath = useRef<string>(undefined);
+
   const draftFor = (page: WorkPage) =>
     page.kind === "file"
       ? drafts.find(
@@ -56,56 +57,80 @@ export function useWorkPages(
             (page.draftId ? draft.id === page.draftId : !!page.path && draft.path === page.path),
         )
       : undefined;
+
   function navigateTo(page?: WorkPage, options: NavigationOptions = {}) {
-    if (options.replace && options.intent !== "view") clearFileNavigationHistory();
+    if (options.replace && options.intent !== "view") {
+      clearFileNavigationHistory();
+    }
+
     if (page?.kind === "file") {
       const draft = draftFor(page);
-      if (draft) showDraft(draft, options);
-      else
+
+      if (draft) {
+        showDraft(draft, options);
+      } else {
         navigateWorkspace(
           target,
           "files",
           { file: page.path, draft: undefined, search: undefined },
           options,
         );
+      }
     } else if (page) {
       navigateWorkspace(target, "git", { repo: page.repoId, search: undefined }, options);
-    } else
+    } else {
       updateWorkspaceQuery(
         target,
         { file: undefined, draft: undefined },
         { replace: true, intent: "open" },
       );
+    }
   }
+
   function reconcileDraftIdentities() {
     let next = state;
+
     for (const page of state.items) {
-      if (page.kind !== "file") continue;
+      if (page.kind !== "file") {
+        continue;
+      }
+
       const draft = draftFor(page);
-      if (page.draftId && !draft) next = closePage(next, page.id);
-      else if (draft) {
-        if (page.draftId !== draft.id || page.path !== draft.path)
+
+      if (page.draftId && !draft) {
+        next = closePage(next, page.id);
+      } else if (draft) {
+        if (page.draftId !== draft.id || page.path !== draft.path) {
           next = {
             ...next,
             items: next.items.map((item) =>
               item.id === page.id ? { ...page, draftId: draft.id, path: draft.path } : item,
             ),
           };
+        }
       }
     }
+
     return next;
   }
+
   const consumeWorkspacePages = useEffectEvent(() => {
     let next = reconcileDraftIdentities();
     let selectedByRoute = false;
+
     if (path !== previousPath.current) {
       previousPath.current = path;
       const historical = history.state?.workPage;
+
       if (route.tool === "files" && (route.query.file || route.query.draft)) {
         selectedByRoute = true;
         const draft = store.find({ ...target, path: route.query.file ?? "" }, route.query.draft);
         let draftId = draft?.id;
-        if (draftId === undefined && !route.query.file) draftId = route.query.draft;
+
+        if (draftId === undefined && !route.query.file) {
+          draftId = route.query.draft;
+        }
+
         next = openPage(next, filePage(draft?.path ?? route.query.file ?? "", draftId));
       } else if (
         historical?.workspace === key &&
@@ -115,42 +140,57 @@ export function useWorkPages(
         next = { ...next, active: historical.id };
       }
     }
+
     if (!selectedByRoute && next.active !== state.active) {
       navigateTo(
         next.items.find((page) => page.id === next.active),
         { replace: true },
       );
     }
-    if (next !== state) setState(next);
+
+    if (next !== state) {
+      setState(next);
+    }
+
     memory.pages = next;
     // History identifies only tabs still open in this page, not a persisted diff URL.
     history.replaceState({ ...history.state, workPage: { workspace: key, id: next.active } }, "");
   });
+
   useLayoutEffect(() => {
     consumeWorkspacePages();
   }, [state, drafts, path]);
+
   function select(page: WorkPage, options: NavigationOptions = {}) {
     setState({ ...state, active: page.id });
     navigateTo(page, options);
   }
+
   function close(page: WorkPage): void {
     const draft = draftFor(page);
+
     if (draft) {
       requestCloseDraft(store, draft);
+
       return;
     }
+
     applyPageClose(requestClosePage(state, page.id));
   }
+
   function applyPageClose(next: WorkPagesState): void {
     setState(next);
-    if (state.active !== next.active)
+    if (state.active !== next.active) {
       navigateTo(
         next.items.find((item) => item.id === next.active),
         { replace: true },
       );
+    }
   }
+
   function openDiff(repo: Repo, diff: DiffTarget): void {
     const id = diffPageId(repo.id, diff);
+
     setState(
       openPage(state, {
         kind: "diff",
@@ -160,8 +200,10 @@ export function useWorkPages(
         target: diff,
       }),
     );
+
     navigateWorkspace(target, "git", { repo: repo.id, search: undefined });
   }
+
   function resolvePath(pageId: string, from: string, to: string) {
     setState((old) => ({
       ...old,
@@ -172,6 +214,7 @@ export function useWorkPages(
       ),
     }));
   }
+
   return {
     ...state,
     activePage: state.items.find((item) => item.id === state.active),
@@ -185,7 +228,9 @@ export function useWorkPages(
       setState({ ...state, closingComment: undefined });
     },
     discardCommentAndClose(): void {
-      if (state.closingComment) applyPageClose(closePage(state, state.closingComment));
+      if (state.closingComment) {
+        applyPageClose(closePage(state, state.closingComment));
+      }
     },
   };
 }

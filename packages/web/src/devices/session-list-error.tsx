@@ -39,21 +39,28 @@ export function useSessionListErrorPresentation(
   sources: Readonly<Record<string, SessionListErrorSource>>,
 ): SessionListErrorPresentation {
   const [hosts, setHosts] = useState<ObservedHost[]>([]);
+
   const mountHost = useCallback((host: SessionListErrorHost) => {
     setHosts((previous) => [...previous, { host }]);
+
     return () => setHosts((previous) => previous.filter((entry) => entry.host !== host));
   }, []);
+
   const observeHost = useCallback(
     (host: SessionListErrorHost, intersection: BodyIntersection | undefined) => {
       setHosts((previous) =>
         previous.map((entry) => {
-          if (entry.host !== host) return entry;
+          if (entry.host !== host) {
+            return entry;
+          }
+
           return { host, intersection };
         }),
       );
     },
     [],
   );
+
   return { sources, hosts, mountHost, observeHost };
 }
 
@@ -79,11 +86,16 @@ export function SessionListErrorSlot({
   const content = useRef<HTMLDivElement>(null);
   const mount = presentation?.mountHost;
   const observe = presentation?.observeHost;
+
   const mountSlot = useCallback(
     (element: HTMLDivElement | null) => {
       slot.current = element;
-      if (!element || !mount) return;
+      if (!element || !mount) {
+        return;
+      }
+
       const unmount = mount({ deviceId, location, element });
+
       return () => {
         slot.current = null;
         unmount();
@@ -91,51 +103,75 @@ export function SessionListErrorSlot({
     },
     [deviceId, location, mount],
   );
+
   const source = presentation?.sources[deviceId];
   const error = source?.error;
   const deviceHosts = presentation?.hosts.filter((entry) => entry.host.deviceId === deviceId) ?? [];
+
   const orderedHosts = locationOrder.flatMap((kind) =>
     deviceHosts.filter((entry) => entry.host.location === kind).reverse(),
   );
+
   const ownEntry = orderedHosts.find((entry) => entry.host.element === slot.current);
   const host = ownEntry?.host;
   let showError = host !== undefined && error !== undefined;
+
   for (const entry of orderedHosts) {
-    if (entry === ownEntry) break;
+    if (entry === ownEntry) {
+      break;
+    }
+
     const intersection = entry.intersection;
+
     if (!intersection || intersection.error !== error) {
       showError = false;
       break;
     }
+
     if (intersection.visible) {
       showError = false;
       break;
     }
   }
+
   const intersection = ownEntry?.intersection;
+
   const clipped =
     intersection !== undefined && intersection.error === error && !intersection.visible;
+
   const hasFollowingHost = ownEntry !== undefined && ownEntry !== orderedHosts.at(-1);
   const hideForHandoff = clipped && hasFollowingHost;
+
   useLayoutEffect(() => {
-    if (!showError || !host || !observe || !content.current) return;
+    if (!showError || !host || !observe || !content.current) {
+      return;
+    }
+
     let active = true;
+
     const observer = new IntersectionObserver(
       (entries) => {
         const latestEntry = entries.at(-1);
-        if (!active || !latestEntry) return;
+
+        if (!active || !latestEntry) {
+          return;
+        }
+
         observe(host, { error, visible: latestEntry.intersectionRatio > 0 });
       },
       // Crossing from zero-area edge contact into visible text must notify too.
       { threshold: Number.EPSILON },
     );
+
     observer.observe(content.current);
+
     return () => {
       active = false;
       observer.disconnect();
       observe(host, undefined);
     };
   }, [error, host, observe, showError]);
+
   return (
     <div ref={mountSlot} className={className} role="alert">
       {showError && (
@@ -169,6 +205,7 @@ export function SessionListError({
   contentRef?: Ref<HTMLDivElement>;
 }): ReactNode {
   const { t } = useTranslation();
+
   return (
     <>
       <div ref={contentRef} className="min-w-0 flex-1 break-words">

@@ -10,7 +10,10 @@ export function checkControlSends(connections: Connections, socket: WebSocket) {
   // @ts-expect-error JSON serialization alone does not enforce the control-envelope budget
   connections.sendEncoded(socket, JSON.stringify({ type: "rpc.cancel", id: "request" }));
   const text = encodeControl({ type: "rpc.cancel", id: "request" });
+
   // @ts-expect-error callers must handle a control envelope that exceeds the size limit
   connections.sendEncoded(socket, text);
-  if (text !== undefined) connections.sendEncoded(socket, text);
+  if (text !== undefined) {
+    connections.sendEncoded(socket, text);
+  }
 }

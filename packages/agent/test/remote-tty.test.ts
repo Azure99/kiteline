@@ -21,9 +21,13 @@ import {
 } from "../../terminal-recorder/test/support/terminal.js";
 
 const cleanups: (() => Promise<unknown> | void)[] = [];
+
 afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  for (const cleanup of cleanups.splice(0).reverse()) {
+    await cleanup();
+  }
 }, 60000);
+
 const polling = { timeout: 5000, interval: 20 };
 
 async function fixture(): Promise<{
@@ -64,32 +68,40 @@ async function fixture(): Promise<{
   tmuxSocket: string;
 }> {
   const server = await serverFixture();
+
   cleanups.push(server.close);
   const root = await terminalDirectory();
+
   cleanups.push(() => removeTerminalDirectory(root));
   await mkdir(join(root, "run"));
   const binding = server.store.newBinding();
   const identity = { ...server.store.bind(binding.code, "TTY test"), server: server.origin };
   const agent = new Agent(testConfig(root, { shell: terminalShell }), identity);
+
   cleanups.push(() => agent.close());
   const workspace = await agent.metadata.add(root);
+
   await agent.start();
   await expect.poll(() => server.app.connections.devices()[0]?.status, polling).toBe("online");
+
   const session = await agent.sessions.create(
     { workspaceId: workspace.id },
     new AbortController().signal,
   );
+
   const credential = server.store.createCredential("Attach", [identity.deviceId], null);
   const credentials = { server: server.origin, token: credential.token };
   const api = client(credentials);
   const params = { workspaceId: workspace.id, sessionId: session.id };
   const headers = { origin: server.origin, authorization: `Bearer ${credential.token}` };
+
   function channelUrl(ready: ChannelReady) {
     return (
       server.origin.replace("http:", "ws:") +
       versionedPath(`/api/channels/${ready.channelId}/terminal`)
     );
   }
+
   function prepare(mode: "tty" | "web", extra: Record<string, unknown> = {}) {
     return api.post<ChannelReady>(
       `/api/devices/${identity.deviceId}/channels`,
@@ -101,32 +113,49 @@ async function fixture(): Promise<{
       "read-error",
     );
   }
+
   async function connect(mode: "tty" | "web", ready: ChannelReady) {
     const socket = new WebSocket(channelUrl(ready), { headers });
+
     cleanups.push(() => socket.terminate());
     let output = "";
     let consumed = 0;
     let acknowledge = true;
     const frames: Record<string, unknown>[] = [];
     const order: string[] = [];
+
     socket.on("message", (data, binary) => {
       const frame = binary ? undefined : (JSON.parse(data.toString()) as Record<string, unknown>);
-      if (binary) output += data.toString();
-      else frames.push(frame!);
+
+      if (binary) {
+        output += data.toString();
+      } else {
+        frames.push(frame!);
+      }
+
       order.push(binary ? "bytes" : String(frame!.type));
       let credit = 0;
+
       if (mode === "tty") {
-        if (binary) credit = Buffer.byteLength(data as Buffer);
+        if (binary) {
+          credit = Buffer.byteLength(data as Buffer);
+        }
       } else if (frame?.type !== "error" && frame?.type !== "input.error") {
         credit = terminalOutputCost(Buffer.byteLength(data as Buffer));
       }
+
       if (credit && socket.readyState === WebSocket.OPEN) {
         consumed += credit;
-        if (acknowledge) socket.send(JSON.stringify({ type: "consumed", bytes: consumed }));
+        if (acknowledge) {
+          socket.send(JSON.stringify({ type: "consumed", bytes: consumed }));
+        }
       }
     });
+
     const closed = once(socket, "close");
+
     await once(socket, "open");
+
     return {
       socket,
       frames,
@@ -143,9 +172,11 @@ async function fixture(): Promise<{
       },
     };
   }
+
   async function open(mode: "tty" | "web", extra: Record<string, unknown> = {}) {
     return connect(mode, await prepare(mode, extra));
   }
+
   return {
     agent,
     root,
@@ -164,16 +195,22 @@ async function fixture(): Promise<{
 function holdTtyStart() {
   const start = TtyBridge.start;
   let release!: () => void;
+
   const delivery = new Promise<void>((resolve) => {
     release = resolve;
   });
+
   let created: TtyBridge | undefined;
+
   const held = vi.spyOn(TtyBridge, "start").mockImplementation(async (...args) => {
     const bridge = await start(...args);
+
     created = bridge;
     await delivery;
+
     return bridge;
   });
+
   return { created: () => created, release, restore: () => held.mockRestore() };
 }
 
@@ -182,13 +219,17 @@ test("TTY uses CLI credentials, shares the existing pane with Web, and detaches 
   const pane = () => tmux(f.tmuxSocket, ["display-message", "-p", "#{pane_pid} #{pane_dead}"]);
   const before = await pane();
   const web = await f.open("web", { mode: undefined });
+
   await expect.poll(() => web.frames.some((frame) => frame.type === "ready"), polling).toBe(true);
   web.socket.send(JSON.stringify({ type: "resize", cols: 0, rows: 24 }));
+
   await expect
     .poll(() => web.frames, polling)
     .toContainEqual(expect.objectContaining({ type: "input.error", code: "invalid_argument" }));
+
   expect(web.socket.readyState).toBe(WebSocket.OPEN);
   const tty = await f.open("tty");
+
   tty.socket.send(
     Buffer.from(
       nodeCommand("require('node:fs').writeFileSync('shared.txt', process.argv[1] + '\\n')", [
@@ -196,17 +237,22 @@ test("TTY uses CLI credentials, shares the existing pane with Web, and detaches 
       ]) + "\r",
     ),
   );
+
   await expect.poll(tty.output, polling).toContain("\x1b");
+
   await expect
     .poll(() => readFile(join(f.root, "shared.txt")), polling)
     .toEqual(Buffer.from("中文\n"));
+
   tty.socket.send(JSON.stringify({ type: "resize", cols: 93, rows: 31 }));
+
   await expect
     .poll(
       () => tmux(f.tmuxSocket, ["display-message", "-p", "#{pane_width}x#{pane_height}"]),
       polling,
     )
     .toBe("93x31\n");
+
   tty.socket.send(Buffer.from([2, 100]));
   await tty.closed;
   expect(tty.frames).toContainEqual({ type: "ended", exitCode: 0 });
@@ -214,67 +260,90 @@ test("TTY uses CLI credentials, shares the existing pane with Web, and detaches 
   web.socket.send(Buffer.from(nodeCommand("process.stdout.write('AFTER-CLI\\n')") + "\r"));
   await expect.poll(web.output, polling).toContain("AFTER-CLI\r\n");
   const second = await f.open("tty");
+
   await expect.poll(second.output, polling).toContain("AFTER-CLI");
   second.socket.terminate();
   await second.closed;
   const cancelled = await f.open("tty");
+
   cancelled.socket.terminate();
   await cancelled.closed;
+
   await expect
     .poll(() => tmux(f.tmuxSocket, ["list-clients", "-F", "#{client_control_mode}"]), polling)
     .toBe("1\n");
+
   expect(await pane()).toBe(before);
 }, 15000);
 
 test("recorder failure closes an attached Web display while TTY keeps the same pane", async () => {
   const f = await fixture();
+
   const pane = () =>
     tmux(f.tmuxSocket, ["display-message", "-p", "#{pane_id} #{pane_pid} #{pane_dead}"]);
+
   const before = await pane();
+
   await expect(f.open("tty", { workspaceId: "other", rows: 0 })).rejects.toMatchObject({
     code: "not_found",
   });
+
   await expect(f.open("tty", { rows: 0 })).rejects.toMatchObject({ code: "invalid_argument" });
   const web = await f.open("web");
+
   await expect.poll(() => web.frames.some((frame) => frame.type === "ready"), polling).toBe(true);
   const reservedWeb = await f.prepare("web");
   const tty = await f.open("tty");
+
   await expect.poll(tty.output, polling).toContain("\x1b");
   process.kill(f.agent.sessions.recorder.pid!, "SIGKILL");
+
   await expect
     .poll(
       () => f.agent.sessions.list().sessions.find((item) => item.id === f.session.id)?.webStatus,
       polling,
     )
     .toBe("unavailable");
+
   await web.closed;
+
   expect(web.frames).toContainEqual(
     expect.objectContaining({ type: "error", code: "recording_unavailable" }),
   );
+
   expect(tty.socket.readyState).toBe(WebSocket.OPEN);
+
   tty.socket.send(
     Buffer.from(nodeCommand("require('node:fs').writeFileSync('retained.txt', 'retained')") + "\r"),
   );
+
   await expect
     .poll(() => readFile(join(f.root, "retained.txt"), "utf8").catch(() => ""), polling)
     .toBe("retained");
+
   expect(await pane()).toBe(before);
   expect(await f.api.cancelChannel(reservedWeb.channelId)).toEqual({ found: false });
   expect((await f.rejectedJoin(reservedWeb)).status).toBe(404);
   await expect(f.open("web")).rejects.toMatchObject({ code: "recording_unavailable" });
+
   await expect(f.open("web", { mode: "invalid" })).rejects.toMatchObject({
     code: "invalid_argument",
   });
+
   await expect(f.open("web", { history: "invalid" })).rejects.toMatchObject({
     code: "invalid_argument",
   });
+
   const second = await f.open("tty");
+
   await expect.poll(second.output, polling).toContain("\x1b");
   second.socket.send(JSON.stringify({ type: "consumed", bytes: Number.MAX_SAFE_INTEGER }));
   await second.closed;
+
   expect(second.frames).toContainEqual(
     expect.objectContaining({ type: "error", code: "invalid_argument" }),
   );
+
   tty.socket.send(Buffer.from([2, 100]));
   await tty.closed;
   expect(tty.frames).toContainEqual({ type: "ended", exitCode: 0 });
@@ -285,13 +354,17 @@ test.each(["web", "tty"] as const)(
   async (mode) => {
     const f = await fixture();
     const ready = await f.prepare(mode);
+
     await f.agent.sessions.end({ workspaceId: f.params.workspaceId, sessionId: f.session.id });
     expect(f.agent.sessions.list().sessions).toEqual([]);
     const display = await f.connect(mode, ready);
+
     await display.closed;
+
     expect(display.frames).toContainEqual(
       expect.objectContaining({ type: "error", code: "not_found" }),
     );
+
     expect(display.frames.some((frame) => frame.type === "restore.begin")).toBe(false);
     expect(display.output()).toBe("");
   },
@@ -300,17 +373,23 @@ test.each(["web", "tty"] as const)(
 
 test("cancelling a TTY before bridge delivery stops its client while the pane and Web continue", async () => {
   const f = await fixture();
+
   const pane = () =>
     tmux(f.tmuxSocket, ["display-message", "-p", "#{pane_id} #{pane_pid} #{pane_dead}"]);
+
   const before = await pane();
   const web = await f.open("web");
+
   await expect.poll(() => web.frames.some((frame) => frame.type === "ready"), polling).toBe(true);
   const held = holdTtyStart();
+
   try {
     const ready = await f.prepare("tty");
     const tty = await f.connect("tty", ready);
+
     await expect.poll(held.created, polling).toBeDefined();
     const clients = () => tmux(f.tmuxSocket, ["list-clients", "-F", "#{client_control_mode}"]);
+
     await expect.poll(async () => (await clients()).split("\n"), polling).toContain("0");
     tty.socket.terminate();
     await tty.closed;
@@ -334,24 +413,32 @@ test.skipIf(process.platform === "win32")(
   async () => {
     const f = await fixture();
     const held = holdTtyStart();
+
     try {
       const tty = await f.open("tty");
+
       await expect.poll(held.created, polling).toBeDefined();
+
       const clients = () =>
         tmux(f.tmuxSocket, ["list-clients", "-F", "#{?client_control_mode,,#{client_pid}}"]);
+
       await expect.poll(async () => (await clients()).trim(), polling).not.toBe("");
       const clientPid = Number((await clients()).trim());
       const bridge = held.created()!;
       const stop = bridge.stop.bind(bridge);
       let bridgeStopped = false;
+
       const stopped = vi.spyOn(bridge, "stop").mockImplementation(async () => {
         await stop();
         bridgeStopped = true;
       });
+
       let agentClosed = false;
+
       const closing = f.agent.close().then(() => {
         agentClosed = true;
       });
+
       void closing.catch(() => {});
       try {
         await tty.closed;
@@ -380,11 +467,13 @@ test.skipIf(process.platform === "win32")(
 
 test("ending blocks live RPCs while end observations wait and Web attaches to the existing pane", async () => {
   const f = await fixture();
+
   const before = await tmux(f.tmuxSocket, [
     "display-message",
     "-p",
     "#{pane_id} #{pane_pid} #{pane_dead}",
   ]);
+
   const recorder = f.agent.sessions.recorder;
   const original = recorder.request.bind(recorder);
   const originalEnd = recorder.endSession.bind(recorder);
@@ -392,27 +481,35 @@ test("ending blocks live RPCs while end observations wait and Web attaches to th
   const gate = new Promise<void>((resolve) => (release = resolve));
   let endRequested = false;
   const requests: RecorderCall[] = [];
+
   recorder.request = async <T>(message: RecorderCall): Promise<T> => {
     requests.push(message);
+
     return original<T>(message);
   };
+
   const endSpy = vi.spyOn(recorder, "endSession").mockImplementation(async (...args) => {
     if (args[0] === f.session.id) {
       endRequested = true;
       await gate;
     }
+
     return originalEnd(...args);
   });
+
   const ending = f.agent.sessions.end({
     workspaceId: f.params.workspaceId,
     sessionId: f.session.id,
   });
+
   void ending.catch(() => {});
   let observationsCompleted = 0;
   let observations: Promise<PromiseSettledResult<unknown>[]> | undefined;
+
   try {
     await expect.poll(() => endRequested, polling).toBe(true);
     const beforeRejected = requests.length;
+
     observations = Promise.allSettled(
       [
         f.agent.dispatch("sessions.snapshot", f.params, new AbortController().signal),
@@ -427,7 +524,8 @@ test("ending blocks live RPCs while end observations wait and Web attaches to th
         }),
       ),
     );
-    for (const method of ["sessions.send", "sessions.resize"])
+
+    for (const method of ["sessions.send", "sessions.resize"]) {
       await expect(
         f.agent.dispatch(
           method,
@@ -435,12 +533,16 @@ test("ending blocks live RPCs while end observations wait and Web attaches to th
           new AbortController().signal,
         ),
       ).rejects.toMatchObject({ code: "recording_unavailable" });
+    }
+
     expect(requests).toHaveLength(beforeRejected);
     expect(observationsCompleted).toBe(0);
     const web = await f.open("web");
+
     await expect.poll(() => web.frames.some((frame) => frame.type === "ready"), polling).toBe(true);
     expect(observationsCompleted).toBe(0);
     expect(requests.filter(({ type }) => type === "snapshot" || type === "wait")).toEqual([]);
+
     expect(
       await tmux(f.tmuxSocket, ["display-message", "-p", "#{pane_id} #{pane_pid} #{pane_dead}"]),
     ).toBe(before);
@@ -450,12 +552,18 @@ test("ending blocks live RPCs while end observations wait and Web attaches to th
     endSpy.mockRestore();
     await ending;
   }
-  if (!observations) throw new Error("Expected the pending terminal observations");
+
+  if (!observations) {
+    throw new Error("Expected the pending terminal observations");
+  }
+
   const results = await observations;
+
   expect(results[0]).toMatchObject({
     status: "fulfilled",
     value: { reason: "ended", explicit: true },
   });
+
   expect(results[1]).toEqual(results[0]);
   expect(f.agent.sessions.list().sessions).toEqual([]);
 }, 15000);
@@ -463,24 +571,30 @@ test("ending blocks live RPCs while end observations wait and Web attaches to th
 test("a channel drains its credit-blocked tail and ended after the session leaves the list", async () => {
   const f = await fixture();
   const web = await f.open("web");
+
   await expect.poll(() => web.frames.some((frame) => frame.type === "ready"), polling).toBe(true);
   const tail = "\nTAIL-AFTER-REMOVAL\n";
+
   const body = Buffer.concat([
     Buffer.alloc(terminalOutstandingBytes + limits.dataChunkBytes, 120),
     Buffer.from(tail),
   ]);
+
   expect(body.length).toBeLessThan(limits.terminalDisplayBytes);
   await writeFile(join(f.root, "tail.bin"), body);
   web.holdAcknowledgements();
   const beforeCost = web.receivedCost();
+
   await tmux(f.tmuxSocket, [
     "send-keys",
     "-l",
     nodeCommand("process.stdout.write(require('node:fs').readFileSync('tail.bin'))") + "; exit 23",
   ]);
+
   await tmux(f.tmuxSocket, ["send-keys", "Enter"]);
   await expect.poll(() => f.agent.sessions.list().sessions, polling).toEqual([]);
   const heldCost = web.receivedCost() - beforeCost;
+
   expect(heldCost).toBeGreaterThan(terminalOutstandingBytes - limits.dataChunkBytes);
   expect(heldCost).toBeLessThanOrEqual(terminalOutstandingBytes);
   expect(web.socket.readyState).toBe(WebSocket.OPEN);
@@ -498,6 +612,7 @@ test.skipIf(process.platform === "win32")(
   "blocked native input has a finite failure and cleanup without ending the pane",
   async () => {
     const f = await fixture();
+
     const bridge = await TtyBridge.start(
       f.tmuxSocket,
       { cols: 80, rows: 24, term: "xterm-256color" },
@@ -505,16 +620,24 @@ test.skipIf(process.platform === "win32")(
       () => {},
       () => {},
     );
+
     cleanups.push(() => bridge.stop());
+
     const clients = () =>
       tmux(f.tmuxSocket, ["list-clients", "-F", "#{?client_control_mode,,#{client_pid}}"]);
+
     await expect.poll(async () => (await clients()).trim(), polling).not.toBe("");
     const pid = Number((await clients()).trim());
+
     process.kill(pid, "SIGSTOP");
     const data = Buffer.alloc(64 * 1024, 120);
+
     expect(() => {
-      for (let count = 0; count < 32; count++) bridge.input(data);
+      for (let count = 0; count < 32; count++) {
+        bridge.input(data);
+      }
     }).toThrow("Terminal input backlog exceeds the limit");
+
     await bridge.stop();
     await expect.poll(async () => (await clients()).trim(), polling).toBe("");
     expect(() => process.kill(pid, 0)).toThrow();

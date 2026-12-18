@@ -13,14 +13,19 @@ const connection = vi.hoisted(() => {
   const state: Pick<BrowserConnectionSnapshot, "status"> & { device?: Device } = {
     status: "connected",
   };
+
   return state;
 });
+
 const reading = vi.hoisted(() => {
   const state: { busy: boolean; error?: unknown } = { busy: false };
+
   return state;
 });
+
 vi.mock("../src/devices/use-device-connection-status", async () => {
   const { deviceDisplayState } = await import("../src/devices/device-display-state");
+
   return {
     useDeviceDisplayStates: () => (device: Device | string) =>
       deviceDisplayState(
@@ -29,6 +34,7 @@ vi.mock("../src/devices/use-device-connection-status", async () => {
       ),
   };
 });
+
 vi.mock("../src/lib/use-read", () => ({
   useRead: () => ({ ...reading, refresh: async () => {} }),
 }));
@@ -69,19 +75,24 @@ test.each([
 ] as const)("an unread file displays only $label when unavailable", async (example) => {
   await setLanguagePreference("en");
   connection.status = example.connection;
+
   connection.device = {
     id: "device",
     name: "Device",
     status: example.status,
     lastSeenAt: null,
   };
-  if ("mismatch" in example && example.mismatch)
+
+  if ("mismatch" in example && example.mismatch) {
     connection.device.release = {
       agentVersion: "old",
       serverVersion: "new",
       observedAt: "2026-12-10T00:00:00Z",
     };
+  }
+
   const markup = content();
+
   expect(markup).toContain(example.label);
   expect(markup.match(/role="status"/g)).toHaveLength(1);
   expect(markup).not.toContain("No text open");
@@ -93,6 +104,7 @@ test("an online file retains its reading status and download action", async () =
   connection.device = { id: "device", name: "Device", status: "online", lastSeenAt: null };
   reading.busy = true;
   const markup = content();
+
   expect(markup).toContain("Reading");
   expect(markup.match(/<button[^>]*aria-label="Retry"[^>]*>/)?.[0]).toContain('disabled=""');
   expect(markup).toContain('aria-label="Download file"');
@@ -104,6 +116,7 @@ test("an explicit read error remains visible with the online file actions", asyn
   connection.device = { id: "device", name: "Device", status: "online", lastSeenAt: null };
   reading.error = new ApiError("permission_denied", "The file cannot be read");
   const markup = content();
+
   expect(markup).toContain('role="alert"');
   expect(markup).toContain("The file cannot be read");
   expect(markup).toContain("No text open");

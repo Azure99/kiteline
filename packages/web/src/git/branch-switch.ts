@@ -22,7 +22,11 @@ export function switchBranch({
       t(($) => $.git.switchConfirm, { name: branch.name }),
       programWarning,
     );
-    if (!window.confirm(confirmation)) return;
+
+    if (!window.confirm(confirmation)) {
+      return;
+    }
   }
+
   return actions.run(target, "git.branch.switch", { name: branch.name, refOid: branch.oid });
 }

@@ -29,6 +29,7 @@ export function CliDialog({
   const [availability, setAvailability] = useState<CliSessionAvailability>();
   const displayState = useDeviceDisplayStates();
   const device = devices.find((entry) => entry.id === target?.deviceId);
+
   const observation = useRead<CliSessionAvailability | undefined>({
     enabled:
       !!target &&
@@ -43,7 +44,10 @@ export function CliDialog({
       device?.lastSeenAt,
     ],
     read: async ({ signal }) => {
-      if (!target) return;
+      if (!target) {
+        return;
+      }
+
       try {
         const result = await rpc(
           target.deviceId,
@@ -51,11 +55,15 @@ export function CliDialog({
           { workspaceId: target.session.workspaceId, sessionId: target.session.id, tail: 0 },
           signal,
         );
+
         return result.reason === "ended"
           ? { status: "ended", exitCode: result.exitCode }
           : { status: "running" };
       } catch (error) {
-        if (error instanceof ApiError && error.code === "not_found") return { status: "missing" };
+        if (error instanceof ApiError && error.code === "not_found") {
+          return { status: "missing" };
+        }
+
         throw error;
       }
     },
@@ -63,28 +71,44 @@ export function CliDialog({
       setAvailability(value);
     },
   });
+
   useEffect(() => {
-    if (!target || step !== "attach") return;
+    if (!target || step !== "attach") {
+      return;
+    }
+
     const changed = (event: WindowEventMap["kiteline:event"]): void => {
       const message = event.detail;
+
       if (
         message.type === "sessions.changed" &&
         message.deviceId === target.deviceId &&
         message.workspaceId === target.session.workspaceId
-      )
+      ) {
         observation.handle.queueRefresh();
+      }
     };
+
     window.addEventListener("kiteline:event", changed);
+
     return () => window.removeEventListener("kiteline:event", changed);
   }, [target, step, observation.handle]);
+
   const attach = () => setStep("attach");
+
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (open) return;
-        if (target && step === "setup") attach();
-        else onClose();
+        if (open) {
+          return;
+        }
+
+        if (target && step === "setup") {
+          attach();
+        } else {
+          onClose();
+        }
       }}
     >
       {step === "setup" ? (

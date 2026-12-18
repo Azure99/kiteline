@@ -20,6 +20,7 @@ export class TaskHistory {
     const firstPage = await rpc(this.deviceId, "runs.list", { taskId: this.taskId }, signal);
     let items = firstPage.items;
     let total = firstPage.total;
+
     while (items.length < Math.min(targetLength, total)) {
       const page = await rpc(
         this.deviceId,
@@ -27,9 +28,11 @@ export class TaskHistory {
         { taskId: this.taskId, offset: items.length },
         signal,
       );
+
       items = [...items, ...page.items];
       total = page.total;
     }
+
     return { items, total };
   }
 

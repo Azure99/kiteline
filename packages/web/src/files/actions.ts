@@ -10,13 +10,22 @@ export function blockedBySave(
   kind: "copy" | "move" | "delete",
   items: readonly CopyItem[],
 ) {
-  if (kind === "copy") return false;
+  if (kind === "copy") {
+    return false;
+  }
+
   for (const item of items) {
-    if (store.savingWithin(deviceId, workspaceId, item.path)) return true;
+    if (store.savingWithin(deviceId, workspaceId, item.path)) {
+      return true;
+    }
+
     if (kind === "move" && item.collision === "replace") {
-      if (store.savingWithin(deviceId, workspaceId, item.targetPath)) return true;
+      if (store.savingWithin(deviceId, workspaceId, item.targetPath)) {
+        return true;
+      }
     }
   }
+
   return false;
 }
 
@@ -25,11 +34,15 @@ export async function renameFile(
   { deviceId, workspaceId, path }: FileTarget,
   newName: string,
 ) {
-  if (store.savingWithin(deviceId, workspaceId, path))
+  if (store.savingWithin(deviceId, workspaceId, path)) {
     throw new ApiError("busy", "A file save is still in progress", "failed");
+  }
+
   const change = store.capture(deviceId, workspaceId, path);
   const result = await rpc(deviceId, "files.rename", { workspaceId, path, newName });
+
   void store.rename(result.from, result.to, change);
+
   return result;
 }
 
@@ -41,13 +54,16 @@ export async function operateFiles(
   request: { id: string; signal: AbortSignal },
 ): Promise<{ items: FileItemResult[]; error?: unknown }> {
   const submitted = items.map((item) => ({ ...item }));
+
   const changes = new Map(
     kind === "copy"
       ? []
       : submitted.map((item) => [item.path, store.capture(deviceId, workspaceId, item.path)]),
   );
+
   const params = { workspaceId, items: submitted };
   let operation: RpcArguments<"files.copy" | "files.move" | "files.delete">;
+
   if (kind === "delete") {
     operation = [
       "files.delete",
@@ -59,12 +75,17 @@ export async function operateFiles(
   } else {
     operation = ["files.move", params, request.signal];
   }
+
   let result: FileItemResult[];
   let error: unknown;
+
   try {
-    if (blockedBySave(store, { deviceId, workspaceId }, kind, submitted))
+    if (blockedBySave(store, { deviceId, workspaceId }, kind, submitted)) {
       throw new ApiError("busy", "A file save is still in progress", "failed");
+    }
+
     const reply = await rpcReply(deviceId, request.id, operation);
+
     result =
       reply.result?.items ??
       submitted.map((item) => ({
@@ -72,23 +93,37 @@ export async function operateFiles(
         targetPath: item.targetPath,
         outcome: reply.outcome,
       }));
-    if (reply.outcome !== "succeeded") error = apiError(reply.error, reply.outcome, reply.result);
+
+    if (reply.outcome !== "succeeded") {
+      error = apiError(reply.error, reply.outcome, reply.result);
+    }
   } catch (reason) {
     result = submitted.map((item) => ({
       path: item.path,
       targetPath: item.targetPath,
       outcome: reason instanceof ApiError && reason.outcome !== "unknown" ? "failed" : "unknown",
     }));
+
     error = reason;
   }
+
   for (const item of result) {
     const change = changes.get(item.path);
-    if (!change) continue;
+
+    if (!change) {
+      continue;
+    }
+
     if (item.outcome === "succeeded") {
-      if (kind === "move") void store.rename(item.path, item.targetPath!, change);
-      else store.deleted(change);
-    } else if (item.outcome === "partial" || item.outcome === "unknown")
+      if (kind === "move") {
+        void store.rename(item.path, item.targetPath!, change);
+      } else {
+        store.deleted(change);
+      }
+    } else if (item.outcome === "partial" || item.outcome === "unknown") {
       void store.checkMissing(deviceId, workspaceId, change);
+    }
   }
+
   return { items: result, error };
 }

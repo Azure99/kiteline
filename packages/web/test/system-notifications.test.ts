@@ -3,6 +3,7 @@ import type { BrowserEvent, TerminalNotice } from "@kiteline/shared/protocol";
 import { afterEach, beforeEach, expect, test, vi, type Mock } from "vitest";
 
 const hooks = vi.hoisted(() => ({ useEffect: vi.fn(), useRef: vi.fn() }));
+
 vi.mock("react", async (importOriginal) => ({
   ...(await importOriginal<typeof import("react")>()),
   useEffect: hooks.useEffect,
@@ -12,6 +13,7 @@ vi.mock("react", async (importOriginal) => ({
 
 let mountNotifications: typeof import("../src/terminal/system-notifications").useSystemNotifications;
 const target = { deviceId: "device", workspaceId: "workspace", sessionId: "session" };
+
 const notice = (
   noticeId: string,
   receivedAt: number,
@@ -24,11 +26,13 @@ const notice = (
   name: "Terminal",
   notice: { title: noticeId, body: "Server notification", state },
 });
+
 const cleared = { type: "notice.cleared", ...target, noticeId: "N1" } satisfies BrowserEvent;
 
 type WorkerMessage =
   | { type: "clear-all" }
   | { type: "clear" | "notice"; report: { noticeId?: string } };
+
 interface Registration {
   active?: { postMessage(message: WorkerMessage): void };
   installing?: EventTarget & { state: string };
@@ -38,23 +42,31 @@ interface Registration {
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (cause: unknown) => void;
+
   const promise = new Promise<T>((done, fail) => {
     resolve = done;
     reject = fail;
   });
+
   return { promise, resolve, reject };
 }
 
 const unmounts: (() => void)[] = [];
+
 beforeEach(async () => {
   vi.clearAllMocks();
   vi.resetModules();
+
   ({ useSystemNotifications: mountNotifications } = await import(
     "../src/terminal/system-notifications"
   ));
 });
+
 afterEach(() => {
-  for (const unmount of unmounts.splice(0)) unmount();
+  for (const unmount of unmounts.splice(0)) {
+    unmount();
+  }
+
   vi.unstubAllGlobals();
 });
 
@@ -74,16 +86,20 @@ function fixture(): {
 } {
   const posts: WorkerMessage[] = [];
   const update = vi.fn(async () => {});
+
   const current: Registration = {
     active: { postMessage: (message) => posts.push(message) },
     update,
   };
+
   const register = vi.fn(async () => current);
   const getRegistration = vi.fn(async (): Promise<Registration | undefined> => current);
   const browser = new EventTarget();
   const serviceWorker = Object.assign(new EventTarget(), { register, getRegistration });
+
   vi.stubGlobal("window", browser);
   vi.stubGlobal("navigator", { serviceWorker });
+
   return {
     current,
     update,
@@ -96,18 +112,22 @@ function fixture(): {
     mount(onError = vi.fn(), enabled = true) {
       const seen = { current: new Map<string, string>() };
       let cleanup: (() => void) | undefined;
+
       const unmount = () => {
         cleanup?.();
         cleanup = undefined;
       };
+
       const setEnabled = (next: boolean) => {
         unmount();
         hooks.useRef.mockReturnValueOnce(seen);
         mountNotifications(next, [], onError);
         cleanup = hooks.useEffect.mock.lastCall![0]();
       };
+
       setEnabled(enabled);
       unmounts.push(unmount);
+
       return { unmount, setEnabled };
     },
     recovered() {
@@ -127,10 +147,12 @@ function fixture(): {
 test("a remount keeps an old queued clear before the new notice and cancels the old show", async () => {
   const page = fixture();
   const registration = deferred<Registration>();
+
   page.register.mockImplementation(() => registration.promise);
   const oldError = vi.fn();
   const newError = vi.fn();
   const old = page.mount(oldError);
+
   page.receive(notice("N1", 1));
   page.receive(cleared);
   await setImmediate();
@@ -143,10 +165,12 @@ test("a remount keeps an old queued clear before the new notice and cancels the 
 
   registration.resolve(page.current);
   await setImmediate();
+
   expect(page.deliveries()).toEqual([
     ["clear", "N1"],
     ["notice", "N2"],
   ]);
+
   expect(oldError).not.toHaveBeenCalled();
   expect(newError).not.toHaveBeenCalled();
 });
@@ -155,6 +179,7 @@ test("a remount waits for an old clear already awaiting getRegistration", async 
   const page = fixture();
   const registration = deferred<Registration>();
   const old = page.mount();
+
   await setImmediate();
   page.getRegistration.mockImplementationOnce(() => registration.promise);
   page.receive(cleared);
@@ -168,6 +193,7 @@ test("a remount waits for an old clear already awaiting getRegistration", async 
 
   registration.resolve(page.current);
   await setImmediate();
+
   expect(page.deliveries()).toEqual([
     ["clear", "N1"],
     ["notice", "N2"],
@@ -179,10 +205,12 @@ test.each([false, true])(
   async (remount) => {
     const page = fixture();
     const registration = deferred<Registration>();
+
     page.register.mockImplementationOnce(() => registration.promise);
     const oldError = vi.fn();
     const newError = vi.fn();
     const old = page.mount(oldError);
+
     page.receive(notice("N1", 1));
     page.receive(cleared);
     await setImmediate();
@@ -190,17 +218,25 @@ test.each([false, true])(
       old.unmount();
       page.mount(newError);
     }
+
     page.receive(notice("N2", 2));
 
     const failure = new Error("Registration failed");
+
     registration.reject(failure);
     await setImmediate();
+
     expect(page.deliveries()).toEqual([
       ["clear", "N1"],
       ["notice", "N2"],
     ]);
-    if (remount) expect(oldError).not.toHaveBeenCalled();
-    else expect(oldError).toHaveBeenCalledExactlyOnceWith(failure);
+
+    if (remount) {
+      expect(oldError).not.toHaveBeenCalled();
+    } else {
+      expect(oldError).toHaveBeenCalledExactlyOnceWith(failure);
+    }
+
     expect(newError).not.toHaveBeenCalled();
   },
 );
@@ -209,6 +245,7 @@ test.each([undefined, "blocked"] as const)(
   "a replayed %s report stays deduplicated across live completion and error reports",
   async (state) => {
     const page = fixture();
+
     page.mount();
     page.receive(notice("N1", 1, state));
     page.receive({ type: "notices.reset" });
@@ -218,7 +255,9 @@ test.each([undefined, "blocked"] as const)(
       page.receive(notice(live, 2, live));
       page.receive(notice("N1", 1, state));
     }
+
     await setImmediate();
+
     expect(page.deliveries()).toEqual([
       ["notice", "N1"],
       ["notice", "done"],
@@ -232,6 +271,7 @@ test.each([undefined, "blocked"] as const)(
 test("turning notifications off closes cards and suppresses delivery until enabled again", async () => {
   const page = fixture();
   const mounted = page.mount();
+
   page.receive(notice("N1", 1));
   await setImmediate();
   mounted.setEnabled(false);
@@ -248,6 +288,7 @@ test("turning notifications off closes cards and suppresses delivery until enabl
 
 test("an enabled mount checks for an update once without registering a worker", async () => {
   const page = fixture();
+
   page.mount();
   await setImmediate();
   expect(page.getRegistration).toHaveBeenCalledExactlyOnceWith("/notification-worker/");
@@ -262,12 +303,14 @@ test("an enabled mount checks for an update once without registering a worker", 
 test("disabled mounts and absent registrations do not attempt an update", async () => {
   const page = fixture();
   const disabled = page.mount(vi.fn(), false);
+
   await setImmediate();
   expect(page.update).not.toHaveBeenCalled();
   expect(page.deliveries()).toEqual([["clear-all"]]);
   disabled.unmount();
   page.getRegistration.mockResolvedValueOnce(undefined);
   const onError = vi.fn();
+
   page.mount(onError);
   await setImmediate();
   expect(page.update).not.toHaveBeenCalled();
@@ -277,8 +320,10 @@ test("disabled mounts and absent registrations do not attempt an update", async 
 test("update and worker failures report their cause to the page", async () => {
   const page = fixture();
   const failure = new Error("Update download failed");
+
   page.update.mockRejectedValueOnce(failure);
   const onError = vi.fn();
+
   page.mount(onError);
   await setImmediate();
   expect(onError).toHaveBeenCalledExactlyOnceWith(failure);
@@ -289,8 +334,10 @@ test("update and worker failures report their cause to the page", async () => {
 test("a redundant installation fails its show and later clears and shows continue", async () => {
   const page = fixture();
   const installing = Object.assign(new EventTarget(), { state: "installing" });
+
   page.register.mockResolvedValueOnce({ installing, update: page.update });
   const onError = vi.fn();
+
   page.mount(onError);
   page.receive(notice("N1", 1));
   await setImmediate();
@@ -300,9 +347,11 @@ test("a redundant installation fails its show and later clears and shows continu
   page.receive(cleared);
   page.receive(notice("N2", 2));
   await setImmediate();
+
   expect(onError).toHaveBeenCalledExactlyOnceWith(
     new Error("Notification worker failed to install"),
   );
+
   expect(page.deliveries()).toEqual([
     ["clear", "N1"],
     ["notice", "N2"],
@@ -311,8 +360,10 @@ test("a redundant installation fails its show and later clears and shows continu
 
 test("a worker update lost to the network retries after recovery without a banner", async () => {
   const page = fixture();
+
   page.update.mockRejectedValueOnce(new TypeError("Failed to fetch"));
   const errors = vi.fn();
+
   page.mount(errors);
   await setImmediate();
   expect(errors).not.toHaveBeenCalled();

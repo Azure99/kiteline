@@ -9,6 +9,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 const taskId = "scheduled-task";
 const pageEntries = taskLimits.pageEntries;
+
 const allRuns: TaskRunSummary[] = Array.from({ length: pageEntries * 3 }, (_, index) => ({
   id: `run-${index}`,
   taskId,
@@ -22,12 +23,15 @@ test("More targets survive failed retries and connection recovery, and are consu
   const offsets: number[] = [];
   let retainedRuns = allRuns;
   let rejectPages = true;
+
   await serveRpc(
     (request, response) => {
       const offset = Number(request.params.offset ?? 0);
+
       offsets.push(offset);
       if (offset > 0 && rejectPages) {
         response.setHeader("content-type", "application/json");
+
         response.end(
           JSON.stringify({
             id: request.id,
@@ -35,8 +39,10 @@ test("More targets survive failed retries and connection recovery, and are consu
             error: { code: "busy", message: "History is busy" },
           }),
         );
+
         return;
       }
+
       succeed(response, request, {
         items: retainedRuns.slice(offset, offset + pageEntries),
         offset,
@@ -45,15 +51,19 @@ test("More targets survive failed retries and connection recovery, and are consu
     },
     async () => {
       const events = new EventTarget();
+
       const controller = new ReadController({
         visible: () => true,
         subscribe(recover) {
           events.addEventListener("recover", recover);
+
           return () => events.removeEventListener("recover", recover);
         },
       });
+
       const pages = new TaskHistory("device", taskId);
       let shown: TaskHistoryResult | undefined;
+
       const handle = controller.register({
         enabled: true,
         read: ({ signal }) => pages.read(shown?.items.length ?? 0, signal),
@@ -62,6 +72,7 @@ test("More targets survive failed retries and connection recovery, and are consu
           shown = history;
         },
       });
+
       try {
         await handle.idle();
         expect(shown?.items).toHaveLength(pageEntries);
@@ -83,6 +94,7 @@ test("More targets survive failed retries and connection recovery, and are consu
         await handle.refresh();
         expect(shown?.items).toHaveLength(pageEntries - 1);
         const beforeRefresh = offsets.length;
+
         retainedRuns = allRuns;
         await handle.refresh();
         expect(offsets.slice(beforeRefresh)).toEqual([0]);

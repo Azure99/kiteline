@@ -16,9 +16,12 @@ export function useFileBrowser(
   source: ReturnType<typeof createDirectoryPages>;
 } {
   const listed = useRef(onListed);
+
   listed.current = onListed;
   const resolved = useRef(onResolved);
+
   resolved.current = onResolved;
+
   const store = useMemo(
     () =>
       createDirectoryPages({
@@ -29,7 +32,10 @@ export function useFileBrowser(
       }),
     [deviceId, workspaceId],
   );
+
   const pages = useSyncExternalStore(store.subscribe, store.snapshot);
+
   useEffect(() => () => store.dispose(), [store]);
+
   return { pages, load: store.load, forget: store.forget, source: store };
 }

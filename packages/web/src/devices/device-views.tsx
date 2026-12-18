@@ -40,9 +40,11 @@ export function Home({
   const { t } = useTranslation();
   const displayState = useDeviceDisplayStates();
   const { status } = useBrowserConnection();
+
   const recentTargets = recents.flatMap((entry) => {
     const device = devices.find((item) => item.id === entry.deviceId);
     const workspace = device?.snapshot?.workspaces.find((item) => item.id === entry.workspaceId);
+
     return device && workspace ? [{ entry, device, workspace }] : [];
   });
 
@@ -54,6 +56,7 @@ export function Home({
           <div className="divide-y divide-border border-y border-border">
             {recentTargets.map(({ entry, device, workspace }) => {
               const ToolIcon = toolIcons[entry.lastTool];
+
               return (
                 <button
                   key={`${device.id}:${workspace.id}`}
@@ -127,6 +130,7 @@ export function Home({
     </section>
   );
 }
+
 export function DeviceDetail({
   device,
   actions,
@@ -145,11 +149,16 @@ export function DeviceDetail({
 
   const observation = sessions?.loaded ? sessions.sessions : undefined;
   const counts: Record<string, number> = {};
-  for (const session of observation ?? [])
+
+  for (const session of observation ?? []) {
     counts[session.workspaceId] = (counts[session.workspaceId] ?? 0) + 1;
+  }
+
   const observationStale = !displayState(device).operable || !sessions?.valid;
   const source = sessions?.read;
+
   useEffect(() => source?.observeVisible(), [source]);
+
   return (
     <section className="scroll-area overflow-auto p-5">
       <div className="mb-2 flex items-center gap-3">

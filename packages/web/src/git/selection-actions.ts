@@ -22,19 +22,28 @@ export function createChangeActions({
   function capture(paths: string[], sides: ChangeSide[]) {
     return selected.filter((item) => paths.includes(item.path) && sides.includes(item.side));
   }
+
   async function consumeAfterSuccess(
     captured: ChangeSelection[],
     pending: Promise<GitCompletion | undefined>,
   ) {
     const completion = await pending;
-    if (completion?.outcome === "succeeded") consume(captured);
+
+    if (completion?.outcome === "succeeded") {
+      consume(captured);
+    }
   }
+
   return {
     async index(paths: string[], kind: "stage" | "unstage") {
-      if (kind === "stage" && !confirmDiskVersion(store, target, repoPath, paths)) return;
+      if (kind === "stage" && !confirmDiskVersion(store, target, repoPath, paths)) {
+        return;
+      }
+
       const requestPaths = [...new Set(paths)];
       const sides: ChangeSide[] = kind === "stage" ? ["worktree", "conflict"] : ["staged"];
       const captured = capture(requestPaths, sides);
+
       await consumeAfterSuccess(
         captured,
         actions.run(target, kind === "stage" ? "git.stage" : "git.unstage", {
@@ -45,7 +54,9 @@ export function createChangeActions({
     async discard(review: GitReview, scope: DiscardScope) {
       const sides: ChangeSide[] =
         scope === "all" ? ["worktree", "staged", "conflict"] : ["worktree"];
+
       const captured = capture(review.paths, sides);
+
       await consumeAfterSuccess(
         captured,
         actions.run(target, "git.discard", {

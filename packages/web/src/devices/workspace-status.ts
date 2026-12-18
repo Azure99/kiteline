@@ -91,6 +91,7 @@ export class DeviceSessionState implements SessionReadPrerequisite {
       this.synchronizeDependencies();
       this.publish();
     });
+
     this.stopConnectionSubscription ??= this.connection.subscribe(this.updateConnection);
   }
 
@@ -98,12 +99,14 @@ export class DeviceSessionState implements SessionReadPrerequisite {
     const connection = this.connection.snapshot();
     const device = connection.devices?.find((entry) => entry.id === this.deviceId);
     const enabled = device?.status === "online";
+
     if (connection.status === "connected" && this.handle.enabled === enabled) {
       // The opened event starts reads after every prerequisite has been invalidated.
       this.handle.prepareConnectionUpdate(this.options({ enabled }));
     } else {
       this.updateEnabled({ enabled });
     }
+
     this.publish();
   };
 
@@ -111,6 +114,7 @@ export class DeviceSessionState implements SessionReadPrerequisite {
     const snapshot = this.handle.snapshot();
     const connection = this.connection.snapshot();
     const device = connection.devices?.find((entry) => entry.id === this.deviceId);
+
     return {
       sessions: this.sessions,
       loaded: this.loaded,
@@ -140,18 +144,23 @@ export class DeviceSessionState implements SessionReadPrerequisite {
 
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
+
     return () => this.listeners.delete(listener);
   }
 
   private publish(): void {
-    for (const listener of this.listeners) listener();
+    for (const listener of this.listeners) {
+      listener();
+    }
   }
 
   private mergeSession(session: Session): void {
     const exists = this.sessions.some((item) => item.id === session.id);
+
     this.sessions = exists
       ? this.sessions.map((item) => (item.id === session.id ? session : item))
       : [...this.sessions, session];
+
     this.synchronizeDependencies();
     this.publish();
   }
@@ -165,6 +174,7 @@ export class DeviceSessionState implements SessionReadPrerequisite {
   async createSession(workspaceId: string, shortcutId?: string): Promise<SessionCreation> {
     const finish = this.handle.beginWrite();
     const result: SessionCreation = {};
+
     try {
       result.session = await rpc(this.deviceId, "sessions.create", { workspaceId, shortcutId });
     } catch (error) {
@@ -176,14 +186,17 @@ export class DeviceSessionState implements SessionReadPrerequisite {
         "sessionId" in error.result
       ) {
         const knownId = error.result.sessionId;
+
         try {
           const confirmation = await rpc(this.deviceId, "sessions.list", { workspaceId });
+
           result.session = confirmation.sessions.find((session) => session.id === knownId);
         } catch (confirmationError) {
           const reason =
             confirmationError instanceof Error
               ? confirmationError.message
               : String(confirmationError);
+
           result.error = new ApiError(
             error.code,
             `${error.message}; session confirmation failed: ${reason}`,
@@ -195,9 +208,14 @@ export class DeviceSessionState implements SessionReadPrerequisite {
       }
     } finally {
       const session = result.session;
-      if (session) finish.commit(() => this.mergeSession(session));
+
+      if (session) {
+        finish.commit(() => this.mergeSession(session));
+      }
+
       void finish();
     }
+
     return result;
   }
 
@@ -208,6 +226,7 @@ export class DeviceSessionState implements SessionReadPrerequisite {
       | { kind: "end"; sessionId: string },
   ): Promise<void> {
     const finish = this.handle.beginWrite();
+
     try {
       if (change.kind === "rename") {
         const session = await rpc(this.deviceId, "sessions.rename", {
@@ -215,6 +234,7 @@ export class DeviceSessionState implements SessionReadPrerequisite {
           sessionId: change.sessionId,
           name: change.name,
         });
+
         finish.commit(() => this.mergeSession(session));
       } else {
         await rpc(this.deviceId, "sessions.end", { workspaceId, sessionId: change.sessionId });
@@ -227,11 +247,16 @@ export class DeviceSessionState implements SessionReadPrerequisite {
 
   observeVisible(): () => void {
     const observer = {};
+
     this.visibleObservers.add(observer);
     this.refreshTimer ??= setInterval(this.handle.queueRefresh, sessionRefreshIntervalMs);
+
     return () => {
       this.visibleObservers.delete(observer);
-      if (this.visibleObservers.size > 0) return;
+      if (this.visibleObservers.size > 0) {
+        return;
+      }
+
       clearInterval(this.refreshTimer);
       this.refreshTimer = undefined;
     };
@@ -243,7 +268,10 @@ export class DeviceSessionState implements SessionReadPrerequisite {
   }
 
   current(workspaceId: string, sessionId: string): boolean {
-    if (!this.handle.snapshot().valid) return false;
+    if (!this.handle.snapshot().valid) {
+      return false;
+    }
+
     return this.sessions.some(
       (session) =>
         session.workspaceId === workspaceId &&
@@ -274,7 +302,11 @@ export class DeviceSessionState implements SessionReadPrerequisite {
 
   register<T>(workspaceId: string, sessionId: string, options: ReadOptions<T>): ReadHandle {
     const handle = this.controller.register({ ...options, enabled: false });
-    if (options.enabled) this.update(handle, workspaceId, sessionId, options);
+
+    if (options.enabled) {
+      this.update(handle, workspaceId, sessionId, options);
+    }
+
     return handle;
   }
 
@@ -303,7 +335,9 @@ export class DeviceSessionState implements SessionReadPrerequisite {
     this.refreshTimer = undefined;
     this.visibleObservers.clear();
     this.listeners.clear();
-    for (const handle of this.dependencies.keys()) handle.detach();
+    for (const handle of this.dependencies.keys()) {
+      handle.detach();
+    }
   }
 }
 
@@ -318,16 +352,19 @@ export function useDeviceSessions(devices: Device[]): Record<string, DeviceSessi
     .map((device) => device.id)
     .sort()
     .join(",");
+
   const readers = useRef(new Map<string, DeviceSessionReader>());
   const [lists, setLists] = useState<Record<string, DeviceSessionState>>({});
 
   useEffect(() => {
     const active = readers.current;
+
     return () => {
       for (const reader of active.values()) {
         reader.unsubscribe();
         reader.state.dispose();
       }
+
       active.clear();
     };
   }, []);
@@ -335,41 +372,57 @@ export function useDeviceSessions(devices: Device[]): Record<string, DeviceSessi
   useEffect(() => {
     const active = readers.current;
     const ids = new Set(deviceIds ? deviceIds.split(",") : []);
+
     for (const [id, reader] of active) {
-      if (ids.has(id)) continue;
+      if (ids.has(id)) {
+        continue;
+      }
+
       reader.unsubscribe();
       reader.state.dispose();
       active.delete(id);
     }
+
     for (const deviceId of ids) {
       let reader = active.get(deviceId);
+
       if (!reader) {
         const state = new DeviceSessionState(deviceId);
+
         reader = {
           state,
           unsubscribe: state.subscribe(() => {
             setLists((previous) => ({ ...previous, [deviceId]: state }));
           }),
         };
+
         active.set(deviceId, reader);
       }
     }
+
     setLists((previous) =>
       Object.fromEntries(Object.entries(previous).filter(([id]) => ids.has(id))),
     );
+
     const changed = (event: WindowEventMap["kiteline:event"]) => {
       const message = event.detail;
-      if (message.type === "sessions.changed")
+
+      if (message.type === "sessions.changed") {
         active.get(message.deviceId)?.state.handle.queueRefresh();
+      }
     };
+
     window.addEventListener("kiteline:event", changed);
+
     return () => window.removeEventListener("kiteline:event", changed);
   }, [deviceIds]);
 
   const ids = new Set([...Object.keys(lists), ...readers.current.keys()]);
+
   return Object.fromEntries(
     [...ids].map((id): [string, DeviceSessions] => {
       const reader = readers.current.get(id)?.state;
+
       return [
         id,
         reader?.view() ?? {
@@ -398,6 +451,7 @@ export const isOpen = (state: State | undefined) => state === "error" || state =
  */
 export function leadState(states: readonly State[]) {
   const active = states.filter((state) => state !== "idle");
+
   return active.find(isOpen) ?? active[0];
 }
 
@@ -414,10 +468,15 @@ export function badgeCounts(status: WorkspaceStatus) {
     BadgeBucket,
     number
   >;
+
   for (const terminal of status.terminals) {
     const bucket = terminalBucket(terminal);
-    if (bucket) counts[bucket]++;
+
+    if (bucket) {
+      counts[bucket]++;
+    }
   }
+
   return counts;
 }
 
@@ -443,6 +502,7 @@ export function nextReminder(
       terminal.workspaceId === current.workspaceId &&
       terminal.sessionId === current.sessionId,
   );
+
   return terminals[(index + 1) % terminals.length];
 }
 
@@ -452,19 +512,30 @@ export function workspaceStatuses(
   reports: ReceivedReport[],
 ): Map<string, WorkspaceStatus> {
   const result = new Map<string, WorkspaceStatus>();
+
   for (const device of devices) {
     const list = lists[device.id];
     const offline = device.status !== "online";
     const stale = offline || !list?.usableAsCurrent;
+
     for (const workspace of device.snapshot?.workspaces ?? []) {
       const terminals: TerminalStatus[] = [];
+
       const workspaceReports = reports.filter(
         (report) => report.deviceId === device.id && report.workspaceId === workspace.id,
       );
+
       for (const session of list?.sessions ?? []) {
-        if (session.workspaceId !== workspace.id) continue;
+        if (session.workspaceId !== workspace.id) {
+          continue;
+        }
+
         const report = workspaceReports.find((item) => item.sessionId === session.id);
-        if (!session.programStatus?.states.length && !report) continue;
+
+        if (!session.programStatus?.states.length && !report) {
+          continue;
+        }
+
         terminals.push({
           deviceId: device.id,
           workspaceId: workspace.id,
@@ -476,15 +547,25 @@ export function workspaceStatuses(
           read: list?.read,
         });
       }
-      for (const report of workspaceReports)
-        if (!terminals.some((terminal) => terminal.sessionId === report.sessionId))
+
+      for (const report of workspaceReports) {
+        if (!terminals.some((terminal) => terminal.sessionId === report.sessionId)) {
           terminals.push({ ...report, current: false, report });
-      if (!terminals.length) continue;
+        }
+      }
+
+      if (!terminals.length) {
+        continue;
+      }
+
       const rank = (terminal: TerminalStatus) => {
         const bucket = terminalBucket(terminal);
+
         return bucket ? badgeBuckets.indexOf(bucket) : badgeBuckets.length;
       };
+
       terminals.sort((a, b) => rank(a) - rank(b));
+
       result.set(`${device.id}/${workspace.id}`, {
         device,
         terminals,
@@ -495,5 +576,6 @@ export function workspaceStatuses(
       });
     }
   }
+
   return result;
 }

@@ -7,6 +7,7 @@ import { serveRpc, succeed, type RpcRequest } from "./support/rpc-http";
 afterEach(() => vi.unstubAllGlobals());
 
 const olderCommitOid = "b".repeat(40);
+
 const initialCommit: Commit = {
   oid: "a".repeat(40),
   parents: [olderCommitOid],
@@ -14,6 +15,7 @@ const initialCommit: Commit = {
   time: "2026-12-16T00:00:00Z",
   subject: "Latest change",
 };
+
 const olderCommit: Commit = {
   ...initialCommit,
   oid: olderCommitOid,
@@ -24,11 +26,13 @@ const olderCommit: Commit = {
 test("a failed next page keeps the old page and retries the same anchor and offset", async () => {
   const requests: RpcRequest[] = [];
   let rejectNextPage = true;
+
   const firstPage: GitHistory = {
     commits: [initialCommit],
     anchorOid: initialCommit.oid,
     nextOffset: 1,
   };
+
   await serveRpc(
     (request, response) => {
       requests.push(request);
@@ -37,6 +41,7 @@ test("a failed next page keeps the old page and retries the same anchor and offs
       } else if (rejectNextPage) {
         rejectNextPage = false;
         response.setHeader("content-type", "application/json");
+
         response.end(
           JSON.stringify({
             id: request.id,
@@ -52,6 +57,7 @@ test("a failed next page keeps the old page and retries the same anchor and offs
       const pages = new HistoryPages("device", "workspace", "repository");
       const controller = new ReadController({ visible: () => true, subscribe: () => () => {} });
       let shown: HistoryPage | undefined;
+
       const handle = controller.register({
         enabled: true,
         read: (io) => pages.read(io),
@@ -60,6 +66,7 @@ test("a failed next page keeps the old page and retries the same anchor and offs
           shown = page;
         },
       });
+
       try {
         await handle.idle();
         expect(shown?.value).toEqual(firstPage);
@@ -69,6 +76,7 @@ test("a failed next page keeps the old page and retries the same anchor and offs
         expect(shown?.value).toEqual(firstPage);
         await handle.refresh();
         expect(shown?.value.commits).toEqual([olderCommit]);
+
         expect(requests.map((request) => request.params)).toEqual([
           { workspaceId: "workspace", repoId: "repository", offset: 0 },
           {
@@ -84,9 +92,11 @@ test("a failed next page keeps the old page and retries the same anchor and offs
             offset: 1,
           },
         ]);
+
         pages.previous();
         await handle.refresh();
         expect(shown?.value).toEqual(firstPage);
+
         expect(requests.at(-1)?.params).toEqual({
           workspaceId: "workspace",
           repoId: "repository",

@@ -14,16 +14,26 @@ export function createRpcServer(
   route?: (request: IncomingMessage, response: ServerResponse) => boolean,
 ): Server {
   return createServer((request, response) => {
-    if (route?.(request, response)) return;
+    if (route?.(request, response)) {
+      return;
+    }
+
     if (request.method === "DELETE") {
       response.setHeader("content-type", "application/json");
       response.end(JSON.stringify({}));
+
       return;
     }
+
     void (async () => {
       let body = "";
-      for await (const chunk of request) body += String(chunk);
+
+      for await (const chunk of request) {
+        body += String(chunk);
+      }
+
       const input = record(JSON.parse(body));
+
       handle(
         { id: string(input.id), method: string(input.method), params: record(input.params) },
         response,
@@ -51,6 +61,7 @@ export async function serveHttp(
     await run();
   } finally {
     server.closeAllConnections();
+
     await new Promise<void>((resolve, reject) =>
       server.close((error) => (error ? reject(error) : resolve())),
     );
@@ -59,14 +70,22 @@ export async function serveHttp(
 
 export function routeFetchToServer(server: Server, onResponse?: () => void): string {
   const address = server.address();
-  if (!address || typeof address === "string") throw new Error("No HTTP test address");
+
+  if (!address || typeof address === "string") {
+    throw new Error("No HTTP test address");
+  }
+
   const origin = `http://127.0.0.1:${address.port}`;
   const nativeFetch = globalThis.fetch;
+
   vi.stubGlobal("fetch", async (path: RequestInfo | URL, options?: RequestInit) => {
     const response = await nativeFetch(new URL(String(path), origin), options);
+
     onResponse?.();
+
     return response;
   });
+
   return origin;
 }
 

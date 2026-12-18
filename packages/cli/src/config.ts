@@ -17,11 +17,13 @@ export interface Credentials {
 
 export function serverOrigin(value: unknown): string {
   let url: URL;
+
   try {
     url = new URL(string(value, "server origin"));
   } catch {
     throw new CliInputError("invalid_argument", "Server must be an HTTP or HTTPS origin");
   }
+
   if (
     !["http:", "https:"].includes(url.protocol) ||
     url.username ||
@@ -29,11 +31,13 @@ export function serverOrigin(value: unknown): string {
     url.pathname !== "/" ||
     url.search ||
     url.hash
-  )
+  ) {
     throw new CliInputError(
       "invalid_argument",
       "Server must be an HTTP or HTTPS origin without a path or credentials",
     );
+  }
+
   return url.origin;
 }
 
@@ -45,9 +49,14 @@ async function jsonFile(path: string) {
   try {
     return record(await readJson(path));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    if (error instanceof SyntaxError)
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return undefined;
+    }
+
+    if (error instanceof SyntaxError) {
       throw new AppError("invalid_argument", `Invalid JSON in ${path}: ${error.message}`);
+    }
+
     throw error;
   }
 }
@@ -55,25 +64,33 @@ async function jsonFile(path: string) {
 type CredentialSource =
   | (Credentials & { source: "environment" })
   | (Credentials & { source: "file"; path: string });
+
 async function readCredentials(): Promise<CredentialSource> {
   const url = process.env.KITELINE_URL;
   const token = process.env.KITELINE_TOKEN;
+
   if (url !== undefined || token !== undefined) {
-    if (!url || !token)
+    if (!url || !token) {
       throw new AppError("invalid_argument", "Set KITELINE_URL and KITELINE_TOKEN together");
+    }
+
     return {
       server: serverOrigin(url),
       token: string(token, "token"),
       source: "environment" as const,
     };
   }
+
   const path = resolve(credentialsDirectory(), "credentials.json");
   const saved = await jsonFile(path);
-  if (!saved)
+
+  if (!saved) {
     throw new AppError(
       "unauthenticated",
       "No CLI credentials. Use auth login --server ORIGIN, or set KITELINE_URL and KITELINE_TOKEN together.",
     );
+  }
+
   return {
     server: serverOrigin(saved.server),
     token: string(saved.token, "token"),
@@ -92,6 +109,7 @@ export async function credentials(): Promise<CredentialSource> {
 
 export async function saveCredentials(value: Credentials): Promise<void> {
   const directory = credentialsDirectory();
+
   await mkdir(directory, { recursive: true, mode: 0o700 });
   await atomicJson(resolve(directory, "credentials.json"), value);
 }
@@ -99,16 +117,20 @@ export async function saveCredentials(value: Credentials): Promise<void> {
 export async function removeCredentials(
   value: Awaited<ReturnType<typeof credentials>>,
 ): Promise<void> {
-  if (value.source === "file") await rm(value.path, { force: true });
+  if (value.source === "file") {
+    await rm(value.path, { force: true });
+  }
 }
 
 interface DeviceTarget {
   deviceId: string;
 }
+
 interface WorkspaceTarget {
   deviceId: string;
   workspaceId: string;
 }
+
 interface SessionTarget extends WorkspaceTarget {
   sessionId: string;
 }
@@ -121,16 +143,22 @@ export async function target(
 ): Promise<DeviceTarget | WorkspaceTarget | SessionTarget> {
   try {
     const saved = (await jsonFile(resolve(process.cwd(), ".kiteline.json"))) ?? {};
+
     const deviceId = string(
       selection.device ?? saved.device,
       "device: run kiteline targets, then use --device or cwd .kiteline.json",
     );
-    if (selection.kind === "device") return { deviceId };
+
+    if (selection.kind === "device") {
+      return { deviceId };
+    }
+
     const workspaceId = string(
       selection.workspace ?? saved.workspace,
       "workspace: use --workspace or cwd .kiteline.json",
     );
-    if (selection.kind === "session")
+
+    if (selection.kind === "session") {
       return {
         deviceId,
         workspaceId,
@@ -139,6 +167,8 @@ export async function target(
           "session: use --session or cwd .kiteline.json",
         ),
       };
+    }
+
     return { deviceId, workspaceId };
   } catch (error) {
     throw CliInputError.from(error);

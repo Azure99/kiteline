@@ -5,6 +5,7 @@ import type { TaskOutput } from "@kiteline/shared/protocol";
 const complete =
   // eslint-disable-next-line no-control-regex
   /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[ -/]*[0-~]?|[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f]/g;
+
 // eslint-disable-next-line no-control-regex
 const incomplete = /\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b\n]*\x1b?|[ -/]*)$/;
 
@@ -17,6 +18,7 @@ export function outputText(carry: string, piece: string, final: boolean) {
   const input = carry + piece;
   const tail = final ? undefined : incomplete.exec(input);
   const body = tail ? input.slice(0, tail.index) : input;
+
   return { text: body.replace(complete, ""), carry: tail ? tail[0] : "" };
 }
 
@@ -31,8 +33,10 @@ export function mergeOutput(previous: StreamOutput, piece: TaskOutput) {
   const reset = piece.offset !== previous.nextOffset;
   const final = piece.finished && piece.nextOffset >= piece.storedBytes;
   let output = previous;
+
   if (piece.text || reset || (final && previous.carry)) {
     const clean = outputText(reset ? "" : previous.carry, piece.text, final);
+
     output = {
       chunks: [
         ...(reset ? [] : previous.chunks),
@@ -42,6 +46,7 @@ export function mergeOutput(previous: StreamOutput, piece: TaskOutput) {
       carry: clean.carry,
     };
   }
+
   return {
     output,
     reset,

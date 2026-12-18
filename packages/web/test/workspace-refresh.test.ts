@@ -11,8 +11,12 @@ beforeEach(() => {
     toFake: ["Date", "performance", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
   });
 });
+
 afterEach(() => {
-  for (const stop of stops.splice(0)) stop();
+  for (const stop of stops.splice(0)) {
+    stop();
+  }
+
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -23,8 +27,10 @@ function fixture(): {
   change(deviceId?: string, workspaceId?: string): void;
 } {
   const browser = new EventTarget();
+
   vi.stubGlobal("window", browser);
   vi.stubGlobal("document", Object.assign(new EventTarget(), { hidden: false }));
+
   return {
     start(invalidate: () => void, options: { debounce?: number; interval?: number } = {}) {
       const stop = watchWorkspaceChanges({
@@ -33,17 +39,22 @@ function fixture(): {
         invalidate,
         ...options,
       });
+
       stops.push(stop);
+
       return stop;
     },
     reader<T>(read: Pick<ReadOptions<T>, "read" | "receive">): ReadHandle {
       const page = createReadControllerFixture();
       const onVisibility = (): void => page.setVisible(!document.hidden);
+
       document.addEventListener("visibilitychange", onVisibility);
       stops.push(() => document.removeEventListener("visibilitychange", onVisibility));
       const controller = page.controller;
       const handle = controller.register({ enabled: true, ...read });
+
       stops.push(() => handle.detach());
+
       return handle;
     },
     change(deviceId = "device", workspaceId = "workspace") {
@@ -59,6 +70,7 @@ function fixture(): {
 test("only matching changes and the interval notify after debounce, without an initial read", async () => {
   const page = fixture();
   const notified = vi.fn();
+
   page.start(notified, { debounce: 10, interval: 100 });
   page.change("other-device");
   page.change("device", "other-workspace");
@@ -78,6 +90,7 @@ test("unsubscribing removes event, pending debounce and periodic notifications",
   const page = fixture();
   const notified = vi.fn();
   const stop = page.start(notified);
+
   page.change();
   stop();
   page.change();
@@ -88,11 +101,13 @@ test("unsubscribing removes event, pending debounce and periodic notifications",
 test("the product controller and workspace notifier read once after becoming visible", async () => {
   const page = fixture();
   let reads = 0;
+
   const handle = page.reader({
     read: async () => {
       reads++;
     },
   });
+
   page.start(handle.queueRefresh);
   await handle.idle();
   Object.assign(document, { hidden: true });
@@ -111,21 +126,29 @@ test("the product controller and workspace notifier read once after becoming vis
 test("changes during a current read coalesce in the controller and refresh the published result", async () => {
   const page = fixture();
   let release!: () => void;
+
   const held = new Promise<void>((resolve) => {
     release = resolve;
   });
+
   let reads = 0;
   const values: number[] = [];
+
   const handle = page.reader({
     read: async () => {
       const value = ++reads;
-      if (value === 1) await held;
+
+      if (value === 1) {
+        await held;
+      }
+
       return value;
     },
     receive: (value: number) => {
       values.push(value);
     },
   });
+
   page.start(handle.queueRefresh);
   page.change();
   page.change();

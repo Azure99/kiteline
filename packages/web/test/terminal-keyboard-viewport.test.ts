@@ -6,23 +6,30 @@ afterEach(() => vi.unstubAllGlobals());
 
 function createViewport(showCursor: boolean, reading: boolean) {
   let frame: FrameRequestCallback | undefined;
+
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
     frame = callback;
+
     return 1;
   });
+
   vi.stubGlobal("cancelAnimationFrame", () => {
     frame = undefined;
   });
+
   const container = Object.assign(new EventTarget(), {
     scrollTop: 20,
     classList: { toggle() {}, remove() {} },
     getBoundingClientRect: () => ({ top: 0, bottom: 50, width: 100, height: 50 }),
   });
+
   const screen = Object.assign(new EventTarget(), {
     getBoundingClientRect: () => ({ top: -container.scrollTop }),
   });
+
   const subscribe = () => ({ dispose() {} });
   let selected = reading;
+
   const terminal = {
     element: { parentElement: container },
     screenElement: screen,
@@ -38,9 +45,12 @@ function createViewport(showCursor: boolean, reading: boolean) {
       onBufferChange: subscribe,
     },
   };
+
   const viewport = new KeyboardViewport(terminal as unknown as Terminal, () => {});
+
   viewport.update(true);
   selected = false;
+
   return { viewport, container, render: () => frame?.(0) };
 }
 

@@ -13,9 +13,11 @@ const browser = vi.hoisted(() => {
       "http://localhost/devices/device/workspaces/workspace/terminal?session=known",
     ),
   });
+
   vi.stubGlobal("window", windowTarget);
   vi.stubGlobal("document", { hidden: false, documentElement: { style: {} } });
   vi.stubGlobal("matchMedia", () => ({ matches: true }));
+
   return windowTarget;
 });
 
@@ -33,6 +35,7 @@ vi.mock("react", async (importOriginal) => ({
 beforeAll(async () => {
   await setLanguagePreference("en");
 });
+
 afterAll(() => vi.unstubAllGlobals());
 
 const known: Session = {
@@ -47,6 +50,7 @@ const known: Session = {
 };
 
 function ignore(): void {}
+
 async function ignoreAsync(): Promise<void> {}
 
 function terminalEntryProps(sessions: DeviceSessions): ComponentProps<typeof TerminalArea> {
@@ -87,12 +91,14 @@ function terminalEntryProps(sessions: DeviceSessions): ComponentProps<typeof Ter
 
 test("a new page without a requested session keeps the terminal picker", () => {
   browser.location.search = "";
+
   const markup = renderToStaticMarkup(
     createElement(
       TerminalArea,
       terminalEntryProps({ sessions: [known], loaded: true, valid: true, usableAsCurrent: true }),
     ),
   );
+
   expect(markup).toContain("Select terminal session");
   expect(markup).not.toContain('class="terminal-member ');
 });
@@ -108,6 +114,7 @@ test.each([
   { loaded: true, busy: false, valid: true, expected: "Terminal not found or already ended" },
 ])("an unknown route keeps the existing $expected state", ({ loaded, busy, valid, expected }) => {
   browser.location.search = "?session=unknown";
+
   const markup = renderToStaticMarkup(
     createElement(
       TerminalArea,
@@ -120,6 +127,7 @@ test.each([
       }),
     ),
   );
+
   expect(markup).toContain(expected);
   expect(markup).not.toContain('class="terminal-member ');
 });

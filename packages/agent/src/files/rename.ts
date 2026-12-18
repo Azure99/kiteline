@@ -15,8 +15,10 @@ export function renameEntry(
   target: string,
   { replace }: { replace: boolean },
 ): Promise<void> {
-  if (process.platform === "win32")
+  if (process.platform === "win32") {
     return windowsNative().renameFile(toNamespacedPath(source), toNamespacedPath(target), replace);
+  }
+
   return replace ? rename(source, target) : renameNoReplace(source, target);
 }
 
@@ -24,17 +26,25 @@ function renameNoReplace(source: string, target: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const child = spawn(helper, [source, target], { stdio: ["ignore", "ignore", "pipe"] });
     let stderr = "";
+
     child.stderr.on("data", (data: Buffer) => {
       stderr += data.toString();
     });
+
     child.on("error", reject);
+
     child.on("close", (code) => {
-      if (code === 0) return resolve();
+      if (code === 0) {
+        return resolve();
+      }
+
       if (code === 1 && /^\d+\n$/.test(stderr)) {
         const errno = -Number(stderr.trim());
         const code = getSystemErrorName(errno);
+
         return reject(Object.assign(new Error(`${code}: ${source} -> ${target}`), { code }));
       }
+
       reject(
         new OperationError(
           "io_error",

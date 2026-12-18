@@ -14,12 +14,14 @@ export function GitPathDetails({
   renderBlocked: (path: string) => ReactNode;
 }) {
   const { t } = useTranslation();
+
   const details =
     error instanceof ApiError
       ? (error.details as
           | { blockedPaths?: string[]; invalidPaths?: string[]; truncated?: boolean }
           | undefined)
       : undefined;
+
   return (
     <>
       {details?.blockedPaths?.map(renderBlocked)}
@@ -48,6 +50,7 @@ export function GitFeedback({
 
   const { request, completion } = useGitActivity(actions, target);
   const error = request?.cancelError ?? completion?.error;
+
   const result = (error instanceof ApiError ? error.result : completion?.result) as
     | {
         changedPaths?: string[];
@@ -57,6 +60,7 @@ export function GitFeedback({
         commitOid?: string;
       }
     | undefined;
+
   const actionNames = {
     "git.stage": t(($) => $.git.stage),
     "git.unstage": t(($) => $.git.unstage),
@@ -71,38 +75,56 @@ export function GitFeedback({
     "git.pull": t(($) => $.git.pull),
     "git.push": t(($) => $.git.push),
   };
-  if (!request && !completion) return null;
+
+  if (!request && !completion) {
+    return null;
+  }
+
   if (
     !request &&
     completion?.outcome === "succeeded" &&
     (completion.method === "git.stage" || completion.method === "git.unstage")
-  )
+  ) {
     return null;
+  }
+
   const method = request?.method ?? completion?.method;
   const outcome = completion?.outcome;
+
   const outcomeLabels = {
     succeeded: t(($) => $.files.succeeded),
     failed: t(($) => $.files.failed),
     partial: t(($) => $.files.partial),
     unknown: t(($) => $.files.unknown),
   };
+
   const parts = [
     ...new Set([result?.stdout, result?.stderr].filter((part): part is string => !!part)),
   ];
+
   // Git process errors copy stderr.trim() into message; display the original stderr once.
-  if (error?.message && !parts.includes(error.message) && error.message !== result?.stderr?.trim())
+  if (
+    error?.message &&
+    !parts.includes(error.message) &&
+    error.message !== result?.stderr?.trim()
+  ) {
     parts.unshift(error.message);
+  }
+
   const diagnostic = parts
     .join("\n")
     .split(/\r?\n/)
     .map((line) => {
       const afterClear = line.split("\r\u001b[K").at(-1)!;
+
       return afterClear
         .split("\r")
         .reduce((visible, segment) => segment + visible.slice(segment.length), "");
     })
     .join("\n");
+
   let heading: string;
+
   if (request) {
     heading = t(($) => (request.phase === "queued" ? $.git.actionQueued : $.git.actionRunning), {
       action: actionNames[request.method],
@@ -112,6 +134,7 @@ export function GitFeedback({
       .filter(Boolean)
       .join(" · ");
   }
+
   return (
     <div className="max-h-40 shrink-0 overflow-auto border-b border-border px-3 py-2 text-xs">
       <div className="flex flex-wrap items-center gap-2">

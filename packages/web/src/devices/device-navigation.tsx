@@ -46,12 +46,15 @@ export function DeviceNavigation({
   const input = useRef<HTMLInputElement>(null);
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const visibleCollapsed = query.trim() ? [] : collapsed;
+
   function closeSearch() {
     setSearchOpen(false);
     setQuery("");
     searchButton.current?.focus();
   }
+
   const filter = query.trim().toLowerCase();
+
   const matches = devices
     .map((device) => ({
       device,
@@ -62,9 +65,11 @@ export function DeviceNavigation({
       ),
     }))
     .filter(({ workspaces }) => !filter || workspaces.length > 0);
+
   const matchingWorkspaces = matches.flatMap(({ device, workspaces }) =>
     workspaces.map((workspace) => ({ device, workspace })),
   );
+
   return (
     <nav aria-label={t(($) => $.shell.deviceWorkspaces)} className="space-y-1 p-2">
       <div className="flex items-center justify-between gap-1 px-1">
@@ -90,8 +95,11 @@ export function DeviceNavigation({
           aria-expanded={searchOpen}
           aria-controls="workspace-filter"
           onClick={() => {
-            if (searchOpen) closeSearch();
-            else setSearchOpen(true);
+            if (searchOpen) {
+              closeSearch();
+            } else {
+              setSearchOpen(true);
+            }
           }}
         >
           <Search />
@@ -116,6 +124,7 @@ export function DeviceNavigation({
                 event.stopPropagation();
                 closeSearch();
               }
+
               if (
                 event.key === "Enter" &&
                 !event.nativeEvent.isComposing &&
@@ -124,6 +133,7 @@ export function DeviceNavigation({
               ) {
                 event.preventDefault();
                 const { device, workspace } = matchingWorkspaces[0]!;
+
                 actions.navigate(
                   workspaceDestination(
                     { deviceId: device.id, workspaceId: workspace.id },
@@ -200,11 +210,14 @@ export function DeviceNavigation({
           {!visibleCollapsed.includes(d.id) &&
             workspaces.map((w) => {
               const status = statuses.get(`${d.id}/${w.id}`);
+
               const path = workspaceDestination(
                 { deviceId: d.id, workspaceId: w.id },
                 tool ?? "terminal",
               );
+
               const open = (keyboard = false) => actions.navigate(path, { keyboard });
+
               return (
                 <div key={w.id} className="group flex items-center">
                   <WorkspaceMenu

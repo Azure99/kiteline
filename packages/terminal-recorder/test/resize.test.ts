@@ -11,6 +11,7 @@ import {
 test("redraw keeps preceding Web and actual tmux sizes while the model parses output", async () => {
   const directory = await terminalDirectory();
   const socket = directory + "/tmux.sock";
+
   const options = {
     type: "create" as const,
     sessionId: "resize",
@@ -22,19 +23,25 @@ test("redraw keeps preceding Web and actual tmux sizes while the model parses ou
     rows: 30,
     historyLines: 1000,
   };
+
   const stopServer = await prepareTerminal(options);
+
   const session = new RecordedSession(
     options,
     { terminalInputBytes: 65536 },
     () => true,
     () => {},
   );
+
   const backlog = () => {
-    for (let i = 0; i < 50; i++)
+    for (let i = 0; i < 50; i++) {
       session.model.output(Buffer.from("model backlog line ".repeat(1000) + "\r\n"));
+    }
   };
+
   const size = async () =>
     (await tmux(socket, ["display-message", "-p", "#{pane_width} #{pane_height}"])).trim();
+
   onTestFinished(async () => {
     try {
       await session.end();
@@ -64,6 +71,7 @@ test.skipIf(process.platform === "win32")(
     const socket = directory + "/tmux.sock";
     const sizes: { cols: number; rows: number }[] = [];
     const inputCapacity = 128;
+
     const options = {
       type: "create" as const,
       sessionId: "resize-queue",
@@ -76,25 +84,34 @@ test.skipIf(process.platform === "win32")(
       rows: 5,
       historyLines: 100,
     };
+
     const stopServer = await prepareTerminal(options);
+
     const session = new RecordedSession(
       options,
       { terminalInputBytes: inputCapacity },
       (message) => {
-        if (message.type === "frame" && message.frame.type === "resize")
+        if (message.type === "frame" && message.frame.type === "resize") {
           sizes.push({ cols: message.frame.cols, rows: message.frame.rows });
+        }
+
         return true;
       },
       () => {},
     );
+
     const size = async () =>
       (await tmux(socket, ["display-message", "-p", "#{pane_width} #{pane_height}"])).trim();
+
     let release!: () => void;
+
     const blocked = new Promise<void>((resolve) => {
       release = resolve;
     });
+
     let ordered: ReturnType<typeof vi.spyOn> | undefined = undefined;
     let barrier: Promise<void> | undefined = undefined;
+
     onTestFinished(async () => {
       release();
       await barrier;
@@ -111,6 +128,7 @@ test.skipIf(process.platform === "win32")(
     session.control.setPaused(true);
     session.input.resize("web", 110, 6);
     session.input.resize("web", 120, 7);
+
     const rpc = session.input
       .operation({
         type: "session.resize",
@@ -120,27 +138,34 @@ test.skipIf(process.platform === "win32")(
       })
       .then((result) => {
         expect([session.model.terminal.cols, session.model.terminal.rows]).toEqual([130, 8]);
+
         return result;
       });
+
     session.input.resize("web", 140, 9);
     session.input.resize("web", 150, 10);
     session.control.setPaused(false);
     expect(await rpc).toEqual({ cols: 130, rows: 8 });
+
     const last = await session.input.operation({
       type: "session.send",
       input: { type: "text", text: "" },
       deadline: Date.now() + 2000,
     });
+
     expect(last).toMatchObject({ input: { inputSeq: 1 } });
+
     expect(sizes).toEqual([
       { cols: 120, rows: 7 },
       { cols: 130, rows: 8 },
       { cols: 150, rows: 10 },
     ]);
+
     expect(await size()).toBe("150 10");
 
     barrier = session.model.ordered(() => blocked);
     ordered = vi.spyOn(session.model, "ordered");
+
     const expired = expect(
       session.input.operation({
         type: "session.resize",
@@ -149,22 +174,27 @@ test.skipIf(process.platform === "win32")(
         deadline: Date.now() + 300,
       }),
     ).rejects.toMatchObject({ code: "timeout", outcome: "failed" });
+
     await expect.poll(() => ordered!.mock.calls.length, { timeout: 1000 }).toBeGreaterThan(0);
     ordered.mockRestore();
     await expired;
+
     const fullInput = () =>
       session.input.operation({
         type: "session.send",
         input: { type: "text", text: "x".repeat(inputCapacity) },
         deadline: Date.now() + 2000,
       });
+
     await expect(fullInput()).rejects.toMatchObject({ code: "limit_exceeded" });
     release();
+
     await session.input.operation({
       type: "session.send",
       input: { type: "text", text: "" },
       deadline: Date.now() + 2000,
     });
+
     await fullInput();
     expect(await size()).toBe("150 10");
     expect(sizes).toHaveLength(3);

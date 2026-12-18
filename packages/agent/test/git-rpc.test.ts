@@ -28,12 +28,18 @@ import { gitRepoFixture, isolateGitEnvironment } from "./support/git.js";
 
 const cleanups: (() => Promise<unknown>)[] = [];
 const exec = promisify(execFile);
+
 beforeEach(async () => {
   const home = await isolateGitEnvironment();
+
   cleanups.push(() => rm(home, { recursive: true, force: true }));
 });
+
 afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  for (const cleanup of cleanups.splice(0).reverse()) {
+    await cleanup();
+  }
+
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
@@ -49,32 +55,43 @@ async function setup(
   params: { workspaceId: string; repoId: string };
 }> {
   const data = await mkdtemp(join(tmpdir(), "kiteline-git-rpc-"));
+
   cleanups.push(() => rm(data, { recursive: true, force: true }));
   const root = join(data, "workspace");
+
   await mkdir(root);
   const run = await gitRepoFixture(root);
   const cli = async (...args: string[]) => (await run(...args)).stdout;
+
   await writeFile(join(root, "file.txt"), "original\n");
   await cli("add", "file.txt");
   await cli("commit", "-m", "base");
   const config = testConfig(join(data, "state"), { limits: options.limits });
-  for (const path of [config.dataDir, config.runDir]) await privateDirectory(path);
+
+  for (const path of [config.dataDir, config.runDir]) {
+    await privateDirectory(path);
+  }
+
   const agent = new Agent(config, {
     deviceId: "test",
     deviceToken: "test",
     server: options.server ?? "https://localhost",
   });
+
   cleanups.push(() => agent.close());
   const workspace = await agent.metadata.add(root);
   const signal = new AbortController().signal;
+
   const found = (await agent.dispatch(
     "repos.discover",
     { workspaceId: workspace.id },
     signal,
   )) as RepoDiscovery;
+
   expect(found.complete).toBe(true);
   expect(found.repos).toHaveLength(1);
   const params = { workspaceId: workspace.id, repoId: found.repos[0]!.id };
+
   return { data, root, cli, agent, signal, params };
 }
 
@@ -88,40 +105,54 @@ test.each([
   async ({ method, remote }) => {
     const { data, root, cli, agent, signal, params } = await setup();
     const bare = join(data, "origin.git");
+
     await cli("clone", "--bare", root, bare);
     await cli("remote", "add", "origin", bare);
     await cli("push", "-u", "origin", "main");
     const source = method === "git.pull" ? join(data, "other") : root;
+
     if (method === "git.pull") {
       await cli("clone", bare, source);
       await cli("-C", source, "config", "user.name", "Other");
       await cli("-C", source, "config", "user.email", "other@example.test");
     }
+
     const contents = `${method} ${remote}\n`;
+
     await writeFile(join(source, "file.txt"), contents);
     await cli("-C", source, "commit", "-am", "synchronize change");
     const commitOid = await cli("-C", source, "rev-parse", "HEAD");
-    if (method === "git.pull") await cli("-C", source, "push");
+
+    if (method === "git.pull") {
+      await cli("-C", source, "push");
+    }
+
     const before = (await agent.dispatch("git.status", params, signal)) as GitStatus;
+
     await agent.dispatch(method, { ...params, remote, expectedHead: before.head }, signal);
     const destination = method === "git.pull" ? root : bare;
+
     expect(await cli("-C", destination, "rev-parse", "main")).toBe(commitOid);
     expect(await cli("-C", destination, "show", "main:file.txt")).toBe(contents);
-    if (method === "git.pull")
+    if (method === "git.pull") {
       expect(await readFile(join(root, "file.txt"), "utf8")).toBe(contents);
+    }
   },
 );
 
 test("fetch dispatch selects the requested remote and rejects stale names and wrong types", async () => {
   const { data, root, cli, agent, signal, params } = await setup();
   const origin = join(data, "origin.git");
+
   await cli("clone", "--bare", root, origin);
   await cli("remote", "add", "origin", origin);
   await cli("push", "-u", "origin", "main");
   const baseOid = (await cli("rev-parse", "HEAD")).trim();
+
   await cli("commit", "--allow-empty", "-m", "selected remote only");
   const selectedOid = (await cli("rev-parse", "HEAD")).trim();
   const selected = join(data, "selected.git");
+
   await cli("clone", "--bare", root, selected);
   await cli("reset", "--hard", baseOid);
   await cli("remote", "add", "selected", selected);
@@ -129,9 +160,11 @@ test("fetch dispatch selects the requested remote and rejects stale names and wr
   expect((await cli("rev-parse", "selected/main")).trim()).toBe(selectedOid);
   expect((await cli("rev-parse", "origin/main")).trim()).toBe(baseOid);
   await cli("remote", "remove", "selected");
+
   await expect(
     agent.dispatch("git.fetch", { ...params, remote: "selected" }, signal),
   ).rejects.toMatchObject({ code: "conflict" });
+
   await expect(
     agent.dispatch("git.fetch", { ...params, remote: 42 }, signal),
   ).rejects.toMatchObject({ code: "invalid_argument" });
@@ -139,14 +172,18 @@ test("fetch dispatch selects the requested remote and rejects stale names and wr
 
 test("Git path RPCs reject unpaired surrogates without changing a legal replacement-character entry", async () => {
   const { root, cli, agent, signal, params } = await setup();
+
   await writeFile(join(root, "\uFFFD"), "legal Unicode contents\n");
   const index = await cli("ls-files", "--stage", "-z");
-  for (const path of ["\uD800", "\uDC00"])
+
+  for (const path of ["\uD800", "\uDC00"]) {
     await expect(
       agent.dispatch("git.stage", { ...params, paths: [path] }, signal),
     ).rejects.toMatchObject({
       code: "invalid_argument",
     });
+  }
+
   expect(await cli("ls-files", "--stage", "-z")).toBe(index);
   expect(await readFile(join(root, "\uFFFD"), "utf8")).toBe("legal Unicode contents\n");
 });
@@ -157,13 +194,16 @@ test("operation replies preserve diagnostics, uncertainty and observed Git progr
     message: "Cannot save run",
     details: { path: "state" },
   };
+
   const error = OperationError.from(reason, "unknown", { stdout: "done", changedPaths: ["old"] });
+
   expect(errorReply("request", error)).toEqual({
     id: "request",
     outcome: "unknown",
     error: reason,
     result: { stdout: "done", changedPaths: ["old"] },
   });
+
   for (const progressed of [false, true]) {
     expect(
       errorReply("request", gitProgressError(error, progressed, { changedPaths: ["new"] })),
@@ -179,35 +219,45 @@ test("operation replies preserve diagnostics, uncertainty and observed Git progr
 test("Git dispatch preserves index, discard review, error invalidation and device directories", async () => {
   const { data, root, cli, agent, signal, params } = await setup();
   const changed = vi.spyOn(agent.watches, "notifyWritten");
+
   await writeFile(join(root, "file.txt"), "edited\n");
+
   expect(await agent.dispatch("git.status", params, signal)).toMatchObject({
     stagedCount: 0,
     totalCount: 1,
   });
+
   await agent.dispatch("git.stage", { ...params, paths: ["file.txt"] }, signal);
   expect(await cli("diff", "--cached", "--name-only")).toBe("file.txt\n");
   await agent.dispatch("git.unstage", { ...params, paths: ["file.txt"] }, signal);
   expect(await cli("diff", "--cached", "--name-only")).toBe("");
+
   const review = (await agent.dispatch(
     "git.review",
     { ...params, paths: ["file.txt"], scope: "worktree" },
     signal,
   )) as GitReview;
+
   await agent.dispatch(
     "git.discard",
     { ...params, paths: review.paths, scope: "worktree", reviewToken: review.reviewToken },
     signal,
   );
+
   expect(await readFile(join(root, "file.txt"), "utf8")).toBe("original\n");
   changed.mockClear();
+
   await expect(
     agent.dispatch("git.branch.create", { ...params, name: "topic" }, signal),
   ).rejects.toMatchObject({ code: "invalid_argument" });
+
   expect(changed).not.toHaveBeenCalled();
   const absolutePath = join(data, "outside-workspace");
+
   expect(await agent.dispatch("directories.mkdir", { absolutePath }, signal)).toEqual({
     path: absolutePath,
   });
+
   expect(await agent.dispatch("directories.list", { absolutePath }, signal)).toMatchObject({
     path: absolutePath,
     entries: { items: [] },
@@ -217,22 +267,28 @@ test("Git dispatch preserves index, discard review, error invalidation and devic
 test("Git dispatch cancels a queued write and the shared queue accepts the next write", async () => {
   const { root, cli, agent, signal, params } = await setup();
   const changed = vi.spyOn(agent.watches, "notifyWritten");
+
   await writeFile(join(root, "file.txt"), "edited\n");
   let release!: () => void;
   let entered!: () => void;
+
   const started = new Promise<void>((resolve) => {
     entered = resolve;
   });
+
   const held = new Promise<void>((resolve) => {
     release = resolve;
   });
+
   const first = agent.gitWrites.run(params.workspaceId, params.repoId, signal, async () => {
     entered();
     await held;
   });
+
   await started;
   const controller = new AbortController();
   const progress: string[] = [];
+
   try {
     const queued = agent.dispatch(
       "git.stage",
@@ -240,7 +296,9 @@ test("Git dispatch cancels a queued write and the shared queue accepts the next 
       controller.signal,
       (value) => progress.push(value.phase),
     );
+
     const rejected = expect(queued).rejects.toMatchObject({ code: "cancelled" });
+
     await expect.poll(() => progress).toEqual(["queued"]);
     expect(changed).not.toHaveBeenCalled();
     controller.abort(new AppError("cancelled", "Cancelled by caller"));
@@ -252,6 +310,7 @@ test("Git dispatch cancels a queued write and the shared queue accepts the next 
     release();
     await first;
   }
+
   await agent.dispatch("git.stage", { ...params, paths: ["file.txt"] }, signal);
   expect(await cli("diff", "--cached", "--name-only")).toBe("file.txt\n");
 });
@@ -283,13 +342,16 @@ test.each([
     let release!: () => void;
     const started = new Promise<void>((resolve) => (entered = resolve));
     const gate = new Promise<void>((resolve) => (release = resolve));
+
     const held = agent.gitWrites.run(params.workspaceId, params.repoId, signal, async () => {
       entered();
       await gate;
     });
+
     await started;
     const progress: string[] = [];
     let settled = false;
+
     const pending = agent
       .dispatch(method, { ...params, ...input }, signal, (value) => progress.push(value.phase))
       .then(
@@ -298,8 +360,10 @@ test.each([
       )
       .then((result) => {
         settled = true;
+
         return result;
       });
+
     try {
       await expect.poll(() => settled).toBe(true);
       expect(progress).toEqual([]);
@@ -309,6 +373,7 @@ test.each([
       await held;
       await pending;
     }
+
     expect(await pending).toMatchObject({ error: { code: "invalid_argument" } });
     expect(progress).toEqual([]);
     expect(await cli("ls-files", "--stage", "-z")).toBe(before);
@@ -320,25 +385,31 @@ test("branch JS parameters precede Git startup and startup failures stay outside
   const changed = vi.spyOn(agent.watches, "notifyWritten");
   const progress: string[] = [];
   const branch = { ...params, name: "topic", switch: false };
+
   vi.stubEnv("PATH", join(data, "no-git"));
-  for (const input of [{ workspaceId: 42 }, { repoId: 42 }, { startOid: "HEAD" }])
+  for (const input of [{ workspaceId: 42 }, { repoId: 42 }, { startOid: "HEAD" }]) {
     await expect(
       agent.dispatch("git.branch.create", { ...branch, ...input }, signal, (value) =>
         progress.push(value.phase),
       ),
     ).rejects.toMatchObject({ code: "invalid_argument" });
+  }
+
   await expect(
     agent.dispatch("git.branch.switch", { ...branch, refOid: 42 }, signal),
   ).rejects.toMatchObject({ code: "invalid_argument" });
+
   const failed = await agent
     .dispatch("git.branch.create", branch, signal, (value) => progress.push(value.phase))
     .catch((error: unknown) => errorReply("startup", error));
+
   expect(failed).toMatchObject({
     outcome: "failed",
     error: {
       code: "not_found",
     },
   });
+
   expect(progress).toEqual([]);
   expect(changed).not.toHaveBeenCalled();
 
@@ -350,6 +421,7 @@ test("branch JS parameters precede Git startup and startup failures stay outside
     code: "not_found",
     message: expect.stringContaining("Repository is unavailable"),
   });
+
   expect(progress).toEqual(["queued"]);
   expect(changed).toHaveBeenCalledExactlyOnceWith(params.workspaceId);
 });
@@ -360,7 +432,8 @@ test("branch grammar precedes repository lookup while valid names retain queue s
   const oid = (await cli("rev-parse", "HEAD")).trim();
   const progress: string[] = [];
   const report = (value: { phase: string }) => progress.push(value.phase);
-  for (const method of ["git.branch.create", "git.branch.switch", "git.branch.delete"])
+
+  for (const method of ["git.branch.create", "git.branch.switch", "git.branch.delete"]) {
     await expect(
       agent.dispatch(
         method,
@@ -375,19 +448,25 @@ test("branch grammar precedes repository lookup while valid names retain queue s
         report,
       ),
     ).rejects.toMatchObject({ code: "invalid_argument" });
+  }
+
   expect(progress).toEqual([]);
   expect(changed).not.toHaveBeenCalled();
 
   const branch = { ...params, name: "topic", switch: false, startOid: oid };
+
   await expect(
     agent.dispatch("git.branch.create", { ...branch, repoId: "missing" }, signal, report),
   ).rejects.toMatchObject({ code: "not_found" });
+
   expect(progress).toEqual([]);
   expect(changed).toHaveBeenCalledExactlyOnceWith(params.workspaceId);
   changed.mockClear();
+
   await expect(
     agent.dispatch("git.branch.create", { ...branch, workspaceId: "missing" }, signal, report),
   ).rejects.toMatchObject({ code: "not_found" });
+
   expect(progress).toEqual(["queued"]);
   expect(changed).toHaveBeenCalledExactlyOnceWith("missing");
   changed.mockClear();
@@ -400,11 +479,13 @@ test("branch grammar precedes repository lookup while valid names retain queue s
         code: "not_found",
       },
     );
+
     expect(progress).toEqual(["queued"]);
     expect(changed).toHaveBeenCalledExactlyOnceWith(params.workspaceId);
   } finally {
     await rename(root + ".moved", root);
   }
+
   changed.mockClear();
   progress.length = 0;
 
@@ -428,49 +509,71 @@ async function startControlGitFixture(
 ): Promise<ControlGitFixture> {
   const server = createServer();
   const sockets = new WebSocketServer({ server });
+
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
+
   cleanups.push(async () => {
-    for (const socket of sockets.clients) socket.terminate();
+    for (const socket of sockets.clients) {
+      socket.terminate();
+    }
+
     await new Promise<void>((resolve) => sockets.close(() => resolve()));
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
+
   const address = server.address();
-  if (address === null || typeof address === "string") throw new Error("Expected TCP address");
+
+  if (address === null || typeof address === "string") {
+    throw new Error("Expected TCP address");
+  }
+
   const { agent, params, signal, root, cli } = await setup({
     server: `http://127.0.0.1:${address.port}`,
     limits: options.limits,
   });
+
   await writeFile(join(root, "completed.txt"), "within the Git deadline\n");
   await writeFile(join(root, "expired.txt"), "must not be staged\n");
   const connected = new Promise<WebSocket>((resolve) => sockets.once("connection", resolve));
+
   await agent.start();
   const peer = await connected;
   const replies = new Map<string, unknown>();
   const progress = new Map<string, string[]>();
+
   peer.on("message", (raw) => {
     const message = record(JSON.parse(raw.toString()));
+
     if (message.type === "rpc.result") {
       const reply = record(message.reply);
+
       replies.set(string(reply.id), reply);
     }
+
     if (message.type === "request.progress") {
       const id = string(message.id);
       const phases = progress.get(id) ?? [];
+
       phases.push(string(message.phase));
       progress.set(id, phases);
     }
   });
+
   peer.send(JSON.stringify({ type: "welcome", connectionId: "test", serverVersion: appVersion }));
+
   return { agent, params, signal, root, cli, peer, replies, progress };
 }
 
 test("returning to a watched workspace reads its discovered repository without another discovery", async () => {
   const { agent, params, root, peer, replies } = await startControlGitFixture();
+
   expect(agent.config.limits.rpcTimeout).toBe(defaultAgentLimits.rpcTimeout);
   const otherRoot = join(root, "other-workspace");
+
   await mkdir(otherRoot);
   const otherWorkspace = await agent.metadata.add(otherRoot);
+
   const sendRequest = async (
     id: string,
     method: string,
@@ -478,41 +581,59 @@ test("returning to a watched workspace reads its discovered repository without a
   ): Promise<Record<string, unknown>> => {
     peer.send(JSON.stringify({ type: "rpc.request", id, method, params: requestParams }));
     await expect.poll(() => replies.has(id)).toBe(true);
+
     return record(replies.get(id));
   };
+
   peer.send(JSON.stringify({ type: "watch.set", workspaceIds: [params.workspaceId] }));
+
   const discovered = await sendRequest("initial-discovery", "repos.discover", {
     workspaceId: params.workspaceId,
   });
+
   expect(discovered, JSON.stringify(discovered)).toMatchObject({
     outcome: "succeeded",
     result: { complete: true, repos: [{ id: params.repoId }] },
   });
+
   const before = await sendRequest("initial-status", "git.status", params);
+
   expect(before, JSON.stringify(before)).toMatchObject({
     outcome: "succeeded",
     result: { branch: "main" },
   });
+
   peer.send(JSON.stringify({ type: "watch.set", workspaceIds: [otherWorkspace.id] }));
+
   const other = await sendRequest("other-workspace-files", "files.list", {
     workspaceId: otherWorkspace.id,
     path: ".",
   });
+
   expect(other, JSON.stringify(other)).toMatchObject({ outcome: "succeeded" });
   peer.send(JSON.stringify({ type: "watch.set", workspaceIds: [params.workspaceId] }));
   const returned = await sendRequest("returned-status", "git.status", params);
+
   expect(returned, JSON.stringify(returned)).toEqual({ ...before, id: "returned-status" });
+
   expect([...replies.keys()]).toEqual([
     "initial-discovery",
     "initial-status",
     "other-workspace-files",
     "returned-status",
   ]);
+
   const control = agent.socket;
-  if (!control) throw new Error("Expected an agent control connection");
+
+  if (!control) {
+    throw new Error("Expected an agent control connection");
+  }
+
   const disconnected = once(control, "close");
+
   peer.close();
   await disconnected;
+
   await expect(
     agent.dispatch("git.status", params, new AbortController().signal),
   ).rejects.toMatchObject({
@@ -525,15 +646,18 @@ test("control Git deadlines cover queued writes on every platform", async () => 
   const { agent, params, signal, cli, peer, replies, progress } = await startControlGitFixture({
     limits: { rpcTimeout: 50, gitWriteTimeout: 1500 },
   });
+
   for (const id of ["completed", "expired"]) {
     let entered!: () => void;
     let release!: () => void;
     const started = new Promise<void>((resolve) => (entered = resolve));
     const gate = new Promise<void>((resolve) => (release = resolve));
+
     const held = agent.gitWrites.run(params.workspaceId, params.repoId, signal, async () => {
       entered();
       await gate;
     });
+
     await started;
     try {
       peer.send(
@@ -544,18 +668,21 @@ test("control Git deadlines cover queued writes on every platform", async () => 
           params: { ...params, paths: [`${id}.txt`] },
         }),
       );
+
       await expect.poll(() => progress.get(id)).toEqual(["queued"]);
       await new Promise((resolve) => setTimeout(resolve, 150));
       expect(replies.has(id)).toBe(false);
       if (id === "completed") {
         release();
         await held;
+
         await expect
           .poll(() => replies.get(id))
           .toMatchObject({
             outcome: "succeeded",
             result: { changedPaths: ["completed.txt"] },
           });
+
         expect(progress.get(id)).toEqual(["queued", "running"]);
       } else {
         await expect
@@ -564,6 +691,7 @@ test("control Git deadlines cover queued writes on every platform", async () => 
             outcome: "failed",
             error: { code: "timeout" },
           });
+
         expect(progress.get(id)).toEqual(["queued"]);
       }
     } finally {
@@ -571,6 +699,7 @@ test("control Git deadlines cover queued writes on every platform", async () => 
       await held;
     }
   }
+
   expect(await cli("diff", "--cached", "--name-only")).toBe("completed.txt\n");
   expect(await cli("show", ":completed.txt")).toBe("within the Git deadline\n");
 }, 15000);
@@ -582,11 +711,14 @@ test.skipIf(process.platform === "win32")(
     const { agent, params, cli, peer, replies, progress } = await startControlGitFixture({
       limits: { rpcTimeout: 50, gitWriteTimeout: 1500 },
     });
+
     const actualGit = (await exec("/bin/sh", ["-c", "command -v git"])).stdout.trim();
     const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
     const bin = join(agent.config.dataDir, "git-bin");
     const ready = join(bin, "grammar-ready");
+
     await mkdir(bin);
+
     await writeFile(
       join(bin, "git"),
       `#!/bin/sh
@@ -599,10 +731,12 @@ esac
 exec ${quote(actualGit)} "$@"
 `,
     );
+
     await chmod(join(bin, "git"), 0o755);
     vi.stubEnv("PATH", bin + ":" + process.env.PATH);
     const changed = vi.spyOn(agent.watches, "notifyWritten");
     const id = "grammar-timeout";
+
     peer.send(
       JSON.stringify({
         type: "rpc.request",
@@ -611,12 +745,15 @@ exec ${quote(actualGit)} "$@"
         params: { ...params, name: id, switch: false },
       }),
     );
+
     await expect.poll(() => readFile(ready, "utf8")).toBe("ready\n");
     expect(replies.has(id)).toBe(false);
     expect(progress.has(id)).toBe(false);
+
     await expect
       .poll(() => replies.get(id), { timeout: 4000 })
       .toMatchObject({ outcome: "failed", error: { code: "timeout" } });
+
     expect(progress.has(id)).toBe(false);
     expect(changed).not.toHaveBeenCalled();
     expect(await cli("branch", "--list", "grammar-*")).toBe("");
@@ -626,10 +763,12 @@ exec ${quote(actualGit)} "$@"
 
 test("comparison RPCs expose branch bases, distinct untracked diffs and argument errors", async () => {
   const { agent, root, cli, params, signal } = await setup();
+
   await cli("switch", "-c", "feature");
   await cli("rm", "--cached", "file.txt");
   await writeFile(join(root, "file.txt"), "replacement\n");
   const comparison = await agent.dispatch("git.compare", params, signal);
+
   expect(comparison).toMatchObject({
     baseRef: "refs/heads/main",
     files: [
@@ -637,17 +776,21 @@ test("comparison RPCs expose branch bases, distinct untracked diffs and argument
       { path: "file.txt", status: "?" },
     ],
   });
+
   const deleted = await agent.dispatch(
     "git.diff",
     { ...params, side: "compare", baseRef: "refs/heads/main", path: "file.txt" },
     signal,
   );
+
   expect(deleted).toMatchObject({ summary: { status: "D" } });
+
   const replacement = await agent.dispatch(
     "git.diff",
     { ...params, side: "worktree", path: "file.txt" },
     signal,
   );
+
   expect(replacement).toMatchObject({ summary: { status: "?" } });
   for (const invalid of [
     { method: "git.compare", args: { offset: -1 } },
@@ -666,18 +809,25 @@ test("comparison RPCs expose branch bases, distinct untracked diffs and argument
 test("commit message dispatch reads the selected OID within its registered workspace", async () => {
   const { agent, cli, params, signal } = await setup();
   const commitOid = (await cli("rev-parse", "HEAD")).trim();
+
   await cli("commit", "--allow-empty", "-m", "new HEAD");
+
   expect(await agent.dispatch("git.commitMessage", { ...params, commitOid }, signal)).toEqual({
     message: "base\n",
   });
+
   await expect(
     agent.dispatch("git.commitMessage", { ...params, commitOid: "HEAD" }, signal),
   ).rejects.toMatchObject({ code: "invalid_argument" });
+
   await expect(
     agent.dispatch("git.commitMessage", { ...params, repoId: "unknown", commitOid }, signal),
   ).rejects.toMatchObject({ code: "not_found" });
+
   const outside = await agent.metadata.add(await mkdtemp(join(tmpdir(), "kiteline-git-outside-")));
+
   cleanups.push(() => rm(outside.path, { recursive: true, force: true }));
+
   await expect(
     agent.dispatch("git.commitMessage", { ...params, workspaceId: outside.id, commitOid }, signal),
   ).rejects.toMatchObject({ code: "not_found" });
@@ -685,23 +835,28 @@ test("commit message dispatch reads the selected OID within its registered works
 
 test("a cancelled Git hook reports unknown through dispatch, notifies once, and releases the next write", async () => {
   const { agent, params, signal, root, cli } = await setup();
+
   await writeFile(join(root, "file.txt"), "ready to commit\n");
   await agent.dispatch("git.stage", { ...params, paths: ["file.txt"] }, signal);
   const before = (await agent.dispatch("git.status", params, signal)) as GitStatus;
   const hook = join(root, ".git/hooks/pre-commit");
+
   await writeFile(hook, "#!/bin/sh\necho ready > .git/hook-ready\nsleep 30\n");
   await chmod(hook, 0o755);
   const changed = vi.spyOn(agent.watches, "notifyWritten");
   const controller = new AbortController();
+
   const pending = agent.dispatch(
     "git.commit",
     { ...params, message: "cancelled commit", indexToken: before.indexToken },
     controller.signal,
   );
+
   const rejected = expect(pending).rejects.toMatchObject({
     code: "cancelled",
     outcome: "unknown",
   });
+
   try {
     await expect.poll(() => readFile(join(root, ".git/hook-ready"), "utf8")).toBe("ready\n");
     expect(changed).not.toHaveBeenCalled();
@@ -712,11 +867,13 @@ test("a cancelled Git hook reports unknown through dispatch, notifies once, and 
 
     await rm(hook);
     const current = (await agent.dispatch("git.status", params, signal)) as GitStatus;
+
     await agent.dispatch(
       "git.commit",
       { ...params, message: "after cancellation", indexToken: current.indexToken },
       signal,
     );
+
     expect(await cli("log", "-1", "--format=%s")).toBe("after cancellation\n");
     expect(await cli("show", "HEAD:file.txt")).toBe("ready to commit\n");
     expect(changed).toHaveBeenCalledTimes(2);
@@ -728,50 +885,69 @@ test("a cancelled Git hook reports unknown through dispatch, notifies once, and 
 
 test("accepted Git dispatch awaits the queued write and notifies before close releases repositories and watches", async () => {
   const { root, cli, agent, signal, params } = await setup();
+
   await writeFile(join(root, "file.txt"), "edited\n");
   const order: string[] = [];
+
   const changed = vi.spyOn(agent.watches, "notifyWritten").mockImplementation(() => {
     order.push("changed");
   });
+
   const originalRepoClose = Repositories.prototype.close;
+
   const repoClose = vi.spyOn(Repositories.prototype, "close").mockImplementation(async function (
     this: Repositories,
   ) {
     order.push("repos.close");
     await originalRepoClose.call(this);
   });
+
   const originalWatchClose = agent.watches.close.bind(agent.watches);
+
   const watchClose = vi.spyOn(agent.watches, "close").mockImplementation(async () => {
     order.push("watches.close");
     await originalWatchClose();
   });
+
   let entered!: () => void;
   let release!: () => void;
+
   const started = new Promise<void>((resolve) => {
     entered = resolve;
   });
+
   const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
+
   const held = agent.gitWrites.run(params.workspaceId, params.repoId, signal, async () => {
     entered();
     await gate;
   });
+
   await started;
   let queued!: () => void;
+
   const enqueued = new Promise<void>((resolve) => {
     queued = resolve;
   });
+
   let completed = false;
+
   const pending = agent
     .dispatch("git.stage", { ...params, paths: ["file.txt"] }, signal, (value) => {
-      if (value.phase === "queued") queued();
+      if (value.phase === "queued") {
+        queued();
+      }
     })
     .then((result) => {
       completed = true;
+
       return result;
     });
+
   let closing: Promise<void> | undefined;
+
   try {
     await enqueued;
     expect(completed).toBe(false);
@@ -799,44 +975,58 @@ test("accepted Git dispatch awaits the queued write and notifies before close re
 test("linked worktrees share the write gate and queued commits validate the current index token", async () => {
   const { root, cli, agent, signal, params } = await setup();
   const linked = join(root, "linked");
+
   await cli("worktree", "add", "-b", "linked", linked);
+
   const discovery = (await agent.dispatch(
     "repos.discover",
     { workspaceId: params.workspaceId },
     signal,
   )) as RepoDiscovery;
+
   const primary = discovery.repos.find((repo) => repo.id === params.repoId)!;
   const secondary = discovery.repos.find((repo) => repo.rootPath === linked)!;
+
   expect(secondary.id).not.toBe(primary.id);
   expect(secondary.commonDir).toBe(primary.commonDir);
   const linkedParams = { workspaceId: params.workspaceId, repoId: secondary.id };
   const changed = vi.spyOn(agent.watches, "notifyWritten");
+
   await writeFile(join(linked, "file.txt"), "linked edit\n");
+
   // Hold the primary worktree, then submit through the distinct linked repo ID.
   async function holdPrimary() {
     let entered!: () => void;
     let release!: () => void;
+
     const started = new Promise<void>((resolve) => {
       entered = resolve;
     });
+
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
+
     const held = agent.gitWrites.run(params.workspaceId, params.repoId, signal, async () => {
       entered();
       await gate;
     });
+
     await started;
+
     return { release, held };
   }
+
   const first = await holdPrimary();
   const phases: string[] = [];
+
   const stage = agent.dispatch(
     "git.stage",
     { ...linkedParams, paths: ["file.txt"] },
     signal,
     (value) => phases.push(value.phase),
   );
+
   try {
     await expect.poll(() => phases).toEqual(["queued"]);
     expect(changed).not.toHaveBeenCalled();
@@ -846,6 +1036,7 @@ test("linked worktrees share the write gate and queued commits validate the curr
     await first.held;
     await stage;
   }
+
   expect(phases).toEqual(["queued", "running"]);
   expect(changed).toHaveBeenCalledExactlyOnceWith(params.workspaceId);
   expect(await cli("-C", linked, "show", ":file.txt")).toBe("linked edit\n");
@@ -854,13 +1045,16 @@ test("linked worktrees share the write gate and queued commits validate the curr
   const head = await cli("-C", linked, "rev-parse", "HEAD");
   const second = await holdPrimary();
   const commitPhases: string[] = [];
+
   const pending = agent.dispatch(
     "git.commit",
     { ...linkedParams, message: "stale", indexToken: before.indexToken },
     signal,
     (value) => commitPhases.push(value.phase),
   );
+
   const rejected = expect(pending).rejects.toMatchObject({ code: "conflict" });
+
   try {
     await expect.poll(() => commitPhases).toEqual(["queued"]);
     await writeFile(join(linked, "file.txt"), "external index change\n");
@@ -870,6 +1064,7 @@ test("linked worktrees share the write gate and queued commits validate the curr
     await second.held;
     await rejected;
   }
+
   expect(await cli("-C", linked, "rev-parse", "HEAD")).toBe(head);
   expect(await cli("-C", linked, "show", ":file.txt")).toBe("external index change\n");
 });

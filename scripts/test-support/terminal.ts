@@ -16,7 +16,11 @@ export function createNodeCommand(
     const script = `eval(Buffer.from('${Buffer.from(source).toString("base64")}','base64').toString())`;
     const args = [process.execPath, "-e", script, ...parameters];
     const invocation = args.map(quote).join(" ");
-    if (windows) return `& ${invocation}${options.finishShell ? "; exit $LASTEXITCODE" : ""}`;
+
+    if (windows) {
+      return `& ${invocation}${options.finishShell ? "; exit $LASTEXITCODE" : ""}`;
+    }
+
     return options.finishShell ? `exec ${invocation}` : invocation;
   };
 }

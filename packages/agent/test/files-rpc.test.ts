@@ -8,9 +8,12 @@ import { withPublicationLock } from "../src/files/publish.js";
 import { testConfig } from "./support/config.js";
 
 const cleanups: (() => Promise<unknown>)[] = [];
+
 afterEach(async () => {
   vi.restoreAllMocks();
-  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  for (const cleanup of cleanups.splice(0).reverse()) {
+    await cleanup();
+  }
 });
 
 async function setup(): Promise<{
@@ -20,25 +23,32 @@ async function setup(): Promise<{
   changed: Mock<(workspaceId: string) => void>;
 }> {
   const data = await mkdtemp(join(tmpdir(), "kiteline-files-rpc-"));
+
   cleanups.push(() => rm(data, { recursive: true, force: true }));
   const root = join(data, "workspace");
+
   await mkdir(root);
+
   const agent = new Agent(testConfig(data), {
     deviceId: "test",
     deviceToken: "test",
     server: "https://localhost",
   });
+
   cleanups.push(() => agent.close());
   const workspace = await agent.metadata.add(root);
   const changed = vi.spyOn(agent.watches, "notifyWritten").mockImplementation(() => {});
+
   return { root, agent, id: workspace.id, changed };
 }
 
 test("content search defaults to substrings and accepts only an optional boolean wholeWord", async () => {
   const { root, agent, id } = await setup();
+
   await writeFile(join(root, "fooBar.txt"), "fooBar foo FOO\n");
   const params = { workspaceId: id, mode: "content", query: "foo", includeIgnored: false };
   const signal = new AbortController().signal;
+
   for (const wholeWord of [undefined, false]) {
     expect(await agent.dispatch("files.search", { ...params, wholeWord }, signal)).toMatchObject({
       matches: [
@@ -51,14 +61,17 @@ test("content search defaults to substrings and accepts only an optional boolean
       ],
     });
   }
+
   expect(
     await agent.dispatch("files.search", { ...params, wholeWord: true }, signal),
   ).toMatchObject({
     matches: [{ ranges: [[7, 10]] }],
   });
+
   expect(
     await agent.dispatch("files.search", { ...params, mode: "name", wholeWord: true }, signal),
   ).toMatchObject({ matches: [{ path: "fooBar.txt" }] });
+
   for (const wholeWord of ["true", 1, null]) {
     await expect(
       agent.dispatch("files.search", { ...params, wholeWord }, signal),
@@ -73,32 +86,41 @@ test.each([
   const { root, agent, id } = await setup();
   const name: string = JSON.parse(json);
   const signal = new AbortController().signal;
+
   await expect(
     agent.dispatch("files.create", { workspaceId: id, path: name, kind: "file" }, signal),
   ).rejects.toMatchObject({ code: "invalid_argument" });
+
   expect(await readdir(root)).toEqual([]);
 
   await writeFile(join(root, "source"), "source contents");
+
   await expect(
     agent.dispatch("files.rename", { workspaceId: id, path: "source", newName: name }, signal),
   ).rejects.toMatchObject({ code: "invalid_argument" });
+
   expect(await readFile(join(root, "source"), "utf8")).toBe("source contents");
   expect(existsSync(join(root, "\uFFFD"))).toBe(false);
 
   await expect(
     agent.dispatch("directories.mkdir", { absolutePath: join(root, name) }, signal),
   ).rejects.toMatchObject({ code: "invalid_argument" });
+
   expect(existsSync(join(root, "\uFFFD"))).toBe(false);
 
   await writeFile(join(root, "\uFFFD"), "valid replacement-character name");
+
   await expect(
     agent.dispatch("files.delete", { workspaceId: id, paths: [name] }, signal),
   ).rejects.toMatchObject({ code: "invalid_argument" });
+
   expect(await readFile(join(root, "\uFFFD"), "utf8")).toBe("valid replacement-character name");
 
   const parent = "nested-\uFFFD";
+
   await mkdir(join(root, parent));
   await writeFile(join(root, parent, "keep"), "nested contents");
+
   await expect(
     agent.dispatch(
       "files.create",
@@ -106,6 +128,7 @@ test.each([
       signal,
     ),
   ).rejects.toMatchObject({ code: "invalid_argument" });
+
   expect(await readdir(join(root, parent))).toEqual(["keep"]);
   expect(await readFile(join(root, parent, "keep"), "utf8")).toBe("nested contents");
 });
@@ -116,6 +139,7 @@ test.each([
 ])("device path RPCs reject unpaired $kind surrogates in parent directories", async ({ json }) => {
   const { root, agent } = await setup();
   const parent = join(root, "nested-\uFFFD");
+
   await mkdir(parent);
   await writeFile(join(parent, "keep"), "nested contents");
   const invalidParent = join(root, `nested-${JSON.parse(json)}`);
@@ -125,9 +149,11 @@ test.each([
   await expect(
     agent.dispatch("directories.mkdir", { absolutePath: join(invalidParent, "new") }, signal),
   ).rejects.toMatchObject({ code: "invalid_argument" });
+
   await expect(
     agent.dispatch("directories.list", { absolutePath: invalidParent }, signal),
   ).rejects.toMatchObject({ code: "invalid_argument" });
+
   await expect(
     agent.dispatch("workspaces.add", { absolutePath: invalidParent }, signal),
   ).rejects.toMatchObject({ code: "invalid_argument" });
@@ -142,29 +168,37 @@ test.each(["\uFFFD", "😀"])("file and directory RPCs preserve the legal name %
   const { root, agent, id } = await setup();
   const signal = new AbortController().signal;
   const source = `source-${name}`;
+
   expect(
     await agent.dispatch("files.create", { workspaceId: id, path: source, kind: "file" }, signal),
   ).toMatchObject({ name: source, path: source });
+
   await writeFile(join(root, source), "legal Unicode contents");
+
   expect(
     await agent.dispatch("files.rename", { workspaceId: id, path: source, newName: name }, signal),
   ).toEqual({ from: source, to: name });
+
   expect(
     await agent.dispatch("files.inspect", { workspaceId: id, path: name }, signal),
   ).toMatchObject({
     entry: { name, path: name },
   });
+
   expect(await agent.dispatch("files.list", { workspaceId: id, path: "." }, signal)).toMatchObject({
     entries: { items: [expect.objectContaining({ name, path: name })] },
   });
+
   expect(await readFile(join(root, name), "utf8")).toBe("legal Unicode contents");
   await agent.dispatch("files.delete", { workspaceId: id, paths: [name] }, signal);
   expect(await readdir(root)).toEqual([]);
 
   const absolutePath = join(root, `directory-${name}`);
+
   expect(await agent.dispatch("directories.mkdir", { absolutePath }, signal)).toEqual({
     path: absolutePath,
   });
+
   expect(await readdir(root)).toEqual([`directory-${name}`]);
 });
 
@@ -172,35 +206,51 @@ test.each(["files.create", "files.rename"])(
   "%s notifies after execution, excluding parameter and workspace rejections",
   async (method) => {
     const { root, agent, id, changed } = await setup();
+
     await writeFile(join(root, "source"), "contents");
     const params = { workspaceId: id, path: "source", kind: "file", newName: "target" };
-    if (method === "files.create") params.path = "target";
+
+    if (method === "files.create") {
+      params.path = "target";
+    }
+
     const signal = new AbortController().signal;
     let release!: () => void;
+
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
+
     let entered!: () => void;
+
     const held = new Promise<void>((resolve) => {
       entered = resolve;
     });
+
     const owner = withPublicationLock(async () => {
       entered();
       await gate;
     });
+
     await held;
+
     changed.mockImplementation(() => {
       expect(existsSync(join(root, "target"))).toBe(true);
-      if (method === "files.rename") expect(existsSync(join(root, "source"))).toBe(false);
+      if (method === "files.rename") {
+        expect(existsSync(join(root, "source"))).toBe(false);
+      }
     });
+
     try {
       const response = agent.dispatch(method, params, signal);
+
       expect(changed).not.toHaveBeenCalled();
       expect(existsSync(join(root, "target"))).toBe(false);
       release();
       await owner;
       await response;
       expect(changed).toHaveBeenCalledExactlyOnceWith(id);
+
       expect(await readFile(join(root, "target"), "utf8")).toBe(
         method === "files.create" ? "" : "contents",
       );
@@ -208,23 +258,29 @@ test.each(["files.create", "files.rename"])(
       release();
       await owner;
     }
+
     changed.mockReset();
 
     await expect(
       agent.dispatch(method, { ...params, path: undefined }, signal),
     ).rejects.toMatchObject({ code: "invalid_argument" });
+
     const invalid = method === "files.create" ? { kind: "invalid" } : { newName: "bad/name" };
+
     await expect(agent.dispatch(method, { ...params, ...invalid }, signal)).rejects.toMatchObject({
       code: "invalid_argument",
     });
+
     await expect(
       agent.dispatch(method, { ...params, workspaceId: "missing" }, signal),
     ).rejects.toMatchObject({ code: "not_found" });
+
     expect(changed).not.toHaveBeenCalled();
 
     await expect(
       agent.dispatch(method, { ...params, path: "target" }, signal),
     ).rejects.toMatchObject({ code: method === "files.create" ? "EEXIST" : "invalid_argument" });
+
     expect(changed).toHaveBeenCalledExactlyOnceWith(id);
   },
 );
@@ -232,10 +288,12 @@ test.each(["files.create", "files.rename"])(
 test("rejected bulk parameters do not notify completion", async () => {
   const { agent, id, changed } = await setup();
   const signal = new AbortController().signal;
+
   for (const method of ["files.copy", "files.move", "files.delete"]) {
     await expect(agent.dispatch(method, { workspaceId: id }, signal)).rejects.toMatchObject({
       code: "invalid_argument",
     });
   }
+
   expect(changed).not.toHaveBeenCalled();
 });

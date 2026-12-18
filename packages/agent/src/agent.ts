@@ -60,40 +60,58 @@ const localSessionMethods = new Set<string>([
   "sessions.send",
   "sessions.wait",
 ] satisfies readonly RpcMethod[]);
+
 const reconnectBaseDelayMs = 1000;
 const reconnectMaxDelayMs = 30000;
 const reconnectJitterMs = 300;
 
 async function readRejection(response: IncomingMessage) {
   let diagnostic = "Check the server URL and reverse proxy.";
-  if (response.statusCode === 426)
+
+  if (response.statusCode === 426) {
     diagnostic = "Install the agent version provided by this server.";
-  else if (response.statusCode === 401) diagnostic = "Check the device binding and credentials.";
+  } else if (response.statusCode === 401) {
+    diagnostic = "Check the device binding and credentials.";
+  }
+
   let serverVersion: string | undefined;
+
   try {
     const parts: Buffer[] = [];
     let size = 0;
+
     for await (const chunk of response) {
       size += chunk.length;
-      if (size > limits.controlMessageBytes) break;
+      if (size > limits.controlMessageBytes) {
+        break;
+      }
+
       parts.push(Buffer.from(chunk));
     }
+
     const error = record(record(JSON.parse(Buffer.concat(parts).toString())).error);
+
     diagnostic = string(error.message);
-    if (error.code === "version_mismatch")
+    if (error.code === "version_mismatch") {
       serverVersion = string(record(error.details).serverVersion);
+    }
   } catch {
     // A reverse proxy may return an HTML error instead of the server diagnostic.
   }
+
   return { diagnostic, serverVersion };
 }
 
 async function finishCleanup(actions: (() => unknown)[], message: string) {
   const results = await Promise.allSettled(actions.map(async (action) => action()));
+
   const errors = results
     .filter((result) => result.status === "rejected")
     .map((result) => result.reason as unknown);
-  if (errors.length) throw new AggregateError(errors, message);
+
+  if (errors.length) {
+    throw new AggregateError(errors, message);
+  }
 }
 
 export class Agent {
@@ -132,38 +150,51 @@ export class Agent {
     this.metadata = new MetadataStore(config, (snapshot) =>
       this.sendEvent({ type: "metadata.snapshot", snapshot }),
     );
+
     this.schedules = new ScheduledTasks(config, (snapshot) => {
-      if (this.connectionId) this.sendEvent({ type: "tasks.snapshot", ...snapshot });
+      if (this.connectionId) {
+        this.sendEvent({ type: "tasks.snapshot", ...snapshot });
+      }
     });
+
     this.watches = new WorkspaceWatches((event) => this.sendEvent(event));
+
     this.repos = new Repositories(this.metadata, this.cursorBudget, {
       observed: (workspaceId, repo) => this.watches.repo(workspaceId, repo),
       complete: (workspaceId, ids) => this.watches.reposComplete(workspaceId, ids),
     });
+
     this.gitWrites = new GitWriteQueue(this.repos);
     this.temporaryFiles = new TemporaryFiles(config.dataDir);
     this.files = new Files(this.metadata, this.directories, this.notifyWritten);
+
     this.sessions = new Sessions(config, this.metadata, {
       frame: (message) => this.terminalChannels.frame(message),
       notice: (message) => {
         const status = this.send(message);
-        if (status === "unavailable")
+
+        if (status === "unavailable") {
           console.error(`Terminal report dropped for ${message.sessionId}: server unavailable`);
-        else if (status === "too_large")
+        } else if (status === "too_large") {
           console.error(
             `Terminal report dropped for ${message.sessionId}: Control message exceeds the size limit`,
           );
+        }
       },
       changed: (workspaceId) =>
         this.sendEvent({ type: "sessions.changed", workspaceId } satisfies AgentEvent),
     });
+
     this.textFiles = new TextFiles(config, this.metadata, this.temporaryFiles);
+
     this.fileOperations = new FileOperations(
       this.metadata,
       this.temporaryFiles,
       this.notifyWritten,
     );
+
     this.terminalChannels = new TerminalChannels(this.sessions, config, identity);
+
     this.fileChannels = new FileChannels(
       this.textFiles,
       new BinaryFiles(config, this.metadata, this.temporaryFiles),
@@ -172,18 +203,24 @@ export class Agent {
       identity,
       this.notifyWritten,
     );
+
     this.httpChannels = new HttpChannels(identity);
+
     this.local = new LocalServer(config, (method, params, signal) =>
       this.handleLocal(method, params, signal),
     );
   }
+
   private handleLocal(
     method: string,
     params: Record<string, unknown>,
     signal: AbortSignal,
   ): Promise<unknown> {
-    if (this.stopped) throw new AppError("cancelled", "Agent is stopping");
-    if (method === "doctor")
+    if (this.stopped) {
+      throw new AppError("cancelled", "Agent is stopping");
+    }
+
+    if (method === "doctor") {
       return diagnose(this.config, signal, {
         server: this.identity.server,
         connected: this.socket?.readyState === WebSocket.OPEN && !!this.connectionId,
@@ -195,46 +232,84 @@ export class Agent {
         sessions: this.sessions.list().sessions,
         schedules: this.schedules.status(),
       });
-    if (method === "workspaces.list")
+    }
+
+    if (method === "workspaces.list") {
       return Promise.resolve({ workspaces: this.metadata.value.workspaces });
-    if (method === "metadata.get")
+    }
+
+    if (method === "metadata.get") {
       return Promise.resolve({
         device: { id: this.identity.deviceId },
         snapshot: this.metadata.value,
       } satisfies LocalMetadata);
-    if (!localSessionMethods.has(method) && !isScheduleMethod(method))
+    }
+
+    if (!localSessionMethods.has(method) && !isScheduleMethod(method)) {
       throw new AppError("unsupported", "Unsupported local operation");
+    }
+
     return this.dispatch(method, params, signal);
   }
+
   async start() {
-    if (this.stopped) return;
+    if (this.stopped) {
+      return;
+    }
+
     this.starting ??= this.initialize();
     await this.starting;
   }
+
   private async initialize() {
     await this.metadata.load();
-    if (this.stopped) return;
+    if (this.stopped) {
+      return;
+    }
+
     await this.temporaryFiles.load();
-    if (this.stopped) return;
+    if (this.stopped) {
+      return;
+    }
+
     await this.schedules.load();
-    if (this.stopped) return;
+    if (this.stopped) {
+      return;
+    }
+
     await this.local.start();
     this.connect();
   }
+
   private send(message: AgentControlMessage): "sent" | "unavailable" | "too_large" {
     const text = JSON.stringify(message);
-    if (Buffer.byteLength(text) > limits.controlMessageBytes) return "too_large";
-    if (!this.socket || !controlWritable(this.socket)) return "unavailable";
+
+    if (Buffer.byteLength(text) > limits.controlMessageBytes) {
+      return "too_large";
+    }
+
+    if (!this.socket || !controlWritable(this.socket)) {
+      return "unavailable";
+    }
+
     this.socket.send(text);
+
     return "sent";
   }
+
   private sendEvent(message: Exclude<AgentControlMessage, { type: "rpc.result" }>) {
-    if (this.send(message) === "too_large")
+    if (this.send(message) === "too_large") {
       console.error(`Control message dropped (${message.type}): size limit exceeded`);
+    }
   }
+
   private connect() {
-    if (this.stopped) return;
+    if (this.stopped) {
+      return;
+    }
+
     let socket: WebSocket;
+
     try {
       socket = connectServer(
         this.identity,
@@ -249,45 +324,69 @@ export class Agent {
       this.connectionError = asError(error).message;
       console.error("Control connection:", this.connectionError);
       this.scheduleReconnect();
+
       return;
     }
+
     let failure: string | undefined;
     let unauthorized = false;
+
     this.socket = socket;
     heartbeat(socket);
     socket.on("open", () => this.sendEvent(this.metadata.hello()));
+
     socket.on("error", (error) => {
       this.connectionError = failure ??= error.message;
       console.error("Control connection:", error.message);
     });
+
     socket.on("unexpected-response", (_request, response) => {
       unauthorized = response.statusCode === 401;
+
       void readRejection(response).then(({ diagnostic, serverVersion }) => {
-        if (serverVersion !== undefined) this.serverVersion = serverVersion;
+        if (serverVersion !== undefined) {
+          this.serverVersion = serverVersion;
+        }
+
         this.connectionError = failure = `HTTP ${response.statusCode}. ${diagnostic}`;
         console.error("Control connection:", this.connectionError);
         socket.terminate();
       });
     });
+
     socket.on("message", (raw, binary) => {
-      if (socket.readyState !== WebSocket.OPEN) return;
+      if (socket.readyState !== WebSocket.OPEN) {
+        return;
+      }
+
       try {
-        if (binary) throw new AppError("invalid_argument", "Expected JSON");
+        if (binary) {
+          throw new AppError("invalid_argument", "Expected JSON");
+        }
+
         const message = record(JSON.parse(raw.toString()));
+
         this.handleControlMessage(socket, message);
       } catch (error) {
         console.error(asError(error).message);
         socket.close(1008, "invalid_control_message");
       }
     });
+
     socket.on("close", (code, reason) => {
       this.connectionError =
         failure ??
         `Control connection closed (${code}${reason.length ? ": " + reason.toString() : ""})`;
+
       this.connectionId = undefined;
-      for (const controller of this.requests.values())
+      for (const controller of this.requests.values()) {
         controller.abort(new AppError("cancelled", "Control connection interrupted"));
-      if (this.stopped) return;
+      }
+
+      if (this.stopped) {
+        return;
+      }
+
       void this.closeConnectionChannels().catch((error: unknown) => console.error(error));
       void this.releaseConnectionCaches().catch((error: unknown) => console.error(error));
       if (
@@ -296,11 +395,14 @@ export class Agent {
         code === controlCloseCodes.accessRevoked
       ) {
         console.error(`Remote connection stopped: ${this.connectionError}`);
+
         return;
       }
+
       this.scheduleReconnect();
     });
   }
+
   private handleControlMessage(socket: WebSocket, message: Record<string, unknown>): void {
     if (message.type === "welcome") {
       this.serverVersion = string(message.serverVersion);
@@ -309,12 +411,15 @@ export class Agent {
       this.delay = reconnectBaseDelayMs;
       this.sendEvent({ type: "tasks.snapshot", ...this.schedules.snapshot() });
     } else if (message.type === "channel.open") {
-      if (message.connectionId !== this.connectionId)
+      if (message.connectionId !== this.connectionId) {
         throw new AppError("conflict", "Stale control connection");
+      }
+
       const channelId = string(message.channelId);
       const connectionId = string(message.connectionId);
       const kind = string(message.kind) as ChannelKind;
       const params = record(message.params);
+
       switch (kind) {
         case "terminal.attach":
           this.terminalChannels.open(channelId, connectionId, params);
@@ -328,6 +433,7 @@ export class Agent {
           break;
         default: {
           const unhandled: never = kind;
+
           throw new AppError("invalid_argument", `Unknown channel kind: ${unhandled}`);
         }
       }
@@ -337,31 +443,42 @@ export class Agent {
       this.httpChannels.cancel(string(message.channelId));
     } else if (message.type === "rpc.request") {
       this.handleRpcRequest(socket, message);
-    } else if (message.type === "rpc.cancel")
+    } else if (message.type === "rpc.cancel") {
       this.requests
         .get(string(message.id))
         ?.abort(new AppError("cancelled", "Operation cancelled"));
-    else if (message.type === "watch.set") {
-      if (!Array.isArray(message.workspaceIds))
+    } else if (message.type === "watch.set") {
+      if (!Array.isArray(message.workspaceIds)) {
         throw new AppError("invalid_argument", "Invalid watches");
+      }
+
       const ids = new Set(message.workspaceIds.map((id) => string(id)));
       const workspaces = this.metadata.value.workspaces.filter((item) => ids.has(item.id));
+
       void this.repos.retain({
         registeredWorkspaceIds: new Set(this.metadata.value.workspaces.map((item) => item.id)),
         watchedWorkspaceIds: new Set(workspaces.map((workspace) => workspace.id)),
       });
+
       this.watches.set(workspaces);
     }
   }
+
   private handleRpcRequest(socket: WebSocket, message: Record<string, unknown>) {
     const id = string(message.id, "request id", 128);
-    if (this.requests.has(id)) throw new AppError("conflict", "Duplicate request");
+
+    if (this.requests.has(id)) {
+      throw new AppError("conflict", "Duplicate request");
+    }
+
     const controller = new AbortController();
     const method = string(message.method);
     const params = record(message.params);
+
     this.requests.set(id, controller);
     const traits = isRpcMethod(method) ? rpcTraits[method] : undefined;
     const deadline = traits?.deadline;
+
     const timeout =
       deadline === undefined || deadline === "none"
         ? undefined
@@ -369,9 +486,11 @@ export class Agent {
             () => controller.abort(new AppError("timeout", "Operation timed out")),
             this.config.limits[deadline],
           );
+
     void this.dispatch(method, params, controller.signal, (progress) => {
-      if (this.socket === socket)
+      if (this.socket === socket) {
         this.sendEvent({ type: "request.progress", id, ...progress } satisfies AgentEvent);
+      }
     })
       .then(
         (result) => ({ id, outcome: "succeeded", result }) as Reply,
@@ -379,7 +498,7 @@ export class Agent {
       )
       .then((reply) => {
         if (this.socket === socket && socket.readyState === WebSocket.OPEN) {
-          if (this.send({ type: "rpc.result", reply }) === "too_large")
+          if (this.send({ type: "rpc.result", reply }) === "too_large") {
             this.send({
               type: "rpc.result",
               reply: {
@@ -391,21 +510,27 @@ export class Agent {
                 },
               },
             });
+          }
         }
       })
       .catch((error: unknown) => console.error(asError(error).message))
       .finally(() => {
         clearTimeout(timeout);
-        if (this.requests.get(id) === controller) this.requests.delete(id);
+        if (this.requests.get(id) === controller) {
+          this.requests.delete(id);
+        }
       });
   }
+
   private scheduleReconnect() {
     this.reconnect = setTimeout(
       () => this.connect(),
       this.delay + Math.random() * reconnectJitterMs,
     );
+
     this.delay = Math.min(reconnectMaxDelayMs, this.delay * 2);
   }
+
   dispatch(
     method: string,
     params: Record<string, unknown>,
@@ -413,10 +538,13 @@ export class Agent {
     progress?: (value: FileProgress) => void,
   ): Promise<unknown> {
     const operation = this.perform(method, params, signal, progress);
+
     this.inflight.add(operation);
     void operation.finally(() => this.inflight.delete(operation)).catch(() => {});
+
     return operation;
   }
+
   private async perform(
     rawMethod: string,
     params: Record<string, unknown>,
@@ -424,10 +552,13 @@ export class Agent {
     progress?: (value: FileProgress) => void,
   ): Promise<unknown> {
     this.assertRpcActive(signal);
-    if (!isRpcMethod(rawMethod))
+    if (!isRpcMethod(rawMethod)) {
       throw new AppError("unsupported", `Unsupported operation: ${rawMethod}`);
+    }
+
     const method = rawMethod;
-    if (isFileMethod(method))
+
+    if (isFileMethod(method)) {
       return fileRpc(
         method,
         params,
@@ -435,7 +566,9 @@ export class Agent {
         { files: this.files, operations: this.fileOperations, metadata: this.metadata },
         progress,
       );
-    if (isGitMethod(method))
+    }
+
+    if (isGitMethod(method)) {
       return gitRpc(
         method,
         params,
@@ -448,12 +581,19 @@ export class Agent {
         },
         progress,
       );
-    if (isScheduleMethod(method)) return scheduleRpc(this.schedules, method, params, signal);
-    if (isSessionMethod(method))
+    }
+
+    if (isScheduleMethod(method)) {
+      return scheduleRpc(this.schedules, method, params, signal);
+    }
+
+    if (isSessionMethod(method)) {
       return terminalRpc(method, params, signal, {
         sessions: this.sessions,
         metadata: this.metadata,
       });
+    }
+
     switch (method) {
       case "ports.list":
         return listeningPorts(signal) satisfies Promise<RpcResult<typeof method>>;
@@ -464,13 +604,17 @@ export class Agent {
           signal,
         }) satisfies Promise<RpcResult<typeof method>>;
       case "cursors.release": {
-        if (params.kind !== "directory" && params.kind !== "repo")
+        if (params.kind !== "directory" && params.kind !== "repo") {
           throw new AppError("invalid_argument", "Invalid cursor kind");
+        }
+
         await (params.kind === "directory" ? this.directories : this.repos).release(
           string(params.id),
         );
+
         return { released: true } satisfies RpcResult<typeof method>;
       }
+
       case "directories.mkdir":
         return this.directories.mkdir(string(params.absolutePath), signal) satisfies Promise<
           RpcResult<typeof method>
@@ -489,12 +633,14 @@ export class Agent {
         ) satisfies Promise<RpcResult<typeof method>>;
       case "workspaces.remove": {
         const id = string(params.workspaceId);
+
         return this.metadata.remove(
           id,
           () => this.sessions.list(id).sessions.length > 0,
           signal,
         ) satisfies Promise<RpcResult<typeof method>>;
       }
+
       case "settings.update":
         return this.metadata.updateSettings(
           integer(params.historyLines, "historyLines", 0, limits.terminalHistoryLines),
@@ -516,24 +662,37 @@ export class Agent {
         >;
       default: {
         const unhandled: never = method;
+
         throw new AppError("unsupported", `Unsupported operation: ${unhandled}`);
       }
     }
   }
+
   private assertRpcActive(signal: AbortSignal) {
-    if (this.stopped) throw new AppError("cancelled", "Agent is stopping");
+    if (this.stopped) {
+      throw new AppError("cancelled", "Agent is stopping");
+    }
+
     signal.throwIfAborted();
   }
+
   close() {
-    if (this.closing) return this.closing;
+    if (this.closing) {
+      return this.closing;
+    }
+
     this.stopped = true;
     this.schedules.beginClose();
     clearTimeout(this.reconnect);
-    for (const controller of this.requests.values())
+    for (const controller of this.requests.values()) {
       controller.abort(new AppError("cancelled", "Agent is stopping"));
+    }
+
     this.socket?.terminate();
+
     return (this.closing = this.finishClose());
   }
+
   private closeConnectionChannels() {
     return finishCleanup(
       [
@@ -544,15 +703,18 @@ export class Agent {
       "Connection channel cleanup failed",
     );
   }
+
   private releaseConnectionCaches() {
     return finishCleanup(
       [() => this.directories.close(), () => this.repos.close(), () => this.watches.close()],
       "Connection cache cleanup failed",
     );
   }
+
   private async finishClose() {
     await this.starting?.catch(() => {});
     const errors: unknown[] = [];
+
     const finish = async (action: () => unknown) => {
       try {
         await action();
@@ -560,6 +722,7 @@ export class Agent {
         errors.push(error);
       }
     };
+
     // Stop sessions and their recorders alongside the inflight wait: redraw requests have no
     // outer deadline, so waiting for them before stopping recorders could hang shutdown.
     await Promise.all([
@@ -570,8 +733,11 @@ export class Agent {
       finish(() => this.fileOperations.close()),
       Promise.allSettled([...this.inflight]),
     ]);
+
     await finish(() => this.temporaryFiles.close());
     await finish(() => this.releaseConnectionCaches());
-    if (errors.length) throw new AggregateError(errors, "Agent cleanup failed");
+    if (errors.length) {
+      throw new AggregateError(errors, "Agent cleanup failed");
+    }
   }
 }

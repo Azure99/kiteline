@@ -10,6 +10,7 @@ export function ErrorNotice({
   context?: "login";
 }): ReactElement {
   useTranslation();
+
   return (
     <>
       {errorMessage(error, { context, diagnostic: false })}
@@ -20,7 +21,11 @@ export function ErrorNotice({
 
 export function ErrorDetails({ error }: { error: unknown }): ReactElement | null {
   const { t } = useTranslation();
-  if (!(error instanceof ApiError)) return null;
+
+  if (!(error instanceof ApiError)) {
+    return null;
+  }
+
   return (
     <details className="mt-1 text-xs">
       <summary className="cursor-pointer">{t(($) => $.common.details)}</summary>

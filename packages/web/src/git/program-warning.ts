@@ -5,10 +5,14 @@ import type { TFunction } from "i18next";
 const namedTerminalLimit = 3;
 
 export function programWarningMessage(t: TFunction, names: readonly string[]): string | undefined {
-  if (!names.length) return undefined;
+  if (!names.length) {
+    return undefined;
+  }
+
   const terminalNames = names
     .slice(0, namedTerminalLimit)
     .join(t(($) => $.git.programNameSeparator));
+
   if (names.length > namedTerminalLimit) {
     return t(($) => $.git.programsRunningMore, {
       names: terminalNames,
@@ -16,6 +20,7 @@ export function programWarningMessage(t: TFunction, names: readonly string[]): s
       extraCount: names.length - namedTerminalLimit,
     });
   }
+
   return t(($) => $.git.programsRunning, { names: terminalNames, count: names.length });
 }
 
@@ -24,7 +29,10 @@ export function programWarningConfirmation(
   confirmation: string,
   programWarning: string | undefined,
 ): string {
-  if (!programWarning) return confirmation;
+  if (!programWarning) {
+    return confirmation;
+  }
+
   return t(($) => $.git.programWarningConfirmation, { warning: programWarning, confirmation });
 }
 
@@ -38,15 +46,21 @@ interface ProgramWarningInput {
 
 function comparisonPath(path: string, os: AgentEnvironment["os"] | undefined): string {
   let normalized = os === "windows" ? path.replace(/\\/g, "/").toLowerCase() : path;
+
   while (normalized.endsWith("/") && normalized !== "/") {
     normalized = normalized.slice(0, -1);
   }
+
   return normalized;
 }
 
 function containsPath(parent: string, child: string): boolean {
-  if (parent === child) return true;
+  if (parent === child) {
+    return true;
+  }
+
   const prefix = parent.endsWith("/") ? parent : `${parent}/`;
+
   return child.startsWith(prefix);
 }
 
@@ -59,8 +73,10 @@ export function programWarningTerminalNames({
 }: ProgramWarningInput): string[] {
   const repositoryRoot = comparisonPath(repoRootPath, os);
   const relatedWorkspaces = new Set<string>();
+
   for (const workspace of workspaces) {
     const workspaceRoot = comparisonPath(workspace.path, os);
+
     if (
       containsPath(repositoryRoot, workspaceRoot) ||
       containsPath(workspaceRoot, repositoryRoot)
@@ -70,15 +86,24 @@ export function programWarningTerminalNames({
   }
 
   const names: string[] = [];
+
   for (const status of statuses.values()) {
     for (const terminal of status.terminals) {
-      if (terminal.deviceId !== deviceId) continue;
-      if (!relatedWorkspaces.has(terminal.workspaceId)) continue;
+      if (terminal.deviceId !== deviceId) {
+        continue;
+      }
+
+      if (!relatedWorkspaces.has(terminal.workspaceId)) {
+        continue;
+      }
+
       const states = terminal.summary?.states ?? [];
+
       if (states.some((state) => state === "working" || state === "blocked")) {
         names.push(terminal.name);
       }
     }
   }
+
   return names;
 }

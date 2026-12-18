@@ -14,10 +14,12 @@ interface Cursor {
   carry: Dirent | null;
   info?: BigIntStats;
 }
+
 type ListingOptions = { cursor?: string; signal?: AbortSignal } & (
   | { entries: "absolute" }
   | { entries: "relative"; parent: string }
 );
+
 export class Directories {
   private cursors: CursorTable<Cursor>;
   constructor(budget: CursorBudget) {
@@ -33,25 +35,31 @@ export class Directories {
       },
     );
   }
+
   release(id: string) {
     return this.cursors.release(id);
   }
+
   async list(path: string, options: ListingOptions): Promise<DirectoryListing> {
     devicePath(path);
     const { cursor: token } = options;
     let { signal } = options;
     let entryParent = options.entries === "relative" ? options.parent : undefined;
+
     signal?.throwIfAborted();
     const page = this.cursors.acquire(token, () => ({ path, entryParent, carry: null }), signal);
     const { id, value: cursor } = page;
+
     signal = page.signal;
     let more = false;
     const items: Entry[] = [];
+
     try {
       path = await realPath(path);
       entryParent ??= path;
       signal.throwIfAborted();
       const info = await stat(path, { bigint: true });
+
       signal.throwIfAborted();
       if (
         cursor.info &&
@@ -59,8 +67,10 @@ export class Directories {
           cursor.entryParent !== entryParent ||
           !sameObject(cursor.info, info) ||
           cursor.info.mtimeNs !== info.mtimeNs)
-      )
+      ) {
         throw new AppError("conflict", "Directory listing has changed or expired; refresh");
+      }
+
       if (!cursor.directory) {
         cursor.path = path;
         cursor.entryParent = entryParent;
@@ -68,68 +78,94 @@ export class Directories {
         // Node supports raw names here, but its typings omit this encoding.
         cursor.directory = await opendir(path, { encoding: "buffer" as BufferEncoding });
       }
+
       let bytes =
         512 +
         Buffer.byteLength(JSON.stringify(path)) * 2 +
         Buffer.byteLength(JSON.stringify(entryParent));
+
       while (items.length < agentLimits.listPageEntries) {
         signal.throwIfAborted();
         const item = cursor.carry ?? (await cursor.directory.read());
+
         cursor.carry = null;
         signal.throwIfAborted();
-        if (!item) break;
+        if (!item) {
+          break;
+        }
+
         const rawName: Buffer = Buffer.isBuffer(item.name) ? item.name : Buffer.from(item.name);
+
         const entryPath =
           options.entries === "relative"
             ? posix.join(entryParent, rawName.toString("utf8"))
             : join(entryParent, rawName.toString("utf8"));
+
         let entry: Entry;
+
         try {
           entry = await readDirectoryEntry(path, rawName, entryPath);
         } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+            continue;
+          }
+
           throw error;
         }
+
         const size = Buffer.byteLength(JSON.stringify(entry));
+
         if (bytes + size > agentLimits.resultBytes) {
-          if (!items.length)
+          if (!items.length) {
             throw new AppError("limit_exceeded", "A directory entry exceeds the size limit");
+          }
+
           cursor.carry = item;
           break;
         }
+
         bytes += size + 1;
         items.push(entry);
       }
+
       if (items.length === agentLimits.listPageEntries) {
         signal.throwIfAborted();
         cursor.carry ??= await cursor.directory.read();
       }
+
       signal.throwIfAborted();
       more = !!cursor.carry;
     } finally {
       await page.finish(more);
     }
+
     items.sort(
       (a, b) =>
         Number(b.kind === "directory") - Number(a.kind === "directory") ||
         a.name.localeCompare(b.name),
     );
+
     return {
       path,
       ...(dirname(path) !== path ? { parentPath: dirname(path) } : {}),
       entries: { items, ...(more ? { nextCursor: id } : {}), truncated: more },
     };
   }
+
   async mkdir(path: string, signal?: AbortSignal) {
     devicePath(path);
     const name = entryName(basename(path));
+
     return withPublicationLock(async () => {
       const target = join(await realPath(dirname(path)), name);
+
       signal?.throwIfAborted();
       await mkdir(target);
+
       return { path: target };
     }, signal);
   }
+
   close() {
     return this.cursors.close();
   }

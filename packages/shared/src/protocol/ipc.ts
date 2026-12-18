@@ -112,6 +112,7 @@ export type RecorderMessage =
   | { type: "ended"; sessionId: string; result: TerminalEndedResult };
 
 type WithoutId<T> = T extends { id: string } ? Omit<T, "id"> : never;
+
 export type RecorderCall = WithoutId<RecorderRequest>;
 
 // Small frames also consume credit for their WebSocket and recorder IPC envelopes.

@@ -19,9 +19,11 @@ describe("file icons", () => {
     ["Dockerfile", docker],
   ])("renders the type of %s as a decorative image", (path, icon) => {
     const markup = renderToStaticMarkup(createElement(FileIcon, { path, size: 14 }));
+
     const source = renderToStaticMarkup(createElement("img", { src: icon })).match(
       /src="[^"]*"/,
     )![0];
+
     expect(markup).toContain(source);
     expect(markup).toContain('alt=""');
     expect(markup).toContain('width="14" height="14"');
@@ -29,6 +31,7 @@ describe("file icons", () => {
 
   it.each(["unknown.xyz", "ts", "constructor"])("keeps a generic file for %s", (path) => {
     const markup = renderToStaticMarkup(createElement(FileIcon, { path }));
+
     expect(markup).toContain("<svg");
     expect(markup).toContain('aria-hidden="true"');
     expect(markup).not.toContain("<img");

@@ -11,26 +11,37 @@ import type { ChannelPolicy } from "../src/channels.js";
 import { apiFixture, rejectedUpgrade, webPath } from "./fixture.js";
 
 const cleanups: (() => Promise<unknown> | void)[] = [];
+
 afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  for (const cleanup of cleanups.splice(0).reverse()) {
+    await cleanup();
+  }
 });
+
 async function fixture(policy?: Partial<ChannelPolicy>) {
   const base = await apiFixture(policy);
+
   cleanups.push(base.close);
   const { device, store, app, origin } = base;
+
   async function events(cookie: string) {
     const socket = new WebSocket(origin.replace("http:", "ws:") + webPath("/api/events"), {
       headers: { origin, cookie },
     });
+
     cleanups.push(() => socket.terminate());
     const messages: Record<string, unknown>[] = [];
+
     socket.on("message", (data) => messages.push(JSON.parse(data.toString())));
     await once(socket, "open");
+
     await expect
       .poll(() => messages.some((message) => message.type === "devices.changed"))
       .toBe(true);
+
     return { socket, messages };
   }
+
   async function fileChannel(
     kind: "file.read" | "file.write",
     size: number,
@@ -39,6 +50,7 @@ async function fixture(policy?: Partial<ChannelPolicy>) {
     const peer = await device();
     const login = store.createLogin(60_000);
     const connection = app.connections.online(peer.deviceId)!;
+
     const pending = app.channels.create(peer.deviceId, login, kind, {
       workspaceId: "workspace",
       path: "file",
@@ -46,10 +58,13 @@ async function fixture(policy?: Partial<ChannelPolicy>) {
       size,
       createOnly: true,
     });
+
     const sourceClosed = new Promise<void>((resolve) => {
       app.server.once("upgrade", (_request, socket) => socket.once("close", resolve));
     });
+
     const socket = await base.dataChannel(peer.deviceToken, pending.id, connection.connectionId);
+
     socket.send(
       JSON.stringify({
         type: "ready",
@@ -61,7 +76,9 @@ async function fixture(policy?: Partial<ChannelPolicy>) {
         },
       }),
     );
+
     await pending.ready;
+
     return {
       socket,
       peer,
@@ -71,6 +88,7 @@ async function fixture(policy?: Partial<ChannelPolicy>) {
       headers: { origin, cookie: `kiteline_session_http=${login.token}` },
     };
   }
+
   return { ...base, events, fileChannel };
 }
 
@@ -78,10 +96,12 @@ test.each(["file.read", "file.write"] as const)(
   "%s rejects invalid logical targets before browser pairing",
   async (kind) => {
     const f = await fixture();
-    for (const target of [null, "/outside", "../other"])
+
+    for (const target of [null, "/outside", "../other"]) {
       await expect(f.fileChannel(kind, 0, target)).rejects.toMatchObject({
         code: "invalid_argument",
       });
+    }
   },
 );
 
@@ -90,6 +110,7 @@ test("channel envelope budget is checked before reserving a channel", async () =
   const peer = await f.device();
   const login = f.store.createLogin(60_000);
   const cookie = `kiteline_session_http=${login.token}`;
+
   const body = {
     kind: "terminal.attach",
     params: {
@@ -98,18 +119,23 @@ test("channel envelope budget is checked before reserving a channel", async () =
       padding: "",
     },
   };
+
   body.params.padding = "x".repeat(
     limits.controlMessageBytes - Buffer.byteLength(JSON.stringify(body)) - 10,
   );
+
   const rejected = await f.call(`/api/devices/${peer.deviceId}/channels`, "POST", body, cookie);
+
   expect(rejected.status).toBe(413);
   expect(await rejected.json()).toMatchObject({ error: { code: "limit_exceeded" } });
   expect(peer.messages.some((m) => m.type === "channel.open")).toBe(false);
   body.params.padding = "";
   const pending = f.call(`/api/devices/${peer.deviceId}/channels`, "POST", body, cookie);
+
   await expect.poll(() => peer.messages.some((m) => m.type === "channel.open")).toBe(true);
   const channel = peer.messages.find((m) => m.type === "channel.open")!;
   const cancelled = await f.call(`/api/channels/${channel.channelId}`, "DELETE", undefined, cookie);
+
   await cancelled.arrayBuffer();
   await (await pending).arrayBuffer();
   expect(f.app.connections.devices()[0]!.status).toBe("online");
@@ -121,6 +147,7 @@ test("channel envelopes preserve multibyte parameters at the UTF-8 size limit", 
   const login = f.store.createLogin(60_000);
   const connection = f.app.connections.online(peer.deviceId)!;
   const params = { workspaceId: "工作区", sessionId: "session", padding: "" };
+
   const envelope = {
     type: "channel.open",
     channelId: "0".repeat(36),
@@ -128,27 +155,36 @@ test("channel envelopes preserve multibyte parameters at the UTF-8 size limit", 
     kind: "terminal.attach",
     params,
   };
+
   const remaining = limits.controlMessageBytes - Buffer.byteLength(JSON.stringify(envelope));
+
   params.padding = "界".repeat(Math.floor(remaining / 3)) + "x".repeat(remaining % 3);
+
   expect(() =>
     f.app.channels.create(peer.deviceId, login, "terminal.attach", {
       ...params,
       padding: params.padding + "x",
     }),
   ).toThrow("Channel request exceeds the size limit");
+
   const pending = f.app.channels.create(peer.deviceId, login, "terminal.attach", params);
+
   await expect.poll(() => peer.messages.some((item) => item.channelId === pending.id)).toBe(true);
+
   expect(peer.messages.find((item) => item.channelId === pending.id)).toEqual({
     ...envelope,
     channelId: pending.id,
   });
+
   const rejected = expect(pending.ready).rejects.toMatchObject({ code: "cancelled" });
+
   const response = await f.call(
     `/api/channels/${pending.id}`,
     "DELETE",
     undefined,
     `kiteline_session_http=${login.token}`,
   );
+
   expect(await response.json()).toEqual({ found: true });
   await rejected;
 });
@@ -160,6 +196,7 @@ test("public channel purposes are strings and cannot open internal download or p
   const events = await f.events(cookie);
   const offline = f.store.bind(f.store.newBinding().code, "Offline");
   const params = { workspaceId: "workspace", path: "file", purpose: "text" };
+
   const open = (deviceId: string, purpose: unknown) =>
     f.call(
       `/api/devices/${deviceId}/channels`,
@@ -170,33 +207,43 @@ test("public channel purposes are strings and cannot open internal download or p
       },
       cookie,
     );
+
   const unavailable = await open(offline.deviceId, "text");
+
   expect(unavailable.status).toBe(503);
   expect(await unavailable.json()).toMatchObject({ error: { code: "offline" } });
+
   await expect
     .poll(() => events.messages.filter((event) => event.type === "channel.failed").length)
     .toBe(1);
+
   const malformed = await open(offline.deviceId, ["text"]);
+
   expect(malformed.status).toBe(400);
   expect(await malformed.json()).toMatchObject({ error: { code: "unsupported" } });
 
   const peer = await f.device();
+
   for (const input of [
     { kind: "file.read", params: { ...params, purpose: ["text"] } },
     { kind: "file.read", params: { ...params, purpose: "download" } },
     { kind: "http.proxy", params: { port: 5173 } },
   ]) {
     const rejected = await f.call(`/api/devices/${peer.deviceId}/channels`, "POST", input, cookie);
+
     expect(rejected.status).toBe(400);
     expect(await rejected.json()).toMatchObject({ error: { code: "unsupported" } });
   }
+
   expect(peer.messages.some((message) => message.type === "channel.open")).toBe(false);
   const observed = once(events.socket, "pong");
+
   events.socket.ping();
   await observed;
   expect(events.messages.filter((event) => event.type === "channel.failed")).toHaveLength(1);
 
   const extra = { agentOnly: { value: [1, "raw"] } };
+
   const pending = f.call(
     `/api/devices/${peer.deviceId}/channels`,
     "POST",
@@ -206,17 +253,23 @@ test("public channel purposes are strings and cannot open internal download or p
     },
     cookie,
   );
+
   await expect
     .poll(() => peer.messages.some((message) => message.type === "channel.open"))
     .toBe(true);
+
   const opening = peer.messages.find((message) => message.type === "channel.open")!;
+
   expect(opening.params).toEqual({ ...params, ...extra });
   const invalidWhileBusy = await open(peer.deviceId, ["text"]);
+
   expect(await invalidWhileBusy.json()).toMatchObject({ error: { code: "unsupported" } });
   const busy = await open(peer.deviceId, "text");
+
   expect(busy.status).toBe(429);
   expect(await busy.json()).toMatchObject({ error: { code: "busy" } });
   const cancelled = await f.call(`/api/channels/${opening.channelId}`, "DELETE", undefined, cookie);
+
   expect(await cancelled.json()).toEqual({ found: true });
   await (await pending).arrayBuffer();
 });
@@ -250,22 +303,27 @@ test.each([
     const peer = await f.device();
     const login = f.store.createLogin(60_000);
     const connection = f.app.connections.online(peer.deviceId)!;
+
     const pending = f.app.channels.create(peer.deviceId, login, kind, {
       workspaceId: "workspace",
       path: "file",
       purpose,
       size: 1,
     });
+
     const socket = await f.dataChannel(peer.deviceToken, pending.id, connection.connectionId);
+
     const result = error
       ? expect(pending.ready).rejects.toMatchObject({ code: error })
       : expect(pending.ready).resolves.toMatchObject({ meta: { size, contentType } });
+
     socket.send(
       JSON.stringify({
         type: "ready",
         meta: { size, contentType, filename: "file", targetPath: "file" },
       }),
     );
+
     await result;
   },
 );
@@ -285,11 +343,15 @@ test.each([
     const f = await fixture();
     const channel = await f.fileChannel("file.read", 4);
     const events = await f.events(channel.headers.cookie);
-    if (action === "source close") channel.socket.close(1000);
-    else
+
+    if (action === "source close") {
+      channel.socket.close(1000);
+    } else {
       channel.socket.send(
         JSON.stringify({ type: "error", code: "io_error", message: "Agent diagnostic" }),
       );
+    }
+
     await expect
       .poll(() => events.messages.find((event) => event.channelId === channel.id))
       .toEqual({
@@ -302,7 +364,9 @@ test.each([
         outcome: "failed",
         error: expectedError,
       });
+
     const response = await fetch(channel.url, { headers: channel.headers });
+
     expect(response.status).toBe(404);
     expect(await response.json()).toMatchObject({ error: { code: "not_found" } });
   },
@@ -326,6 +390,7 @@ test.each([
     const peer = await f.device();
     const login = f.store.createLogin(60_000);
     const cookie = `kiteline_session_http=${login.token}`;
+
     const pending =
       kind === "proxy"
         ? f.call(`/proxy/${peer.deviceId}/5173/`, "GET", undefined, cookie)
@@ -335,21 +400,29 @@ test.each([
             { kind: "file.read", params: { workspaceId: "work", path: "file", purpose: "text" } },
             cookie,
           );
+
     await expect
       .poll(() => peer.messages.some((message) => message.type === "channel.open"))
       .toBe(true);
+
     const opening = peer.messages.find((message) => message.type === "channel.open")!;
+
     const socket = await f.dataChannel(
       peer.deviceToken,
       String(opening.channelId),
       String(opening.connectionId),
     );
+
     socket.send(JSON.stringify({ type: "error", code, message: "Could not prepare file" }));
     const response = await pending;
+
     expect(response.status).toBe(status);
-    if (kind === "proxy") expect(await response.text()).toContain("Could not prepare file");
-    else
+    if (kind === "proxy") {
+      expect(await response.text()).toContain("Could not prepare file");
+    } else {
       expect(await response.json()).toEqual({ error: { code, message: "Could not prepare file" } });
+    }
+
     await expect
       .poll(() =>
         peer.messages.some(
@@ -357,12 +430,14 @@ test.each([
         ),
       )
       .toBe(true);
+
     const cancelled = await f.call(
       `/api/channels/${String(opening.channelId)}`,
       "DELETE",
       undefined,
       `kiteline_session_http=${login.token}`,
     );
+
     expect(await cancelled.json()).toEqual({ found: false });
     expect(f.app.connections.devices()[0]!.status).toBe("online");
   },
@@ -373,6 +448,7 @@ test("channel preparation and transfer preserve empty and long diagnostics witho
   const peer = await f.device();
   const login = f.store.createLogin(60_000);
   const connection = f.app.connections.online(peer.deviceId)!;
+
   for (const stage of ["prepare", "transfer"]) {
     for (const message of ["", "x".repeat(5000), null]) {
       const pending = f.app.channels.create(peer.deviceId, login, "file.read", {
@@ -380,13 +456,17 @@ test("channel preparation and transfer preserve empty and long diagnostics witho
         path: "file",
         purpose: "text",
       });
+
       const ready = pending.ready.then(
         () => undefined,
         (error: unknown) => error,
       );
+
       const socket = await f.dataChannel(peer.deviceToken, pending.id, connection.connectionId);
+
       try {
         let request: Promise<Response> | undefined;
+
         if (stage === "transfer") {
           socket.send(
             JSON.stringify({
@@ -399,21 +479,27 @@ test("channel preparation and transfer preserve empty and long diagnostics witho
               },
             }),
           );
+
           expect(await ready).toBeUndefined();
           const start = once(socket, "message");
+
           request = f.call(
             `/api/channels/${pending.id}/content`,
             "GET",
             undefined,
             `kiteline_session_http=${login.token}`,
           );
+
           await start;
         }
+
         socket.send(JSON.stringify({ type: "error", code: "io_error", message }));
         const error = stage === "prepare" ? await ready : (await (await request!).json()).error;
+
         expect(error).toMatchObject(
           message === null ? { code: "invalid_argument" } : { code: "io_error", message },
         );
+
         expect(f.app.connections.devices()[0]!.status).toBe("online");
       } finally {
         socket.terminate();
@@ -426,32 +512,50 @@ test.each(["bulk", "queued"])(
   "normal source close drains %s read frames through HTTP backpressure",
   async (mode) => {
     const highWaterMark = getDefaultHighWaterMark(false);
-    if (mode === "queued") setDefaultHighWaterMark(false, 1);
+
+    if (mode === "queued") {
+      setDefaultHighWaterMark(false, 1);
+    }
+
     let f: Awaited<ReturnType<typeof fixture>>;
+
     try {
       f = await fixture();
     } finally {
       setDefaultHighWaterMark(false, highWaterMark);
     }
+
     const bytes = Buffer.alloc(mode === "queued" ? 16 * 1024 : 1024 * 1024);
-    for (let i = 0; i < bytes.length; i++) bytes[i] = i % 251;
+
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = i % 251;
+    }
+
     const channel = await f.fileChannel("file.read", bytes.length);
     let held: import("node:http").ServerResponse | undefined;
-    if (mode === "queued")
+
+    if (mode === "queued") {
       f.app.server.prependOnceListener("request", (_request, response) => {
         held = response;
         response.cork();
       });
+    }
+
     channel.socket.once("message", () => {
-      for (let offset = 0; offset < bytes.length; offset += 8192)
+      for (let offset = 0; offset < bytes.length; offset += 8192) {
         channel.socket.send(bytes.subarray(offset, offset + 8192));
+      }
+
       channel.socket.close(1000);
     });
+
     const pending = new Promise<import("node:http").IncomingMessage>((resolve, reject) => {
       const req = request(channel.url, { headers: channel.headers }, resolve);
+
       req.once("error", reject);
       req.end();
     });
+
     void pending.catch(() => {});
     try {
       if (mode === "queued") {
@@ -461,22 +565,32 @@ test.each(["bulk", "queued"])(
     } finally {
       held?.uncork();
     }
+
     const response = await pending;
+
     expect(response.statusCode).toBe(200);
     const chunks: Buffer[] = [];
-    for await (const chunk of response) chunks.push(chunk as Buffer);
+
+    for await (const chunk of response) {
+      chunks.push(chunk as Buffer);
+    }
+
     expect(Buffer.concat(chunks).equals(bytes)).toBe(true);
     await channel.sourceClosed;
+
     const cancelled = await f.call(
       `/api/channels/${channel.id}`,
       "DELETE",
       undefined,
       channel.headers.cookie,
     );
+
     expect(await cancelled.json()).toEqual({ found: false });
     const pong = once(channel.peer.socket, "pong");
+
     channel.peer.socket.ping();
     await pong;
+
     expect(
       channel.peer.messages.some(
         (message) => message.type === "channel.cancel" && message.channelId === channel.id,
@@ -496,26 +610,37 @@ test.each([
     const channel = await f.fileChannel("file.read", 4);
     const events = await f.events(channel.headers.cookie);
     const started = once(channel.socket, "message");
+
     const pending = new Promise<import("node:http").IncomingMessage>((resolve, reject) => {
       const req = request(channel.url, { headers: channel.headers }, resolve);
+
       req.once("error", reject);
       req.end();
     });
+
     expect(JSON.parse((await started)[0].toString())).toEqual({ type: "start" });
-    if (sentBytes > 0) channel.socket.send(Buffer.from("ab"));
-    if (action === "close") channel.socket.close(1000);
-    else {
+    if (sentBytes > 0) {
+      channel.socket.send(Buffer.from("ab"));
+    }
+
+    if (action === "close") {
+      channel.socket.close(1000);
+    } else {
       await pending;
+
       channel.socket.send(
         JSON.stringify({ type: "error", code: "io_error", message: "Read failed" }),
       );
     }
+
     const response = await pending;
     const chunks: Buffer[] = [];
+
     response.on("data", (chunk: Buffer) => chunks.push(chunk));
     response.on("error", () => {});
     await new Promise<void>((resolve) => response.once("close", resolve));
     const bytes = Buffer.concat(chunks);
+
     expect(response.statusCode).toBe(expectedStatus);
     if (sentBytes === 0) {
       expect(JSON.parse(bytes.toString())).toMatchObject({ error: { code: expectedError } });
@@ -525,9 +650,11 @@ test.each([
       expect(response.complete).toBe(false);
       expect(bytes.toString()).toBe("ab");
     }
+
     await expect
       .poll(() => events.messages.find((event) => event.channelId === channel.id))
       .toMatchObject({ type: "channel.failed", error: { code: expectedError } });
+
     expect(f.app.connections.devices()[0]!.status).toBe("online");
   },
 );
@@ -537,23 +664,29 @@ test("an empty download automatically starts and releases its channel after the 
   const peer = await f.device();
   const login = f.store.createLogin(60_000);
   const cookie = `kiteline_session_http=${login.token}`;
+
   const pending = f.call(
     `/api/devices/${peer.deviceId}/download?workspaceId=workspace&path=empty`,
     "GET",
     undefined,
     cookie,
   );
+
   await expect
     .poll(() => peer.messages.some((message) => message.type === "channel.open"))
     .toBe(true);
+
   const opening = peer.messages.find((message) => message.type === "channel.open")!;
+
   const socket = await f.dataChannel(
     peer.deviceToken,
     String(opening.channelId),
     String(opening.connectionId),
   );
+
   const started = once(socket, "message");
   const closed = once(socket, "close");
+
   socket.send(
     JSON.stringify({
       type: "ready",
@@ -565,24 +698,31 @@ test("an empty download automatically starts and releases its channel after the 
       },
     }),
   );
+
   expect(JSON.parse((await started)[0].toString())).toEqual({ type: "start" });
   const response = await pending;
+
   expect(response.status).toBe(200);
   expect(response.headers.get("content-length")).toBe("0");
   expect(response.headers.get("content-type")).toBe("application/octet-stream");
+
   expect(response.headers.get("content-disposition")).toBe(
     "attachment; filename=\"download\"; filename*=UTF-8''empty.txt",
   );
+
   expect((await response.arrayBuffer()).byteLength).toBe(0);
   expect((await closed)[0]).toBe(1000);
+
   const cancelled = await f.call(
     `/api/channels/${String(opening.channelId)}`,
     "DELETE",
     undefined,
     cookie,
   );
+
   expect(await cancelled.json()).toEqual({ found: false });
   const pong = once(peer.socket, "pong");
+
   peer.socket.ping();
   await pong;
   expect(peer.messages.some((message) => message.type === "channel.cancel")).toBe(false);
@@ -599,50 +739,72 @@ test.each([
     const channel = await f.fileChannel("file.write", 4);
     const controls: string[] = [];
     const chunks: Buffer[] = [];
+
     const boundary = new Promise<void>((resolve) => {
       channel.socket.on("message", (data, binary) => {
         if (binary) {
           chunks.push(Buffer.from(data as Buffer));
-          if (!afterEnd) resolve();
+          if (!afterEnd) {
+            resolve();
+          }
         } else {
           const frame = JSON.parse(data.toString()) as { type: string };
+
           controls.push(frame.type);
-          if (afterEnd && frame.type === "end") resolve();
+          if (afterEnd && frame.type === "end") {
+            resolve();
+          }
         }
       });
     });
+
     const req = request(channel.url, {
       method: "PUT",
       headers: { ...channel.headers, "content-length": "4" },
     });
+
     const pending = new Promise<import("node:http").IncomingMessage>((resolve, reject) => {
       req.once("response", resolve);
       req.once("error", reject);
     });
+
     try {
-      if (afterEnd) req.end("text");
-      else req.write("te");
+      if (afterEnd) {
+        req.end("text");
+      } else {
+        req.write("te");
+      }
+
       await boundary;
       expect(Buffer.concat(chunks).toString()).toBe(afterEnd ? "text" : "te");
-      if (action === "source close") channel.socket.close(1000);
-      else {
+      if (action === "source close") {
+        channel.socket.close(1000);
+      } else {
         const cancelled = await f.call(
           `/api/channels/${channel.id}`,
           "DELETE",
           undefined,
           channel.headers.cookie,
         );
+
         expect(await cancelled.json()).toEqual({ found: true });
       }
+
       const response = await pending;
       const parts: Buffer[] = [];
-      for await (const part of response) parts.push(part as Buffer);
+
+      for await (const part of response) {
+        parts.push(part as Buffer);
+      }
+
       expect(response.statusCode).toBe(200);
+
       expect(JSON.parse(Buffer.concat(parts).toString())).toMatchObject({
         id: channel.id,
         outcome,
         error: { code },
       });
+
       expect(controls).toEqual(afterEnd ? ["start", "end"] : ["start"]);
     } finally {
       req.destroy();
@@ -652,11 +814,13 @@ test.each([
 
 test("write results validate errors, preserve partial details and report lost publication results as unknown", async () => {
   const f = await fixture();
+
   const partial = {
     outcome: "partial",
     error: { code: "conflict", message: "", details: { changed: ["file"] } },
     result: { completed: 1 },
   };
+
   const diagnostic = {
     outcome: "unknown",
     error: {
@@ -666,10 +830,12 @@ test("write results validate errors, preserve partial details and report lost pu
     },
     result: { target: "file" },
   };
+
   const invalid = {
     outcome: "unknown",
     error: expect.objectContaining({ code: "invalid_argument" }),
   };
+
   const replies = [
     { name: "missing-error", reply: { outcome: "unknown", error: null }, expected: invalid },
     {
@@ -695,31 +861,40 @@ test("write results validate errors, preserve partial details and report lost pu
       expected: { outcome: "unknown", error: expect.objectContaining({ code: "offline" }) },
     },
   ];
+
   for (const { name, reply, expected } of replies) {
     const channel = await f.fileChannel("file.write", 4);
     const chunks: Buffer[] = [];
     const stored = join(f.config.dataDir, `published-${name}`);
+
     channel.socket.on("message", (data, binary) => {
-      if (binary) chunks.push(Buffer.from(data as Buffer));
-      else if (JSON.parse(data.toString()).type === "end") {
-        if (reply !== undefined)
+      if (binary) {
+        chunks.push(Buffer.from(data as Buffer));
+      } else if (JSON.parse(data.toString()).type === "end") {
+        if (reply !== undefined) {
           channel.socket.send(
             JSON.stringify({ type: "result", reply: { id: channel.id, ...reply } }),
           );
-        else void writeFile(stored, Buffer.concat(chunks)).then(() => channel.socket.close(1000));
+        } else {
+          void writeFile(stored, Buffer.concat(chunks)).then(() => channel.socket.close(1000));
+        }
       }
     });
+
     const response = await fetch(channel.url, {
       method: "PUT",
       headers: channel.headers,
       body: "text",
     });
+
     expect(response.status).toBe(200);
     const result = await response.json();
+
     expect(result).toEqual({ id: channel.id, ...expected });
     if (reply === undefined) {
       expect(await readFile(stored, "utf8")).toBe("text");
     }
+
     expect(Buffer.concat(chunks).toString()).toBe("text");
   }
 });
@@ -732,21 +907,27 @@ test.each(["preparing", "ready"])(
     const login = f.store.createLogin(60_000);
     const cookie = `kiteline_session_http=${login.token}`;
     const events = await f.events(cookie);
+
     const input = {
       kind: "file.read",
       params: { workspaceId: "work", path: "file", purpose: "text" },
     };
+
     const pending = f.call(`/api/devices/${peer.deviceId}/channels`, "POST", input, cookie);
+
     await expect
       .poll(() => peer.messages.some((message) => message.type === "channel.open"))
       .toBe(true);
+
     const opening = peer.messages.find((message) => message.type === "channel.open")!;
+
     if (stage === "ready") {
       const socket = await f.dataChannel(
         peer.deviceToken,
         String(opening.channelId),
         String(opening.connectionId),
       );
+
       socket.send(
         JSON.stringify({
           type: "ready",
@@ -759,23 +940,31 @@ test.each(["preparing", "ready"])(
         }),
       );
     }
+
     const response = await pending;
+
     expect(response.status).toBe(stage === "ready" ? 200 : 504);
     await response.arrayBuffer();
+
     await expect
       .poll(() => events.messages.find((event) => event.channelId === opening.channelId))
       .toMatchObject({ type: "channel.failed", error: { code: "timeout" } });
+
     const next = f.call(`/api/devices/${peer.deviceId}/channels`, "POST", input, cookie);
+
     await expect
       .poll(() => peer.messages.filter((message) => message.type === "channel.open").length)
       .toBe(2);
+
     const nextOpening = peer.messages.filter((message) => message.type === "channel.open")[1]!;
+
     const cancelled = await f.call(
       `/api/channels/${nextOpening.channelId}`,
       "DELETE",
       undefined,
       cookie,
     );
+
     expect(await cancelled.json()).toEqual({ found: true });
     await (await next).arrayBuffer();
   },
@@ -793,6 +982,7 @@ test.each([
     const login = f.store.createLogin(60000);
     const other = f.store.createLogin(60000);
     const cookie = `kiteline_session_http=${login.token}`;
+
     const pending = f.call(
       `/api/devices/${peer.deviceId}/channels`,
       "POST",
@@ -802,14 +992,18 @@ test.each([
       },
       cookie,
     );
+
     await expect.poll(() => peer.messages.some((m) => m.type === "channel.open")).toBe(true);
     const opening = peer.messages.find((m) => m.type === "channel.open")!;
     const endpoint = f.origin.replace("http:", "ws:");
     const dataUrl = `${endpoint}/api/agent/channels/${String(opening.channelId)}?connectionId=${String(opening.connectionId)}`;
+
     const wrongDevice = await rejectedUpgrade(dataUrl, {
       authorization: `Bearer ${otherDevice.deviceToken}`,
     });
+
     expect(wrongDevice.status).toBe(403);
+
     const beforeReady = await rejectedUpgrade(
       endpoint + webPath(`/api/channels/${opening.channelId}/terminal`),
       {
@@ -817,17 +1011,22 @@ test.each([
         origin: f.origin,
       },
     );
+
     expect(beforeReady.status).toBe(409);
+
     const agent = await f.dataChannel(
       peer.deviceToken,
       String(opening.channelId),
       String(opening.connectionId),
     );
+
     const duplicateAgent = await rejectedUpgrade(dataUrl, {
       authorization: `Bearer ${peer.deviceToken}`,
     });
+
     expect(duplicateAgent.status).toBe(403);
     await delay(450);
+
     agent.send(
       JSON.stringify({
         type: "ready",
@@ -836,7 +1035,9 @@ test.each([
         },
       }),
     );
+
     const created = (await (await pending).json()) as { channelId: string };
+
     expect(
       await (
         await f.call(
@@ -847,45 +1048,62 @@ test.each([
         )
       ).json(),
     ).toEqual({ found: false });
+
     const rejected = await rejectedUpgrade(
       endpoint + webPath(`/api/channels/${created.channelId}/terminal`),
       { cookie: `kiteline_session_http=${other.token}`, origin: f.origin },
     );
+
     expect(rejected.status).toBe(404);
     await delay(420);
+
     const browser = new WebSocket(
       endpoint + webPath(`/api/channels/${created.channelId}/terminal`),
       {
         headers: { cookie, origin: f.origin },
       },
     );
+
     const frames: unknown[] = [];
+
     browser.on("message", (data, binary) => {
-      if (!binary) frames.push(JSON.parse(data.toString()) as unknown);
+      if (!binary) {
+        frames.push(JSON.parse(data.toString()) as unknown);
+      }
     });
+
     const started = once(agent, "message");
+
     await once(browser, "open");
     expect(JSON.parse((await started)[0].toString())).toEqual({ type: "start" });
+
     const duplicate = await rejectedUpgrade(
       endpoint + webPath(`/api/channels/${created.channelId}/terminal`),
       { cookie, origin: f.origin },
     );
+
     expect(duplicate.status).toBe(409);
     const input = once(agent, "message");
+
     browser.send(JSON.stringify({ type: "input", data: "typed" }));
     expect(JSON.parse((await input)[0].toString())).toEqual({ type: "input", data: "typed" });
     for (const size of [0, 1, limits.dataChunkBytes]) {
       const binaryInput = once(agent, "message");
       const key = Buffer.alloc(size, 0xa5);
+
       browser.send(key);
       const [received, binary] = await binaryInput;
+
       expect(binary).toBe(true);
       expect(received).toEqual(key);
     }
+
     const output = once(browser, "message");
+
     agent.send(Buffer.from("scr"), { fin: false });
     agent.send(Buffer.from("een"), { fin: true });
     const [bytes, binary] = await output;
+
     expect(binary).toBe(true);
     expect(bytes).toEqual(Buffer.from("screen"));
     agent.send(JSON.stringify(final));

@@ -55,6 +55,7 @@ export function BranchesView({
   const target = { deviceId, workspaceId, repoId };
   const activity = useGitActivity(actions, target);
   const disabled = !active || !!activity.request;
+
   const { busy, error, handle } = useRepoRead(repoId, discovery, {
     enabled: active,
     dependencies: [deviceId, workspaceId, repoId],
@@ -64,12 +65,15 @@ export function BranchesView({
       setItems(result.branches);
     },
   });
+
   useImperativeHandle(ref, () => ({
     refresh() {
       void handle.refresh();
     },
   }));
+
   useWorkspaceChanges(deviceId, workspaceId, active, handle);
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {!!error && (
@@ -127,11 +131,12 @@ export function BranchesView({
                     onClick={() => {
                       if (
                         window.confirm(t(($) => $.git.deleteBranchConfirm, { name: branch.name }))
-                      )
+                      ) {
                         void actions.run(target, "git.branch.delete", {
                           name: branch.name,
                           refOid: branch.oid,
                         });
+                      }
                     }}
                   >
                     <Trash2 />
@@ -191,18 +196,26 @@ export function WorktreeWorkspaceAction({
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
-  if (!worktreePath || worktreePath === rootPath) return null;
+
+  if (!worktreePath || worktreePath === rootPath) {
+    return null;
+  }
 
   const registeredWorkspace = workspaces.find((workspace) => workspace.path === worktreePath);
 
   async function open(absolutePath: string): Promise<void> {
-    if (disabled || busy) return;
+    if (disabled || busy) {
+      return;
+    }
+
     const origin = currentPath();
+
     setBusy(true);
     setError(undefined);
     try {
       const workspace =
         registeredWorkspace ?? (await rpc(deviceId, "workspaces.add", { absolutePath }));
+
       onOpenWorkspace({ deviceId, workspaceId: workspace.id }, origin);
     } catch (error) {
       setError(error);

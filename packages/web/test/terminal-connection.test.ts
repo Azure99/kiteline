@@ -6,10 +6,12 @@ import { FakeSocket, deferred } from "./connection-transport";
 
 const connections: TerminalConnection[] = [];
 const establishmentTimeoutMs = 30_000;
+
 afterEach(() => {
   connections.splice(0).forEach((connection) => connection.dispose());
   vi.useRealTimers();
 });
+
 function fixture(): {
   options: {
     open: Mock<(signal: AbortSignal) => Promise<ChannelReady<TerminalMeta>>>;
@@ -26,6 +28,7 @@ function fixture(): {
   vi.useFakeTimers();
   const socket = new FakeSocket();
   const channel = deferred<ChannelReady<TerminalMeta>>();
+
   const options = {
     open: vi.fn((_signal: AbortSignal) => channel.promise),
     socket: () => socket.transport,
@@ -33,16 +36,21 @@ function fixture(): {
     message: vi.fn(),
     failed: vi.fn(),
   };
+
   const connection = new TerminalConnection(options);
+
   connections.push(connection);
   void connection.start();
+
   const opened = () =>
     channel.resolve({ channelId: "channel", meta: { terminalInputBytes: 1024 } });
+
   return { options, socket, channel, connection, opened };
 }
 
 test("a timed out channel request ignores and cancels its late success", async () => {
   const f = fixture();
+
   await vi.advanceTimersByTimeAsync(establishmentTimeoutMs);
   expect(f.options.open.mock.calls[0]![0].aborted).toBe(true);
   expect(f.options.failed).toHaveBeenCalledExactlyOnceWith(undefined, { transport: true });
@@ -54,6 +62,7 @@ test("a timed out channel request ignores and cancels its late success", async (
 
 test("the second deadline includes restoration and does not finish at WebSocket open", async () => {
   const f = fixture();
+
   f.opened();
   await Promise.resolve();
   f.socket.open();
@@ -71,6 +80,7 @@ test.each(["closed", "error"] as const)(
   "ready clears the restoration deadline and %s reports transport failure",
   async (event) => {
     const f = fixture();
+
     f.opened();
     await Promise.resolve();
     f.connection.ready();
@@ -92,6 +102,7 @@ test.each([
 ])("HTTP %s keeps its structured reason", async (code) => {
   const f = fixture();
   const error = new ApiError(code, code);
+
   f.channel.reject(error);
   await Promise.resolve();
   expect(f.options.failed).toHaveBeenCalledExactlyOnceWith(error, { transport: false });
@@ -104,12 +115,15 @@ test.each([
   [429, "limit_exceeded"],
 ])("HTTP %s %s remains structured through the actual API client", async (status, code) => {
   const error = { code, message: "server diagnosis", details: { reason: "server" } };
+
   const client = createApiClient({
     request: async (_path, _options, consume) =>
       consume(new Response(JSON.stringify({ error }), { status })),
     newId: () => "test",
   });
+
   const failed = vi.fn();
+
   const connection = new TerminalConnection({
     open: (signal) =>
       client.openChannel(
@@ -123,8 +137,10 @@ test.each([
     message: vi.fn(),
     failed,
   });
+
   connections.push(connection);
   await connection.start();
+
   expect(failed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(error), {
     transport: false,
   });
@@ -137,7 +153,9 @@ test("a lost HTTP response is transport failure through the actual API client", 
     },
     newId: () => "test",
   });
+
   const failed = vi.fn();
+
   const connection = new TerminalConnection({
     open: (signal) =>
       client.openChannel(
@@ -151,8 +169,10 @@ test("a lost HTTP response is transport failure through the actual API client", 
     message: vi.fn(),
     failed,
   });
+
   connections.push(connection);
   await connection.start();
+
   expect(failed).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ code: "io_error", category: "connection" }),
     { transport: true },

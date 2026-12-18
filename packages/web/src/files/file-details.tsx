@@ -20,6 +20,7 @@ export function FileDetails({
   const { t, i18n } = useTranslation();
   const { copy, copied, error } = useCopyFeedback();
   const path = deviceAbsolutePath(root, entry.path!);
+
   const kind =
     entry.kind === "directory"
       ? t(($) => $.common.directory)
@@ -28,11 +29,14 @@ export function FileDetails({
         : entry.kind === "symlink"
           ? t(($) => $.files.symbolicLink)
           : t(($) => $.files.specialFile);
+
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open) onClose();
+        if (!open) {
+          onClose();
+        }
       }}
     >
       <DialogContent>

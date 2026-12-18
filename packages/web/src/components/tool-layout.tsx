@@ -20,11 +20,13 @@ export function ToolLayout({
 
 export function ToolHeader({ children }: { children: ReactNode }) {
   const { header } = useContext(Regions);
+
   return header ? createPortal(<div className="flex flex-col">{children}</div>, header) : null;
 }
 
 export function ToolSidebar({ visible, children }: { visible: boolean; children: ReactNode }) {
   const { sidebar } = useContext(Regions);
+
   return sidebar
     ? createPortal(
         <div className={visible ? "flex min-h-0 flex-1 flex-col" : "hidden"}>{children}</div>,

@@ -8,10 +8,17 @@ export type WatchFailureWorkerInput =
   | { scenario: "exit" };
 
 const input: WatchFailureWorkerInput = workerData;
-if (input.scenario === "throw") throw new Error("watch fixture failed");
-if (input.scenario === "exit") process.exit(0);
+
+if (input.scenario === "throw") {
+  throw new Error("watch fixture failed");
+}
+
+if (input.scenario === "exit") {
+  process.exit(0);
+}
 
 const quotaPath: string = input.quotaPath;
+
 fs.readFileSync = new Proxy(fs.readFileSync, {
   apply(
     readFile: typeof fs.readFileSync,
@@ -19,11 +26,14 @@ fs.readFileSync = new Proxy(fs.readFileSync, {
     argumentsList: Parameters<typeof fs.readFileSync>,
   ): ReturnType<typeof fs.readFileSync> {
     const [path, options] = argumentsList;
+
     if (path === "/proc/sys/fs/inotify/max_user_watches") {
       return readFile(quotaPath, options);
     }
+
     return readFile(path, options);
   },
 });
+
 syncBuiltinESMExports();
 await import("../../dist/watch-worker.js");

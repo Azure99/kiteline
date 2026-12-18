@@ -73,9 +73,18 @@ export function diffCommentLine(
 }
 
 export function sameDiffCommentLine(first: DiffCommentLine, second: DiffCommentLine): boolean {
-  if (first.path !== second.path || first.side !== second.side) return false;
-  if (first.change.type !== second.change.type) return false;
-  if (getChangeKey(first.change) !== getChangeKey(second.change)) return false;
+  if (first.path !== second.path || first.side !== second.side) {
+    return false;
+  }
+
+  if (first.change.type !== second.change.type) {
+    return false;
+  }
+
+  if (getChangeKey(first.change) !== getChangeKey(second.change)) {
+    return false;
+  }
+
   return first.change.content === second.change.content;
 }
 
@@ -91,21 +100,26 @@ export function diffCommentRows(
   view: ViewType,
 ): DiffCommentRow[] {
   const rows: DiffCommentRow[] = [];
+
   for (const hunk of file.hunks) {
     for (const change of hunk.changes) {
       const changeKey = getChangeKey(change);
+
       if (view === "unified") {
         rows.push({ line: diffCommentLine(paths, change, "new"), changeKey, cellSide: "unified" });
         continue;
       }
+
       if (change.type !== "insert") {
         rows.push({ line: diffCommentLine(paths, change, "old"), changeKey, cellSide: "old" });
       }
+
       if (change.type !== "delete") {
         rows.push({ line: diffCommentLine(paths, change, "new"), changeKey, cellSide: "new" });
       }
     }
   }
+
   return rows;
 }
 
@@ -113,10 +127,14 @@ export function findDiffCommentRow(
   rows: DiffCommentRow[],
   line: DiffCommentLine | undefined,
 ): DiffCommentRow | undefined {
-  if (!line) return;
+  if (!line) {
+    return;
+  }
+
   return rows.find((row) => {
     const sideIsUnique = row.cellSide === "unified" || line.change.type !== "normal";
     const requested = sideIsUnique ? { ...line, side: row.line.side } : line;
+
     return sameDiffCommentLine(requested, row.line);
   });
 }
@@ -125,9 +143,13 @@ export function diffCommentCell(
   block: HTMLElement | null,
   row: DiffCommentRow | undefined,
 ): HTMLElement | undefined {
-  if (!block || !row) return;
+  if (!block || !row) {
+    return;
+  }
+
   const cells = Array.from(block.querySelectorAll<HTMLElement>(".diff-code[data-change-key]"));
   const matching = cells.filter((cell) => cell.dataset.changeKey === row.changeKey);
+
   return row.cellSide === "new" ? matching.at(-1) : matching.at(0);
 }
 
@@ -146,26 +168,47 @@ export function diffCommentButtonTop({
 }): number {
   const below = nextRowTop ?? selected.bottom;
   const above = (previousRowBottom ?? selected.top) - buttonHeight;
-  if (nextRowTop !== undefined && below + buttonHeight <= viewport.bottom) return below;
-  if (above >= viewport.top) return above;
+
+  if (nextRowTop !== undefined && below + buttonHeight <= viewport.bottom) {
+    return below;
+  }
+
+  if (above >= viewport.top) {
+    return above;
+  }
+
   return nextRowTop !== undefined ? below : above;
 }
 
 function adjacentDiffRow(row: Element | null, direction: "previous" | "next"): Element | undefined {
-  if (!row) return;
+  if (!row) {
+    return;
+  }
+
   let adjacent = direction === "next" ? row.nextElementSibling : row.previousElementSibling;
+
   if (!adjacent) {
     const group = row.parentElement;
+
     const adjacentGroup =
       direction === "next" ? group?.nextElementSibling : group?.previousElementSibling;
-    if (!adjacentGroup) return;
-    if (adjacentGroup.matches(".diff-decoration")) return adjacentGroup;
+
+    if (!adjacentGroup) {
+      return;
+    }
+
+    if (adjacentGroup.matches(".diff-decoration")) {
+      return adjacentGroup;
+    }
+
     adjacent =
       direction === "next" ? adjacentGroup.firstElementChild : adjacentGroup.lastElementChild;
   }
+
   if (adjacent?.matches(".diff-widget")) {
     return adjacentDiffRow(adjacent, direction);
   }
+
   return adjacent ?? undefined;
 }
 
@@ -210,8 +253,10 @@ export function useDiffComments({
   const { t } = useTranslation();
   const displayStates = useDeviceDisplayStates();
   const drafts = useComposeDrafts();
+
   const defaultTargetId =
     terminals.find((terminal) => terminal.id === recentTerminalId)?.id ?? terminals[0]?.id;
+
   const [selected, setSelected] = useState<DiffCommentLine | undefined>(initialComment?.line);
   const [editing, setEditingState] = useState<EditingDiffComment | undefined>(initialComment);
   const [added, setAdded] = useState<{ line: DiffCommentLine; terminal: ComposeTerminal }>();
@@ -220,32 +265,45 @@ export function useDiffComments({
   const button = useRef<HTMLButtonElement>(null);
   const [returnFocusRequested, setReturnFocusRequested] = useState(false);
   const focusEditorRequested = useRef(false);
+
   const mountEditor = useCallback((element: HTMLTextAreaElement | null): void => {
-    if (!element || !focusEditorRequested.current) return;
+    if (!element || !focusEditorRequested.current) {
+      return;
+    }
+
     focusEditorRequested.current = false;
     element.focus({ preventScroll: true });
   }, []);
+
   function setEditing(comment: EditingDiffComment | undefined): void {
     onCommentChange(comment);
     setEditingState(comment);
   }
+
   const placeButton = useCallback(() => {
     const row = anchor.current;
     const container = scroll.current;
+
     if (!row?.isConnected || !container) {
       setPosition(undefined);
+
       return;
     }
+
     const bounds = container.getBoundingClientRect();
     const tableRow = row.closest("tr");
     const rowBounds = (tableRow ?? row).getBoundingClientRect();
+
     if (rowBounds.bottom <= bounds.top || rowBounds.top >= bounds.bottom) {
       setPosition(undefined);
+
       return;
     }
+
     const nextRow = adjacentDiffRow(tableRow, "next");
     const previousRow = adjacentDiffRow(tableRow, "previous");
     const buttonHeight = button.current?.offsetHeight ?? commentButtonMaximumHeight;
+
     const top =
       diffCommentButtonTop({
         selected: rowBounds,
@@ -254,14 +312,21 @@ export function useDiffComments({
         previousRowBottom: previousRow?.getBoundingClientRect().bottom,
         buttonHeight,
       }) - bounds.top;
+
     const right = bounds.right - Math.min(row.getBoundingClientRect().right, bounds.right);
     const nextPosition = { top, right };
+
     setPosition((previous) => {
-      if (previous?.top === top && previous.right === right) return previous;
+      if (previous?.top === top && previous.right === right) {
+        return previous;
+      }
+
       return nextPosition;
     });
+
     return nextPosition;
   }, [scroll]);
+
   const updateAnchor = useCallback(
     (element: HTMLElement | undefined) => {
       anchor.current = element;
@@ -269,70 +334,110 @@ export function useDiffComments({
     },
     [placeButton],
   );
+
   useEffect(() => {
     const container = scroll.current;
-    if (!container) return;
+
+    if (!container) {
+      return;
+    }
+
     container.addEventListener("scroll", placeButton, { passive: true });
     const resize = new ResizeObserver(placeButton);
+
     resize.observe(container);
+
     return () => {
       container.removeEventListener("scroll", placeButton);
       resize.disconnect();
     };
   }, [scroll, placeButton]);
+
   useLayoutEffect(() => {
     placeButton();
   });
+
   useLayoutEffect(() => {
-    if (!returnFocusRequested || editing) return;
+    if (!returnFocusRequested || editing) {
+      return;
+    }
+
     const row = anchor.current;
+
     if (!row?.isConnected) {
       setReturnFocusRequested(false);
       scroll.current?.focus({ preventScroll: true });
+
       return;
     }
+
     row.scrollIntoView({ block: "nearest", inline: "nearest" });
     const placement = placeButton();
     const entry = button.current;
     const container = scroll.current;
-    if (!entry || !container || !placement) return;
-    if (placement.top < 0) container.scrollTop += placement.top;
-    else if (placement.top + entry.offsetHeight > container.clientHeight) {
+
+    if (!entry || !container || !placement) {
+      return;
+    }
+
+    if (placement.top < 0) {
+      container.scrollTop += placement.top;
+    } else if (placement.top + entry.offsetHeight > container.clientHeight) {
       container.scrollTop += placement.top + entry.offsetHeight - container.clientHeight;
     }
+
     placeButton();
     setReturnFocusRequested(false);
     entry.focus({ preventScroll: true });
   }, [returnFocusRequested, editing, position, placeButton, scroll]);
+
   const clearSelection = (options?: { returnFocus: boolean }): void => {
-    if (editing) return;
+    if (editing) {
+      return;
+    }
+
     if (options?.returnFocus && document.activeElement === button.current) {
       anchor.current?.closest<HTMLElement>("[data-diff-block]")?.focus({ preventScroll: true });
     }
+
     setSelected(undefined);
     setAdded(undefined);
     updateAnchor(undefined);
   };
+
   const chooseLine = (
     line: DiffCommentLine,
     element: HTMLElement,
     options?: { toggle: boolean },
   ): void => {
-    if (editing) return;
-    if (options?.toggle && selected && sameDiffCommentLine(selected, line)) {
-      clearSelection();
+    if (editing) {
       return;
     }
+
+    if (options?.toggle && selected && sameDiffCommentLine(selected, line)) {
+      clearSelection();
+
+      return;
+    }
+
     setSelected(line);
     setAdded(undefined);
     updateAnchor(element);
   };
+
   const openComment = (line: DiffCommentLine, element?: HTMLElement): void => {
-    if (editing) return;
+    if (editing) {
+      return;
+    }
+
     setSelected(line);
     setAdded(undefined);
-    if (element) updateAnchor(element);
+    if (element) {
+      updateAnchor(element);
+    }
+
     focusEditorRequested.current = true;
+
     setEditing({
       line,
       reference: { path: childPath(repoPath, line.path), change: line.change, source },
@@ -340,18 +445,23 @@ export function useDiffComments({
       text: "",
     });
   };
+
   const closeComment = (): void => {
     setEditing(undefined);
   };
+
   const targetId = editing?.targetId ?? defaultTargetId;
   let loadingLabel: string | undefined;
+
   if (!listLoaded && !listError) {
     const deviceState = displayStates(deviceId);
+
     loadingLabel =
       deviceState.status === "online"
         ? t(($) => $.common.reading)
         : t(($) => $.common[deviceState.text]);
   }
+
   const editor = editing ? (
     <DiffCommentEditor
       deviceId={deviceId}
@@ -371,16 +481,22 @@ export function useDiffComments({
       onOpenTerminal={onOpenTerminal}
       onAdd={(method) => {
         const terminal = terminals.find((candidate) => candidate.id === targetId);
-        if (!terminal || !editing.text.trim()) return;
+
+        if (!terminal || !editing.text.trim()) {
+          return;
+        }
+
         drafts
           .get({ deviceId, workspaceId, sessionId: terminal.id })
           .append(formatDiffComment(editing.reference, editing.text));
+
         setAdded({ line: editing.line, terminal });
         setReturnFocusRequested(method === "keyboard");
         closeComment();
       }}
     />
   ) : undefined;
+
   const feedback = added ? (
     <div
       role="status"
@@ -396,9 +512,15 @@ export function useDiffComments({
       </Button>
     </div>
   ) : undefined;
+
   let widget: { line: DiffCommentLine; content: ReactNode } | undefined;
-  if (editing) widget = { line: editing.line, content: editor };
-  else if (added) widget = { line: added.line, content: feedback };
+
+  if (editing) {
+    widget = { line: editing.line, content: editor };
+  } else if (added) {
+    widget = { line: added.line, content: feedback };
+  }
+
   return {
     selected,
     chooseLine,
@@ -426,6 +548,7 @@ export function formatDiffComment(reference: DiffCommentReference, comment: stri
   const { change, source } = reference;
   const line = change.type === "normal" ? change.newLineNumber : change.lineNumber;
   let comparison: string;
+
   switch (source.side) {
     case "worktree":
       comparison = "unstaged";
@@ -440,10 +563,19 @@ export function formatDiffComment(reference: DiffCommentReference, comment: stri
       comparison = `vs ${source.baseName}`;
       break;
   }
-  if (change.type === "delete") comparison += ", old line";
+
+  if (change.type === "delete") {
+    comparison += ", old line";
+  }
+
   let prefix = " ";
-  if (change.type === "insert") prefix = "+";
-  else if (change.type === "delete") prefix = "-";
+
+  if (change.type === "insert") {
+    prefix = "+";
+  } else if (change.type === "delete") {
+    prefix = "-";
+  }
+
   return `${reference.path}:${line} (${comparison})\n${prefix}${change.content}\n\n${comment}`;
 }
 
@@ -485,6 +617,7 @@ export function DiffCommentEditor({
   const selected = terminals.find((terminal) => terminal.id === targetId);
   const canAdd = selected !== undefined && text.trim().length > 0;
   let terminalControl: ReactNode;
+
   if (terminals.length) {
     terminalControl = (
       <Menu>
@@ -520,21 +653,31 @@ export function DiffCommentEditor({
       </p>
     );
   }
+
   return (
     <div
       className="space-y-2 border-y border-border bg-background p-3 font-sans text-sm text-foreground"
       onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing) return;
+        if (event.nativeEvent.isComposing) {
+          return;
+        }
+
         if (event.key === "Escape") {
           event.stopPropagation();
           event.preventDefault();
-          if (!text) onCancel();
+          if (!text) {
+            onCancel();
+          }
+
           return;
         }
+
         if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
           event.preventDefault();
           event.stopPropagation();
-          if (canAdd) onAdd("keyboard");
+          if (canAdd) {
+            onAdd("keyboard");
+          }
         }
       }}
     >

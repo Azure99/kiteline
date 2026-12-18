@@ -1,4 +1,5 @@
 import js from "@eslint/js";
+import stylistic from "@stylistic/eslint-plugin";
 import globals from "globals";
 import tseslint from "typescript-eslint";
 import hooks from "eslint-plugin-react-hooks";
@@ -22,6 +23,53 @@ export default tseslint.config(
   {
     languageOptions: { globals: { ...globals.node, ...globals.browser } },
     rules: { "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_" }] },
+  },
+  {
+    plugins: { "@stylistic": stylistic },
+    rules: {
+      curly: ["error", "all"],
+      "one-var": ["error", "never"],
+      "@stylistic/max-statements-per-line": ["error", { max: 1 }],
+      "@stylistic/lines-between-class-members": [
+        "error",
+        "always",
+        { exceptAfterSingleLine: true },
+      ],
+      "@stylistic/padding-line-between-statements": [
+        "error",
+        {
+          blankLine: "always",
+          prev: "*",
+          next: ["function", "class", "interface", "type", "export"],
+        },
+        { blankLine: "always", prev: ["function", "class", "interface", "type"], next: "*" },
+        { blankLine: "any", prev: "export", next: "export" },
+        { blankLine: "always", prev: "import", next: "*" },
+        { blankLine: "any", prev: "import", next: "import" },
+        { blankLine: "always", prev: "*", next: "return" },
+        { blankLine: "always", prev: ["const", "let"], next: "*" },
+        { blankLine: "any", prev: ["const", "let"], next: ["const", "let"] },
+        { blankLine: "always", prev: "block-like", next: "*" },
+        {
+          blankLine: "always",
+          prev: "*",
+          next: ["multiline-expression", "multiline-const", "multiline-let"],
+        },
+        {
+          blankLine: "always",
+          prev: ["multiline-expression", "multiline-const", "multiline-let"],
+          next: "*",
+        },
+      ],
+      "no-nested-ternary": "warn",
+      complexity: ["warn", 20],
+      "max-depth": ["warn", 4],
+      "max-lines-per-function": ["warn", { max: 80, skipBlankLines: true, skipComments: true }],
+    },
+  },
+  {
+    files: ["packages/*/test/**"],
+    rules: { "max-lines-per-function": "off" },
   },
   {
     files: ["packages/web/**/*.{ts,tsx}"],

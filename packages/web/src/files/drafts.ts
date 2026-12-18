@@ -93,17 +93,24 @@ const dirtyCache = new WeakMap<
   Draft,
   { doc: EditorState["doc"]; baseText: string; dirty: boolean }
 >();
+
 export function isDirty(draft: Draft) {
-  if (!draft.state) return false;
+  if (!draft.state) {
+    return false;
+  }
+
   let cached = dirtyCache.get(draft);
+
   if (cached?.doc !== draft.state.doc || cached.baseText !== draft.baseText) {
     cached = {
       doc: draft.state.doc,
       baseText: draft.baseText,
       dirty: draft.state.doc.toString() !== draft.baseText,
     };
+
     dirtyCache.set(draft, cached);
   }
+
   return cached.dirty || draft.unknownSave !== undefined || draft.missing === true;
 }
 
@@ -119,6 +126,7 @@ export class DraftStore {
   private transactionListeners = new Set<
     (draft: Draft, transactions?: readonly Transaction[]) => void
   >();
+
   private listeners = new Set<() => void>();
   private draftListeners = new WeakMap<Draft, Set<() => void>>();
   private draftVersions = new WeakMap<Draft, number>();
@@ -127,54 +135,78 @@ export class DraftStore {
   get closing() {
     return this.closingId;
   }
+
   setClosing(id?: string) {
     this.closingId = id;
     this.changed();
   }
+
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
+
     return () => {
       this.listeners.delete(listener);
     };
   };
+
   subscribeTransactions(listener: (draft: Draft, transactions?: readonly Transaction[]) => void) {
     this.transactionListeners.add(listener);
+
     return () => {
       this.transactionListeners.delete(listener);
     };
   }
+
   snapshot = () => this.items;
   subscribeDraft(draft: Draft, listener: () => void) {
     let listeners = this.draftListeners.get(draft);
-    if (!listeners) this.draftListeners.set(draft, (listeners = new Set()));
+
+    if (!listeners) {
+      this.draftListeners.set(draft, (listeners = new Set()));
+    }
+
     listeners.add(listener);
+
     return () => {
       listeners.delete(listener);
     };
   }
+
   draftSnapshot(draft: Draft) {
     return this.draftVersions.get(draft) ?? 0;
   }
+
   changed(draft?: Draft, list = true) {
     for (const item of draft ? [draft] : this.items) {
       this.draftVersions.set(item, this.draftSnapshot(item) + 1);
-      for (const listener of this.draftListeners.get(item) ?? []) listener();
+      for (const listener of this.draftListeners.get(item) ?? []) {
+        listener();
+      }
     }
+
     if (list) {
       this.items = [...this.items];
-      for (const listener of this.listeners) listener();
+      for (const listener of this.listeners) {
+        listener();
+      }
     }
   }
+
   has(draft: Draft) {
     return this.items.includes(draft);
   }
+
   private finish(draft: Draft, request: DraftRequest): void {
     if (draft.operation?.request === request) {
       draft.diskActivity++;
       draft.operation = undefined;
     }
-    if (this.has(draft)) this.changed();
+
+    if (this.has(draft)) {
+      this.changed();
+    }
   }
+
   private hasDuplicate(draft: Draft, path: string) {
     return this.items.some(
       (item) =>
@@ -184,21 +216,28 @@ export class DraftStore {
         item.path === path,
     );
   }
+
   capture(deviceId: string, workspaceId: string, path: string): FileChange {
     const matches = (target: FileTarget) =>
       target.deviceId === deviceId &&
       target.workspaceId === workspaceId &&
       isWithin(target.path, path);
+
     const drafts: CapturedDraft[] = [];
+
     for (const draft of this.items) {
-      if (draft.path && matches(draft))
+      if (draft.path && matches(draft)) {
         drafts.push({ draft, source: { path: draft.path, version: draft.sourceVersion } });
+      }
     }
+
     return { drafts };
   }
+
   private sourceCurrent({ draft, source }: CapturedDraft) {
     return this.has(draft) && draft.path === source.path && draft.sourceVersion === source.version;
   }
+
   savingWithin(deviceId: string, workspaceId: string, path: string) {
     return this.items.some(
       (draft) =>
@@ -208,35 +247,62 @@ export class DraftStore {
         (isWithin(draft.path, path) || isWithin(draft.operation.snapshot.target.path, path)),
     );
   }
+
   observeDevices(devices: Device[]) {
     for (const device of devices) {
       const facts = this.devices.get(device.id) ?? {};
-      if (device.editorBytes !== undefined) facts.editorBytes = device.editorBytes;
-      if (device.environment?.os !== undefined) facts.os = device.environment.os;
+
+      if (device.editorBytes !== undefined) {
+        facts.editorBytes = device.editorBytes;
+      }
+
+      if (device.environment?.os !== undefined) {
+        facts.os = device.environment.os;
+      }
+
       this.devices.set(device.id, facts);
     }
+
     this.changed();
   }
+
   private capacityNotice(draft: Draft, size: number): DraftNotice | undefined {
     const limit = this.devices.get(draft.deviceId)?.editorBytes;
-    if (limit === undefined) return "loadingCapacity";
-    if (size > limit && size > draft.bytes) return "fileCapacity";
+
+    if (limit === undefined) {
+      return "loadingCapacity";
+    }
+
+    if (size > limit && size > draft.bytes) {
+      return "fileCapacity";
+    }
   }
+
   acceptEdit(draft: Draft, size: number) {
     const notice = this.capacityNotice(draft, size);
-    if (!notice) return true;
+
+    if (!notice) {
+      return true;
+    }
+
     draft.notice = notice;
     this.changed();
+
     return false;
   }
+
   canSave(draft: Draft) {
     const limit = this.devices.get(draft.deviceId)?.editorBytes;
+
     return !!draft.state && limit !== undefined && draft.bytes <= limit && !draft.operation;
   }
+
   overLimit(draft: Draft) {
     const limit = this.devices.get(draft.deviceId)?.editorBytes;
+
     return limit !== undefined && draft.bytes > limit;
   }
+
   find(target: FileTarget, id?: string) {
     return this.items.find(
       (item) =>
@@ -245,6 +311,7 @@ export class DraftStore {
         (id ? item.id === id : !!target.path && item.path === target.path),
     );
   }
+
   open(
     {
       folder = ".",
@@ -257,7 +324,11 @@ export class DraftStore {
     disk?: DiskText,
   ): Draft {
     const existing = this.find(target);
-    if (existing) return existing;
+
+    if (existing) {
+      return existing;
+    }
+
     const draft: Draft = {
       ...target,
       id: newId(),
@@ -271,6 +342,7 @@ export class DraftStore {
       sourceVersion: 0,
       view: {},
     };
+
     this.items.push(draft);
     if (disk) {
       try {
@@ -284,33 +356,50 @@ export class DraftStore {
         folder,
         number: Math.max(0, ...this.items.map((item) => item.untitled?.number ?? 0)) + 1,
       };
+
       draft.state = textState("", draft.language, draft.phrases);
       this.changed();
     }
+
     return draft;
   }
+
   update(
     draft: Draft,
     state: EditorState,
     measured?: { text: string; bytes: number },
     transactions?: readonly Transaction[],
   ) {
-    if (!this.has(draft)) return;
+    if (!this.has(draft)) {
+      return;
+    }
+
     const changed = draft.state?.doc !== state.doc;
-    const dirty = isDirty(draft),
-      canSave = this.canSave(draft),
-      overLimit = this.overLimit(draft);
+
+    const dirty = isDirty(draft);
+    const canSave = this.canSave(draft);
+    const overLimit = this.overLimit(draft);
+
     draft.state = state;
-    if (!changed) return;
+    if (!changed) {
+      return;
+    }
+
     const text = measured?.text ?? state.doc.toString();
+
     draft.bytes = measured?.bytes ?? encodeText(text, draft.format).length;
+
     dirtyCache.set(draft, {
       doc: state.doc,
       baseText: draft.baseText,
       dirty: text !== draft.baseText,
     });
+
     // No transactions means the text was replaced: no original-character identity carries over.
-    for (const listener of this.transactionListeners) listener(draft, transactions);
+    for (const listener of this.transactionListeners) {
+      listener(draft, transactions);
+    }
+
     this.changed(
       draft,
       dirty !== isDirty(draft) ||
@@ -318,15 +407,19 @@ export class DraftStore {
         overLimit !== this.overLimit(draft),
     );
   }
+
   private checkedDiskSize(draft: Draft, disk: DiskText) {
     const size = encodeText(disk.text, disk.meta as TextFormat).length;
     const notice = this.capacityNotice(draft, size);
+
     if (notice) {
       draft.notice = notice;
       throw new ApiError("limit_exceeded", "The text exceeds the available editor capacity");
     }
+
     return size;
   }
+
   private applyDiskBaseline(draft: Draft, disk: DiskText, size: number) {
     draft.path = disk.target.path;
     draft.format = disk.meta as TextFormat;
@@ -336,15 +429,19 @@ export class DraftStore {
     draft.revision = disk.meta.revision;
     draft.resolvedPath = disk.meta.resolvedPath;
   }
+
   replaceSource(draft: Draft, disk: DiskText) {
     const size = this.checkedDiskSize(draft, disk);
+
     draft.sourceVersion++;
+
     draft.state = textState(
       disk.text,
       draft.language,
       draft.phrases,
       draft.state ? draft.language.get(draft.state) : undefined,
     );
+
     this.applyDiskBaseline(draft, disk, size);
     draft.unknownSave = undefined;
     draft.missing = false;
@@ -356,10 +453,14 @@ export class DraftStore {
     draft.view.markdownPosition = undefined;
     this.changed();
   }
+
   private applyObserved(draft: Draft, disk: DiskText) {
     const size = this.checkedDiskSize(draft, disk);
-    if (draft.state!.doc.toString() !== disk.text)
+
+    if (draft.state!.doc.toString() !== disk.text) {
       draft.state = syncTextTransactions(draft.state!, disk.text)[1].state;
+    }
+
     this.applyDiskBaseline(draft, disk, size);
     draft.missing = false;
     draft.observationError = undefined;
@@ -367,46 +468,71 @@ export class DraftStore {
     draft.diskChanged = false;
     this.changed();
   }
+
   async save(draft: Draft, target?: SaveTarget): Promise<SaveResult> {
-    if (!this.canSave(draft) || !this.has(draft)) return { kind: "ignored" };
+    if (!this.canSave(draft) || !this.has(draft)) {
+      return { kind: "ignored" };
+    }
+
     const finishReads = readController.beginWrite(deviceFilesResource(draft.deviceId));
+
     try {
       if (!target && draft.unknownSave?.target.path === draft.path) {
         const checked = await this.check(draft);
-        if (checked.kind === "ignored" || checked.kind === "failed") return checked;
-        if (checked.kind === "confirmed-save" && !isDirty(draft)) return { kind: "saved" };
-        if (!this.canSave(draft) || !this.has(draft)) return { kind: "ignored" };
+
+        if (checked.kind === "ignored" || checked.kind === "failed") {
+          return checked;
+        }
+
+        if (checked.kind === "confirmed-save" && !isDirty(draft)) {
+          return { kind: "saved" };
+        }
+
+        if (!this.canSave(draft) || !this.has(draft)) {
+          return { kind: "ignored" };
+        }
       }
+
       target ??=
         draft.path && draft.revision !== undefined
           ? { kind: "overwrite", path: draft.path, revision: draft.revision }
           : { kind: "create", path: draft.path };
+
       const { path } = target;
       const text = draft.state!.doc.toString();
+
       const format =
         !draft.path && this.devices.get(draft.deviceId)?.os === "windows" && /\.ps1$/i.test(path)
           ? { ...draft.format, bom: true }
           : draft.format;
+
       const bytes = encodeText(text, format);
       const capacity = this.capacityNotice(draft, bytes.length);
+
       if (capacity) {
         draft.notice = capacity;
+
         const error = new ApiError(
           "limit_exceeded",
           "The text exceeds the available editor capacity",
         );
+
         draft.error = error;
         this.changed();
+
         return { kind: "failed", error };
       }
+
       draft.diskActivity++;
       const raw = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
       const request = new AbortController();
+
       const pending: SaveSnapshot = {
         target: { deviceId: draft.deviceId, workspaceId: draft.workspaceId, path },
         raw,
         replacesSource: path === draft.path && target.kind === "overwrite",
       };
+
       draft.operation = { kind: "saving", request, snapshot: pending };
       draft.error = undefined;
       this.changed();
@@ -420,13 +546,19 @@ export class DraftStore {
             pending.target.path = path;
           },
         );
+
         const savedPath = saved.path;
+
         emit("kiteline:file-written", {
           deviceId: draft.deviceId,
           workspaceId: draft.workspaceId,
           path: savedPath,
         });
-        if (!this.has(draft) || draft.operation?.request !== request) return { kind: "ignored" };
+
+        if (!this.has(draft) || draft.operation?.request !== request) {
+          return { kind: "ignored" };
+        }
+
         this.updateSavedBaseline(draft, {
           path: savedPath,
           text,
@@ -435,11 +567,18 @@ export class DraftStore {
           revision: saved.revision,
           replacesSource: pending.replacesSource,
         });
+
         return { kind: "saved" };
       } catch (error) {
-        if (!this.has(draft) || draft.operation?.request !== request) return { kind: "ignored" };
+        if (!this.has(draft) || draft.operation?.request !== request) {
+          return { kind: "ignored" };
+        }
+
         draft.error = error;
-        if (error instanceof ApiError && error.outcome === "unknown") draft.unknownSave = pending;
+        if (error instanceof ApiError && error.outcome === "unknown") {
+          draft.unknownSave = pending;
+        }
+
         return {
           kind: error instanceof ApiError && error.code === "conflict" ? "conflict" : "failed",
           error,
@@ -451,20 +590,28 @@ export class DraftStore {
       void finishReads();
     }
   }
+
   async inspect(
     draft: Draft,
     request: AbortController = new AbortController(),
   ): Promise<CheckResult> {
-    if (draft.operation || !this.has(draft) || requiresSaveConfirmation(draft))
+    if (draft.operation || !this.has(draft) || requiresSaveConfirmation(draft)) {
       return { kind: "ignored" };
+    }
+
     const source: CapturedDraft = {
       draft,
       source: { path: draft.path, version: draft.sourceVersion },
     };
+
     const current = (): boolean => {
-      if (request.signal.aborted || draft.operation?.request !== request) return false;
+      if (request.signal.aborted || draft.operation?.request !== request) {
+        return false;
+      }
+
       return this.sourceCurrent(source) && !requiresSaveConfirmation(draft);
     };
+
     draft.diskActivity++;
     draft.operation = { kind: "checking", request };
     this.changed();
@@ -473,27 +620,42 @@ export class DraftStore {
         signal: request.signal,
         request: (signal) => readText({ ...draft, path: source.source.path }, signal),
       });
-      if (!current()) return { kind: "ignored" };
+
+      if (!current()) {
+        return { kind: "ignored" };
+      }
+
       return { kind: "read", disk, unconfirmedSave: false };
     } catch (error) {
-      if (!current()) return { kind: "ignored" };
+      if (!current()) {
+        return { kind: "ignored" };
+      }
+
       return { kind: "failed", error };
     } finally {
       this.finish(draft, request);
     }
   }
+
   async check(draft: Draft): Promise<CheckResult> {
-    if (draft.operation || !this.has(draft)) return { kind: "ignored" };
+    if (draft.operation || !this.has(draft)) {
+      return { kind: "ignored" };
+    }
+
     draft.diskActivity++;
     const path = draft.path;
     const unknown = draft.unknownSave;
     const request = new AbortController();
+
     draft.operation = { kind: "checking", request };
     this.changed();
     try {
       const disk = await readText(unknown?.target ?? { ...draft }, request.signal);
-      if (!this.has(draft) || draft.operation?.request !== request || draft.path !== path)
+
+      if (!this.has(draft) || draft.operation?.request !== request || draft.path !== path) {
         return { kind: "ignored" };
+      }
+
       if (unknown && disk.raw === unknown.raw) {
         this.updateSavedBaseline(draft, {
           path: disk.target.path,
@@ -503,60 +665,90 @@ export class DraftStore {
           revision: disk.meta.revision,
           replacesSource: unknown.replacesSource,
         });
+
         draft.resolvedPath = disk.meta.resolvedPath;
         draft.error = undefined;
         emit("kiteline:file-written", disk.target);
+
         return { kind: "confirmed-save", disk };
       }
+
       return { kind: "read", disk, unconfirmedSave: unknown !== undefined };
     } catch (error) {
-      if (!this.has(draft) || draft.operation?.request !== request || draft.path !== path)
+      if (!this.has(draft) || draft.operation?.request !== request || draft.path !== path) {
         return { kind: "ignored" };
+      }
+
       draft.error = error;
+
       return { kind: "failed", error };
     } finally {
       this.finish(draft, request);
     }
   }
+
   async observe(draft: Draft, { signal, commit }: ReadIO): Promise<void> {
-    if (!draft.path || !this.has(draft) || draft.operation) return;
+    if (!draft.path || !this.has(draft) || draft.operation) {
+      return;
+    }
+
     const source: ObservationSource = {
       draft,
       source: { path: draft.path, version: draft.sourceVersion },
       activity: draft.diskActivity,
     };
+
     const current = (): boolean =>
       !signal.aborted && this.sourceCurrent(source) && draft.diskActivity === source.activity;
+
     if (!draft.state) {
       draft.error = undefined;
       this.changed();
     }
+
     try {
       const disk = await readText({ ...draft, path: source.source.path }, signal);
-      if (!current()) return;
+
+      if (!current()) {
+        return;
+      }
+
       commit(() => {
         if (!draft.state) {
           this.replaceSource(draft, disk);
+
           return;
         }
+
         if (disk.meta.revision !== draft.revision && !isDirty(draft)) {
           this.applyObserved(draft, disk);
+
           return;
         }
+
         draft.diskChanged = disk.meta.revision !== draft.revision;
         draft.observationError = undefined;
         draft.missing = false;
-        if (draft.notice === "deletedDraft" || draft.notice === "missingDraft")
+        if (draft.notice === "deletedDraft" || draft.notice === "missingDraft") {
           draft.notice = undefined;
+        }
+
         this.changed();
       });
     } catch (error) {
-      if (!current()) return;
-      if (error instanceof ApiError && error.code === "not_found") draft.missing = true;
+      if (!current()) {
+        return;
+      }
+
+      if (error instanceof ApiError && error.code === "not_found") {
+        draft.missing = true;
+      }
+
       this.changed();
       throw error;
     }
   }
+
   private updateSavedBaseline(
     draft: Draft,
     saved: {
@@ -568,8 +760,14 @@ export class DraftStore {
       replacesSource: boolean;
     },
   ) {
-    if (!saved.replacesSource || draft.path !== saved.path) draft.sourceVersion++;
-    if (draft.path !== saved.path) draft.resolvedPath = undefined;
+    if (!saved.replacesSource || draft.path !== saved.path) {
+      draft.sourceVersion++;
+    }
+
+    if (draft.path !== saved.path) {
+      draft.resolvedPath = undefined;
+    }
+
     draft.path = saved.path;
     draft.format = saved.format;
     draft.bytes = encodeText(draft.state!.doc.toString(), saved.format).length;
@@ -582,23 +780,34 @@ export class DraftStore {
     draft.observationError = undefined;
     draft.notice = this.hasDuplicate(draft, draft.path) ? "duplicateDraft" : undefined;
   }
+
   private async checkMoved(draft: Draft, previous: Promise<void>) {
     const request = new AbortController();
+
     draft.operation = { kind: "checking", request };
     const source = { deviceId: draft.deviceId, workspaceId: draft.workspaceId, path: draft.path };
     const activity = draft.diskActivity;
+
     const current = () =>
       this.has(draft) &&
       draft.operation?.request === request &&
       draft.diskActivity === activity &&
       draft.path === source.path;
+
     let sourceDisk: DiskText | undefined;
+
     try {
       await previous;
-      if (!current()) return;
+      if (!current()) {
+        return;
+      }
+
       try {
         sourceDisk = await readText(source, request.signal);
-        if (!current()) return;
+        if (!current()) {
+          return;
+        }
+
         draft.missing = false;
         draft.observationError = undefined;
         if (!draft.state) {
@@ -613,22 +822,43 @@ export class DraftStore {
           draft.notice = undefined;
         }
       } catch (error) {
-        if (!current()) return;
-        if (draft.state) draft.observationError = error;
-        else draft.error = error;
-        if (draft.state || draft.notice === "checkingMoved") draft.notice = undefined;
-        if (error instanceof ApiError && error.code === "not_found") draft.missing = true;
+        if (!current()) {
+          return;
+        }
+
+        if (draft.state) {
+          draft.observationError = error;
+        } else {
+          draft.error = error;
+        }
+
+        if (draft.state || draft.notice === "checkingMoved") {
+          draft.notice = undefined;
+        }
+
+        if (error instanceof ApiError && error.code === "not_found") {
+          draft.missing = true;
+        }
       }
     } finally {
-      if (current() && this.hasDuplicate(draft, draft.path)) draft.notice = "duplicateDraft";
+      if (current() && this.hasDuplicate(draft, draft.path)) {
+        draft.notice = "duplicateDraft";
+      }
+
       this.finish(draft, request);
     }
   }
+
   async rename(from: string, to: string, change: FileChange) {
     let checking = Promise.resolve();
+
     for (const owner of change.drafts) {
       const { draft } = owner;
-      if (!this.sourceCurrent(owner)) continue;
+
+      if (!this.sourceCurrent(owner)) {
+        continue;
+      }
+
       draft.diskActivity++;
       draft.path = movedPath(draft.path, from, to);
       draft.sourceVersion++;
@@ -636,33 +866,55 @@ export class DraftStore {
       this.interruptRequest(draft);
       checking = this.checkMoved(draft, checking);
     }
+
     this.changed();
     await checking;
   }
+
   private markMissing(owner: CapturedDraft, notice: DraftNotice) {
     const { draft } = owner;
-    if (!this.sourceCurrent(owner)) return;
+
+    if (!this.sourceCurrent(owner)) {
+      return;
+    }
+
     draft.diskActivity++;
     this.interruptRequest(draft);
     draft.missing = true;
     draft.notice = notice;
   }
+
   private interruptRequest(draft: Draft) {
     const operation = draft.operation;
-    if (operation?.kind === "saving") draft.unknownSave = operation.snapshot;
+
+    if (operation?.kind === "saving") {
+      draft.unknownSave = operation.snapshot;
+    }
+
     operation?.request.abort();
     draft.operation = undefined;
   }
+
   deleted(change: FileChange) {
-    for (const owner of change.drafts)
-      if (this.has(owner.draft)) this.markMissing(owner, "deletedDraft");
+    for (const owner of change.drafts) {
+      if (this.has(owner.draft)) {
+        this.markMissing(owner, "deletedDraft");
+      }
+    }
+
     this.changed();
   }
+
   async checkMissing(deviceId: string, workspaceId: string, change: FileChange) {
     for (const owner of change.drafts) {
       const { draft } = owner;
-      if (!this.sourceCurrent(owner)) continue;
+
+      if (!this.sourceCurrent(owner)) {
+        continue;
+      }
+
       const activity = draft.diskActivity;
+
       try {
         await rpc(deviceId, "files.inspect", { workspaceId, path: owner.source.path });
       } catch (error) {
@@ -678,14 +930,22 @@ export class DraftStore {
       }
     }
   }
+
   close(draft: Draft) {
     draft.operation?.request.abort();
     this.items = this.items.filter((item) => item !== draft);
-    if (this.closingId === draft.id) this.closingId = undefined;
+    if (this.closingId === draft.id) {
+      this.closingId = undefined;
+    }
+
     this.changed();
   }
+
   clear() {
-    for (const item of this.items) item.operation?.request.abort();
+    for (const item of this.items) {
+      item.operation?.request.abort();
+    }
+
     this.items = [];
     this.closingId = undefined;
     this.changed();
@@ -694,12 +954,14 @@ export class DraftStore {
 export function useDrafts(store: DraftStore) {
   return useSyncExternalStore(store.subscribe, store.snapshot);
 }
+
 export function useDraftVersion(store: DraftStore, draft: Draft) {
   return useSyncExternalStore(
     useCallback((listener) => store.subscribeDraft(draft, listener), [store, draft]),
     useCallback(() => store.draftSnapshot(draft), [store, draft]),
   );
 }
+
 export function draftProblem(draft: Draft) {
   return draft.error ?? draft.observationError;
 }

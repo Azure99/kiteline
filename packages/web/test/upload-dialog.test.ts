@@ -7,6 +7,7 @@ import { ApiError } from "../src/lib/api";
 
 vi.mock("../src/components/ui/dialog", () => {
   const content = ({ children }: { children: ReactNode }): ReactNode => children;
+
   return {
     Dialog: content,
     DialogContent: content,
@@ -21,6 +22,7 @@ test.each([
   { prompt: false, alerts: 1 },
 ])("row errors have $alerts alerts when the result prompt is $prompt", ({ prompt, alerts }) => {
   const file = new File(["image"], "screenshot.png", { type: "image/png" });
+
   const batch: UploadBatch = {
     id: "attachment-batch",
     deviceId: "device",
@@ -45,9 +47,11 @@ test.each([
     cancelled: false,
     prompt,
   };
+
   const markup = renderToStaticMarkup(
     createElement(UploadDialog, { batch, uploads: new Uploads(() => {}), open: true }),
   );
+
   expect(markup).toContain("Attachment permission denied");
   expect(markup.match(/role="alert"/g) ?? []).toHaveLength(alerts);
 });

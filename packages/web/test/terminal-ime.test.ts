@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 const helperPath = createRequire(import.meta.url).resolve(
   "@xterm/xterm/src/browser/input/CompositionHelper.ts",
 );
+
 const { CompositionHelper } = await import(helperPath);
 
 interface CompositionInput {
@@ -29,6 +30,7 @@ function createInput() {
   const textarea = { value: "", selectionStart: 0, selectionEnd: 0 };
   const view = { textContent: "", classList: { add() {}, remove() {} } };
   const data: string[] = [];
+
   const helper: CompositionInput = new CompositionHelper(
     textarea,
     view,
@@ -41,6 +43,7 @@ function createInput() {
     },
     {},
   );
+
   return {
     helper,
     setValue(value: string) {
@@ -66,8 +69,11 @@ test.each(["timer-before-input", "input-before-timer"])(
   "%s sends committed IME text once",
   (order) => {
     const input = createInput();
+
     expect(input.keydown(229)).toBe(false);
-    if (order === "timer-before-input") vi.runAllTimers();
+    if (order === "timer-before-input") {
+      vi.runAllTimers();
+    }
 
     input.setValue("你");
     expect(input.helper.input("你")).toBe(true);
@@ -79,6 +85,7 @@ test.each(["timer-before-input", "input-before-timer"])(
 
 test("composition and its pending finalizer retain exclusive ownership of committed text", () => {
   const input = createInput();
+
   expect(input.keydown(229)).toBe(false);
   input.helper.compositionstart();
   input.setValue("你");
@@ -95,6 +102,7 @@ test("composition and its pending finalizer retain exclusive ownership of commit
 
 test("Enter after an English composition settles a pending 229 without adding DEL", () => {
   const input = createInput();
+
   input.helper.compositionstart();
   input.setValue("c");
   input.helper.compositionupdate({ data: "c" });
@@ -112,6 +120,7 @@ test("Enter after an English composition settles a pending 229 without adding DE
 
 test("an ordinary key settles new IME text before the terminal clears its textarea", () => {
   const input = createInput();
+
   expect(input.keydown(229)).toBe(false);
   input.setValue("你");
   input.enter();
@@ -122,6 +131,7 @@ test("an ordinary key settles new IME text before the terminal clears its textar
 
 test("a real deletion is sent before the following Enter", () => {
   const input = createInput();
+
   input.setValue("你好");
   expect(input.keydown(229)).toBe(false);
   input.setValue("你");
@@ -133,6 +143,7 @@ test("a real deletion is sent before the following Enter", () => {
 
 test("textarea observation still sends deletion when there is no committed input event", () => {
   const input = createInput();
+
   input.setValue("你好");
   expect(input.keydown(229)).toBe(false);
   input.setValue("你");
@@ -143,6 +154,7 @@ test("textarea observation still sends deletion when there is no committed input
 
 test("ordinary keys without a pending observation continue without IME output", () => {
   const input = createInput();
+
   expect(input.keydown(65)).toBe(true);
   expect(input.keydown(13)).toBe(true);
   vi.runAllTimers();

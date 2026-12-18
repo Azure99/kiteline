@@ -24,22 +24,29 @@ interface Scan {
   pending?: Repo | PathError;
   found: Set<string>;
 }
+
 interface RepositoryEvents {
   observed(workspaceId: string, repo: Repo): void;
   complete(workspaceId: string, repoIds: Set<string>): void;
 }
+
 async function exists(path: string) {
   try {
     return await entryInfo(path);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return;
+    }
+
     throw error;
   }
 }
+
 async function identity(repo: Omit<Repo, "id" | "path" | "linked">) {
   const stats = await Promise.all(
     [repo.rootPath, repo.gitDir, repo.commonDir].map((path) => stat(path, { bigint: true })),
   );
+
   return createHash("sha256")
     .update(
       JSON.stringify([
@@ -73,62 +80,86 @@ export class Repositories {
       },
     );
   }
+
   async inspect(path: string, workspaceRoot: string, signal: AbortSignal): Promise<Repo> {
     const root = await realPath(path);
+
     const readPath = async (option: string) =>
       realPath(
         resolve(root, commandLine((await gitRead(root, ["rev-parse", option], signal)).bytes)),
       );
+
     const bare =
       commandLine((await gitRead(root, ["rev-parse", "--is-bare-repository"], signal)).bytes) ===
       "true";
+
     const rootPath = bare ? root : await readPath("--show-toplevel");
     const within = relative(workspaceRoot, rootPath);
-    if (within === ".." || within.startsWith(".." + sep) || isAbsolute(within))
+
+    if (within === ".." || within.startsWith(".." + sep) || isAbsolute(within)) {
       throw new AppError("unsupported", "Repository root is outside the workspace");
+    }
+
     const gitDir = await readPath("--git-dir");
     const commonDir = await readPath("--git-common-dir");
     const entry = { rootPath, gitDir, commonDir, available: !bare };
+
     const repo: Repo = {
       ...entry,
       id: await identity(entry),
       path: within.split(sep).join("/") || ".",
       linked: gitDir !== commonDir,
     };
+
     signal.throwIfAborted();
+
     return repo;
   }
+
   async resolve(workspaceId: string, id: string, signal: AbortSignal) {
     const old = this.known.get(id);
-    if (!old)
+
+    if (!old) {
       throw new AppError(
         "not_found",
         "Repository was not found or has expired; refresh repositories",
       );
+    }
+
     return this.verifyAndRemember(workspaceId, old, signal);
   }
+
   async verifyAndRemember(workspaceId: string, old: Repo, signal: AbortSignal) {
     const root = this.metadata.workspace(workspaceId).path;
     let current: Repo;
+
     try {
       current = await this.inspect(old.rootPath, root, signal);
     } catch (error) {
       signal.throwIfAborted();
       throw new AppError("not_found", `Repository is unavailable: ${asError(error).message}`);
     }
-    if (current.id !== old.id)
+
+    if (current.id !== old.id) {
       throw new AppError("conflict", "Repository identity has changed; select it again");
-    if (!current.available)
+    }
+
+    if (!current.available) {
       throw new AppError("unsupported", "Bare repositories do not support worktree operations");
+    }
+
     this.rememberObserved(workspaceId, current);
+
     return current;
   }
+
   async discover(
     workspaceId: string,
     token: string | undefined,
     signal: AbortSignal,
   ): Promise<RepoDiscovery> {
     const root = this.metadata.workspace(workspaceId).path;
+
     const page = this.scans.acquire(
       token,
       () => ({
@@ -140,29 +171,48 @@ export class Repositories {
       signal,
       (scan) => scan.workspaceId === workspaceId && scan.root === root,
     );
+
     const { id, value: scan } = page;
+
     signal = page.signal;
     let keep = false;
     const result: RepoDiscovery = { repos: [], issues: [], complete: false };
-    let bytes = 256,
-      visited = 0;
+
+    let bytes = 256;
+    let visited = 0;
+
     const started = Date.now();
+
     const add = (item: Repo | PathError) => {
       const size = Buffer.byteLength(JSON.stringify(item)) + 1;
-      if (size + 256 > agentLimits.resultBytes)
+
+      if (size + 256 > agentLimits.resultBytes) {
         throw new AppError("limit_exceeded", "Repository entry exceeds the size limit");
+      }
+
       if (bytes + size > agentLimits.resultBytes) {
         scan.pending = item;
+
         return false;
       }
+
       bytes += size;
-      if ("id" in item) result.repos.push(item);
-      else result.issues.push(item);
+      if ("id" in item) {
+        result.repos.push(item);
+      } else {
+        result.issues.push(item);
+      }
+
       scan.pending = undefined;
+
       return true;
     };
+
     try {
-      if (scan.pending) add(scan.pending);
+      if (scan.pending) {
+        add(scan.pending);
+      }
+
       while (
         scan.stack.length &&
         !scan.pending &&
@@ -171,6 +221,7 @@ export class Repositories {
       ) {
         signal.throwIfAborted();
         const frame = scan.stack.at(-1)!;
+
         if (!frame.checked) {
           frame.checked = true;
           visited++;
@@ -181,15 +232,22 @@ export class Repositories {
                 (await exists(join(frame.path, "objects")))?.isDirectory())
             ) {
               const repo = await this.inspect(frame.path, root, signal);
+
               signal.throwIfAborted();
               scan.found.add(repo.id);
               this.rememberObserved(workspaceId, repo);
               if (!repo.available) {
                 scan.stack.pop();
-                if (!add(repo)) break;
+                if (!add(repo)) {
+                  break;
+                }
+
                 continue;
               }
-              if (!add(repo)) break;
+
+              if (!add(repo)) {
+                break;
+              }
             }
           } catch (error) {
             signal.throwIfAborted();
@@ -198,28 +256,38 @@ export class Repositories {
                 path: relative(root, frame.path).split(sep).join("/") || ".",
                 error: asError(error),
               })
-            )
+            ) {
               break;
+            }
           }
         }
+
         try {
           if (!frame.directory) {
             const directory = await opendir(frame.path, { encoding: "buffer" as BufferEncoding });
+
             if (signal.aborted) {
               await directory.close();
               signal.throwIfAborted();
             }
+
             frame.directory = directory;
           }
+
           const entry = await frame.directory.read();
+
           if (!entry) {
             await frame.directory.close();
             scan.stack.pop();
             continue;
           }
-          if (!entry.isDirectory() && !(process.platform === "win32" && entry.isSymbolicLink()))
+
+          if (!entry.isDirectory() && !(process.platform === "win32" && entry.isSymbolicLink())) {
             continue;
+          }
+
           const name = Buffer.isBuffer(entry.name) ? entry.name : Buffer.from(entry.name);
+
           if (!isUtf8(name)) {
             if (
               !add({
@@ -229,23 +297,33 @@ export class Repositories {
                   message: "Directory contains a non-UTF-8 name; this item cannot be scanned",
                 },
               })
-            )
+            ) {
               break;
+            }
           } else if (name.toString() !== ".git") {
             const path = join(frame.path, name.toString());
+
             try {
               const info = await entryInfo(path);
+
               if (info.isDirectory()) {
                 if (name.toString().toLowerCase() === ".git") {
                   const metadata = await exists(join(frame.path, ".git"));
-                  if (metadata && sameObject(info, metadata)) continue;
+
+                  if (metadata && sameObject(info, metadata)) {
+                    continue;
+                  }
                 }
+
                 scan.stack.push({ path, checked: false });
               }
             } catch (error) {
               signal.throwIfAborted();
-              if (!add({ path: relative(root, path).split(sep).join("/"), error: asError(error) }))
+              if (
+                !add({ path: relative(root, path).split(sep).join("/"), error: asError(error) })
+              ) {
                 break;
+              }
             }
           }
         } catch (error) {
@@ -257,26 +335,34 @@ export class Repositories {
               path: relative(root, frame.path).split(sep).join("/") || ".",
               error: asError(error),
             })
-          )
+          ) {
             break;
+          }
         }
       }
+
       signal.throwIfAborted();
       result.complete = scan.stack.length === 0 && !scan.pending;
       if (result.complete) {
         this.owners.set(workspaceId, scan.found);
         this.prune();
         this.events.complete(workspaceId, scan.found);
-      } else result.scanCursor = id;
+      } else {
+        result.scanCursor = id;
+      }
+
       keep = !result.complete;
+
       return result;
     } finally {
       await page.finish(keep);
     }
   }
+
   release(id: string) {
     return this.scans.release(id);
   }
+
   async retain({
     registeredWorkspaceIds,
     watchedWorkspaceIds,
@@ -284,27 +370,44 @@ export class Repositories {
     registeredWorkspaceIds: Set<string>;
     watchedWorkspaceIds: Set<string>;
   }): Promise<void> {
-    for (const id of this.owners.keys())
-      if (!registeredWorkspaceIds.has(id)) this.owners.delete(id);
+    for (const id of this.owners.keys()) {
+      if (!registeredWorkspaceIds.has(id)) {
+        this.owners.delete(id);
+      }
+    }
+
     this.prune();
     await this.scans.close((scan) => !watchedWorkspaceIds.has(scan.workspaceId));
   }
+
   async close() {
     const closing = this.scans.close();
+
     this.known.clear();
     this.owners.clear();
     await closing;
   }
+
   private rememberObserved(workspaceId: string, repo: Repo) {
     this.known.set(repo.id, repo);
     let owned = this.owners.get(workspaceId);
-    if (!owned) this.owners.set(workspaceId, (owned = new Set()));
+
+    if (!owned) {
+      this.owners.set(workspaceId, (owned = new Set()));
+    }
+
     owned.add(repo.id);
     // Watches may have restarted since this repository was last observed.
     this.events.observed(workspaceId, repo);
   }
+
   private prune() {
     const retained = new Set([...this.owners.values()].flatMap((ids) => [...ids]));
-    for (const id of this.known.keys()) if (!retained.has(id)) this.known.delete(id);
+
+    for (const id of this.known.keys()) {
+      if (!retained.has(id)) {
+        this.known.delete(id);
+      }
+    }
   }
 }

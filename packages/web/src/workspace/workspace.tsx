@@ -59,16 +59,20 @@ import { DiffPageView } from "./diff-page";
 const Files = deferredView(async () => ({ default: (await import("../files/files")).Files }), {
   active: (props) => props.browsing || props.contentVisible,
 });
+
 const GitTool = deferredView(async () => ({ default: (await import("../git/git")).GitTool }), {
   active: (props) => props.visible,
 });
+
 const terminalPositions: TerminalPosition[] = ["bottom", "right", "top", "left"];
+
 const terminalPositionIcons = {
   bottom: PanelBottom,
   right: PanelRight,
   top: PanelTop,
   left: PanelLeft,
 };
+
 export function Workspace({
   device,
   workspace,
@@ -124,16 +128,26 @@ export function Workspace({
   const mobile = useMobile();
   const target = { deviceId: device.id, workspaceId: workspace.id };
   const path = currentPath();
+
   const [mobileTools, setMobileTools] = useState(
     () => !!(route.query.search || route.query.reveal),
   );
+
   const [presentation, setPresentation] = useState<WorkspacePresentation>(() => {
     const saved = memory.presentation;
-    if (saved?.path === path) return saved.state;
+
+    if (saved?.path === path) {
+      return saved.state;
+    }
 
     let initialContent: "work" | "terminal" = "work";
-    if (route.tool === "terminal") initialContent = "terminal";
+
+    if (route.tool === "terminal") {
+      initialContent = "terminal";
+    }
+
     const rightTool = route.tool === "git" ? "git" : "files";
+
     return {
       mode: initialContent,
       mobileMode: initialContent,
@@ -144,55 +158,78 @@ export function Workspace({
       rightToolsWidth: saved?.state.rightToolsWidth,
     };
   });
+
   useLayoutEffect(() => {
     memory.presentation = { state: presentation, path };
   }, [memory, presentation, path]);
+
   useLayoutEffect(
     () => () => {
       endFileNavigation(memory);
     },
     [memory],
   );
+
   const saveLayout = useCallback(
     (layout: TerminalLayout) => onLayout(memory, layout),
     [memory, onLayout],
   );
+
   const [fileHeader, setFileHeader] = useState<HTMLDivElement | null>(null);
   const [fileSidebar, setFileSidebar] = useState<HTMLDivElement | null>(null);
   const rightToggle = useRef<HTMLButtonElement>(null);
   const workPages = useRef<HTMLElement>(null);
   const focusWorkPages = useRef(false);
+
   useLayoutEffect(() => {
-    if (mobile || !focusWorkPages.current) return;
+    if (mobile || !focusWorkPages.current) {
+      return;
+    }
+
     focusWorkPages.current = false;
     workPages.current!.focus({ preventScroll: true });
   });
+
   const [diffView, setDiffView] = useState<"unified" | "split">("unified");
   const [recentTerminalId, setRecentTerminalId] = useState(memory.recentTerminalId);
+
   function focusTerminal(sessionId: string): void {
     memory.recentTerminalId = sessionId;
     setRecentTerminalId(sessionId);
   }
+
   const composeDrafts = useComposeDrafts();
   const pages = useWorkPages(store, memory, device.id, workspace.id);
 
   function revealWorkPages(focusContent = false) {
-    if (focusContent) focusWorkPages.current = true;
+    if (focusContent) {
+      focusWorkPages.current = true;
+    }
+
     setMobileTools(false);
+
     setPresentation((previous) => {
       let mode = previous.mode;
-      if (!mobile && mode === "terminal") mode = "both";
+
+      if (!mobile && mode === "terminal") {
+        mode = "both";
+      }
+
       return { ...previous, mobileMode: "work", mode };
     });
   }
 
   function openSearch() {
-    if (focusMode.active) focusMode.exit();
+    if (focusMode.active) {
+      focusMode.exit();
+    }
+
     setPresentation((previous) => ({
       ...previous,
       rightTool: "files",
       rightToolsOpen: true,
     }));
+
     setMobileTools(true);
   }
 
@@ -200,28 +237,37 @@ export function Workspace({
   const viewRequest = terminalView.request;
   const previousViewRequest = useRef(viewRequest);
   const previousMobile = useRef(mobile);
+
   const followRouteIntent = useEffectEvent(() => {
     const before = previousRoute.current;
     const searchRequested = route.query.search && route.query.search !== before?.query.search;
     const revealRequested = route.query.reveal && route.query.reveal !== before?.query.reveal;
+
     const fileSelectionChanged =
       route.tool === "files" &&
       (route.tool !== before?.tool ||
         route.query.file !== before?.query.file ||
         route.query.draft !== before?.query.draft);
+
     const terminalSelectionChanged =
       route.tool === "terminal" &&
       (route.tool !== before?.tool || route.query.session !== before?.query.session);
+
     const terminalActivationRequested =
       viewRequest !== undefined &&
       viewRequest !== previousViewRequest.current &&
       viewRequest.deviceId === device.id &&
       viewRequest.workspaceId === workspace.id;
+
     previousRoute.current = route;
     previousViewRequest.current = viewRequest;
 
-    if (route.query.search !== before?.query.search || route.query.reveal !== before?.query.reveal)
+    if (
+      route.query.search !== before?.query.search ||
+      route.query.reveal !== before?.query.reveal
+    ) {
       setMobileTools(!!(route.query.search || route.query.reveal));
+    }
 
     if (searchRequested || revealRequested) {
       setPresentation((previous) => ({
@@ -229,65 +275,108 @@ export function Workspace({
         rightTool: "files",
         rightToolsOpen: true,
       }));
+
       return false;
     }
+
     if (fileSelectionChanged) {
       // Opening a source file leaves the selected right tool unchanged.
       if (route.query.file || route.query.draft) {
         revealWorkPages();
+
         return true;
       }
+
       return false;
     }
+
     if (terminalSelectionChanged || terminalActivationRequested) {
       setMobileTools(false);
+
       setPresentation((previous) => {
         let mode = previous.mode;
-        if (!mobile && mode === "work") mode = "both";
+
+        if (!mobile && mode === "work") {
+          mode = "both";
+        }
+
         return { ...previous, mobileMode: "terminal", mode };
       });
+
       return true;
     }
+
     return false;
   });
+
   const handoffAtBreakpoint = useEffectEvent(
     ({ contentSelected }: { contentSelected: boolean }) => {
       previousMobile.current = mobile;
-      if (!mobile && focusMode.active && presentation.mobileMode === "work") focusMode.exit();
+      if (!mobile && focusMode.active && presentation.mobileMode === "work") {
+        focusMode.exit();
+      }
 
       setPresentation((previous) => {
         if (mobile) {
-          if (contentSelected) return previous;
+          if (contentSelected) {
+            return previous;
+          }
+
           let mobileMode = previous.mobileMode;
-          if (focusMode.active || previous.mode === "terminal") mobileMode = "terminal";
-          else if (previous.mode === "work") mobileMode = "work";
+
+          if (focusMode.active || previous.mode === "terminal") {
+            mobileMode = "terminal";
+          } else if (previous.mode === "work") {
+            mobileMode = "work";
+          }
+
           return { ...previous, mobileMode };
         }
+
         let mode = previous.mode;
-        if (mode !== "both" && mode !== previous.mobileMode) mode = "both";
+
+        if (mode !== "both" && mode !== previous.mobileMode) {
+          mode = "both";
+        }
+
         return { ...previous, mode };
       });
     },
   );
+
   useLayoutEffect(() => {
     let contentSelected = false;
+
     // A width change alone must not replay the last route intent.
-    if (previousRoute.current !== route || previousViewRequest.current !== viewRequest)
+    if (previousRoute.current !== route || previousViewRequest.current !== viewRequest) {
       contentSelected = followRouteIntent();
+    }
+
     // The functional handoff consumes any route update queued above.
-    if (previousMobile.current !== mobile) handoffAtBreakpoint({ contentSelected });
+    if (previousMobile.current !== mobile) {
+      handoffAtBreakpoint({ contentSelected });
+    }
   }, [route, viewRequest, mobile]);
 
   let visibleMode = presentation.mode;
-  if (mobile) visibleMode = presentation.mobileMode;
-  else if (focusMode.active) visibleMode = "terminal";
+
+  if (mobile) {
+    visibleMode = presentation.mobileMode;
+  } else if (focusMode.active) {
+    visibleMode = "terminal";
+  }
+
   const terminalVisible = visibleMode !== "work";
+
   const commentTerminals =
     deviceSessions?.sessions.filter((session) => session.workspaceId === workspace.id) ?? [];
+
   const workPagesVisible = visibleMode !== "terminal";
   const contentCovered = mobile && !focusMode.active && (navigationOpen || mobileTools);
+
   const rightToolsVisible =
     !focusMode.active && !navigationOpen && (mobile ? mobileTools : presentation.rightToolsOpen);
+
   const repositories = useRepos(
     device.id,
     workspace.id,
@@ -301,8 +390,10 @@ export function Workspace({
     (repoId) => actions.get({ deviceId: device.id, workspaceId: workspace.id, repoId }),
     memory,
   );
+
   const selectedRepoId = route.query.repo ?? repositories.defaultRepoId;
   const markerRepo = repositories.repos.find((repo) => repo.id === selectedRepoId);
+
   const gitMarkers =
     markerRepo && repositories.markerStatus
       ? projectFileGitMarkers({
@@ -311,55 +402,80 @@ export function Workspace({
           repositories: repositories.repos,
         })
       : undefined;
+
   useLayoutEffect(() => {
     document.documentElement.toggleAttribute(
       "data-terminal-active",
       terminalVisible && !(mobile && (navigationOpen || mobileTools)),
     );
+
     return () => document.documentElement.removeAttribute("data-terminal-active");
   }, [terminalVisible, mobile, navigationOpen, mobileTools]);
 
   function selectContent(next: "work" | "terminal") {
-    if (focusMode.active) focusMode.exit();
+    if (focusMode.active) {
+      focusMode.exit();
+    }
+
     setPresentation((previous) => {
-      if (mobile) return { ...previous, mobileMode: next };
+      if (mobile) {
+        return { ...previous, mobileMode: next };
+      }
+
       return { ...previous, mode: next };
     });
+
     if (next === "work") {
-      if (pages.activePage) pages.select(pages.activePage, fileNavigationView(memory));
-      else navigateWorkspace(target, "files", {}, fileNavigationView(memory));
+      if (pages.activePage) {
+        pages.select(pages.activePage, fileNavigationView(memory));
+      } else {
+        navigateWorkspace(target, "files", {}, fileNavigationView(memory));
+      }
     } else {
       navigateWorkspace(target, "terminal", {}, fileNavigationView(memory));
       requestTerminalView();
     }
   }
+
   function requestTerminalView() {
     terminalView.requestView({ ...target, sessionId: route.query.session });
   }
+
   function selectDesktopMode(next: ContentMode) {
     if (next !== "both") {
       selectContent(next);
+
       return;
     }
-    if (focusMode.active) focusMode.exit();
+
+    if (focusMode.active) {
+      focusMode.exit();
+    }
+
     setPresentation((previous) => ({ ...previous, mode: "both" }));
     requestTerminalView();
   }
+
   const vertical = presentation.position === "top" || presentation.position === "bottom";
   const terminalFirst = presentation.position === "top" || presentation.position === "left";
   const nextMode = visibleMode === "work" ? "both" : visibleMode === "both" ? "terminal" : "work";
+
   const ModeIcon =
     visibleMode === "work" ? FilesIcon : visibleMode === "both" ? PanelsTopLeft : Terminal;
+
   const nextPosition =
     terminalPositions[
       (terminalPositions.indexOf(presentation.position) + 1) % terminalPositions.length
     ]!;
+
   const PositionIcon = terminalPositionIcons[presentation.position];
+
   function modeLabel(mode: ContentMode) {
     return t(($) =>
       mode === "work" ? $.shell.workPages : mode === "both" ? $.shell.cooperate : $.common.terminal,
     );
   }
+
   function positionLabel(position: TerminalPosition) {
     return t(($) =>
       position === "top"
@@ -371,6 +487,7 @@ export function Workspace({
             : $.shell.terminalLeft,
     );
   }
+
   const controls = (
     <>
       {mobile ? (
@@ -416,15 +533,22 @@ export function Workspace({
         aria-expanded={rightToolsVisible}
         aria-controls="workspace-tools"
         onClick={() => {
-          if (focusMode.active) focusMode.exit();
-          if (mobile) setMobileTools(true);
-          else setPresentation((previous) => ({ ...previous, rightToolsOpen: !rightToolsVisible }));
+          if (focusMode.active) {
+            focusMode.exit();
+          }
+
+          if (mobile) {
+            setMobileTools(true);
+          } else {
+            setPresentation((previous) => ({ ...previous, rightToolsOpen: !rightToolsVisible }));
+          }
         }}
       >
         {rightToolsVisible ? <PanelRightClose /> : <PanelRightOpen />}
       </IconButton>
     </>
   );
+
   const workPanel = (
     <Panel
       key="work"
@@ -480,6 +604,7 @@ export function Workspace({
               onOpenCompose: (sessionId) => {
                 composeDrafts.get({ ...target, sessionId }).setOpen(true);
                 navigateWorkspace(target, "terminal", { session: sessionId });
+
                 terminalView.requestView({
                   ...target,
                   sessionId,
@@ -492,13 +617,20 @@ export function Workspace({
               revealWorkPages();
             }}
             onChanges={() => {
-              if (focusMode.active) focusMode.exit();
+              if (focusMode.active) {
+                focusMode.exit();
+              }
+
               setPresentation((previous) => ({
                 ...previous,
                 rightTool: "git",
                 rightToolsOpen: true,
               }));
-              if (mobile) setMobileTools(true);
+
+              if (mobile) {
+                setMobileTools(true);
+              }
+
               navigateWorkspace(
                 target,
                 "git",
@@ -519,6 +651,7 @@ export function Workspace({
       </section>
     </Panel>
   );
+
   const terminalPanel = (
     <Panel
       key="terminal"
@@ -553,6 +686,7 @@ export function Workspace({
       />
     </Panel>
   );
+
   const divider = (
     <Separator
       key="divider"
@@ -560,6 +694,7 @@ export function Workspace({
       aria-label={t(($) => $.shell.resizeWorkPages)}
     />
   );
+
   return (
     <>
       {controlsHost && createPortal(controls, controlsHost)}
@@ -571,8 +706,9 @@ export function Workspace({
           // Keep hidden panels from retaining a resize hit region at the edge.
           disabled={visibleMode !== "both"}
           onLayoutChanged={(sizes, meta) => {
-            if (meta.isUserInteraction)
+            if (meta.isUserInteraction) {
               setPresentation((previous) => ({ ...previous, ratio: sizes.work! }));
+            }
           }}
         >
           {terminalFirst
@@ -593,8 +729,12 @@ export function Workspace({
             open={rightToolsVisible}
             onClose={() => setMobileTools(false)}
             returnFocus={() => {
-              if (!focusWorkPages.current) return rightToggle.current;
+              if (!focusWorkPages.current) {
+                return rightToggle.current;
+              }
+
               focusWorkPages.current = false;
+
               return workPages.current;
             }}
             label={t(($) => $.shell.workspaceTools)}

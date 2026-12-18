@@ -82,7 +82,11 @@ export class ReadController {
 
   register<T>(options: ReadOptions<T>): ReadHandle {
     const handle = new ControlledRead(this, configuredRead(options));
-    if (options.enabled) handle.update(options);
+
+    if (options.enabled) {
+      handle.update(options);
+    }
+
     return handle;
   }
 
@@ -93,7 +97,10 @@ export class ReadController {
 
   remove(handle: ControlledRead): void {
     this.handles.delete(handle);
-    if (this.handles.size) return;
+    if (this.handles.size) {
+      return;
+    }
+
     this.unsubscribe?.();
     this.unsubscribe = undefined;
   }
@@ -104,16 +111,27 @@ export class ReadController {
 
   async notice(error: unknown, signal: AbortSignal): Promise<unknown> {
     const failure = classifyReadFailure(error);
-    if (failure.kind === "unavailable") return undefined;
-    if (failure.kind === "response") return error;
+
+    if (failure.kind === "unavailable") {
+      return undefined;
+    }
+
+    if (failure.kind === "response") {
+      return error;
+    }
+
     const healthy = await this.host.confirmConnection?.(signal);
+
     return healthy ? error : undefined;
   }
 
   beginWrite(resource: ReadResource): WriteCompletion {
     for (const handle of this.handles) {
-      if (handle.resource === resource) handle.cancelInFlightRead();
+      if (handle.resource === resource) {
+        handle.cancelInFlightRead();
+      }
     }
+
     const finish: WriteCompletion = async () => {
       await Promise.all(
         [...this.handles]
@@ -121,30 +139,45 @@ export class ReadController {
           .map((handle) => handle.rereadAfterWrite()),
       );
     };
+
     finish.commit = (receive) => {
       for (const handle of this.handles) {
-        if (handle.resource === resource) handle.cancelInFlightRead();
+        if (handle.resource === resource) {
+          handle.cancelInFlightRead();
+        }
       }
+
       receive();
     };
+
     return finish;
   }
 
   private recover = (event?: ReadRecoveryEvent): void => {
     const initial = event?.detail?.initial === true;
+
     for (const handle of this.handles) {
       handle.prepareConnection({ initial });
     }
+
     // Revoke every prerequisite before any dependent reader can resume.
-    for (const handle of this.handles) handle.resume();
+    for (const handle of this.handles) {
+      handle.resume();
+    }
   };
 
   private visibilityChanged = (): void => {
     if (this.host.visible()) {
-      for (const handle of this.handles) handle.resumeVisible();
+      for (const handle of this.handles) {
+        handle.resumeVisible();
+      }
+
       return;
     }
-    for (const handle of this.handles) handle.suspend();
+
+    for (const handle of this.handles) {
+      handle.suspend();
+    }
   };
 }
 
@@ -175,6 +208,7 @@ class ControlledRead implements ReadHandle {
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
+
     return () => this.listeners.delete(listener);
   };
 
@@ -182,7 +216,10 @@ class ControlledRead implements ReadHandle {
 
   update<T>(options: ReadOptions<T>): void {
     const nextRead = this.updateConfiguration(options, "clear-on-input-change");
-    if (nextRead === "resume") this.resume();
+
+    if (nextRead === "resume") {
+      this.resume();
+    }
   }
 
   prepareConnectionUpdate<T>(options: ReadOptions<T>): void {
@@ -194,12 +231,15 @@ class ControlledRead implements ReadHandle {
     errorHandling: "clear-on-input-change" | "preserve",
   ): "resume" | "wait" {
     const previous = this.options;
+
     this.options = configuredRead(options);
     const attaching = !this.attached;
+
     if (attaching) {
       this.attached = true;
       this.owner.restore(this);
     }
+
     if (!this.initialized) {
       this.initialized = true;
       this.stopped = false;
@@ -209,33 +249,46 @@ class ControlledRead implements ReadHandle {
         this.options.initialResult?.();
         this.completedSuccessfully = true;
         this.publish({ ...this.state, valid: true });
+
         return "wait";
       }
+
       return "resume";
     }
+
     const inputChanged =
       attaching ||
       previous.resource !== options.resource ||
       !sameInputs(previous.dependencies, options.dependencies);
+
     const enabledChanged = previous.enabled !== options.enabled;
+
     if (inputChanged || enabledChanged) {
       this.stopped = false;
       this.queued = options.enabled;
       this.completedSuccessfully = false;
       this.cancelRequest(previous.cancelled);
+
       this.publish({
         ...this.state,
         valid: false,
         error:
           inputChanged && errorHandling === "clear-on-input-change" ? undefined : this.state.error,
       });
+
       return "resume";
     }
+
     const visibilityChanged = (previous.visible !== false) !== (options.visible !== false);
+
     if (visibilityChanged) {
-      if (options.visible === false) this.suspend();
-      else return "resume";
+      if (options.visible === false) {
+        this.suspend();
+      } else {
+        return "resume";
+      }
     }
+
     return "wait";
   }
 
@@ -244,11 +297,15 @@ class ControlledRead implements ReadHandle {
   }
 
   cancelInFlightRead(): void {
-    if (this.request) this.cancelRequest();
+    if (this.request) {
+      this.cancelRequest();
+    }
   }
 
   dismissError(error: unknown): void {
-    if (this.state.error === error) this.publish({ ...this.state, error: undefined });
+    if (this.state.error === error) {
+      this.publish({ ...this.state, error: undefined });
+    }
   }
 
   private publish(state: ReadSnapshot): void {
@@ -256,10 +313,14 @@ class ControlledRead implements ReadHandle {
       state.busy === this.state.busy &&
       state.valid === this.state.valid &&
       state.error === this.state.error
-    )
+    ) {
       return;
+    }
+
     this.state = state;
-    for (const listener of this.listeners) listener();
+    for (const listener of this.listeners) {
+      listener();
+    }
   }
 
   private available(): boolean {
@@ -275,15 +336,24 @@ class ControlledRead implements ReadHandle {
   refresh = async (): Promise<void> => {
     this.stopped = false;
     this.queued = true;
-    if (this.request) this.cancelRequest();
+    if (this.request) {
+      this.cancelRequest();
+    }
+
     this.resume();
     await this.idle();
   };
 
   async rereadAfterWrite(): Promise<void> {
-    if (this.stopped || !this.options.enabled) return;
+    if (this.stopped || !this.options.enabled) {
+      return;
+    }
+
     this.queued = true;
-    if (this.request) this.cancelRequest();
+    if (this.request) {
+      this.cancelRequest();
+    }
+
     this.resume();
     await this.idle();
   }
@@ -294,14 +364,20 @@ class ControlledRead implements ReadHandle {
   };
 
   async idle(): Promise<void> {
-    while (this.request) await this.request.done;
+    while (this.request) {
+      await this.request.done;
+    }
   }
 
   resume(): void {
-    if (!this.queued || this.request || !this.available()) return;
+    if (!this.queued || this.request || !this.available()) {
+      return;
+    }
+
     this.queued = false;
     const controller = new AbortController();
     const pending: PendingRead = { controller, done: Promise.resolve() };
+
     this.request = pending;
     pending.done = this.execute(pending);
   }
@@ -310,21 +386,32 @@ class ControlledRead implements ReadHandle {
     const { signal } = pending.controller;
     const options = this.options;
     const recovered = this.recovering;
+
     this.recovering = false;
     this.publish({ ...this.state, busy: true });
     const current = (): boolean => this.request === pending && !signal.aborted;
     let reportedFailure = false;
+
     const report = async (error: unknown): Promise<void> => {
-      if (!current()) return;
+      if (!current()) {
+        return;
+      }
+
       reportedFailure = true;
       const notice = await this.owner.notice(error, signal);
-      if (current() && notice !== undefined) this.publish({ ...this.state, error: notice });
+
+      if (current() && notice !== undefined) {
+        this.publish({ ...this.state, error: notice });
+      }
     };
+
     let abort!: () => void;
+
     const cancelled = new Promise<void>((resolve) => {
       abort = resolve;
       signal.addEventListener("abort", abort, { once: true });
     });
+
     const run = async (): Promise<void> => {
       try {
         await options.read({
@@ -332,15 +419,26 @@ class ControlledRead implements ReadHandle {
           recovered,
           wait: (milliseconds) => waitForRead(milliseconds, signal),
           commit: (receive) => {
-            if (!current()) return false;
+            if (!current()) {
+              return false;
+            }
+
             receive();
-            if (current()) this.publish({ ...this.state, valid: true });
+            if (current()) {
+              this.publish({ ...this.state, valid: true });
+            }
+
             return current();
           },
           report,
         });
-        if (!current()) return;
+
+        if (!current()) {
+          return;
+        }
+
         this.completedSuccessfully = !reportedFailure;
+
         this.publish({
           ...this.state,
           valid: true,
@@ -350,6 +448,7 @@ class ControlledRead implements ReadHandle {
         await report(error);
       }
     };
+
     try {
       await Promise.race([run(), cancelled]);
     } finally {
@@ -357,11 +456,16 @@ class ControlledRead implements ReadHandle {
       if (this.request === pending) {
         this.request = undefined;
         this.publish({ ...this.state, busy: false });
+
         const refillInitial =
           pending.retryAfterFirstConnection &&
           !this.completedSuccessfully &&
           this.state.error === undefined;
-        if (refillInitial) this.prepareRecovery();
+
+        if (refillInitial) {
+          this.prepareRecovery();
+        }
+
         this.resume();
       }
     }
@@ -369,6 +473,7 @@ class ControlledRead implements ReadHandle {
 
   private cancelRequest(cancelled: (() => void) | null | undefined = this.options.cancelled): void {
     const request = this.request;
+
     this.request = undefined;
     request?.controller.abort();
     cancelled?.();
@@ -395,10 +500,18 @@ class ControlledRead implements ReadHandle {
   }
 
   resumeVisible(): void {
-    if (this.stopped || !this.options.enabled || this.options.visible === false) return;
+    if (this.stopped || !this.options.enabled || this.options.visible === false) {
+      return;
+    }
+
     const foreground = this.options.foreground;
-    if (typeof foreground === "function") foreground();
-    else if (foreground !== "keep") this.queued = true;
+
+    if (typeof foreground === "function") {
+      foreground();
+    } else if (foreground !== "keep") {
+      this.queued = true;
+    }
+
     this.resume();
   }
 
@@ -411,12 +524,17 @@ class ControlledRead implements ReadHandle {
 
   prepareConnection({ initial }: { initial: boolean }): void {
     if (initial && this.options.initialConnection === "keep-completed") {
-      if (this.completedSuccessfully || this.state.error !== undefined) return;
+      if (this.completedSuccessfully || this.state.error !== undefined) {
+        return;
+      }
+
       if (this.request) {
         this.request.retryAfterFirstConnection = true;
+
         return;
       }
     }
+
     this.prepareRecovery();
   }
 
@@ -436,6 +554,7 @@ function configuredRead<T>(options: ReadOptions<T>): ConfiguredRead {
       : undefined,
     read: async (io) => {
       const value = await options.read(io);
+
       io.commit(() => options.receive?.(value));
     },
   };
@@ -451,6 +570,7 @@ async function waitForRead(milliseconds: number, signal: AbortSignal): Promise<v
   signal.throwIfAborted();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let abort!: () => void;
+
   try {
     await new Promise<void>((resolve, reject) => {
       timer = setTimeout(resolve, milliseconds);
@@ -468,6 +588,7 @@ export const readController = new ReadController({
   subscribe: (recovered, visible) => {
     window.addEventListener("kiteline:connected", recovered);
     document.addEventListener("visibilitychange", visible);
+
     return () => {
       window.removeEventListener("kiteline:connected", recovered);
       document.removeEventListener("visibilitychange", visible);

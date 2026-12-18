@@ -26,11 +26,19 @@ export function client(credentials: Credentials) {
       } catch (error) {
         if (error instanceof Error) {
           let cause = error;
-          while (cause.cause instanceof Error) cause = cause.cause;
+
+          while (cause.cause instanceof Error) {
+            cause = cause.cause;
+          }
+
           const detail = cause.message || (cause as NodeJS.ErrnoException).code;
+
           // Keep the error type for createApiClient's outcome handling.
-          if (detail && detail !== error.message) error.message += `: ${detail}`;
+          if (detail && detail !== error.message) {
+            error.message += `: ${detail}`;
+          }
         }
+
         throw error;
       }
     },
@@ -41,7 +49,10 @@ export async function remote<T>(pending: Promise<T>): Promise<T> {
   try {
     return await pending;
   } catch (error) {
-    if (error instanceof ApiError) throw error;
+    if (error instanceof ApiError) {
+      throw error;
+    }
+
     throw new ApiError("io_error", error instanceof Error ? error.message : String(error));
   }
 }

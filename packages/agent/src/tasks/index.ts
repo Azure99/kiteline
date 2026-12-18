@@ -46,6 +46,7 @@ export class ScheduledTasks {
     string,
     { process: TaskProcess; finished: Promise<void> }
   >();
+
   private queue: Promise<unknown> = Promise.resolve();
   private closing = false;
   private loadError?: string;
@@ -59,6 +60,7 @@ export class ScheduledTasks {
     private readonly onChange: (snapshot: TaskSnapshot) => void,
   ) {
     this.directory = join(config.dataDir, stateFiles.tasks);
+
     this.outputs = new TaskOutputs(
       this.directory,
       config.limits.taskOutputBytes,
@@ -73,31 +75,46 @@ export class ScheduledTasks {
   private serial<T>(action: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     const result = this.queue.then(() => {
       signal?.throwIfAborted();
+
       return action();
     });
+
     this.queue = result.catch(() => {});
+
     return result;
   }
 
   assertAvailable() {
-    if (this.loadError) throw new AppError("io_error", "Scheduled task storage is unavailable");
+    if (this.loadError) {
+      throw new AppError("io_error", "Scheduled task storage is unavailable");
+    }
   }
 
   private writable() {
-    if (this.closing) throw new AppError("cancelled", "Agent is stopping");
+    if (this.closing) {
+      throw new AppError("cancelled", "Agent is stopping");
+    }
   }
 
   private record(id: string) {
     const record = this.records.get(id);
-    if (!record) throw new AppError("not_found", "Scheduled task does not exist");
+
+    if (!record) {
+      throw new AppError("not_found", "Scheduled task does not exist");
+    }
+
     return record;
   }
 
   private findRun(id: string) {
     for (const record of this.records.values()) {
       const run = record.runs.find((item) => item.id === id);
-      if (run) return { record, run };
+
+      if (run) {
+        return { record, run };
+      }
     }
+
     throw new AppError("not_found", "Run does not exist or has been cleaned up");
   }
 
@@ -129,9 +146,11 @@ export class ScheduledTasks {
       await this.persistCandidateThenPublish(record);
     } catch (error) {
       const detail = asError(error);
+
       this.pending.set(record.task.id, detail.message);
       this.publishRecordAndNotify(record);
       console.error("Scheduled task facts not persisted:", record.task.id, detail.message);
+
       return detail;
     }
   }
@@ -159,14 +178,19 @@ export class ScheduledTasks {
     const candidates: TaskRecord[] = [];
     let scannedOutputs: Awaited<ReturnType<TaskOutputs["load"]>>;
     let source: string | undefined = this.directory;
+
     try {
       await mkdir(this.directory, { recursive: true, mode: 0o700 });
       files = await readdir(this.directory);
       for (const file of files.filter((name) => name.endsWith(".json"))) {
         source = join(this.directory, file);
-        if (!(await lstat(source)).isFile()) throw new Error("Task state is not a regular file");
+        if (!(await lstat(source)).isFile()) {
+          throw new Error("Task state is not a regular file");
+        }
+
         candidates.push(taskRecord(await readJson(source), file));
       }
+
       source = undefined;
       scannedOutputs = await this.outputs.load(files);
       // Normalize every candidate before saving records or removing any files.
@@ -174,11 +198,17 @@ export class ScheduledTasks {
         source = this.statePath(record.task.id);
         for (const run of record.runs) {
           const output = scannedOutputs.get(run.id);
+
           for (const key of ["stdoutBytes", "stderrBytes"] as const) {
             const bytes = output?.[key] ?? 0;
-            if (bytes < run.output[key]) run.output.truncated = true;
+
+            if (bytes < run.output[key]) {
+              run.output.truncated = true;
+            }
+
             run.output[key] = bytes;
           }
+
           if (taskRunActive(run.state)) {
             run.state = "unknown";
             run.reasonCode = "unconfirmed";
@@ -188,35 +218,48 @@ export class ScheduledTasks {
             record.task.revision++;
           }
         }
+
         this.recordMissedOnce(record);
         this.updateNextRunTime(record);
       }
     } catch (error) {
       this.loadError = source ? `${source}: ${asError(error).message}` : asError(error).message;
       console.error("Scheduled task storage:", this.loadError);
+
       return;
     }
-    for (const candidate of candidates) this.records.set(candidate.task.id, candidate);
+
+    for (const candidate of candidates) {
+      this.records.set(candidate.task.id, candidate);
+    }
+
     for (const record of candidates) {
       await this.persistFactsAndPublish(record);
       await this.attemptRetention(() => this.pruneHistory(record.task.id));
     }
+
     // A crash can leave an unpublished atomic file or output whose record was already removed.
     const retained = new Set(
       [...this.records.values()].flatMap((item) => item.runs.map((run) => run.id)),
     );
+
     for (const file of files.filter((name) => name.endsWith(".tmp"))) {
       try {
         await rm(join(this.directory, file), { force: true });
       } catch (error) {
         const detail = `${file} startup cleanup failed: ${asError(error).message}`;
+
         this.startupCleanupErrors.push(detail);
         console.error("Scheduled task startup cleanup:", detail);
       }
     }
+
     for (const id of scannedOutputs.keys()) {
-      if (!retained.has(id)) this.outputs.markResidual(id);
+      if (!retained.has(id)) {
+        this.outputs.markResidual(id);
+      }
     }
+
     await this.outputs.removeResiduals();
     this.armTimer();
   }
@@ -239,11 +282,15 @@ export class ScheduledTasks {
   private summary(record: TaskRecord): ScheduledTaskSummary {
     const current = record.runs.find((run) => taskRunActive(run.state));
     const latest = record.runs.at(-1);
+
     return taskSummary({ ...record.task, currentRun: current, latestRun: latest });
   }
 
   snapshot(): TaskSnapshot {
-    if (this.loadError) return { revision: this.revision, storageError: true, items: [] };
+    if (this.loadError) {
+      return { revision: this.revision, storageError: true, items: [] };
+    }
+
     return {
       revision: this.revision,
       items: [...this.records.values()].map((item) => this.summary(item)),
@@ -252,39 +299,56 @@ export class ScheduledTasks {
 
   list(offset = 0) {
     const items = this.snapshot().items;
+
     return {
       items: items.slice(offset, offset + taskLimits.pageEntries),
       offset,
       total: items.length,
     };
   }
+
   get(id: string) {
     return structuredClone(this.record(id).task);
   }
+
   listRuns(id: string, offset = 0) {
     const runs = this.record(id).runs.toReversed();
+
     return {
       items: runs.slice(offset, offset + taskLimits.pageEntries).map(taskRunSummary),
       offset,
       total: runs.length,
     };
   }
+
   getRun(id: string): TaskRun {
     const run = structuredClone(this.findRun(id).run);
     const active = this.executions.get(id);
-    if (active) run.output = { ...active.process.output };
+
+    if (active) {
+      run.output = { ...active.process.output };
+    }
+
     return run;
   }
 
   create(id: string, input: unknown, signal: AbortSignal) {
     return this.serial(async () => {
       this.writable();
-      if ([...this.records.keys()].some((existing) => existing.toLowerCase() === id.toLowerCase()))
+      if (
+        [...this.records.keys()].some((existing) => existing.toLowerCase() === id.toLowerCase())
+      ) {
         throw new AppError("conflict", "Scheduled task ID already exists");
-      if (this.records.size >= this.config.limits.tasksPerDevice)
+      }
+
+      if (this.records.size >= this.config.limits.tasksPerDevice) {
         throw new AppError("limit_exceeded", "Scheduled task count exceeds the device limit");
+      }
+
       const parameters = await checkTaskInput(input);
+
       previewSchedule(parameters.schedule, parameters.timezone);
+
       const record: TaskRecord = {
         task: {
           ...parameters,
@@ -296,10 +360,12 @@ export class ScheduledTasks {
         },
         runs: [],
       };
+
       this.updateNextRunTime(record);
       signal.throwIfAborted();
       await this.persistCandidateThenPublish(record);
       this.armTimer();
+
       return this.get(id);
     }, signal);
   }
@@ -313,12 +379,16 @@ export class ScheduledTasks {
     return this.serial(async () => {
       this.writable();
       const record = structuredClone(this.record(id));
-      if (record.task.revision !== expectedRevision)
+
+      if (record.task.revision !== expectedRevision) {
         throw new AppError("conflict", "Scheduled task changed; read it again before updating");
+      }
+
       const parameters = await checkTaskInput(
         { ...taskInput(record.task), ...changes },
         record.task.cwd,
       );
+
       if (
         changes.schedule !== undefined ||
         (changes.timezone !== undefined && parameters.schedule.kind === "cron")
@@ -327,7 +397,9 @@ export class ScheduledTasks {
         record.lastScheduledAt = undefined;
         record.task.onceStatus = parameters.schedule.kind === "once" ? "pending" : undefined;
       }
+
       Object.assign(record.task, parameters);
+
       return this.commitDefinition(record, signal);
     }, signal);
   }
@@ -336,11 +408,15 @@ export class ScheduledTasks {
     return this.serial(async () => {
       this.writable();
       const record = structuredClone(this.record(id));
-      if (!paused && record.task.reviewRunId)
+
+      if (!paused && record.task.reviewRunId) {
         throw new AppError("conflict", "Acknowledge the unfinished run before resuming", {
           reviewRunId: record.task.reviewRunId,
         });
+      }
+
       record.task.state = paused ? "paused" : "active";
+
       return this.commitDefinition(record);
     }, signal);
   }
@@ -349,12 +425,16 @@ export class ScheduledTasks {
     return this.serial(async () => {
       this.writable();
       const record = structuredClone(this.record(id));
-      if (record.task.reviewRunId !== runId)
+
+      if (record.task.reviewRunId !== runId) {
         throw new AppError("conflict", "The pending review changed; read the current run ID", {
           reviewRunId: record.task.reviewRunId,
         });
+      }
+
       record.task.reviewRunId = undefined;
       record.task.state = "paused";
+
       return this.commitDefinition(record);
     }, signal);
   }
@@ -367,6 +447,7 @@ export class ScheduledTasks {
     await this.persistCandidateThenPublish(record);
     await this.attemptRetention(() => this.pruneHistory(record.task.id));
     this.armTimer();
+
     return this.get(record.task.id);
   }
 
@@ -374,15 +455,20 @@ export class ScheduledTasks {
     return this.serial(async () => {
       this.writable();
       const record = this.record(id);
-      if (record.runs.some((run) => taskRunActive(run.state) || this.executions.has(run.id)))
+
+      if (record.runs.some((run) => taskRunActive(run.state) || this.executions.has(run.id))) {
         throw new AppError("busy", "Stop the current run before deleting this task");
+      }
+
       if (
         (record.task.reviewRunId || acknowledgeRunId) &&
         acknowledgeRunId !== record.task.reviewRunId
-      )
+      ) {
         throw new AppError("conflict", "Acknowledge the unfinished run before deleting this task", {
           reviewRunId: record.task.reviewRunId,
         });
+      }
+
       await rm(this.statePath(id));
       this.pending.delete(id);
       this.retentionErrors.delete(id);
@@ -390,11 +476,17 @@ export class ScheduledTasks {
       this.armTimer();
       this.notify();
       try {
-        for (const run of record.runs) this.outputs.markResidual(run.id);
-        for (const run of record.runs) await this.outputs.remove(run.id);
+        for (const run of record.runs) {
+          this.outputs.markResidual(run.id);
+        }
+
+        for (const run of record.runs) {
+          await this.outputs.remove(run.id);
+        }
       } catch (error) {
         throw OperationError.from(asError(error), "partial", { removed: true });
       }
+
       return { removed: true as const };
     }, signal);
   }
@@ -402,6 +494,7 @@ export class ScheduledTasks {
   private updateNextRunTime(record: TaskRecord) {
     const task = record.task;
     const after = new Date(Math.max(Date.now(), Date.parse(record.lastScheduledAt ?? "") || 0));
+
     task.nextRunAt =
       task.state === "active" &&
       !task.reviewRunId &&
@@ -413,16 +506,25 @@ export class ScheduledTasks {
   private armTimer() {
     clearTimeout(this.timer);
     this.timer = undefined;
-    if (this.closing) return;
+    if (this.closing) {
+      return;
+    }
+
     let next: { id: string; revision: number; at: string } | undefined;
+
     for (const { task } of this.records.values()) {
       if (task.nextRunAt && (!next || task.nextRunAt < next.at)) {
         next = { id: task.id, revision: task.revision, at: task.nextRunAt };
       }
     }
-    if (!next) return;
+
+    if (!next) {
+      return;
+    }
+
     const { id, revision, at } = next;
     const milliseconds = Math.max(0, Date.parse(at) - Date.now());
+
     this.timer = setTimeout(
       () => {
         void this.serial(() => this.handleScheduledOccurrence(id, revision, at)).catch(
@@ -435,23 +537,32 @@ export class ScheduledTasks {
 
   private async handleScheduledOccurrence(id: string, revision: number, scheduledAt: string) {
     const latest = this.records.get(id);
+
     if (
       !latest ||
       latest.task.revision !== revision ||
       latest.task.nextRunAt !== scheduledAt ||
       this.closing
-    )
-      return;
-    if (Date.now() < Date.parse(scheduledAt)) {
-      this.armTimer();
+    ) {
       return;
     }
+
+    if (Date.now() < Date.parse(scheduledAt)) {
+      this.armTimer();
+
+      return;
+    }
+
     try {
       await this.startScheduledRun(id, randomUUID(), scheduledAt);
     } catch (error) {
       console.error("Scheduled task admission:", asError(error).message);
       const current = structuredClone(this.record(id));
-      if (current.task.nextRunAt !== scheduledAt) return;
+
+      if (current.task.nextRunAt !== scheduledAt) {
+        return;
+      }
+
       current.lastScheduledAt = scheduledAt;
       this.recordMissedOnce(current);
       this.updateNextRunTime(current);
@@ -478,10 +589,13 @@ export class ScheduledTasks {
       record.task.schedule.kind !== "once" ||
       record.task.onceStatus !== "pending" ||
       Date.parse(record.task.schedule.at) > Date.now()
-    )
+    ) {
       return;
+    }
+
     record.task.onceStatus = "missed";
     const run = this.newRun(record, randomUUID(), record.task.schedule.at);
+
     skipRun(run, "missed");
     record.runs.push(run);
   }
@@ -491,13 +605,20 @@ export class ScheduledTasks {
       const record = this.recordForAdmission(id, runId);
       const run = this.newRun(record, runId);
       const reason = this.runBlockReason(record);
-      if (reason === "overlap") throw new AppError("busy", "Task is already running");
-      if (reason === "capacity")
+
+      if (reason === "overlap") {
+        throw new AppError("busy", "Task is already running");
+      }
+
+      if (reason === "capacity") {
         throw new AppError("busy", "Device task concurrency limit reached");
+      }
 
       const prepared = await this.prepareStorageForRun(id);
+
       prepared.runs.push(run);
       await this.persistCandidateThenPublish(prepared);
+
       return this.spawnAndPersistStartFacts(run);
     }, signal);
   }
@@ -505,30 +626,42 @@ export class ScheduledTasks {
   private recordForAdmission(id: string, runId: string) {
     this.writable();
     const record = structuredClone(this.record(id));
-    if (record.task.reviewRunId)
+
+    if (record.task.reviewRunId) {
       throw new AppError("busy", "Review the unfinished run before starting another", {
         reviewRunId: record.task.reviewRunId,
       });
+    }
+
     const key = runId.toLowerCase();
+
     if (
       this.outputs.hasResidualId(runId) ||
       [...this.records.values()].some((item) =>
         item.runs.some((run) => run.id.toLowerCase() === key),
       )
-    )
+    ) {
       throw new AppError("conflict", "Run ID already exists; query that run");
+    }
+
     return record;
   }
 
   private runBlockReason(record: TaskRecord): "overlap" | "capacity" | undefined {
-    if (record.runs.some((run) => taskRunActive(run.state))) return "overlap";
-    if (this.occupiedRuns().size >= this.config.limits.taskRunsPerDevice) return "capacity";
+    if (record.runs.some((run) => taskRunActive(run.state))) {
+      return "overlap";
+    }
+
+    if (this.occupiedRuns().size >= this.config.limits.taskRunsPerDevice) {
+      return "capacity";
+    }
   }
 
   private async prepareStorageForRun(id: string) {
     await this.outputs.removeResiduals();
     await this.pruneHistory(id);
     await this.makeOutputRoom();
+
     // Retention may have published a shorter history; keep the original acceptance snapshot.
     return structuredClone(this.record(id));
   }
@@ -536,10 +669,12 @@ export class ScheduledTasks {
   private async startScheduledRun(id: string, runId: string, scheduledAt: string) {
     const record = this.recordForAdmission(id, runId);
     const run = this.newRun(record, runId, scheduledAt);
+
     const reason =
       Date.now() - Date.parse(scheduledAt) > taskLimits.lateToleranceMs
         ? "missed"
         : this.runBlockReason(record);
+
     if (reason) {
       this.consumeScheduledOccurrence(record, scheduledAt, reason);
       skipRun(run, reason);
@@ -548,10 +683,12 @@ export class ScheduledTasks {
       await this.persistFactsAndPublish(record);
       this.armTimer();
       await this.attemptRetention(() => this.pruneHistory(id));
+
       return;
     }
 
     const prepared = await this.prepareStorageForRun(id);
+
     this.consumeScheduledOccurrence(prepared, scheduledAt);
     prepared.runs.push(run);
     this.updateNextRunTime(prepared);
@@ -562,19 +699,22 @@ export class ScheduledTasks {
 
   private consumeScheduledOccurrence(record: TaskRecord, scheduledAt: string, reason?: SkipReason) {
     record.lastScheduledAt = scheduledAt;
-    if (record.task.schedule.kind === "once")
+    if (record.task.schedule.kind === "once") {
       record.task.onceStatus = reason === "missed" ? "missed" : "consumed";
+    }
   }
 
   private async spawnAndPersistStartFacts(run: TaskRun) {
     const id = run.taskId;
     const runId = run.id;
     let process: TaskProcess;
+
     try {
       process = await TaskProcess.start(this.config.shell, run, this.outputs.forRun(runId));
     } catch (error) {
       const failed = structuredClone(this.record(id));
       const saved = failed.runs.find((item) => item.id === runId)!;
+
       Object.assign(saved, {
         state: "failed",
         reasonCode: "start_failed",
@@ -582,48 +722,68 @@ export class ScheduledTasks {
         diagnostic: asError(error).message,
         exitCode: null,
       });
+
       await this.persistFactsAndPublish(failed);
       await this.attemptRetention(() => this.pruneHistory(id));
+
       return this.getRun(runId);
     }
+
     const finished = this.finishRun(id, runId, process);
+
     this.executions.set(runId, { process, finished });
     const started = structuredClone(this.record(id));
     const saved = started.runs.find((item) => item.id === runId)!;
+
     if (process.pid) {
       saved.state = "running";
       saved.startedAt = new Date().toISOString();
     } else {
       saved.state = "starting";
     }
+
     saved.pid = process.pid;
     const detail = await this.persistFactsAndPublish(started);
+
     if (detail) {
       throw OperationError.from(detail, "unknown", { taskId: id, runId });
     }
+
     return this.getRun(runId);
   }
 
   private async finishRun(id: string, runId: string, process: TaskProcess) {
     try {
       const result = await process.done;
+
       await this.serial(async () => {
         const latest = structuredClone(this.record(id));
         const saved = latest.runs.find((item) => item.id === runId)!;
+
         Object.assign(saved, result, {
           output: { ...process.output },
           endedAt: new Date().toISOString(),
         });
+
         if (process.stopReason) {
           saved.state = "stopped";
           saved.reasonCode = process.stopReason;
         } else {
-          if (result.exitCode === 0) saved.state = "succeeded";
-          else saved.state = "failed";
-          if (!process.pid && result.diagnostic) saved.reasonCode = "start_failed";
-          else if (result.exitCode !== 0) saved.reasonCode = "exit_nonzero";
-          else saved.reasonCode = undefined;
+          if (result.exitCode === 0) {
+            saved.state = "succeeded";
+          } else {
+            saved.state = "failed";
+          }
+
+          if (!process.pid && result.diagnostic) {
+            saved.reasonCode = "start_failed";
+          } else if (result.exitCode !== 0) {
+            saved.reasonCode = "exit_nonzero";
+          } else {
+            saved.reasonCode = undefined;
+          }
         }
+
         await this.persistFactsAndPublish(latest);
         await this.attemptRetention(() => this.pruneHistory(id));
       });
@@ -639,16 +799,24 @@ export class ScheduledTasks {
       const record = structuredClone(this.findRun(id).record);
       const run = record.runs.find((item) => item.id === id)!;
       const active = this.executions.get(id);
-      if (!active || !taskRunActive(run.state)) return this.getRun(id);
+
+      if (!active || !taskRunActive(run.state)) {
+        return this.getRun(id);
+      }
+
       run.state = "stopping";
       const stopped = active.process.stop("requested_stop");
+
       void stopped.catch((error: unknown) =>
         console.error("Scheduled task stop:", asError(error).message),
       );
+
       const detail = await this.persistFactsAndPublish(record);
+
       if (detail) {
         throw OperationError.from(detail, "unknown", { runId: id });
       }
+
       return this.getRun(id);
     }, signal);
   }
@@ -662,6 +830,7 @@ export class ScheduledTasks {
   ): Promise<TaskOutput> {
     signal.throwIfAborted();
     const run = this.getRun(id);
+
     const output = await this.outputs.read({
       id,
       stream,
@@ -670,11 +839,13 @@ export class ScheduledTasks {
       finished: !taskRunActive(run.state),
       signal,
     });
+
     return { ...output, truncated: run.output.truncated };
   }
 
   private async persistRunRemovalThenDeleteOutput(task: string, id: string) {
     const record = structuredClone(this.record(task));
+
     record.runs = record.runs.filter((run) => run.id !== id);
     try {
       await this.persistCandidateThenPublish(record);
@@ -682,31 +853,45 @@ export class ScheduledTasks {
       this.retentionErrors.set(task, asError(error).message);
       throw error;
     }
+
     await this.outputs.remove(id);
   }
 
   private async pruneHistory(id: string) {
     const ended = removableRuns(this.record(id));
+
     for (const run of ended.slice(
       0,
       Math.max(0, ended.length - this.config.limits.taskHistoryRuns),
-    ))
+    )) {
       await this.persistRunRemovalThenDeleteOutput(id, run.id);
+    }
   }
 
   private async makeOutputRoom() {
     const ended = [...this.records.values()].flatMap(removableRuns);
+
     const target = Math.min(
       this.config.limits.taskOutputBytes,
       this.config.limits.taskOutputTotalBytes,
     );
+
     const reclaimable = ended.reduce((bytes, run) => bytes + this.outputs.bytes(run.id), 0);
-    if (this.outputs.totalBytes - reclaimable + target > this.config.limits.taskOutputTotalBytes)
+
+    if (this.outputs.totalBytes - reclaimable + target > this.config.limits.taskOutputTotalBytes) {
       return;
+    }
+
     ended.sort((a, b) => a.acceptedAt.localeCompare(b.acceptedAt));
     for (const run of ended) {
-      if (this.outputs.totalBytes + target <= this.config.limits.taskOutputTotalBytes) break;
-      if (!this.outputs.bytes(run.id)) continue;
+      if (this.outputs.totalBytes + target <= this.config.limits.taskOutputTotalBytes) {
+        break;
+      }
+
+      if (!this.outputs.bytes(run.id)) {
+        continue;
+      }
+
       await this.persistRunRemovalThenDeleteOutput(run.taskId, run.id);
     }
   }
@@ -716,18 +901,25 @@ export class ScheduledTasks {
     clearTimeout(this.timer);
     this.timer = undefined;
   }
+
   async close() {
     this.beginClose();
     await this.queue;
     const running = [...this.executions.values()];
     const stops = await Promise.allSettled(running.map((item) => item.process.stop("agent_stop")));
+
     await Promise.all(running.map((item) => item.finished));
     await this.queue;
     const failure = stops.find((item) => item.status === "rejected");
-    if (failure?.status === "rejected") throw failure.reason;
-    if (this.pending.size)
+
+    if (failure?.status === "rejected") {
+      throw failure.reason;
+    }
+
+    if (this.pending.size) {
       throw new AppError("io_error", "Some scheduled task facts were not persisted", {
         tasks: [...this.pending.keys()],
       });
+    }
   }
 }

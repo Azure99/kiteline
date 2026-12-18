@@ -2,13 +2,20 @@ import type { Terminal } from "@xterm/xterm";
 
 export function revealTerminalSelection(terminal: Terminal) {
   const container = terminal.element!.parentElement!;
+
   if (
     !container.classList.contains("terminal-readonly") &&
     !container.classList.contains("terminal-keyboard-clipped")
-  )
+  ) {
     return;
+  }
+
   const selection = terminal.getSelectionPosition();
-  if (!selection) return;
+
+  if (!selection) {
+    return;
+  }
+
   const clip = container.getBoundingClientRect();
   const clipTop = clip.top + container.clientTop;
   const clipLeft = clip.left + container.clientLeft;
@@ -18,14 +25,23 @@ export function revealTerminalSelection(terminal: Terminal) {
   const cell = terminal.dimensions!.css.cell;
   const top = screen.top + (selection.start.y - terminal.buffer.active.viewportY) * cell.height;
   const left = screen.left + selection.start.x * cell.width;
-  if (top + cell.height > clipBottom) container.scrollTop += top + cell.height - clipBottom;
-  else if (top < clipTop) container.scrollTop -= clipTop - top;
-  if (left + cell.width > clipRight) container.scrollLeft += left + cell.width - clipRight;
-  else if (left < clipLeft) container.scrollLeft -= clipLeft - left;
+
+  if (top + cell.height > clipBottom) {
+    container.scrollTop += top + cell.height - clipBottom;
+  } else if (top < clipTop) {
+    container.scrollTop -= clipTop - top;
+  }
+
+  if (left + cell.width > clipRight) {
+    container.scrollLeft += left + cell.width - clipRight;
+  } else if (left < clipLeft) {
+    container.scrollLeft -= clipLeft - left;
+  }
 }
 
 export function scrollTerminalLines(terminal: Terminal, lines: number) {
   const container = terminal.element!.parentElement!;
+
   if (
     !(
       container.classList.contains("terminal-readonly") ||
@@ -41,12 +57,20 @@ export function scrollClippedScreen(terminal: Terminal, x: number, y: number) {
   const container = terminal.element!.parentElement!;
   const { viewportY, baseY } = terminal.buffer.active;
   const left = container.scrollLeft;
+
   container.scrollLeft += x;
-  if (container.classList.contains("terminal-keyboard-clipped") && y < 0 && viewportY > 0)
+  if (container.classList.contains("terminal-keyboard-clipped") && y < 0 && viewportY > 0) {
     return false;
-  if (y > 0 && viewportY < baseY) return false;
+  }
+
+  if (y > 0 && viewportY < baseY) {
+    return false;
+  }
+
   const top = container.scrollTop;
+
   container.scrollTop += y;
+
   return container.scrollTop !== top || (y === 0 && container.scrollLeft !== left);
 }
 
@@ -56,26 +80,41 @@ export function listenTerminalScroll(
 ) {
   const container = terminal.element!.parentElement!;
   const screen = terminal.screenElement!;
+
   const wheel = (event: WheelEvent) => {
-    if (event.ctrlKey) return;
+    if (event.ctrlKey) {
+      return;
+    }
+
     const unit =
       event.deltaMode === 1
         ? terminal.dimensions!.css.cell.height
         : event.deltaMode === 2
           ? container.clientHeight
           : 1;
-    if (!scroll(event.deltaX * unit, event.deltaY * unit)) return;
+
+    if (!scroll(event.deltaX * unit, event.deltaY * unit)) {
+      return;
+    }
+
     event.preventDefault();
     event.stopImmediatePropagation();
   };
+
   const gesture = (event: Event) => {
     const change = event as Event & { translationX: number; translationY: number };
-    if (!scroll(-change.translationX, -change.translationY)) return;
+
+    if (!scroll(-change.translationX, -change.translationY)) {
+      return;
+    }
+
     event.preventDefault();
     event.stopImmediatePropagation();
   };
+
   screen.addEventListener("wheel", wheel, { capture: true, passive: false });
   screen.addEventListener("-xterm-gesturechange", gesture, true);
+
   return () => {
     screen.removeEventListener("wheel", wheel, true);
     screen.removeEventListener("-xterm-gesturechange", gesture, true);
@@ -86,8 +125,10 @@ export function listenTerminalScroll(
 // then use xterm's own viewport for older history, without resizing its buffer.
 export function retainReadonlyViewport(terminal: Terminal) {
   const container = terminal.element!.parentElement!;
+
   container.classList.add("terminal-readonly");
   const stop = listenTerminalScroll(terminal, (x, y) => scrollClippedScreen(terminal, x, y));
+
   return () => {
     stop();
     container.classList.remove("terminal-readonly");

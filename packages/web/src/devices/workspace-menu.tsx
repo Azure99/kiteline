@@ -26,9 +26,11 @@ export function WorkspaceMenu({
   onAction: (action: DeviceAction) => void;
 }) {
   const { t } = useTranslation();
+
   const items = (
     <WorkspaceMenuItems device={device} workspace={workspace} onOpen={onOpen} onAction={onAction} />
   );
+
   return (
     <>
       <ContextMenu>
@@ -67,6 +69,7 @@ function WorkspaceMenuItems({
   onAction: (action: DeviceAction) => void;
 }) {
   const { t } = useTranslation();
+
   return (
     <>
       <p className="max-w-72 break-all px-2 py-1 text-xs text-muted-foreground">

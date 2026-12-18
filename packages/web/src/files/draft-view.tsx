@@ -115,19 +115,24 @@ export function DraftView({
   const mobile = useMobile();
 
   const editor = useRef<TextEditorHandle>(null);
+
   useImperativeHandle(ref, () => ({ focus: () => editor.current?.focus() }), []);
   const [searchFromMenu, setSearchFromMenu] = useState(false);
   const [workspaceQuery, setWorkspaceQuery] = useState<string>();
   const menuActions = useRef<MenuPrimitive.Root.Actions>(null);
+
   function closeMenuForSearch() {
     // Release the menu focus lock within the touch gesture so Android can focus the target.
     flushSync(() => setSearchFromMenu(true));
+
     flushSync(() => {
       menuActions.current?.close();
       menuActions.current?.unmount();
     });
   }
+
   const all = useDrafts(store);
+
   // Editing updates this draft without notifying the entire open-files list.
   useDraftVersion(store, draft);
   const loading = !draft.state && readBusy;
@@ -135,6 +140,7 @@ export function DraftView({
   const [saveAs, setSaveAs] = useState(false);
   const saveAsDisabled = !draft.state || !!busy || !!unavailable;
   const openSaveAs = () => setSaveAs(true);
+
   const diskCheck = useDraftDiskCheck({
     store,
     draft,
@@ -143,60 +149,90 @@ export function DraftView({
     active: editorVisible,
     onSaveAs: saveAsDisabled ? undefined : openSaveAs,
   });
+
   const problem = draftProblem(draft) ?? readError;
+
   const previewType = /\.html?$/i.test(draft.path)
     ? "html"
     : /\.(md|markdown)$/i.test(draft.path)
       ? "markdown"
       : undefined;
+
   const [htmlPreview, setHtmlPreview] = useState(false);
-  if (htmlPreview && previewType !== "html") setHtmlPreview(false);
+
+  if (htmlPreview && previewType !== "html") {
+    setHtmlPreview(false);
+  }
+
   const preview =
     previewType === "markdown" && draft.view.markdownPreview
       ? "markdown"
       : previewType === "html" && htmlPreview
         ? "html"
         : undefined;
+
   const currentFontSize = fileFontSize(mobile, fontPreference);
+
   const setPreview = useCallback(
     (value?: "markdown" | "html") => {
       if (previewType === "markdown") {
         draft.view.markdownPreview = value === "markdown";
         store.changed(draft, false);
-      } else setHtmlPreview(value === "html");
+      } else {
+        setHtmlPreview(value === "html");
+      }
     },
     [draft, previewType, store],
   );
+
   const markdown = useRef<MarkdownPreviewHandle>(null);
   const [sourceLocation, setSourceLocation] = useState<TextLocation>();
   const editorLocation = location ?? sourceLocation;
+
   function togglePreview() {
     const line = preview === "markdown" ? markdown.current?.rememberPosition() : undefined;
-    if (line) setSourceLocation({ line });
+
+    if (line) {
+      setSourceLocation({ line });
+    }
+
     setPreview(preview ? undefined : previewType);
   }
+
   useLayoutEffect(() => {
     if (preview && editorLocation) {
       markdown.current?.rememberPosition();
       setPreview(undefined);
     }
   }, [preview, editorLocation, setPreview]);
+
   const { copied, error: copyError, copy, reset: resetCopy } = useCopyFeedback();
+
   const tabs = all.filter(
     (item) => item.deviceId === draft.deviceId && item.workspaceId === draft.workspaceId,
   );
+
   function save() {
-    if (!store.canSave(draft)) return;
-    if (!draft.path) {
-      setSaveAs(true);
+    if (!store.canSave(draft)) {
       return;
     }
+
+    if (!draft.path) {
+      setSaveAs(true);
+
+      return;
+    }
+
     void diskCheck.save();
   }
+
   const downloadDisabled = !!unavailable || !draft.path;
   const download = () => downloadFile(draft);
-  if (!store.has(draft))
+
+  if (!store.has(draft)) {
     return <div className="p-4 text-sm text-muted-foreground">{t(($) => $.files.closed)}</div>;
+  }
+
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {showTabs && <DraftTabs store={store} tabs={tabs} draft={draft} hidden={focusMode?.active} />}
@@ -307,8 +343,9 @@ export function DraftView({
               <MenuItem
                 disabled={!draft.path}
                 onClick={() => {
-                  if (onOpenContainingDirectory) onOpenContainingDirectory();
-                  else
+                  if (onOpenContainingDirectory) {
+                    onOpenContainingDirectory();
+                  } else {
                     navigateWorkspace(
                       draft,
                       "files",
@@ -320,6 +357,7 @@ export function DraftView({
                       },
                       { intent: "view" },
                     );
+                  }
                 }}
               >
                 <FolderOpen />
@@ -457,11 +495,15 @@ export function DraftView({
             location={editorLocation}
             onLocationFinished={(applied, focusEditor) => {
               setSourceLocation((current) => (current === applied ? undefined : current));
-              if (location === applied) onLocationFinished?.(applied, focusEditor);
+              if (location === applied) {
+                onLocationFinished?.(applied, focusEditor);
+              }
             }}
             wrap={previewType === "markdown"}
             onSave={() => {
-              if (!unavailable) save();
+              if (!unavailable) {
+                save();
+              }
             }}
             onNavigateName={unavailable ? undefined : onNavigateName}
           />

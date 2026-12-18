@@ -65,6 +65,7 @@ export class TerminalScreens {
         this.candidate?.display.disconnect();
       },
     });
+
     this.current = this.createScreen("retained", "current");
     this.publish();
   }
@@ -72,14 +73,21 @@ export class TerminalScreens {
   attach(host: HTMLElement, changed: (snapshot: TerminalScreenSnapshot) => void): void {
     this.host = host;
     this.changed = changed;
-    if (this.current) host.append(this.current.host);
-    if (this.candidate) host.append(this.candidate.host);
+    if (this.current) {
+      host.append(this.current.host);
+    }
+
+    if (this.candidate) {
+      host.append(this.candidate.host);
+    }
+
     if (this.feedback.status !== "ended") {
       this.feedback =
         this.connection.snapshot().status === "connected"
           ? { status: "connecting" }
           : { status: "error", notice: "connectionLost" };
     }
+
     this.publish();
     this.recovery.reopen();
   }
@@ -87,14 +95,23 @@ export class TerminalScreens {
   detach(): void {
     this.visible = false;
     this.changed = () => {};
+
     const candidate = this.candidate;
+
     this.candidate = undefined;
-    if (candidate) this.disposeScreen(candidate);
+    if (candidate) {
+      this.disposeScreen(candidate);
+    }
+
     this.host = document.createElement("div");
-    if (!this.current) return;
+    if (!this.current) {
+      return;
+    }
+
     this.host.append(this.current.host);
     this.current.suspended = true;
     void this.current.display.disconnectAndRetainScreen();
+
     this.feedback =
       this.current.display.state.status === "ended"
         ? this.current.display.state
@@ -112,11 +129,13 @@ export class TerminalScreens {
 
   get inputDisplay() {
     const screen = this.current;
+
     return screen && !screen.suspended && screen.display.acceptsInput ? screen.display : undefined;
   }
 
   inputDisplayFor(terminal: Terminal | undefined) {
     const display = this.inputDisplay;
+
     return display?.terminal === terminal ? display : undefined;
   }
 
@@ -129,28 +148,43 @@ export class TerminalScreens {
 
   clearProgramCopy(request: ProgramCopyRequest) {
     const screen = this.current;
-    if (screen?.programCopy?.request !== request) return;
+
+    if (screen?.programCopy?.request !== request) {
+      return;
+    }
+
     screen.programCopy = undefined;
     this.publish();
   }
 
   async copyProgramText(request: ProgramCopyRequest) {
-    if (this.current?.programCopy?.request !== request || !("text" in request)) return;
+    if (this.current?.programCopy?.request !== request || !("text" in request)) {
+      return;
+    }
+
     try {
       await copyText(request.text);
       this.clearProgramCopy(request);
     } catch (error) {
       const screen = this.current;
-      if (screen?.programCopy?.request !== request) return;
+
+      if (screen?.programCopy?.request !== request) {
+        return;
+      }
+
       screen.programCopy = { request, failure: { error } };
       this.publish();
     }
   }
 
   restore(history: "retained" | "screen"): void {
-    if (this.connecting) return;
+    if (this.connecting) {
+      return;
+    }
+
     this.feedback = { status: "connecting" };
     const previous = this.current;
+
     if (previous && !previous.display.terminal) {
       this.disposeScreen(previous);
       this.current = this.createScreen(history, "current");
@@ -159,8 +193,10 @@ export class TerminalScreens {
         previous.suspended = true;
         previous.display.retainScreen();
       }
+
       this.candidate = this.createScreen(history, "candidate");
     }
+
     this.publish();
   }
 
@@ -178,8 +214,11 @@ export class TerminalScreens {
 
   private stateChanged(screen: Screen, state: DisplayState): void {
     if (screen === this.candidate) {
-      if (state.status === "ready") this.promote(screen, state);
-      else if (state.status === "error" || state.status === "ended") this.reject(screen, state);
+      if (state.status === "ready") {
+        this.promote(screen, state);
+      } else if (state.status === "error" || state.status === "ended") {
+        this.reject(screen, state);
+      }
     } else if (screen === this.current && (!screen.suspended || state.status === "ended")) {
       this.feedback = state;
       this.recovery.probeAfterError();
@@ -189,14 +228,21 @@ export class TerminalScreens {
 
   private promote(screen: Screen, state: DisplayState): void {
     const previous = this.current;
+
     this.candidate = undefined;
     this.current = screen;
     screen.host.style.visibility = "";
     this.feedback = state;
     this.publish();
     const restoreFocus = this.visible && previous?.host.contains(document.activeElement);
-    if (restoreFocus) screen.display.focus();
-    if (previous) this.disposeScreen(previous);
+
+    if (restoreFocus) {
+      screen.display.focus();
+    }
+
+    if (previous) {
+      this.disposeScreen(previous);
+    }
   }
 
   private reject(screen: Screen, state: DisplayState): void {
@@ -208,20 +254,27 @@ export class TerminalScreens {
     } else {
       this.feedback = state;
     }
+
     this.recovery.probeAfterError();
     this.publish();
   }
 
   private createScreen(history: "retained" | "screen", role: "current" | "candidate"): Screen {
     const host = document.createElement("div");
+
     host.className = "terminal-canvas absolute inset-0";
     if (role === "candidate") {
       host.style.visibility = "hidden";
     }
+
     this.host.append(host);
+
     const publishIfCurrent = () => {
-      if (screen === this.current) this.publish();
+      if (screen === this.current) {
+        this.publish();
+      }
     };
+
     const screen: Screen = {
       host,
       title: "",
@@ -237,27 +290,43 @@ export class TerminalScreens {
           inputChanged: publishIfCurrent,
           opened: publishIfCurrent,
           title: (title) => {
-            if (screen.title === title) return;
+            if (screen.title === title) {
+              return;
+            }
+
             screen.title = title;
-            if (screen === this.current) this.publish();
+            if (screen === this.current) {
+              this.publish();
+            }
           },
           reading: (reading) => {
-            if (screen.reading === reading) return;
+            if (screen.reading === reading) {
+              return;
+            }
+
             screen.reading = reading;
-            if (screen === this.current) this.publish();
+            if (screen === this.current) {
+              this.publish();
+            }
           },
           modifiers: (modifiers) => {
             screen.modifiers = modifiers;
-            if (screen === this.current) this.publish();
+            if (screen === this.current) {
+              this.publish();
+            }
           },
           copyRequest: (request) => {
-            if (screen !== this.current || screen.suspended) return;
+            if (screen !== this.current || screen.suspended) {
+              return;
+            }
+
             screen.programCopy = { request };
             this.publish();
           },
         },
       }),
     };
+
     return screen;
   }
 
@@ -269,9 +338,15 @@ export class TerminalScreens {
   dispose(): void {
     this.recovery.dispose();
     const { current, candidate } = this;
+
     this.current = undefined;
     this.candidate = undefined;
-    if (candidate) this.disposeScreen(candidate);
-    if (current) this.disposeScreen(current);
+    if (candidate) {
+      this.disposeScreen(candidate);
+    }
+
+    if (current) {
+      this.disposeScreen(current);
+    }
   }
 }

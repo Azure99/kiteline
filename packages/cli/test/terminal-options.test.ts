@@ -18,13 +18,16 @@ test("contains is a client observation with a long total budget", () => {
       params: { mode: "contains", contains: "ready", timeoutMs: 30001 },
     },
   );
+
   for (const args of [
     ["--mode", "quiet"],
     ["--quiet-ms", "10"],
     ["--after", "e:1"],
     ["--timeout-ms", "0"],
-  ])
+  ]) {
     expect(() => parse(["terminal", "wait", "--contains", "ready", ...args])).toThrow();
+  }
+
   expect(parse(["terminal", "wait", "--timeout-ms", "30001"])).toMatchObject({
     params: { mode: "exit", timeoutMs: 30001 },
   });
@@ -34,12 +37,15 @@ test.each(["snapshot", "send", "wait"])(
   "local %s help replaces remote targets with local identity rules",
   (command) => {
     const text = help(`terminal ${command}`, "local");
+
     expect(text).toContain("Use --workspace W --session S.");
     expect(text).toContain("Workspace defaults to KITELINE_WORKSPACE_ID.");
     expect(text).not.toContain("Use --device D");
     expect(text).not.toContain(".kiteline.json");
     expect(text).toContain("recording_unavailable");
-    if (command === "send") expect(text).toContain("Requires explicit --session");
+    if (command === "send") {
+      expect(text).toContain("Requires explicit --session");
+    }
   },
 );
 
@@ -54,6 +60,7 @@ test("state waits accept multiple states, optional after and exact root selectio
       timeoutMs: 20001,
     },
   });
+
   for (const args of [
     ["--state", ""],
     ["--state", "clear"],
@@ -61,8 +68,9 @@ test("state waits accept multiple states, optional after and exact root selectio
     ["--state", "done", "--contains", "ready"],
     ["--state", "done", "--quiet-ms", "10"],
     ["--state", "done", "--state", "error"],
-  ])
+  ]) {
     expect(() => parse(["terminal", "wait", ...args])).toThrow();
+  }
 });
 
 test.each([
@@ -76,6 +84,7 @@ test.each([
   "web url",
 ])("remote %s help explains how to select the session", (command) => {
   const text = help(command, "remote");
+
   expect(text).toContain("Use --device D --workspace W --session S");
   expect(text).toContain("defaults in cwd .kiteline.json.");
   expect(text).toContain("Full IDs come from targets and terminal list.");
@@ -83,12 +92,14 @@ test.each([
 
 test("shared command and guide surface is an intentional baseline", async () => {
   const { commands, guide, cliEntries } = await import("@kiteline/shared/node/cli");
+
   const availableHelp = (entry: "local" | "remote") =>
     Object.fromEntries(
       commands
         .filter((definition) => definition.transports.includes(entry))
         .map((definition) => [definition.name, help(definition.name, entry)]),
     );
+
   expect({
     localCommands: availableHelp("local"),
     remoteCommands: availableHelp("remote"),
@@ -103,8 +114,9 @@ test("run rejects JSON while structured management commands retain it", () => {
   expect(() => parse(["run", "--json"], "local")).toThrow("run does not accept --json");
   expect(help("run", "local")).toContain("--json is not supported");
   expect(help("run", "local")).not.toContain("Use --json for structured results");
-  for (const command of ["check", "doctor", "guide", "targets"])
+  for (const command of ["check", "doctor", "guide", "targets"]) {
     expect(parse([command, "--json"], "local")).toMatchObject({ command, json: true });
+  }
 });
 
 test("transport command boundaries reject unavailable commands", () => {
@@ -114,11 +126,14 @@ test("transport command boundaries reject unavailable commands", () => {
     ["terminal", "attach"],
     ["auth", "status"],
     ["files", "download", "x", "--output", "x"],
-  ])
+  ]) {
     expect(() => parse(args, "local")).toThrow();
+  }
+
   expect(() => parse(["workspace", "add", "/existing"])).toThrow();
   expect(() => parse(["workspace", "remove", "--workspace", "w"])).toThrow();
   expect(() => parse(["terminal", "create", "--command", "x", "--shortcut", "s"])).toThrow();
+
   expect(parse(["terminal", "create", "--command", "printf '$x'\nexit 7", "--wait"])).toMatchObject(
     { params: { command: "printf '$x'\nexit 7" }, wait: true },
   );
@@ -128,8 +143,13 @@ test("both entries share explicit session validation before target defaults", ()
   for (const entry of ["local", "remote"] as const) {
     for (const command of ["send", "end"]) {
       const args = ["terminal", command];
-      if (command === "send") args.push("--text", "x");
+
+      if (command === "send") {
+        args.push("--text", "x");
+      }
+
       expect(() => parse(args, entry)).toThrow("requires an explicit --session");
+
       expect(parse([...args, "--session", "chosen"], entry)).toMatchObject({
         target: { kind: "session", session: "chosen" },
       });
@@ -140,11 +160,14 @@ test("both entries share explicit session validation before target defaults", ()
 test("the workflow guide and both user guides keep the same terminal recovery commands", async () => {
   const { guide } = await import("@kiteline/shared/node/cli");
   const workflow = guide();
+
   for (const path of ["docs/guide/usage.md", "docs/guide/usage.en.md"]) {
     const document = await readFile(path, "utf8");
+
     const blocks = [...document.matchAll(/```(?:sh|powershell)\n([\s\S]*?)\n```/g)]
       .map((match) => match[1])
       .filter((block): block is string => block !== undefined && block.includes("[?1049l"));
+
     expect(blocks).toHaveLength(2);
     for (const block of blocks) {
       expect(workflow).toContain(

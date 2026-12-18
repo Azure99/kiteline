@@ -54,6 +54,7 @@ interface Props {
   discovery: RepoReadPrerequisite;
   resource: object;
 }
+
 export function HistoryView({ ref, ...props }: Props): ReactElement {
   const displayState = useDeviceDisplayStates();
   const { t, i18n } = useTranslation();
@@ -65,11 +66,13 @@ export function HistoryView({ ref, ...props }: Props): ReactElement {
   const value = shown?.value;
   const offset = shown?.offset ?? 0;
   const [selected, setSelected] = useState<Commit | undefined>(props.selection.commit);
+
   function selectCommit(commit?: Commit) {
     props.selection.commit = commit;
     props.selection.parent = commit?.parents[0];
     setSelected(commit);
   }
+
   const {
     busy,
     error: shownError,
@@ -84,10 +87,12 @@ export function HistoryView({ ref, ...props }: Props): ReactElement {
       setShown(page);
     },
   });
+
   useImperativeHandle(ref, () => ({
     refresh() {
-      if (selected) commitReader.current?.refresh();
-      else {
+      if (selected) {
+        commitReader.current?.refresh();
+      } else {
         pages.first();
         void refresh();
       }
@@ -178,6 +183,7 @@ export function HistoryView({ ref, ...props }: Props): ReactElement {
     </>
   );
 }
+
 function CommitView({
   ref,
   deviceId,
@@ -201,29 +207,40 @@ function CommitView({
   const offsets = useRef<number[]>([0]);
   const requestedOffset = useRef<number>(undefined);
   const list = useRef<HTMLElement>(null);
+
   const listScroll = useRef<{ top: number; left: number; path?: string; offset?: number }>({
     top: 0,
     left: 0,
   });
+
   useLayoutEffect(() => {
     const element = list.current;
-    if (!element?.clientHeight) return;
+
+    if (!element?.clientHeight) {
+      return;
+    }
+
     const kept = listScroll.current;
+
     const row = Array.from(element.querySelectorAll<HTMLElement>("[data-history-file]")).find(
       (row) => row.dataset.historyFile === kept.path,
     );
+
     element.scrollTop = row
       ? row.getBoundingClientRect().top -
         element.getBoundingClientRect().top +
         element.scrollTop -
         (kept.offset ?? 0)
       : kept.top;
+
     element.scrollLeft = kept.left;
   }, [value, visible]);
+
   async function readFiles({ signal, recovered }: ReadIO): Promise<CommitFiles> {
     const offset = recovered ? undefined : requestedOffset.current;
     const pageOffsets = offset === undefined ? [...offsets.current] : [offset];
     const previous = offset !== undefined && offset > 0 ? value : undefined;
+
     let result = await rpc(
       deviceId,
       "git.commitFiles",
@@ -236,7 +253,11 @@ function CommitView({
       },
       signal,
     );
-    if (previous) result = { ...result, files: [...previous.files, ...result.files] };
+
+    if (previous) {
+      result = { ...result, files: [...previous.files, ...result.files] };
+    }
+
     for (const pageOffset of pageOffsets.slice(1)) {
       const page = await rpc(
         deviceId,
@@ -244,10 +265,13 @@ function CommitView({
         { workspaceId, repoId, commitOid: commit.oid, parentOid: parent, offset: pageOffset },
         signal,
       );
+
       result = { ...page, files: [...result.files, ...page.files] };
     }
+
     return result;
   }
+
   const {
     busy,
     error: shownError,
@@ -262,15 +286,21 @@ function CommitView({
       setValue(result);
     },
   });
+
   useImperativeHandle(ref, () => ({
     refresh() {
       requestedOffset.current = undefined;
       void handle.refresh();
     },
   }));
+
   function load(offset: number): Promise<void> {
-    if (!offsets.current.includes(offset)) offsets.current.push(offset);
+    if (!offsets.current.includes(offset)) {
+      offsets.current.push(offset);
+    }
+
     requestedOffset.current = offset;
+
     return handle.refresh();
   }
 
@@ -314,7 +344,10 @@ function CommitView({
                   <MenuItem
                     key={oid}
                     onClick={() => {
-                      if (oid === parent) return;
+                      if (oid === parent) {
+                        return;
+                      }
+
                       offsets.current = [0];
                       requestedOffset.current = undefined;
                       listScroll.current = { top: 0, left: 0 };
@@ -345,11 +378,17 @@ function CommitView({
           ref={list}
           onScroll={(event) => {
             const element = event.currentTarget;
-            if (!element.clientHeight) return;
+
+            if (!element.clientHeight) {
+              return;
+            }
+
             const top = element.getBoundingClientRect().top;
+
             const row = Array.from(
               element.querySelectorAll<HTMLElement>("[data-history-file]"),
             ).find((row) => row.getBoundingClientRect().bottom > top);
+
             listScroll.current = {
               top: element.scrollTop,
               left: element.scrollLeft,
@@ -390,9 +429,12 @@ function CommitView({
                     event.altKey ||
                     event.metaKey ||
                     event.shiftKey
-                  )
+                  ) {
                     return;
+                  }
+
                   event.preventDefault();
+
                   onTarget(
                     { path: file.path!, side: "commit", commitOid: commit.oid, parentOid: parent },
                     true,
@@ -442,7 +484,9 @@ function CommitView({
               className="w-full"
               disabled={busy || !active}
               onClick={() => {
-                if (value.nextOffset !== undefined) void load(value.nextOffset);
+                if (value.nextOffset !== undefined) {
+                  void load(value.nextOffset);
+                }
               }}
             >
               {t(($) => $.common.more)}
@@ -469,6 +513,7 @@ function CommitMessageView({
   const { t, i18n } = useTranslation();
   const mobile = useMobile();
   const [message, setMessage] = useState<string>();
+
   const { error } = useRepoRead(repoId, discovery, {
     enabled: active && message === undefined,
     dependencies: [deviceId, workspaceId, repoId, commit.oid],
@@ -479,6 +524,7 @@ function CommitMessageView({
       setMessage(result.message);
     },
   });
+
   const content = error ? (
     <div role="alert" className="break-words text-destructive">
       <ErrorNotice error={error} />
@@ -490,6 +536,7 @@ function CommitMessageView({
       {active ? t(($) => $.common.reading) : t(($) => $.common[displayState(deviceId).text])}
     </p>
   );
+
   return (
     <div className="border-b border-border p-3 text-xs">
       <p className="break-words text-muted-foreground">

@@ -21,6 +21,7 @@ async function withSearchServer(
 ): Promise<void> {
   let requests = 0;
   const incoming = deferred<void>();
+
   await serveRpc(
     (request, response) => {
       requests++;
@@ -51,19 +52,24 @@ function currentSearch(): CurrentSearchFixture {
   let state: FileSearchState = submitFileSearch({
     input: { mode: "name", query: "current", includeIgnored: false, wholeWord: false },
   });
+
   let unavailable = false;
   let active = true;
   let generation = 1;
   let recover = (): void => {};
+
   const controller = new ReadController({
     visible: () => true,
     subscribe(recovered) {
       recover = recovered;
+
       return () => {};
     },
     confirmConnection: async () => true,
   });
+
   let handle: ReadHandle;
+
   const options = () =>
     manualSearchOptions({
       deviceId: "device",
@@ -78,7 +84,9 @@ function currentSearch(): CurrentSearchFixture {
         state = next;
       },
     });
+
   handle = controller.register({ ...options(), enabled: false });
+
   return {
     state: () => state,
     get handle() {
@@ -87,6 +95,7 @@ function currentSearch(): CurrentSearchFixture {
     start: () => handle.update(options()),
     settle: () => {
       handle.update(options());
+
       return handle.idle();
     },
     offline() {
@@ -142,11 +151,14 @@ function succeedSearch(response: ServerResponse, request: RpcRequest, path = "cu
 test("returning after an events reconnect reruns a search that failed while disconnected once", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
   const sockets: FakeSocket[] = [];
+
   const connection = new BrowserConnection({
     devices: async () => ({ devices: [] }),
     socket: () => {
       const socket = new FakeSocket();
+
       sockets.push(socket);
+
       return socket.transport;
     },
     visible: () => false,
@@ -154,20 +166,25 @@ test("returning after an events reconnect reruns a search that failed while disc
     message: () => {},
     opened: () => {},
   });
+
   let handle: ReadHandle | undefined;
+
   connection.start();
   try {
     await Promise.resolve();
     sockets[0]!.open();
     sockets[0]!.closed();
+
     let state = submitFileSearch({
       input: { mode: "name", query: "current", includeIgnored: false, wholeWord: false },
     });
+
     const controller = new ReadController({
       visible: () => true,
       subscribe: () => () => {},
       confirmConnection: async () => false,
     });
+
     const options = () =>
       manualSearchOptions({
         deviceId: "device",
@@ -182,12 +199,15 @@ test("returning after an events reconnect reruns a search that failed while disc
           state = next;
         },
       });
+
     await withSearchServer(
       (response, requestNumber, request) => {
         if (requestNumber === 1) {
           response.statusCode = 503;
           response.end("Events and HTTP unavailable");
-        } else succeedSearch(response, request);
+        } else {
+          succeedSearch(response, request);
+        }
       },
       async (_incoming, requests) => {
         handle = controller.register(options());
@@ -197,10 +217,12 @@ test("returning after an events reconnect reruns a search that failed while disc
         handle.detach();
         await vi.advanceTimersByTimeAsync(1500);
         sockets[1]!.open();
+
         state = restoreFileSearch(state, {
           generation: connection.snapshot().connectionGeneration,
           deviceAvailable: true,
         });
+
         expect(state.submission?.status).toBe("pending");
         handle = controller.register(options());
         await handle.idle();
@@ -219,22 +241,29 @@ test.each(["offline", "version_mismatch"])(
   "an in-flight %s event before its failed receipt still retries only the current submission",
   async (code) => {
     let first: ServerResponse | undefined;
+
     await withSearchServer(
       (response, requestNumber, request) => {
-        if (requestNumber === 1) first = response;
-        else succeedSearch(response, request);
+        if (requestNumber === 1) {
+          first = response;
+        } else {
+          succeedSearch(response, request);
+        }
       },
       async (incoming, requests) => {
         const search = currentSearch();
+
         try {
           search.start();
           await incoming;
           search.offline();
+
           first
             ?.writeHead(200)
             .end(
               JSON.stringify({ id: "reply", outcome: "unknown", error: { code, message: code } }),
             );
+
           await search.handle.idle();
           search.online();
           await search.handle.idle();
@@ -253,6 +282,7 @@ test("success survives remount and device recovery, while a server recovery whil
     (response, _requestNumber, request) => succeedSearch(response, request),
     async (_incoming, requests) => {
       const search = currentSearch();
+
       try {
         search.start();
         await search.handle.idle();
@@ -281,6 +311,7 @@ test("a hidden panel records server recovery and waits until it is shown", async
     (response, _requestNumber, request) => succeedSearch(response, request),
     async (_incoming, requests) => {
       const search = currentSearch();
+
       try {
         search.start();
         await search.handle.idle();
@@ -304,6 +335,7 @@ test("server errors and cancelled current submissions do not retry when the devi
       response.writeHead(429).end(JSON.stringify({ error: { code: "busy", message: "busy" } })),
     async (_incoming, requests) => {
       const search = currentSearch();
+
       try {
         search.start();
         await search.handle.idle();
@@ -328,19 +360,27 @@ test("server errors and cancelled current submissions do not retry when the devi
 
 test("an abandoned old submission cannot replace the new submission result", async () => {
   let first: { response: ServerResponse; request: RpcRequest } | undefined;
+
   await withSearchServer(
     (response, requestNumber, request) => {
-      if (requestNumber === 1) first = { response, request };
-      else succeedSearch(response, request, "replacement.txt");
+      if (requestNumber === 1) {
+        first = { response, request };
+      } else {
+        succeedSearch(response, request, "replacement.txt");
+      }
     },
     async (incoming, requests) => {
       const search = currentSearch();
+
       try {
         search.start();
         await incoming;
         search.replace();
         await search.handle.idle();
-        if (first) succeedSearch(first.response, first.request, "abandoned.txt");
+        if (first) {
+          succeedSearch(first.response, first.request, "abandoned.txt");
+        }
+
         expect(requests()).toBe(2);
         expect(search.state().result?.matches[0]?.path).toBe("replacement.txt");
       } finally {

@@ -14,8 +14,10 @@ export interface ChangeSelection {
 }
 export function defaultIndexPaths(entry: GitEntry & { path: string }, side: ChangeSide) {
   const oldPath = side === "staged" ? indexRenameSource(entry) : undefined;
+
   return oldPath ? [entry.path, oldPath] : [entry.path];
 }
+
 export function withoutSelection(selected: ChangeSelection[], removed: ChangeSelection[]) {
   return selected.filter(
     (item) =>
@@ -27,20 +29,27 @@ export function withoutSelection(selected: ChangeSelection[], removed: ChangeSel
       ),
   );
 }
+
 export function inSide(entry: GitEntry, side: ChangeSide) {
-  if (side === "conflict") return entry.conflict;
+  if (side === "conflict") {
+    return entry.conflict;
+  }
+
   return side === "staged"
     ? isStagedChange(entry)
     : !entry.conflict && entry.worktreeStatus !== ".";
 }
+
 export function selectionOf(entry: GitEntry & { path: string }, side: ChangeSide): ChangeSelection {
   const status = side === "staged" ? entry.indexStatus : entry.worktreeStatus;
+
   const types =
     side === "staged"
       ? [entry.types.head, entry.types.index]
       : side === "worktree"
         ? [entry.types.index, entry.types.worktree]
         : entry.types;
+
   return {
     path: entry.path,
     side,
@@ -53,20 +62,25 @@ export function selectionOf(entry: GitEntry & { path: string }, side: ChangeSide
     ]),
   };
 }
+
 function sameHeadContext(a: HeadIdentity, b: HeadIdentity) {
   return a.symbolicRef === b.symbolicRef && (a.symbolicRef !== null || a.oid === b.oid);
 }
+
 export function reconcileSelection(
   selected: ChangeSelection[],
   previous: GitStatus | undefined,
   next: GitStatus,
 ) {
-  if (!previous || previous.offset !== next.offset || !sameHeadContext(previous.head, next.head))
+  if (!previous || previous.offset !== next.offset || !sameHeadContext(previous.head, next.head)) {
     return [];
+  }
+
   return selected.filter((item) => {
     const entry = next.entries.find(
       (entry) => entry.path === item.path && inSide(entry, item.side),
     );
+
     return entry?.path !== undefined && selectionOf(entry, item.side).signature === item.signature;
   });
 }

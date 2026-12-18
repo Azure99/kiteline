@@ -32,14 +32,18 @@ export function Auth({
   const { t, i18n } = useTranslation();
   const version = useServerVersion() ?? appVersion;
   const guide = recoveryGuide(version, i18n.language);
+
   const recoveryTitle = initialized
     ? t(($) => $.auth.resetPassword)
     : t(($) => $.auth.newSetupToken);
+
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const input = new FormData(event.currentTarget);
+
     setBusy(true);
     setError(undefined);
     try {
@@ -51,6 +55,7 @@ export function Auth({
       setBusy(false);
     }
   }
+
   return (
     <main className="flex min-h-[var(--viewport-height)] items-center justify-center bg-muted px-6 py-12">
       <div className="w-full max-w-80">

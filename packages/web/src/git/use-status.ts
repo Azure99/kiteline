@@ -11,10 +11,12 @@ import type { RepoReadPrerequisite } from "./use-repos";
 type StatusRead =
   | { mode: "refresh" }
   | { mode: "page"; offset: number; expectedListToken?: string; visited: number[] };
+
 interface StatusPage {
   value: GitStatus;
   visited: number[];
 }
+
 interface PageTarget {
   offset: number;
   expectedListToken?: string;
@@ -55,43 +57,61 @@ export class GitStatusState {
     this.detachAutomatic = this.automatic.attach(this.handle);
     this.handle.subscribe(this.notify);
   }
+
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
+
     return () => this.listeners.delete(listener);
   };
+
   snapshot = (): number => this.version;
   private notify = (): void => {
     this.version++;
-    for (const listener of this.listeners) listener();
+    for (const listener of this.listeners) {
+      listener();
+    }
   };
+
   private shownTarget(): PageTarget {
     return { offset: this.current?.value.offset ?? 0, visited: this.current?.visited ?? [] };
   }
+
   private receive = (page: StatusPage): void => {
     const retained = reconcileSelection(this.selected, this.current?.value, page.value);
     const removed = withoutSelection(this.selected, retained);
-    if (removed.length) this.notice = [...withoutSelection(this.notice, removed), ...removed];
+
+    if (removed.length) {
+      this.notice = [...withoutSelection(this.notice, removed), ...removed];
+    }
+
     this.selected = retained;
+
     this.current = {
       value: page.value,
       visited: page.visited.filter((offset) => offset < page.value.offset),
     };
+
     this.requestedPage = undefined;
     this.notify();
   };
+
   private async readStatus(io: ReadIO): Promise<StatusPage> {
     const finish = this.automatic.readStarted();
+
     try {
       return await this.readStatusPage(io);
     } finally {
       finish();
     }
   }
+
   private async readStatusPage({ signal }: ReadIO): Promise<StatusPage> {
     let page = this.requestedPage ?? this.shownTarget();
+
     while (true) {
       const expectedListToken = page.expectedListToken;
       let value: GitStatus;
+
       try {
         const request = rpc(
           this.deviceId,
@@ -104,25 +124,35 @@ export class GitStatusState {
           },
           signal,
         );
+
         delete page.expectedListToken;
         value = await request;
       } catch (error) {
-        if (signal.aborted) throw error;
-        if (!expectedListToken || !(error instanceof ApiError) || error.code !== "conflict")
+        if (signal.aborted) {
           throw error;
+        }
+
+        if (!expectedListToken || !(error instanceof ApiError) || error.code !== "conflict") {
+          throw error;
+        }
+
         page = this.shownTarget();
         this.requestedPage = page;
         continue;
       }
+
       if (value.offset > 0 && value.offset >= value.totalCount) {
         const offset = [...page.visited].reverse().find((item) => item < value.totalCount) ?? 0;
+
         page = { offset, visited: page.visited.filter((item) => item < offset) };
         this.requestedPage = page;
         continue;
       }
+
       return { value, visited: page.visited };
     }
   }
+
   private options({ enabled }: { enabled: boolean }): ReadOptions<StatusPage> {
     return {
       enabled,
@@ -134,50 +164,74 @@ export class GitStatusState {
       cancelled: this.automatic.cancelled,
     };
   }
+
   updateEnabled({ enabled }: { enabled: boolean }): void {
     // StrictMode reruns setup after cleanup on this same status owner.
     this.detachAutomatic ??= this.automatic.attach(this.handle);
     this.discovery.update(this.handle, this.repoId, this.options({ enabled }));
   }
+
   refreshForPanelOpen(): void {
-    if (this.handle.snapshot().busy) return;
-    if (!this.handle.enabled) return;
+    if (this.handle.snapshot().busy) {
+      return;
+    }
+
+    if (!this.handle.enabled) {
+      return;
+    }
+
     this.automatic.cancelPending();
     this.handle.queueRefresh();
   }
+
   dispose(): void {
     this.detachAutomatic?.();
     this.detachAutomatic = undefined;
   }
+
   markers(): GitStatus | undefined {
     const error = this.handle.snapshot().error;
-    if (error && !isConnectionFailure(error)) return undefined;
+
+    if (error && !isConnectionFailure(error)) {
+      return undefined;
+    }
+
     return this.current?.value;
   }
+
   load = (read: StatusRead): Promise<void> => {
     this.notice = [];
     this.requestedPage = read.mode === "page" ? { ...read } : undefined;
-    if (read.mode === "page") this.selected = [];
+    if (read.mode === "page") {
+      this.selected = [];
+    }
+
     this.notify();
+
     return this.handle.refresh();
   };
+
   setSelected: Dispatch<SetStateAction<ChangeSelection[]>> = (next): void => {
     this.selected = typeof next === "function" ? next(this.selected) : next;
     this.notify();
   };
+
   clearSelection(): void {
     this.selected = [];
     this.notice = [];
     this.notify();
   }
+
   consume = (completed: ChangeSelection[]): void => {
     this.selected = withoutSelection(this.selected, completed);
     this.notice = withoutSelection(this.notice, completed);
     this.notify();
   };
+
   previous = (): void => {
     const visited = this.current?.visited.slice() ?? [];
     const offset = visited.pop() ?? 0;
+
     void this.load({
       mode: "page",
       offset,
@@ -185,9 +239,14 @@ export class GitStatusState {
       expectedListToken: this.current?.value.listToken,
     });
   };
+
   next = (): void => {
     const value = this.current?.value;
-    if (value?.nextOffset === undefined) return;
+
+    if (value?.nextOffset === undefined) {
+      return;
+    }
+
     void this.load({
       mode: "page",
       offset: value.nextOffset,
@@ -195,6 +254,7 @@ export class GitStatusState {
       visited: [...(this.current?.visited ?? []), value.offset],
     });
   };
+
   view(): GitStatusView {
     return {
       value: this.current?.value,
@@ -212,6 +272,7 @@ export class GitStatusState {
 
 export function useGitStatus(repoId: string, discovery: RepoReadPrerequisite): GitStatusView {
   const state = discovery.status(repoId);
+
   useSyncExternalStore(state.subscribe, state.snapshot);
 
   useLayoutEffect(
@@ -220,5 +281,6 @@ export function useGitStatus(repoId: string, discovery: RepoReadPrerequisite): G
     },
     [state],
   );
+
   return state.view();
 }

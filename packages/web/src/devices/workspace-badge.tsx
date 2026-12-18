@@ -42,9 +42,11 @@ export function WorkspaceBadge({
   const counts = badgeCounts(status);
   const present = badgeBuckets.filter((bucket) => counts[bucket]);
   const visible = present.length > 0;
+
   const selected = status.terminals.find(
     (terminal) => terminal.sessionId === detail?.terminal.sessionId,
   );
+
   useEffect(() => {
     if (!visible) {
       setOpen(false);
@@ -53,22 +55,33 @@ export function WorkspaceBadge({
       setDetail(undefined);
     }
   }, [visible, detail, selected]);
+
   useLayoutEffect(() => {
-    if (detail || !returnFocus.current) return;
+    if (detail || !returnFocus.current) {
+      return;
+    }
+
     const sessionId = returnFocus.current;
+
     returnFocus.current = undefined;
     // Restore within the commit so the popup's removed-element recovery does not take focus.
     list.current?.querySelector<HTMLElement>(`[data-detail="${sessionId}"]`)?.focus();
   }, [detail]);
-  if (!visible) return null;
+
+  if (!visible) {
+    return null;
+  }
+
   const label = [
     name,
     ...present.map((bucket) => t(($) => $.status[`count_${bucket}`], { count: counts[bucket] })),
   ].join(" · ");
+
   function back(sessionId: string) {
     returnFocus.current = sessionId;
     setDetail(undefined);
   }
+
   return (
     <Popover.Root
       open={open}
@@ -76,10 +89,14 @@ export function WorkspaceBadge({
         // Opening a detail is a click; a pointer drifting out while selecting must not close it.
         if (!next && selected && details.reason === "trigger-hover") {
           details.cancel();
+
           return;
         }
+
         setOpen(next);
-        if (!next) setDetail(undefined);
+        if (!next) {
+          setDetail(undefined);
+        }
       }}
     >
       <Popover.Trigger
@@ -158,7 +175,11 @@ function stateLabel(t: Translate, state: ProgramStatusRecord["state"]) {
 
 function entryLabel(t: Translate, lead: StatusEntry | undefined) {
   const state = entryState(lead);
-  if (state === "notice") return t(($) => $.status.notice);
+
+  if (state === "notice") {
+    return t(($) => $.status.notice);
+  }
+
   return lead?.type === "program" && state === "blocked" && lead.record.kind
     ? t(($) => $.status[`kind_${lead.record.kind!}`])
     : stateLabel(t, state);
@@ -175,18 +196,23 @@ function TerminalRow({
   onDetail(reading?: RecordsReading): void;
 }): ReactElement {
   const { t } = useTranslation();
+
   const { reading, error, busy, hasCurrentReading, currentEntry } = useRecords(terminal, {
     followSummary: true,
   });
+
   const { lead, preview, more } = statusEntries(terminal, reading?.records);
   const pending = terminal.current && !reading && busy;
+
   // A failed body read leaves the summary visible with its previous-state styling.
   const stale =
     ((!terminal.current || !hasCurrentReading) && Boolean(terminal.summary?.states.length)) ||
     error !== undefined;
+
   const state = entryState(lead);
   const count = pending ? 0 : more;
   const lines = pending || preview || count ? 2 : 1;
+
   return (
     <div className="status-row" data-lines={lines} data-stale={stale ? "" : undefined}>
       <Popover.Close className="status-row-main" onClick={() => onOpen(terminal)}>
@@ -250,9 +276,13 @@ export class ProgramRecordsEntry {
     followSummary?: boolean;
     receive(reading: RecordsReading): void;
   }): ReadOptions<RecordsReading> {
-    if (!terminal.current) this.current = undefined;
+    if (!terminal.current) {
+      this.current = undefined;
+    }
+
     const { deviceId, workspaceId, sessionId } = terminal;
     const retained = !followSummary ? this.current : undefined;
+
     return {
       enabled: terminal.current,
       dependencies: [deviceId, workspaceId, sessionId, revision],
@@ -268,11 +298,17 @@ export class ProgramRecordsEntry {
           { workspaceId, sessionId },
           signal,
         );
+
         if (snapshot.reason === "ended") {
           const value: RecordsReading = { records: snapshot.snapshot?.programStatus };
-          if (snapshot.snapshotError) value.error = apiError(snapshot.snapshotError);
+
+          if (snapshot.snapshotError) {
+            value.error = apiError(snapshot.snapshotError);
+          }
+
           return value;
         }
+
         return { records: snapshot.programStatus };
       },
       receive: (value) => {
@@ -286,9 +322,15 @@ export class ProgramRecordsEntry {
     snapshot: ReadSnapshot,
     rendered: RecordsReading | undefined,
   ): RecordsReading | undefined {
-    if (!snapshot.valid) return;
+    if (!snapshot.valid) {
+      return;
+    }
+
     // A receive can precede React's commit; don't seed a detail with the older rendered value.
-    if (this.current !== rendered) return;
+    if (this.current !== rendered) {
+      return;
+    }
+
     return rendered;
   }
 }
@@ -308,6 +350,7 @@ function useRecords(
   currentEntry: () => RecordsReading | undefined;
 } {
   const { current } = terminal;
+
   const revision = followSummary
     ? JSON.stringify([
         terminal.summary?.states,
@@ -315,20 +358,27 @@ function useRecords(
         terminal.report?.noticeId,
       ])
     : "";
+
   const [reading, setReading] = useState<{ revision: string; value?: RecordsReading }>(() => ({
     revision,
     value: current ? initialReading : undefined,
   }));
+
   const [entry] = useState(() => new ProgramRecordsEntry(current ? initialReading : undefined));
   const { workspaceId, sessionId, read: source } = terminal;
+
   const registration = useMemo<ReadRegistration | undefined>(() => {
-    if (!source) return;
+    if (!source) {
+      return;
+    }
+
     return {
       register: (options) => source.register(workspaceId, sessionId, options),
       update: (handle, options) => source.update(handle, workspaceId, sessionId, options),
       dispose: (handle) => source.forget(handle),
     };
   }, [source, workspaceId, sessionId]);
+
   const records = useRead(
     entry.readOptions({
       terminal,
@@ -340,8 +390,10 @@ function useRecords(
     }),
     registration,
   );
+
   // Hide a previous summary's body in the render that schedules its replacement read.
   const value = reading.revision === revision ? reading.value : undefined;
+
   return {
     reading: value,
     error: records.error ?? value?.error,
@@ -370,8 +422,10 @@ function TerminalDetail({
   const displayState = useDeviceDisplayStates();
   const { reading, error, hasCurrentReading } = useRecords(terminal, { initialReading });
   const { entries } = statusEntries(terminal, reading?.records);
+
   const stale =
     (!terminal.current || !hasCurrentReading) && Boolean(terminal.summary?.states.length);
+
   return (
     <div className="status-detail">
       <div className="status-detail-head">
@@ -402,7 +456,7 @@ function TerminalDetail({
         </div>
       )}
       {entries.map((entry) => {
-        if (entry.type === "summary")
+        if (entry.type === "summary") {
           return (
             <section key="summary" className="status-record" data-stale={stale ? "" : undefined}>
               <p className="text-xs">
@@ -414,7 +468,9 @@ function TerminalDetail({
               </p>
             </section>
           );
-        if (entry.type === "report")
+        }
+
+        if (entry.type === "report") {
           return (
             <section key="report" className="status-record">
               <ReportLine report={entry.report} />
@@ -429,7 +485,10 @@ function TerminalDetail({
               )}
             </section>
           );
+        }
+
         const { record } = entry;
+
         return (
           <section key={`program:${record.id}`} className="status-record">
             <p className="text-xs" data-level-text={record.state}>
@@ -450,6 +509,7 @@ function TerminalDetail({
 /** The historical notification's kind and server receipt time. */
 function ReportLine({ report }: { report: ReceivedReport }) {
   const { t } = useTranslation();
+
   return (
     <p className="text-xs text-muted-foreground">
       {t(($) => (report.notice.state === "blocked" ? $.status.noticeBlocked : $.status.notice))}{" "}
@@ -465,16 +525,24 @@ function StatusMessage({ name, text }: { name: string; text: string }) {
   useLayoutEffect(() => {
     const element = message.current!;
     let previousWidth = -1;
+
     function fitHeight() {
       const width = element.clientWidth;
-      if (width === previousWidth) return;
+
+      if (width === previousWidth) {
+        return;
+      }
+
       previousWidth = width;
       element.style.height = "0px";
       element.style.height = `${element.scrollHeight}px`;
     }
+
     fitHeight();
     const observer = new ResizeObserver(fitHeight);
+
     observer.observe(element);
+
     return () => observer.disconnect();
   }, [text]);
 
@@ -495,5 +563,6 @@ function clock(time: number) {
   const value = new Date(time);
   const sameDay = value.toDateString() === new Date().toDateString();
   const hm = value.toTimeString().slice(0, 5);
+
   return sameDay ? hm : `${value.getMonth() + 1}-${value.getDate()} ${hm}`;
 }

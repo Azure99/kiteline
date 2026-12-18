@@ -32,12 +32,15 @@ export function OperationBar({
     revert: t(($) => $.git.operationRevert),
     unknown: t(($) => $.git.operationUnknown),
   };
+
   const operationLabel = operationLabels[operation.kind];
   const activity = useGitActivity(actions, target);
   const busy = disabled || !!activity.request;
+
   const expectedOperation = operation.token
     ? { kind: operation.kind, token: operation.token }
     : undefined;
+
   return (
     <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border bg-warning-soft px-3 py-2 text-xs">
       <div className="min-w-0 flex-1 basis-32">
@@ -54,7 +57,9 @@ export function OperationBar({
         variant="outline"
         disabled={busy || !operation.token || !operation.canContinue}
         onClick={() => {
-          if (expectedOperation) void actions.run(target, "git.continue", { expectedOperation });
+          if (expectedOperation) {
+            void actions.run(target, "git.continue", { expectedOperation });
+          }
         }}
       >
         <Check />
@@ -64,13 +69,20 @@ export function OperationBar({
         variant="ghost"
         disabled={busy || !operation.token || !operation.canAbort}
         onClick={() => {
-          if (!expectedOperation) return;
+          if (!expectedOperation) {
+            return;
+          }
+
           const confirmation = programWarningConfirmation(
             t,
             t(($) => $.git.abortConfirm),
             programWarning,
           );
-          if (!window.confirm(confirmation)) return;
+
+          if (!window.confirm(confirmation)) {
+            return;
+          }
+
           void actions.run(target, "git.abort", { expectedOperation });
         }}
       >

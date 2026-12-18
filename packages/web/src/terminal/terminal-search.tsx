@@ -23,51 +23,78 @@ export function TerminalSearch({
   const { t } = useTranslation();
   const [query, setQuery] = useState("");
   const [found, setFound] = useState<boolean>();
+
   const search = useRef<
     (text: string, options?: { previous?: boolean; incremental?: boolean }) => void
   >(() => {});
+
   useLayoutEffect(() => inputRef.current?.focus(), [inputRef]);
+
   useEffect(() => {
     setFound(undefined);
-    if (!terminal) return;
+    if (!terminal) {
+      return;
+    }
+
     let addon = new SearchAddon();
+
     terminal.loadAddon(addon);
     let selecting = false;
     let ownsSelection = false;
+
     const selection = terminal.onSelectionChange(() => {
-      if (!selecting) ownsSelection = false;
+      if (!selecting) {
+        ownsSelection = false;
+      }
     });
+
     function clearSelection() {
-      if (ownsSelection && terminal!.element?.isConnected) terminal!.clearSelection();
+      if (ownsSelection && terminal!.element?.isConnected) {
+        terminal!.clearSelection();
+      }
+
       ownsSelection = false;
     }
+
     search.current = (text, { previous, incremental } = {}) => {
       if (!text) {
         clearSelection();
         setFound(undefined);
+
         return;
       }
+
       selecting = true;
       try {
         const result = previous ? addon.findPrevious(text) : addon.findNext(text, { incremental });
+
         ownsSelection = result;
-        if (result) revealTerminalSelection(terminal);
+        if (result) {
+          revealTerminalSelection(terminal);
+        }
+
         setFound(result);
       } finally {
         selecting = false;
       }
     };
+
     const host = terminal.element!.parentElement!;
     let viewportHeight = host.clientHeight;
+
     const viewportChanged = () => {
       const height = host.clientHeight;
       const shrank = height < viewportHeight;
+
       viewportHeight = height;
-      if (shrank && ownsSelection && document.activeElement === inputRef.current)
+      if (shrank && ownsSelection && document.activeElement === inputRef.current) {
         revealTerminalSelection(terminal);
+      }
     };
+
     window.addEventListener("kiteline:viewport", viewportChanged);
     const resize = terminal.onResize(() => setFound(undefined));
+
     // The addon caches lines without distinguishing the active buffer.
     const buffer = terminal.buffer.onBufferChange(() => {
       clearSelection();
@@ -76,8 +103,10 @@ export function TerminalSearch({
       terminal.loadAddon(addon);
       setFound(undefined);
     });
+
     return () => {
       search.current = () => {};
+
       selection.dispose();
       window.removeEventListener("kiteline:viewport", viewportChanged);
       resize.dispose();
@@ -86,6 +115,7 @@ export function TerminalSearch({
       addon.dispose();
     };
   }, [terminal, inputRef]);
+
   return (
     <div
       role="search"
@@ -112,7 +142,10 @@ export function TerminalSearch({
           search.current(event.target.value, { incremental: true });
         }}
         onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing) return;
+          if (event.nativeEvent.isComposing) {
+            return;
+          }
+
           if (event.key === "Escape") {
             event.preventDefault();
             onClose();

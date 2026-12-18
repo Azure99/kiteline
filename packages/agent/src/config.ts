@@ -39,12 +39,14 @@ export const defaultAgentLimits = {
   taskOutputBytes: 1024 * 1024,
   taskOutputTotalBytes: 128 * 1024 * 1024,
 };
+
 const limitMaximums: Partial<Record<keyof typeof defaultAgentLimits, number>> = {
   tasksPerDevice: 300,
   rpcTimeout: agentLimits.maxTimerDelay - agentLimits.localClientGraceMs,
   searchTimeout: agentLimits.maxTimerDelay,
   gitWriteTimeout: agentLimits.maxTimerDelay,
 };
+
 export interface Identity {
   deviceId: string;
   deviceToken: string;
@@ -52,7 +54,11 @@ export interface Identity {
 }
 export async function agentPaths() {
   const installed = await installedPaths();
-  if (installed) return installed;
+
+  if (installed) {
+    return installed;
+  }
+
   return applicationPaths(
     homedir(),
     process.env.KITELINE_AGENT_HOME ??
@@ -62,60 +68,94 @@ export async function agentPaths() {
     process.env.KITELINE_AGENT_RUN_DIR,
   );
 }
+
 export async function privateDirectory(path: string) {
   if (process.platform === "win32") {
     const parent = dirname(path);
-    if (parent === path)
+
+    if (parent === path) {
       throw new AppError(
         "invalid_argument",
         "Private application directory must not be a drive or share root",
       );
-    if (dirname(parent) !== parent) await mkdir(parent, { recursive: true });
+    }
+
+    if (dirname(parent) !== parent) {
+      await mkdir(parent, { recursive: true });
+    }
+
     windowsNative().privateDirectory(path);
-  } else await mkdir(path, { recursive: true, mode: 0o700 });
+  } else {
+    await mkdir(path, { recursive: true, mode: 0o700 });
+  }
 }
+
 export async function agentConfig(): Promise<AgentConfig> {
   const { dataDir, runDir } = await agentPaths();
   let input: Record<string, unknown> = {};
+
   try {
     input = record(await readJson(resolve(dataDir, stateFiles.config)));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw error;
+    }
   }
+
   const settings = record(input.limits ?? {});
   const defaults = { ...defaultAgentLimits };
-  for (const key of Object.keys(defaults) as (keyof typeof defaults)[])
-    if (settings[key] !== undefined)
+
+  for (const key of Object.keys(defaults) as (keyof typeof defaults)[]) {
+    if (settings[key] !== undefined) {
       defaults[key] = integer(settings[key], key, 1, limitMaximums[key] ?? Number.MAX_SAFE_INTEGER);
+    }
+  }
+
   const shell =
     input.shell === undefined
       ? process.platform === "win32"
         ? await powershell()
         : userInfo().shell || "/bin/sh"
       : string(input.shell, "shell");
-  if (!isAbsolute(shell)) throw new AppError("invalid_argument", "Shell must be an absolute path");
+
+  if (!isAbsolute(shell)) {
+    throw new AppError("invalid_argument", "Shell must be an absolute path");
+  }
+
   return { dataDir, runDir, shell, limits: defaults };
 }
+
 async function powershell() {
   return windowsExecutable("pwsh").catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== "ENOENT") throw error;
+    if (error.code !== "ENOENT") {
+      throw error;
+    }
+
     return windowsExecutable(
       resolve(process.env.SystemRoot!, "System32/WindowsPowerShell/v1.0/powershell.exe"),
     );
   });
 }
+
 export async function readIdentity(config: AgentConfig): Promise<Identity> {
   let value: Record<string, unknown>;
+
   try {
     value = record(await readJson(resolve(config.dataDir, stateFiles.connection)));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT")
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       throw new AppError("not_found", "Device is not bound; run kiteline-agent bind");
+    }
+
     throw error;
   }
+
   const server = new URL(string(value.server, "server"));
-  if (server.protocol !== "http:" && server.protocol !== "https:")
+
+  if (server.protocol !== "http:" && server.protocol !== "https:") {
     throw new AppError("invalid_argument", "server must use HTTP or HTTPS");
+  }
+
   return {
     server: server.origin,
     deviceId: string(value.deviceId),

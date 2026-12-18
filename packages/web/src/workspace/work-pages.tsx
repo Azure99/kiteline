@@ -27,22 +27,39 @@ export function WorkPages({
   const { t } = useTranslation();
   const strip = useRef<HTMLDivElement>(null);
   const discardedComment = useRef(false);
+
   useLayoutEffect(() => {
     const element = strip.current;
-    if (!element) return;
+
+    if (!element) {
+      return;
+    }
+
     const reveal = () => {
       const tab = element.querySelector('[aria-current="true"]')?.parentElement;
-      if (!tab || !element.clientWidth) return;
-      const box = element.getBoundingClientRect(),
-        current = tab.getBoundingClientRect();
-      if (current.left < box.left) element.scrollLeft += current.left - box.left;
-      else if (current.right > box.right) element.scrollLeft += current.right - box.right;
+
+      if (!tab || !element.clientWidth) {
+        return;
+      }
+
+      const box = element.getBoundingClientRect();
+      const current = tab.getBoundingClientRect();
+
+      if (current.left < box.left) {
+        element.scrollLeft += current.left - box.left;
+      } else if (current.right > box.right) {
+        element.scrollLeft += current.right - box.right;
+      }
     };
+
     reveal();
     const observer = new ResizeObserver(reveal);
+
     observer.observe(element);
+
     return () => observer.disconnect();
   }, [pages.active]);
+
   return (
     <div hidden={hidden} className="flex min-h-10 shrink-0 border-b border-border bg-muted">
       <div
@@ -53,13 +70,18 @@ export function WorkPages({
       >
         {pages.items.map((page) => {
           const draft = pages.draftFor(page);
+
           const path =
             page.kind === "file" ? (draft ? draftLabel(draft) : page.path) : page.target.path;
+
           const source =
             page.kind === "file" ? t(($) => $.common.files) : diffSourceLabel(t, page.target);
+
           const fullPath =
             page.kind === "diff" && page.repoPath !== "." ? `${page.repoPath}/${path}` : path;
+
           const title = `${fullPath} · ${source}`;
+
           return (
             <div
               key={page.id}
@@ -119,14 +141,20 @@ export function WorkPages({
       <Dialog
         open={!!pages.closingComment}
         onOpenChange={(open) => {
-          if (!open) pages.cancelCommentClose();
+          if (!open) {
+            pages.cancelCommentClose();
+          }
         }}
       >
         <DialogContent
           finalFocus={() => {
-            if (!discardedComment.current) return true;
+            if (!discardedComment.current) {
+              return true;
+            }
+
             discardedComment.current = false;
             const selected = strip.current?.querySelector<HTMLElement>('[aria-current="true"]');
+
             return selected ?? strip.current?.closest<HTMLElement>("section") ?? true;
           }}
         >

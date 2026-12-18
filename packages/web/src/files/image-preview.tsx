@@ -25,17 +25,23 @@ export function ImagePreview({
   const [naturalWidth, setNaturalWidth] = useState<number>();
   const [zoom, setZoom] = useState<number | "fit">("fit");
   const element = useRef<HTMLImageElement>(null);
+
   const scale = () =>
     zoom === "fit"
       ? (element.current?.getBoundingClientRect().width ?? 1) / (element.current?.naturalWidth || 1)
       : zoom;
+
   const { path } = target;
+
   useEffect(() => {
     const url = URL.createObjectURL(image.blob);
+
     setUrl(url);
     setDecodeFailed(false);
+
     return () => URL.revokeObjectURL(url);
   }, [image]);
+
   return (
     <>
       <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-1 border-b border-border px-3">

@@ -52,9 +52,11 @@ export function SessionPicker({
   const label = t(($) => $.terminal.selectSession);
   // Another session needs attention even when its tab is not visible.
   const elsewhere = [...reports.keys()].some((id) => id !== selected && available.has(id));
+
   function item(id: string): ReactElement {
     const session = sessions.find((value) => value.id === id);
     const report = reports.get(id);
+
     return (
       <div key={id} className="session-picker-row" role="none">
         <MenuItem
@@ -90,10 +92,14 @@ export function SessionPicker({
   return (
     <Menu
       onOpenChange={(open) => {
-        if (open) setSelectionMade(false);
+        if (open) {
+          setSelectionMade(false);
+        }
       }}
       onOpenChangeComplete={(open) => {
-        if (!open && selectionMade) onSelectionComplete();
+        if (!open && selectionMade) {
+          onSelectionComplete();
+        }
       }}
     >
       <MenuTrigger
@@ -163,6 +169,7 @@ export function SessionPicker({
     </Menu>
   );
 }
+
 export function NewSessionButtons({
   shortcuts,
   disabled,

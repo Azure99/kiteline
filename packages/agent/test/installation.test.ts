@@ -22,36 +22,53 @@ import { lockAgentState } from "../src/state-lock.js";
 import { unixInstallationLayout } from "../src/install/layout.js";
 
 const cleanups: (() => Promise<unknown>)[] = [];
+
 const installedPaths = {
   directory: unixInstallationLayout.directory,
   management: unixInstallationLayout.managementFile,
   managementFd: unixInstallationLayout.managementLockFd,
   use: unixInstallationLayout.useFile,
 };
+
 afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  for (const cleanup of cleanups.splice(0).reverse()) {
+    await cleanup();
+  }
 });
+
 async function directory(): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "kiteline-install-test-"));
+
   cleanups.push(() => rm(root, { recursive: true, force: true }));
+
   return root;
 }
+
 function child(file: string, args: string[], env = process.env, cwd?: string) {
   const process = spawn(file, args, { env, cwd, stdio: ["pipe", "pipe", "pipe"] });
   let output = "";
+
   process.stdout.on("data", (data) => {
     output += data.toString();
   });
+
   process.stderr.on("data", (data) => {
     output += data.toString();
   });
+
   const closed = once(process, "close");
+
   cleanups.push(async () => {
-    if (process.exitCode === null && process.signalCode === null) process.kill("SIGTERM");
+    if (process.exitCode === null && process.signalCode === null) {
+      process.kill("SIGTERM");
+    }
+
     await closed;
   });
+
   return { process, closed, output: () => output };
 }
+
 async function launcher(root: string, main: string) {
   const paths = {
     directory: join(root, "program"),
@@ -59,14 +76,17 @@ async function launcher(root: string, main: string) {
     management: join(root, "public/management.lock"),
     managementFd: unixInstallationLayout.managementLockFd,
   };
+
   await mkdir(join(paths.directory, "runtime/bin"), { recursive: true });
   await mkdir(join(paths.directory, "agent/dist"), { recursive: true });
   await symlink(process.execPath, join(paths.directory, "runtime/bin/node"));
   await writeFile(join(paths.directory, "agent/dist/main.js"), main);
   await writeFile(paths.use, "");
   const path = join(root, "kiteline-agent");
+
   await writeFile(path, agentLauncher(paths.directory, paths, "linux"));
   await chmod(path, 0o755);
+
   return { ...paths, path };
 }
 
@@ -76,14 +96,17 @@ test.skipIf(process.platform !== "linux").each(["portable", "installed"] as cons
   async (mode) => {
     const root = await directory();
     const source = join(root, "package with spaces, 'quotes' and $dollars");
+
     await mkdir(join(source, "bin"), { recursive: true });
     await mkdir(join(source, "runtime/bin"), { recursive: true });
     await mkdir(join(source, "agent/dist"), { recursive: true });
     await symlink(process.execPath, join(source, "runtime/bin/node"));
+
     await writeFile(
       join(source, "agent/dist/main.js"),
       "console.log(JSON.stringify(process.argv.slice(2)));",
     );
+
     await writeFile(
       join(source, "bin/kiteline-agent"),
       agentLauncher(mode === "installed" ? source : undefined, installedPaths, "linux"),
@@ -91,14 +114,18 @@ test.skipIf(process.platform !== "linux").each(["portable", "installed"] as cons
         mode: 0o755,
       },
     );
+
     await symlink(
       "package with spaces, 'quotes' and $dollars/bin/kiteline-agent",
       join(root, "first"),
     );
+
     await symlink("first", join(root, "second"));
     const args = ["argument with 'quotes' and $dollars", "", 'semi; and "double quotes"'];
+
     for (const entry of [join(source, "bin/kiteline-agent"), join(root, "second")]) {
       const running = child(entry, args);
+
       expect((await running.closed)[0]).toBe(0);
       expect(running.output()).toBe(`${JSON.stringify(args)}\n`);
     }
@@ -112,14 +139,19 @@ async function unresolvedLauncher(root: string) {
     managementFd: unixInstallationLayout.managementLockFd,
     use: join(root, "use.lock"),
   };
+
   await mkdir(join(root, "runtime/bin"), { recursive: true });
+
   await writeFile(
     join(root, "runtime/bin/node"),
     "#!/bin/sh\nprintf 'CWD_RUNTIME_EXECUTED\\n'\nexit 23\n",
     { mode: 0o755 },
   );
+
   const loop = join(root, "loop");
+
   await symlink("loop", loop);
+
   return { script: agentLauncher(undefined, paths, "linux"), loop };
 }
 
@@ -130,6 +162,7 @@ test.skipIf(process.platform === "win32")(
     const root = await directory();
     const entry = await unresolvedLauncher(root);
     const running = child("sh", ["-c", entry.script, entry.loop, "--version"], process.env, root);
+
     expect((await running.closed)[0]).not.toBe(0);
     expect(running.output()).not.toContain("CWD_RUNTIME_EXECUTED");
   },
@@ -142,6 +175,7 @@ test.skipIf(process.platform !== "linux" || process.getuid?.() !== 0)(
     const root = await directory();
     const entry = await unresolvedLauncher(root);
     const running = child("sh", ["-c", entry.script, entry.loop, "install"], process.env, root);
+
     expect((await running.closed)[0]).not.toBe(0);
     expect(running.output()).not.toContain("CWD_RUNTIME_EXECUTED");
     await expect(access(join(root, "public"))).rejects.toMatchObject({ code: "ENOENT" });
@@ -151,6 +185,7 @@ test.skipIf(process.platform !== "linux" || process.getuid?.() !== 0)(
 test("application state excludes another owner until cleanup releases it", async () => {
   const root = await directory();
   const release = await lockAgentState(root);
+
   try {
     await expect(lockAgentState(root)).rejects.toMatchObject(
       process.platform === "win32" ? { cause: { win32Code: 33 } } : { code: "ELOCKED" },
@@ -158,6 +193,7 @@ test("application state excludes another owner until cleanup releases it", async
   } finally {
     await release();
   }
+
   await (
     await lockAgentState(root)
   )();
@@ -170,14 +206,17 @@ test.skipIf(process.platform !== "linux")(
     const root = await directory();
     const entry = await launcher(root, 'console.log("loaded"); setInterval(() => {}, 1000);');
     const running = child(entry.path, ["run"]);
+
     await expect.poll(running.output).toContain("loaded");
     expect(spawnSync("flock", ["--exclusive", "--nonblock", entry.use, "true"]).status).toBe(1);
     running.process.kill("SIGTERM");
     await running.closed;
     const lock = await open(entry.use, "r");
+
     try {
       await lockFileDescriptor(lock.fd);
       const blocked = child(entry.path, ["--version"]);
+
       expect((await blocked.closed)[0]).toBe(1);
       expect(blocked.output()).not.toContain("loaded");
       expect(blocked.output()).toContain("installation is being changed");
@@ -192,6 +231,7 @@ test.skipIf(process.platform !== "linux" || process.getuid?.() !== 0).each([fals
   "maintenance waits outside a removed launcher and retains its lock (interrupted=%s)",
   async (interrupt) => {
     const root = await directory();
+
     const entry = await launcher(
       root,
       `
@@ -210,16 +250,23 @@ test.skipIf(process.platform !== "linux" || process.getuid?.() !== 0).each([fals
     }, 10);
   `,
     );
+
     const input = join(root, "input");
     const gate = join(root, "continue");
-    if (interrupt) await mkdir(join(root, "public"), { mode: 0o710 });
+
+    if (interrupt) {
+      await mkdir(join(root, "public"), { mode: 0o710 });
+    }
+
     await writeFile(input, "input retained");
+
     const running = child(entry.path, ["upgrade"], {
       ...process.env,
       TEST_LAUNCHER: entry.path,
       TEST_GATE: gate,
       TEST_INPUT: input,
     });
+
     running.process.stdin.end("stdin retained");
     // Ensure a failed assertion cannot leave the transaction waiting for test input.
     cleanups.push(() => writeFile(gate, "go"));
@@ -227,16 +274,23 @@ test.skipIf(process.platform !== "linux" || process.getuid?.() !== 0).each([fals
     expect((await lstat(join(root, "public"))).mode & 0o777).toBe(interrupt ? 0o710 : 0o755);
     expect((await lstat(entry.management)).mode & 0o777).toBe(0o600);
     const copied = running.output().match(/ready (.+)\/package\/agent\/dist/)!;
+
     expect((await lstat(copied[1]!)).mode & 0o777).toBe(0o700);
+
     expect(spawnSync("flock", ["--exclusive", "--nonblock", entry.management, "true"]).status).toBe(
       1,
     );
-    if (interrupt) running.process.kill("SIGTERM");
+
+    if (interrupt) {
+      running.process.kill("SIGTERM");
+    }
+
     await writeFile(gate, "go");
     expect((await running.closed)[0]).toBe(interrupt ? 143 : 37);
     expect(running.output()).toContain("input retained");
     expect(running.output()).toContain("stdin=stdin retained");
     await expect(access(copied[1]!)).rejects.toMatchObject({ code: "ENOENT" });
+
     expect(spawnSync("flock", ["--exclusive", "--nonblock", entry.management, "true"]).status).toBe(
       0,
     );
@@ -245,15 +299,19 @@ test.skipIf(process.platform !== "linux" || process.getuid?.() !== 0).each([fals
 
 test("program rollback restores the old tree when replacement publication fails", async () => {
   const root = await directory();
-  const current = join(root, "program"),
-    replacement = join(root, "new"),
-    previous = join(root, "previous");
+
+  const current = join(root, "program");
+  const replacement = join(root, "new");
+  const previous = join(root, "previous");
+
   await mkdir(current);
   await writeFile(join(current, "version"), "old");
+
   // The second rename fails before any replacement is published.
   await expect(replaceProgram(current, replacement, previous, async () => {})).rejects.toThrow(
     "previous program was restored",
   );
+
   expect(await readFile(join(current, "version"), "utf8")).toBe("old");
 });
 
@@ -262,15 +320,18 @@ test("program rollback restores the old tree when launcher publication fails", a
   const current = join(root, "program");
   const replacement = join(root, "new");
   const previous = join(root, "previous");
+
   await mkdir(current);
   await mkdir(replacement);
   await writeFile(join(current, "version"), "old");
   await writeFile(join(replacement, "version"), "new");
+
   await expect(
     replaceProgram(current, replacement, previous, () =>
       writeLauncher(join(root, "missing-directory", "launcher"), "new launcher"),
     ),
   ).rejects.toThrow("previous program was restored");
+
   expect(await readFile(join(current, "version"), "utf8")).toBe("old");
   await expect(access(previous)).rejects.toMatchObject({ code: "ENOENT" });
 });
@@ -282,11 +343,14 @@ test.skipIf(process.platform === "win32")(
     const root = await directory();
     const launcher = join(root, "launcher");
     const contents = "#!/bin/sh\nprintf 'old launcher\\n'\n";
+
     await writeFile(launcher, contents, { mode: 0o755 });
     const before = await lstat(launcher);
+
     if (process.getuid?.() === 0) {
       // The unprivileged writer can create its pending file but cannot replace this root-owned entry.
       await chmod(root, 0o1777);
+
       const result = spawnSync(
         process.execPath,
         [
@@ -308,6 +372,7 @@ test.skipIf(process.platform === "win32")(
         ],
         { encoding: "utf8" },
       );
+
       expect(result.error).toBeUndefined();
       expect(result.status, result.stderr).toBe(0);
     } else {
@@ -321,14 +386,18 @@ test.skipIf(process.platform === "win32")(
         await chmod(root, 0o700);
       }
     }
+
     const after = await lstat(launcher);
+
     expect({ dev: after.dev, ino: after.ino, mode: after.mode }).toEqual({
       dev: before.dev,
       ino: before.ino,
       mode: before.mode,
     });
+
     expect(await readFile(launcher, "utf8")).toBe(contents);
     const executed = spawnSync(launcher, { encoding: "utf8" });
+
     expect(executed.status, executed.stderr).toBe(0);
     expect(executed.stdout).toBe("old launcher\n");
   },

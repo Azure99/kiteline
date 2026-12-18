@@ -42,25 +42,37 @@ export class TerminalConnection {
     this.deadline = setTimeout(() => this.disconnect(), establishmentTimeoutMs);
     try {
       const channel = await this.options.open(this.abort.signal);
+
       if (this.stopped) {
         this.options.cancel(channel.channelId);
+
         return;
       }
+
       this.channelId = channel.channelId;
       clearTimeout(this.deadline);
       const socket = this.options.socket(channel);
+
       this.socket = socket;
       // This step includes restoration, rather than merely the WebSocket handshake.
       this.deadline = setTimeout(() => this.disconnect(), establishmentTimeoutMs);
       const current = () => !this.stopped;
+
       socket.onmessage = (event) => {
-        if (current()) this.options.message(event.data);
+        if (current()) {
+          this.options.message(event.data);
+        }
       };
+
       socket.onerror = socket.onclose = () => {
-        if (current()) this.disconnect();
+        if (current()) {
+          this.disconnect();
+        }
       };
     } catch (error) {
-      if (!this.stopped) this.fail(error);
+      if (!this.stopped) {
+        this.fail(error);
+      }
     }
   }
 
@@ -70,6 +82,7 @@ export class TerminalConnection {
 
   private fail(error: unknown): void {
     this.dispose();
+
     this.options.failed(error, {
       transport:
         error instanceof ApiError ? error.category === "connection" : error instanceof TypeError,
@@ -77,7 +90,10 @@ export class TerminalConnection {
   }
 
   disconnect(): void {
-    if (this.stopped) return;
+    if (this.stopped) {
+      return;
+    }
+
     this.dispose();
     this.options.failed(undefined, { transport: true });
   }
@@ -87,9 +103,13 @@ export class TerminalConnection {
     this.abort?.abort();
     clearTimeout(this.deadline);
     const socket = this.socket;
+
     this.socket = undefined;
     socket?.close();
-    if (this.channelId) this.options.cancel(this.channelId);
+    if (this.channelId) {
+      this.options.cancel(this.channelId);
+    }
+
     this.channelId = undefined;
   }
 }

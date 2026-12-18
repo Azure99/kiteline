@@ -29,52 +29,84 @@ export function statusEntries(
   more: number;
 } {
   const entries: StatusEntry[] = [];
+
   if (records) {
     const displayRecords = records.map((record) => {
       const display = { ...record };
-      if (display.title !== undefined) display.title = stripBidiControls(display.title);
-      if (display.msg !== undefined) display.msg = stripBidiControls(display.msg);
+
+      if (display.title !== undefined) {
+        display.title = stripBidiControls(display.title);
+      }
+
+      if (display.msg !== undefined) {
+        display.msg = stripBidiControls(display.msg);
+      }
+
       return display;
     });
+
     const root = displayRecords.find((record) => !record.id);
     const ordered = displayRecords.reverse().filter((record) => record.state !== "idle");
+
     ordered.sort((a, b) => Number(isOpen(b.state)) - Number(isOpen(a.state)));
     const seen = new Set<string>();
+
     for (const record of ordered) {
       const key = JSON.stringify([record.state, record.msg ?? ""]);
-      if (seen.has(key)) continue;
+
+      if (seen.has(key)) {
+        continue;
+      }
+
       seen.add(key);
       const app = programStatusApp(record, displayRecords);
+
       entries.push({ type: "program", record, app: app !== root?.app ? app : undefined });
     }
   } else {
     const states = (terminal.summary?.states ?? []).filter((state) => state !== "idle");
     const state = leadState(states);
-    if (state)
+
+    if (state) {
       entries.push({ type: "summary", states: [state, ...states.filter((s) => s !== state)] });
+    }
   }
+
   const report = terminal.report;
+
   if (report) {
     const matching = report.notice.body
       ? entries.find((entry) => entry.type === "program" && entry.record.msg === report.notice.body)
       : undefined;
-    if (matching?.type === "program") matching.report = report;
-    else entries.push({ type: "report", report });
+
+    if (matching?.type === "program") {
+      matching.report = report;
+    } else {
+      entries.push({ type: "report", report });
+    }
   }
+
   const idle = records
     ? records.some((record) => record.state === "idle")
     : terminal.summary?.states.includes("idle");
-  if (!entries.length && idle) entries.push({ type: "summary", states: ["idle"] });
+
+  if (!entries.length && idle) {
+    entries.push({ type: "summary", states: ["idle"] });
+  }
+
   const lead = entries[0];
+
   const text =
     lead?.type === "program"
       ? lead.record.msg
       : lead?.type === "report"
         ? lead.report.notice.body
         : undefined;
+
   let preview: { text: string; notification?: ReceivedReport } | undefined = text
     ? { text }
     : undefined;
+
   if (
     !preview &&
     lead?.type === "program" &&
@@ -84,11 +116,15 @@ export function statusEntries(
   ) {
     preview = { text: report.notice.body, notification: report };
   }
+
   return { entries, lead, preview, more: Math.max(0, entries.length - 1) };
 }
 
 /** The state a section shows; "notice" for a notification on its own. */
 export function entryState(entry: StatusEntry | undefined) {
-  if (entry?.type === "program") return entry.record.state;
+  if (entry?.type === "program") {
+    return entry.record.state;
+  }
+
   return entry?.type === "summary" ? (leadState(entry.states) ?? "idle") : "notice";
 }

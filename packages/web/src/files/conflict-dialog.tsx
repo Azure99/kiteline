@@ -30,12 +30,16 @@ export function FileTargetConflictDialog({
   const suggested = inspection.suggestedName
     ? childPath(parentPath(target), inspection.suggestedName)
     : target;
+
   const [path, setPath] = useState(suggested);
+
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open) onClose();
+        if (!open) {
+          onClose();
+        }
       }}
     >
       <DialogContent>
@@ -101,6 +105,7 @@ export function FileTargetActions({
   onSkip: () => void;
 }) {
   const { t } = useTranslation();
+
   return (
     <>
       {!busy && (

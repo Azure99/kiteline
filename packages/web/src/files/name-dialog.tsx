@@ -44,28 +44,38 @@ export function FileNameDialog({
   const [error, setError] = useState<unknown>();
   const [invalid, setInvalid] = useState(false);
   const alive = useRef(true);
+
   useEffect(() => {
     alive.current = true;
+
     return () => {
       alive.current = false;
     };
   }, []);
+
   const title =
     action.kind === "rename" ? t(($) => $.common.rename) : t(($) => $.files.newDirectory);
+
   async function submit(event: React.FormEvent): Promise<void> {
     event.preventDefault();
-    if (blocked) return;
+    if (blocked) {
+      return;
+    }
+
     try {
       checkEntryName(name, targetOS);
     } catch {
       setError(undefined);
       setInvalid(true);
+
       return;
     }
+
     setBusy(true);
     setError(undefined);
     setInvalid(false);
     const finishReads = readController.beginWrite(deviceFilesResource(deviceId));
+
     try {
       const result =
         action.kind === "rename"
@@ -75,7 +85,10 @@ export function FileNameDialog({
               path: childPath(action.parent, name),
               kind: action.kind,
             }).then((entry) => ({ to: entry.path! }));
-      if (alive.current) onDone(result);
+
+      if (alive.current) {
+        onDone(result);
+      }
     } catch (error) {
       setError(error);
     } finally {
@@ -83,6 +96,7 @@ export function FileNameDialog({
       void finishReads();
     }
   }
+
   return (
     <Dialog
       open

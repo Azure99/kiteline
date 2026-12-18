@@ -6,6 +6,7 @@ const template = readFileSync(
   new URL("../installer/kiteline-agent.in.sh", import.meta.url),
   "utf8",
 );
+
 export function windowsCliLauncher(terminalReset: Buffer) {
   return renderValues(readFileSync(new URL("../installer/kiteline.ps1", import.meta.url), "utf8"), {
     __TERMINAL_RESET_BASE64__: terminalReset.toString("base64"),
@@ -39,9 +40,11 @@ export function windowsAgentLaunchers({
 }) {
   const nativeTemplate = readFileSync(new URL("../installer/launcher.in.cs", import.meta.url));
   const type = `KitelineLauncher_${createHash("sha256").update(nativeTemplate).digest("hex").slice(0, 16)}`;
+
   const nativeSource = renderValues(nativeTemplate.toString("utf8"), {
     __KITELINE_LAUNCHER_TYPE__: type,
   });
+
   const required = [
     "SHA256SUMS",
     "release.json",
@@ -59,11 +62,14 @@ export function windowsAgentLaunchers({
     "dist/native/identity.json",
     ...runtimeFiles,
   ];
+
   const list = (values: readonly string[]) => "@(" + values.map(powershellQuote).join(",") + ")";
+
   const template = readFileSync(
     new URL("../installer/kiteline-agent.in.ps1", import.meta.url),
     "utf8",
   );
+
   const render = (mode: "portable" | "installed") =>
     renderValues(template, {
       __KITELINE_MODE__: powershellQuote(mode),
@@ -74,6 +80,7 @@ export function windowsAgentLaunchers({
       __KITELINE_NATIVE_SOURCE__: nativeSource,
       __KITELINE_LAUNCHER_TYPE__: type,
     });
+
   return {
     portable: render("portable"),
     installed: render("installed"),

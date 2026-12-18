@@ -39,6 +39,7 @@ export function TaskDetail({
   const [busy, setBusy] = useState(false);
   const alive = useRef(true);
   const [historyPages] = useState(() => new TaskHistory(deviceId, taskId));
+
   const {
     busy: loadingHistory,
     error,
@@ -53,6 +54,7 @@ export function TaskDetail({
         rpc(deviceId, "tasks.get", { taskId }, signal),
         historyPages.read(runs?.items.length ?? 0, signal),
       ]);
+
       return { definition, history };
     },
     receive({ definition, history }) {
@@ -61,19 +63,29 @@ export function TaskDetail({
       setRuns(history);
     },
   });
+
   useEffect(() => {
     alive.current = true;
+
     return () => {
       alive.current = false;
     };
   }, []);
+
   function more(): void {
-    if (!task || !runs || loadingHistory) return;
+    if (!task || !runs || loadingHistory) {
+      return;
+    }
+
     historyPages.requestMore(runs.items.length);
     void refresh();
   }
+
   async function act(kind: "run" | "pause" | "resume" | "acknowledge" | "delete"): Promise<void> {
-    if (!task || busy || !online) return;
+    if (!task || busy || !online) {
+      return;
+    }
+
     const confirmation = [
       kind === "delete" ? t(($) => $.schedules.deleteConfirm, { name: task.name }) : "",
       (kind === "delete" || kind === "acknowledge") && task.reviewRunId
@@ -82,31 +94,45 @@ export function TaskDetail({
     ]
       .filter(Boolean)
       .join("\n");
-    if (confirmation && !window.confirm(confirmation)) return;
+
+    if (confirmation && !window.confirm(confirmation)) {
+      return;
+    }
+
     const runId = kind === "run" ? newId() : undefined;
     const finish = handle.beginWrite();
+
     setBusy(true);
     setActionError(undefined);
     try {
       if (runId) {
         await rpc(deviceId, "tasks.run", { taskId, runId });
-        if (alive.current) onRun(runId);
-      } else if (kind === "pause") await rpc(deviceId, "tasks.pause", { taskId });
-      else if (kind === "resume") await rpc(deviceId, "tasks.resume", { taskId });
-      else if (kind === "acknowledge" && task.reviewRunId)
+        if (alive.current) {
+          onRun(runId);
+        }
+      } else if (kind === "pause") {
+        await rpc(deviceId, "tasks.pause", { taskId });
+      } else if (kind === "resume") {
+        await rpc(deviceId, "tasks.resume", { taskId });
+      } else if (kind === "acknowledge" && task.reviewRunId) {
         await rpc(deviceId, "tasks.acknowledge", { taskId, runId: task.reviewRunId });
-      else if (kind === "delete") {
+      } else if (kind === "delete") {
         await rpc(deviceId, "tasks.delete", { taskId, acknowledgeRunId: task.reviewRunId });
-        if (alive.current) onDelete();
+        if (alive.current) {
+          onDelete();
+        }
       }
     } catch (error) {
       setActionError(error);
-      if (runId && error instanceof ApiError && error.outcome === "unknown") setUncertainRun(runId);
+      if (runId && error instanceof ApiError && error.outcome === "unknown") {
+        setUncertainRun(runId);
+      }
     } finally {
       setBusy(false);
       void finish();
     }
   }
+
   return (
     <div className="scroll-area min-h-0 flex-1 space-y-4 overflow-auto p-4">
       {!!error && (

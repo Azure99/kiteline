@@ -43,20 +43,25 @@ export function RunDetail({
   const stderrTab = useRef<HTMLButtonElement>(null);
   const [copied, setCopied] = useState<Stream>();
   const [outputChanged, setOutputChanged] = useState(false);
+
   const outputs = useRef<Record<Stream, StreamOutput>>({
     stdout: { chunks: [], nextOffset: 0, carry: "" },
     stderr: { chunks: [], nextOffset: 0, carry: "" },
   });
+
   const [output, setOutput] = useState(outputs.current);
   const pollTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+
   function cancelPoll(): void {
     clearTimeout(pollTimer.current);
     pollTimer.current = undefined;
   }
+
   function schedulePoll(delay: number): void {
     cancelPoll();
     pollTimer.current = setTimeout(() => handle.queueRefresh(), delay);
   }
+
   const { error, handle, refresh } = useRead({
     enabled: online,
     resource: taskResource({ deviceId, taskId }),
@@ -65,15 +70,24 @@ export function RunDetail({
     read: async ({ signal, commit }) => {
       cancelPoll();
       let moreOutput = false;
+
       try {
         const nextRun = await rpc(deviceId, "runs.get", { runId }, signal);
-        if (nextRun.taskId !== taskId)
+
+        if (nextRun.taskId !== taskId) {
           throw new ApiError("not_found", "Run does not belong to this task");
-        if (!commit(() => setRun(nextRun))) return;
+        }
+
+        if (!commit(() => setRun(nextRun))) {
+          return;
+        }
+
         let complete = true;
+
         for (const name of ["stdout", "stderr"] as const) {
           const previous = outputs.current[name];
           const storedBytes = nextRun.output[name === "stdout" ? "stdoutBytes" : "stderrBytes"];
+
           const piece = await rpc(
             deviceId,
             "runs.output",
@@ -84,37 +98,63 @@ export function RunDetail({
             },
             signal,
           );
+
           const merged = mergeOutput(previous, piece);
+
           if (
             !commit(() => {
-              if (merged.reset) setOutputChanged(true);
+              if (merged.reset) {
+                setOutputChanged(true);
+              }
+
               if (merged.output !== previous) {
                 outputs.current = { ...outputs.current, [name]: merged.output };
                 setOutput(outputs.current);
               }
             })
-          )
+          ) {
             return;
+          }
+
           complete = complete && merged.final;
           moreOutput = moreOutput || (merged.hasUnreadBytes && piece.nextOffset > piece.offset);
         }
-        if (taskRunActive(nextRun.state) || !complete) schedulePoll(moreOutput ? 0 : outputPollMs);
+
+        if (taskRunActive(nextRun.state) || !complete) {
+          schedulePoll(moreOutput ? 0 : outputPollMs);
+        }
       } catch (cause) {
-        if (signal.aborted) throw cause;
-        if (cause instanceof ApiError && cause.code === "not_found") throw cause;
+        if (signal.aborted) {
+          throw cause;
+        }
+
+        if (cause instanceof ApiError && cause.code === "not_found") {
+          throw cause;
+        }
+
         schedulePoll(moreOutput ? 0 : outputPollMs);
         throw cause;
       }
     },
   });
+
   useEffect(() => {
-    if (!copied) return;
+    if (!copied) {
+      return;
+    }
+
     const timer = setTimeout(() => setCopied(undefined), 1800);
+
     return () => clearTimeout(timer);
   }, [copied]);
+
   async function stop(): Promise<void> {
-    if (!online || busy || !window.confirm(t(($) => $.schedules.stopConfirm))) return;
+    if (!online || busy || !window.confirm(t(($) => $.schedules.stopConfirm))) {
+      return;
+    }
+
     const finish = handle.beginWrite();
+
     setBusy(true);
     setActionError(undefined);
     try {
@@ -126,6 +166,7 @@ export function RunDetail({
       void finish();
     }
   }
+
   async function copy() {
     try {
       await copyText(output[stream].chunks.map((chunk) => chunk.text).join(""));
@@ -134,8 +175,10 @@ export function RunDetail({
       setActionError(cause);
     }
   }
+
   const notStarted = run?.state === "skipped" || run?.reasonCode === "start_failed";
   const missing = error instanceof ApiError && error.code === "not_found";
+
   return (
     <Tabs.Root
       value={stream}
@@ -335,10 +378,13 @@ function OutputText({
   const { t } = useTranslation();
   const element = useRef<HTMLPreElement>(null);
   const [following, setFollowing] = useState(true);
+
   useLayoutEffect(() => {
-    if (!hidden && following && window.getSelection()?.isCollapsed !== false && element.current)
+    if (!hidden && following && window.getSelection()?.isCollapsed !== false && element.current) {
       element.current.scrollTop = element.current.scrollHeight;
+    }
   }, [chunks, hidden, following, truncated]);
+
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <pre
@@ -349,7 +395,10 @@ function OutputText({
         onScroll={(e) => {
           const el = e.currentTarget;
           const next = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
-          if (next !== following) setFollowing(next);
+
+          if (next !== following) {
+            setFollowing(next);
+          }
         }}
       >
         {chunks.length ? (
@@ -369,7 +418,9 @@ function OutputText({
           className="absolute right-4 bottom-3 shadow"
           onClick={() => {
             setFollowing(true);
-            if (element.current) element.current.scrollTop = element.current.scrollHeight;
+            if (element.current) {
+              element.current.scrollTop = element.current.scrollHeight;
+            }
           }}
         >
           {t(($) => $.schedules.followLatest)}

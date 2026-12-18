@@ -20,22 +20,39 @@ export function DraftTabs({
 }) {
   const { t } = useTranslation();
   const tabStrip = useRef<HTMLDivElement>(null);
+
   useLayoutEffect(() => {
     const strip = tabStrip.current;
-    if (!strip) return;
+
+    if (!strip) {
+      return;
+    }
+
     const reveal = () => {
       const tab = strip.querySelector('[aria-current="true"]')?.parentElement;
-      if (!tab || !strip.clientWidth) return;
+
+      if (!tab || !strip.clientWidth) {
+        return;
+      }
+
       const bounds = strip.getBoundingClientRect();
       const current = tab.getBoundingClientRect();
-      if (current.left < bounds.left) strip.scrollLeft += current.left - bounds.left;
-      else if (current.right > bounds.right) strip.scrollLeft += current.right - bounds.right;
+
+      if (current.left < bounds.left) {
+        strip.scrollLeft += current.left - bounds.left;
+      } else if (current.right > bounds.right) {
+        strip.scrollLeft += current.right - bounds.right;
+      }
     };
+
     reveal();
     const observer = new ResizeObserver(reveal);
+
     observer.observe(strip);
+
     return () => observer.disconnect();
   }, [draft?.id]);
+
   return (
     <div
       hidden={hidden}

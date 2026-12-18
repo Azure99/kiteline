@@ -34,15 +34,24 @@ export function BranchDialog({
   const [attempted, setAttempted] = useState(false);
   const activity = useGitActivity(actions, target);
   const error = activity.request?.cancelError ?? activity.completion?.error;
+
   async function create() {
-    if (!name.trim() || activity.request) return;
+    if (!name.trim() || activity.request) {
+      return;
+    }
+
     setAttempted(true);
+
     const completion = await actions.run(target, "git.branch.create", {
       name: name.trim(),
       startOid,
       switch: switchTo,
     });
-    if (!completion) return;
+
+    if (!completion) {
+      return;
+    }
+
     if (
       completion.outcome === "failed" &&
       completion.error instanceof ApiError &&
@@ -50,13 +59,17 @@ export function BranchDialog({
     ) {
       return;
     }
+
     onClose();
   }
+
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open) onClose();
+        if (!open) {
+          onClose();
+        }
       }}
     >
       <DialogContent>

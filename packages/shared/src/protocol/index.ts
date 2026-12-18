@@ -326,6 +326,7 @@ export interface TerminalNotice {
 export function retainsNotice(notice: TerminalNotice) {
   return notice.state !== "done" && notice.state !== "error";
 }
+
 export type AgentEvent =
   | WorkspaceEvent
   | ({ type: "request.progress"; id: string } & FileProgress)
@@ -420,6 +421,7 @@ export function reportKey(
 ) {
   return JSON.stringify([source.deviceId, source.workspaceId, source.sessionId]);
 }
+
 export interface TextFormat {
   bom: boolean;
   lineEnding: "lf" | "crlf";
@@ -481,10 +483,14 @@ export function errorReply(id: string, error: unknown): Reply {
       : {}),
   };
 }
+
 export function asError(error: unknown): KitelineError {
-  if (error instanceof AppError)
+  if (error instanceof AppError) {
     return { code: error.code, message: error.message, details: error.details };
+  }
+
   const code = (error as { code?: string })?.code;
+
   const mapped: Record<string, ErrorCode> = {
     ENOENT: "not_found",
     EEXIST: "conflict",
@@ -492,26 +498,38 @@ export function asError(error: unknown): KitelineError {
     EPERM: "permission_denied",
     ABORT_ERR: "cancelled",
   };
+
   return {
     code: (code && mapped[code]) || "io_error",
     message: error instanceof Error ? error.message : String(error),
   };
 }
+
 function checkPathUnicode(value: string) {
   for (const character of value) {
     const codePoint = character.codePointAt(0)!;
-    if (codePoint >= 0xd800 && codePoint <= 0xdfff)
+
+    if (codePoint >= 0xd800 && codePoint <= 0xdfff) {
       throw new AppError("invalid_argument", "Path or name must contain valid Unicode");
+    }
   }
 }
+
 export function checkEntryName(value: unknown, os: AgentEnvironment["os"] | undefined): string {
   const name = string(value, "name");
-  if (name.includes("/") || name === "." || name === "..")
+
+  if (name.includes("/") || name === "." || name === "..") {
     throw new AppError("invalid_argument", "Enter a single file or directory name");
+  }
+
   checkPathUnicode(name);
-  if (os === "windows") windowsName(name);
+  if (os === "windows") {
+    windowsName(name);
+  }
+
   return name;
 }
+
 function windowsName(value: string) {
   if (
     /[<>:"/\\|?*]/.test(value) ||
@@ -520,36 +538,56 @@ function windowsName(value: string) {
     /^(?:con|prn|aux|nul|conin\$|conout\$|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3]) *(?:\.|$)/i.test(
       value,
     )
-  )
+  ) {
     throw new AppError("invalid_argument", "This name is not a regular Windows file name");
+  }
 }
+
 export function absolutePath(value: unknown, os: AgentEnvironment["os"]) {
   const path = string(value, "absolute path");
+
   checkPathUnicode(path);
   if (os !== "windows") {
-    if (!path.startsWith("/"))
+    if (!path.startsWith("/")) {
       throw new AppError("invalid_argument", "An absolute directory path is required");
+    }
   } else {
     const root =
       /^(?:[a-z]:[/\\]|[/\\]{2}(?![.?][/\\])[^/\\:?*|<>]+[/\\]([^/\\:?*|<>]+)(?:[/\\]|$))/i.exec(
         path,
       );
-    if (!root || [...path].some((character) => character.charCodeAt(0) < 32))
+
+    if (!root || [...path].some((character) => character.charCodeAt(0) < 32)) {
       throw new AppError("invalid_argument", "A full Windows drive or UNC path is required");
-    if (root[1] && /[. ]$/.test(root[1]))
+    }
+
+    if (root[1] && /[. ]$/.test(root[1])) {
       throw new AppError("invalid_argument", "Invalid Windows share name");
-    for (const part of path.slice(root[0].length).split(/[/\\]/))
-      if (part && part !== "." && part !== "..") windowsName(part);
+    }
+
+    for (const part of path.slice(root[0].length).split(/[/\\]/)) {
+      if (part && part !== "." && part !== "..") {
+        windowsName(part);
+      }
+    }
   }
+
   return path;
 }
+
 export function checkEnvironment(value: unknown): AgentEnvironment {
   const input = record(value);
-  if (input.os !== "linux" && input.os !== "windows" && input.os !== "macos")
+
+  if (input.os !== "linux" && input.os !== "windows" && input.os !== "macos") {
     throw new AppError("invalid_argument", "Unsupported agent operating system");
-  if (!Array.isArray(input.rootPaths) || !input.rootPaths.length)
+  }
+
+  if (!Array.isArray(input.rootPaths) || !input.rootPaths.length) {
     throw new AppError("invalid_argument", "Device root paths are required");
+  }
+
   const os = input.os;
+
   return {
     os,
     homePath: absolutePath(input.homePath, os),
@@ -557,33 +595,55 @@ export function checkEnvironment(value: unknown): AgentEnvironment {
     dataDir: absolutePath(input.dataDir, os),
   };
 }
+
 export function checkShortcutIcon(value: unknown): ShortcutIcon | undefined {
-  if (value === undefined) return undefined;
+  if (value === undefined) {
+    return undefined;
+  }
+
   const icon = shortcutIcons.find((item) => item === value);
-  if (!icon) throw new AppError("invalid_argument", "Invalid shortcut icon");
+
+  if (!icon) {
+    throw new AppError("invalid_argument", "Invalid shortcut icon");
+  }
+
   return icon;
 }
+
 export function checkMetadata(value: unknown): Metadata {
   const data = record(value);
-  if (data.schemaVersion !== 1 || !Array.isArray(data.workspaces) || !Array.isArray(data.shortcuts))
+
+  if (
+    data.schemaVersion !== 1 ||
+    !Array.isArray(data.workspaces) ||
+    !Array.isArray(data.shortcuts)
+  ) {
     throw new AppError("unsupported", "Invalid metadata schema");
+  }
+
   integer(data.revision, "revision", 0, Number.MAX_SAFE_INTEGER);
   for (const item of data.workspaces) {
     const w = record(item);
+
     string(w.id, "workspace id", 128);
     string(w.name, "workspace name", limits.nameLength);
     string(w.path, "workspace path");
   }
+
   for (const item of data.shortcuts) {
     const s = record(item);
+
     string(s.id, "shortcut id", 128);
     string(s.name, "shortcut name", limits.nameLength);
     string(s.command, "command", limits.shortcutCommandLength);
     checkShortcutIcon(s.icon);
   }
+
   integer(record(data.settings).historyLines, "historyLines", 0, limits.terminalHistoryLines);
+
   return data as unknown as Metadata;
 }
+
 export interface CliCredential {
   id: string;
   name: string;

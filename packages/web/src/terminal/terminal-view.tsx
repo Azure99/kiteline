@@ -96,6 +96,7 @@ export function TerminalView({
 
   const element = useRef<HTMLDivElement>(null);
   const screens = useRef<TerminalScreens>(undefined);
+
   const [snapshot, setSnapshot] = useState<TerminalScreenSnapshot>({
     title: "",
     reading: false,
@@ -103,13 +104,20 @@ export function TerminalView({
     state: { status: "connecting" },
     inputAvailable: false,
   });
+
   const { terminal, title, reading, modifiers, state, inputAvailable, programCopy } = snapshot;
+
   const programCopyFailure =
     programCopy?.failure ??
     (programCopy && "error" in programCopy.request ? programCopy.request : undefined);
+
   useEffect(() => {
-    if (!terminal) return;
+    if (!terminal) {
+      return;
+    }
+
     const canvas = element.current!;
+
     const provider = terminal.registerLinkProvider(
       terminalFileLinks(
         terminal,
@@ -121,36 +129,53 @@ export function TerminalView({
         () => canvas.removeAttribute("title"),
       ),
     );
+
     return () => provider.dispose();
   }, [terminal, deviceId, workspaceId, workspacePath, t]);
+
   const preflight = useRef(false);
   const [notice, setNotice] = useState<unknown>();
   const [searchOpen, setSearchOpen] = useState(false);
   const [contextSelection, setContextSelection] = useState("");
   const [copyNotice, setCopyNotice] = useState<object>();
+
   useEffect(() => {
-    if (!copyNotice) return;
+    if (!copyNotice) {
+      return;
+    }
+
     const timer = window.setTimeout(() => setCopyNotice(undefined), 1600);
+
     return () => window.clearTimeout(timer);
   }, [copyNotice]);
+
   const contextMenu = useRef<ContextMenuPrimitive.Root.Actions>(null);
+
   const {
     draft,
     text: composeDraft,
     open: composeOpen,
     uploads,
   } = useComposeDraft(deviceId, workspaceId, sessionId);
+
   const composeEditor = draft.editor;
+
   useSyncExternalStore(uploads.subscribe, uploads.snapshot);
   const attachment = uploads.attachmentSummary(draft.target);
   const hasAttachmentProblem = attachment.failed > 0 || attachment.unknown > 0;
+
   useLayoutEffect(() => draft.observeView(() => visible), [draft, visible]);
   useEffect(() => () => draft.setOpen(false), [draft]);
   const [directoryDrop, setDirectoryDrop] = useState(false);
+
   function attachFiles(files: File[]): void {
-    if (!files.length) return;
+    if (!files.length) {
+      return;
+    }
+
     setDirectoryDrop(false);
     openCompose();
+
     void startComposeUpload({
       draft,
       uploads,
@@ -159,28 +184,40 @@ export function TerminalView({
       label: `${deviceName} / ${sessionName} / ${workspacePath}`,
     });
   }
+
   function openCompose(): void {
     flushSync(() => draft.setOpen(true));
     composeEditor.current?.focus();
   }
+
   function composeFromMenu(): void {
     // Mount the target before unmounting the modal menu so finalFocus can find it.
     flushSync(() => draft.setOpen(true));
+
     flushSync(() => {
       contextMenu.current?.close();
       contextMenu.current?.unmount();
     });
+
     composeEditor.current?.focus();
   }
+
   const searchInput = useRef<HTMLInputElement>(null);
   const mobile = useMobile();
   const canPaste = inputAvailable && typeof navigator.clipboard?.readText === "function";
+
   useEffect(() => {
-    if (mobile) contextMenu.current?.close();
+    if (mobile) {
+      contextMenu.current?.close();
+    }
   }, [mobile]);
+
   useEffect(() => {
-    if (!mobile) screens.current?.display?.releaseModifiers();
+    if (!mobile) {
+      screens.current?.display?.releaseModifiers();
+    }
   }, [mobile]);
+
   useEffect(
     () =>
       onCapabilities(sessionId, {
@@ -191,18 +228,27 @@ export function TerminalView({
       }),
     [onCapabilities, sessionId, inputAvailable, terminal, title, searchOpen],
   );
+
   useEffect(() => () => onCapabilities(sessionId, undefined), [onCapabilities, sessionId]);
   const [recovering, setRecovering] = useState(false);
   const operations = useRef(new AbortController());
+
   useEffect(() => {
     operations.current = new AbortController();
+
     return () => operations.current.abort();
   }, []);
+
   function redisplay(scope: "retained" | "screen" = "retained") {
     const current = screens.current;
-    if (!webCompatible() || preflight.current || !current || current.connecting) return;
+
+    if (!webCompatible() || preflight.current || !current || current.connecting) {
+      return;
+    }
+
     preflight.current = true;
     const signal = operations.current.signal;
+
     void api("/api/session", { signal })
       .then(() => {
         if (
@@ -210,104 +256,162 @@ export function TerminalView({
           screens.current !== current ||
           !webCompatible() ||
           current.display?.state.status === "ready"
-        )
+        ) {
           return;
+        }
+
         setNotice("");
         current.restore(scope);
       })
       .catch((error: unknown) => {
-        if (!signal.aborted && screens.current === current) setNotice(error);
+        if (!signal.aborted && screens.current === current) {
+          setNotice(error);
+        }
       })
       .finally(() => {
         preflight.current = false;
       });
   }
+
   useImperativeHandle(ref, () => ({
     redraw: () => void redraw(),
     fontSize: (delta) => screens.current?.display?.changeFontSize(delta),
     focus: () => screens.current?.display?.focus(),
     search: () => {
-      if (!terminal) return;
+      if (!terminal) {
+        return;
+      }
+
       setSearchOpen(true);
       searchInput.current?.focus();
     },
   }));
+
   async function recover(): Promise<void> {
     const signal = operations.current.signal;
     const display = screens.current?.display;
+
     onRequestFocus();
     setRecovering(true);
     try {
       let session = await rpc(deviceId, "sessions.recover", { workspaceId, sessionId }, signal);
+
       while (!signal.aborted && session.webStatus === "recovering") {
         await new Promise((resolve) => setTimeout(resolve, 500));
         const result = await rpc(deviceId, "sessions.list", { workspaceId }, signal);
         const current = result.sessions.find((value) => value.id === sessionId);
-        if (!current) throw new ApiError("not_found", "Terminal session is no longer registered");
+
+        if (!current) {
+          throw new ApiError("not_found", "Terminal session is no longer registered");
+        }
+
         session = current;
       }
-      if (signal.aborted || screens.current?.display !== display) return;
-      if (session.webStatus !== "available")
+
+      if (signal.aborted || screens.current?.display !== display) {
+        return;
+      }
+
+      if (session.webStatus !== "available") {
         throw new Error(session.webReason ?? "Terminal recovery failed");
+      }
+
       redisplay();
     } catch (error) {
-      if (!signal.aborted && screens.current?.display === display) setNotice(error);
+      if (!signal.aborted && screens.current?.display === display) {
+        setNotice(error);
+      }
     } finally {
-      if (!signal.aborted) setRecovering(false);
+      if (!signal.aborted) {
+        setRecovering(false);
+      }
     }
   }
+
   async function redraw(): Promise<void> {
     const signal = operations.current.signal;
+
     setNotice("");
     try {
       await rpc(deviceId, "sessions.redraw", { workspaceId, sessionId }, signal);
     } catch (error) {
-      if (!signal.aborted) setNotice(error);
+      if (!signal.aborted) {
+        setNotice(error);
+      }
     }
   }
+
   const currentSessionName = useEffectEvent(() => sessionName);
+
   useEffect(() => {
     const previous = retained.get(sessionId)?.screens;
+
     const current =
       previous ??
       new TerminalScreens(element.current!, { deviceId, workspaceId, sessionId }, setSnapshot);
+
     retained.set(sessionId, { name: currentSessionName(), screens: current });
-    if (previous) current.attach(element.current!, setSnapshot);
+    if (previous) {
+      current.attach(element.current!, setSnapshot);
+    }
+
     screens.current = current;
+
     return () => {
       screens.current = undefined;
       current.detach();
     };
   }, [deviceId, workspaceId, sessionId, retained]);
+
   useEffect(() => {
     screens.current?.context({ visible: visible && compatible });
   }, [visible, compatible]);
+
   useLayoutEffect(() => {
-    if (state.status === "ready") screens.current?.display?.syncViewportAndInput();
+    if (state.status === "ready") {
+      screens.current?.display?.syncViewportAndInput();
+    }
   }, [terminal, state.status]);
+
   useEffect(() => {
-    if (sessionMissing && state.status === "error") screens.current?.display?.sessionMissing();
+    if (sessionMissing && state.status === "error") {
+      screens.current?.display?.sessionMissing();
+    }
   }, [sessionMissing, state.status]);
+
   useEffect(() => {
     Terminal.strings.promptLabel = t(($) => $.terminal.inputLabel);
     Terminal.strings.tooMuchOutput = t(($) => $.terminal.tooMuchOutput);
     terminal?.textarea?.setAttribute("aria-label", Terminal.strings.promptLabel);
     element.current?.removeAttribute("title");
   }, [terminal, t]);
+
   useEffect(() => {
     screens.current?.display?.configureKeyboard({ mobile });
   }, [terminal, mobile]);
+
   async function paste() {
     const current = screens.current?.inputDisplayFor(terminal);
-    if (!current) return;
+
+    if (!current) {
+      return;
+    }
+
     try {
-      if (!mobile) current.focus();
+      if (!mobile) {
+        current.focus();
+      }
+
       const text = await navigator.clipboard.readText();
-      if (screens.current?.inputDisplayFor(terminal) === current) current.paste(text);
+
+      if (screens.current?.inputDisplayFor(terminal) === current) {
+        current.paste(text);
+      }
     } catch (error) {
       setNotice(error);
     }
   }
+
   async function copySelection() {
     try {
       await copyText(contextSelection);
@@ -316,19 +420,29 @@ export function TerminalView({
       setNotice(error);
     }
   }
+
   const auxiliary = useCallback(
     (value: string, modifiers?: Modifiers) => {
       const display = screens.current?.inputDisplayFor(terminal);
-      if (!display) return;
+
+      if (!display) {
+        return;
+      }
+
       display.key(value, modifiers);
-      if (!mobile) display.focus();
+      if (!mobile) {
+        display.focus();
+      }
     },
     [mobile, terminal],
   );
+
   const noticeBatch = attachment.batch;
+
   const attachmentLabel =
     attachmentResultLabel(t, attachment) ??
     t(($) => $.files.attaching, { count: attachment.pending });
+
   const attachmentNotice = directoryDrop ? (
     <div role="status">
       <button
@@ -354,6 +468,7 @@ export function TerminalView({
       {attachmentLabel}
     </button>
   ) : undefined;
+
   return (
     <section
       data-program-copy={programCopy ? "" : undefined}
@@ -361,27 +476,42 @@ export function TerminalView({
       aria-label={t(($) => $.terminal.display)}
       onPasteCapture={(event) => {
         const files = pastedFiles(event.clipboardData);
-        if (!files) return;
+
+        if (!files) {
+          return;
+        }
+
         event.preventDefault();
         event.stopPropagation();
         attachFiles(files);
       }}
       onDragOver={(event) => {
-        if (hasFiles(event.dataTransfer)) event.preventDefault();
+        if (hasFiles(event.dataTransfer)) {
+          event.preventDefault();
+        }
       }}
       onDrop={(event) => {
         const dropped = droppedFiles(event.dataTransfer);
-        if (dropped.kind === "text") return;
+
+        if (dropped.kind === "text") {
+          return;
+        }
+
         event.preventDefault();
         event.stopPropagation();
         setDirectoryDrop(false);
         if (dropped.kind === "directory") {
           openCompose();
           setDirectoryDrop(true);
-        } else attachFiles(dropped.files);
+        } else {
+          attachFiles(dropped.files);
+        }
       }}
       onKeyDownCapture={(event) => {
-        if (!isComposeShortcut(event) || event.nativeEvent.isComposing) return;
+        if (!isComposeShortcut(event) || event.nativeEvent.isComposing) {
+          return;
+        }
+
         event.preventDefault();
         event.stopPropagation();
         openCompose();
@@ -414,7 +544,9 @@ export function TerminalView({
           actionsRef={contextMenu}
           disabled={mobile}
           onOpenChange={(open) => {
-            if (open) setContextSelection(terminal?.getSelection() ?? "");
+            if (open) {
+              setContextSelection(terminal?.getSelection() ?? "");
+            }
           }}
         >
           <ContextMenuPrimitive.Trigger
@@ -425,11 +557,15 @@ export function TerminalView({
                 className="relative min-h-0 min-w-0 flex-1"
                 onMouseDownCapture={(event) => {
                   // The enabled desktop menu owns this gesture, including in mouse-mode programs.
-                  if (!mobile && event.button === 2) event.stopPropagation();
+                  if (!mobile && event.button === 2) {
+                    event.stopPropagation();
+                  }
                 }}
                 onMouseMoveCapture={(event) => {
                   // Mouse reports count as input in xterm and would clear the local selection.
-                  if (event.buttons === 0 && terminal?.hasSelection()) event.stopPropagation();
+                  if (event.buttons === 0 && terminal?.hasSelection()) {
+                    event.stopPropagation();
+                  }
                 }}
               />
             }
@@ -479,8 +615,11 @@ export function TerminalView({
               inputRef={searchInput}
               onClose={() => {
                 setSearchOpen(false);
-                if (terminal?.options.disableStdin) terminal.focus();
-                else screens.current?.display?.activateKeyboard();
+                if (terminal?.options.disableStdin) {
+                  terminal.focus();
+                } else {
+                  screens.current?.display?.activateKeyboard();
+                }
               }}
             />,
             searchHost,
@@ -550,7 +689,9 @@ export function TerminalView({
             <IconButton
               label={t(($) => $.terminal.bottom)}
               onPointerDown={(event) => {
-                if (event.pointerType === "mouse") event.preventDefault();
+                if (event.pointerType === "mouse") {
+                  event.preventDefault();
+                }
               }}
               onClick={() => screens.current?.display?.scrollToBottom()}
             >
@@ -585,7 +726,10 @@ export function TerminalView({
             inputAvailable
               ? (enter) => {
                   // Compose sends through RPC, so it must check Display's input gate here.
-                  if (!screens.current?.inputDisplayFor(terminal)) return Promise.resolve(false);
+                  if (!screens.current?.inputDisplayFor(terminal)) {
+                    return Promise.resolve(false);
+                  }
+
                   return draft.send(enter);
                 }
               : undefined
@@ -595,7 +739,9 @@ export function TerminalView({
             draft.setOpen(false);
             setDirectoryDrop(false);
             // Keep the phone keyboard closed so it does not cover the program's reply.
-            if (!mobile) screens.current?.display?.focus();
+            if (!mobile) {
+              screens.current?.display?.focus();
+            }
           }}
         />
       )}

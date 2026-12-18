@@ -48,6 +48,7 @@ export function NavigationPeek(props: NavigationPeekProps) {
   const reader = useRef<ReadOnlyReaderHandle>(null);
   const { selected, deviceId, workspaceId, store } = props;
   const draft = store.find({ deviceId, workspaceId, path: selected.path }, props.draftId);
+
   const body = (
     <>
       <div
@@ -126,13 +127,17 @@ export function NavigationPeek(props: NavigationPeekProps) {
       </div>
     </>
   );
+
   const title = t(($) => $.files.peekTitle, { query: props.query });
-  if (mobile)
+
+  if (mobile) {
     return (
       <Dialog
         open
         onOpenChange={(open) => {
-          if (!open) props.onClose();
+          if (!open) {
+            props.onClose();
+          }
         }}
       >
         <DialogContent
@@ -147,6 +152,8 @@ export function NavigationPeek(props: NavigationPeekProps) {
         </DialogContent>
       </Dialog>
     );
+  }
+
   return (
     <section
       aria-label={title}
@@ -166,15 +173,20 @@ function DraftPreview({
   reader: React.RefObject<ReadOnlyReaderHandle | null>;
 }) {
   const { t } = useTranslation();
+
   useDraftVersion(props.store, draft);
   const text = draft.state!.doc;
+
   useLayoutEffect(
     () =>
       props.store.subscribeTransactions((changed, transactions) => {
-        if (changed === draft && transactions) reader.current?.applyTransactions(transactions);
+        if (changed === draft && transactions) {
+          reader.current?.applyTransactions(transactions);
+        }
       }),
     [props.store, draft, reader],
   );
+
   return (
     <>
       {isDirty(draft) && (
@@ -198,6 +210,7 @@ function DiskPreview(
   const device = connection.devices?.find((entry) => entry.id === deviceId);
   const deviceState = deviceDisplayState(device, connection.status);
   const [loaded, setLoaded] = useState<DiskText>();
+
   const { error } = useRead({
     enabled: props.visible && deviceState.operable,
     resource: deviceFilesResource(deviceId),
@@ -207,6 +220,7 @@ function DiskPreview(
       setLoaded(value);
     },
   });
+
   return (
     <>
       {!!error && (
@@ -243,6 +257,7 @@ function PreviewText({
   reader: React.RefObject<ReadOnlyReaderHandle | null>;
 }) {
   const { t } = useTranslation();
+
   const location = useMemo(() => {
     const found =
       target.source === "draft"
@@ -253,6 +268,7 @@ function PreviewText({
               byteColumn: target.byteColumn,
               wholeWord: true,
             });
+
     return {
       line: found?.line ?? 1,
       column: found?.column,
@@ -261,6 +277,7 @@ function PreviewText({
       align: group === "definitions" ? ("start" as const) : ("center" as const),
     };
   }, [target, missing, query, raw, group]);
+
   return (
     <ReadOnlyReader
       ref={reader}

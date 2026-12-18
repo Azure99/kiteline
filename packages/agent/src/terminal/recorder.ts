@@ -30,6 +30,7 @@ interface Pending {
   readOnly: boolean;
   onReply?: (reply: Reply) => void;
 }
+
 interface Instance {
   ready: Promise<void>;
   done: Promise<void>;
@@ -43,10 +44,12 @@ interface Instance {
   pending: Map<string, Pending>;
   failure?: string;
 }
+
 export interface Creation {
   result: Promise<TerminalIdentity>;
   cancel: () => Promise<void>;
 }
+
 interface RecorderEvents {
   message(message: RecorderMessage): void;
   exit(reason: string): void;
@@ -59,20 +62,29 @@ export class Recorder {
     private config: RecorderConfig,
     private readonly events: RecorderEvents,
   ) {}
+
   get available() {
     return !!this.instance?.writer && !this.instance.stopping;
   }
+
   get pid() {
     return this.instance?.job?.pid ?? this.instance?.child?.pid;
   }
+
   private async ensure(): Promise<Instance> {
-    if (this.closing) throw new AppError("cancelled", "Terminal recorder is closing");
+    if (this.closing) {
+      throw new AppError("cancelled", "Terminal recorder is closing");
+    }
+
     if (this.instance?.stopping) {
       await this.instance.done;
+
       return this.ensure();
     }
+
     if (!this.instance) {
       let finish!: () => void;
+
       const instance: Instance = {
         ready: Promise.resolve(),
         done: new Promise<void>((resolve) => (finish = resolve)),
@@ -81,18 +93,26 @@ export class Recorder {
         stopping: false,
         pending: new Map(),
       };
+
       this.instance = instance;
+
       instance.ready = this.launch(instance).catch((error: unknown) => {
         instance.failure = asError(error).message;
         this.exited(instance);
         throw error;
       });
     }
+
     const instance = this.instance;
+
     await instance.ready;
-    if (instance.stopping) throw new AppError("recording_unavailable", "Terminal recorder exited");
+    if (instance.stopping) {
+      throw new AppError("recording_unavailable", "Terminal recorder exited");
+    }
+
     return instance;
   }
+
   private async launch(instance: Instance): Promise<void> {
     const args = [recorderEntry, "--agent", JSON.stringify(this.config)];
     let stdin: Writable;
@@ -100,8 +120,10 @@ export class Recorder {
     let stderr: Readable;
     let exited: Promise<{ code: number | null | undefined; signal?: NodeJS.Signals | null }>;
     let stopProcessGroup: () => Promise<void>;
+
     if (process.platform === "win32") {
       const job = await spawnJob(process.execPath, args, { env: internalNodeEnvironment() });
+
       instance.job = job;
       stdin = job.stdin!;
       stdout = job.stdout!;
@@ -110,38 +132,52 @@ export class Recorder {
       stopProcessGroup = () => job.stop();
     } else {
       const child = spawn(process.execPath, args, { stdio: "pipe", detached: true });
+
       instance.child = child;
       ({ stdin, stdout, stderr } = child);
+
       child.on("error", (error) => {
         instance.failure = error.message;
       });
+
       exited = new Promise((resolve) => {
         child.once("exit", (code, signal) => resolve({ code, signal }));
       });
+
       stopProcessGroup = async () => {
         const pid = child.pid!;
+
         try {
           process.kill(-pid, "SIGKILL");
         } catch (error) {
           const code = error instanceof Error && "code" in error ? error.code : undefined;
-          if (code !== "ESRCH")
+
+          if (code !== "ESRCH") {
             console.error("Could not terminate the terminal recorder process group:", error);
+          }
         }
+
         await waitForGroup(pid, (error) =>
           console.error("Could not inspect the terminal recorder process group:", error),
         );
       };
+
       child.on("close", (code, signal) => {
-        if (child.pid === undefined) this.exited(instance, code, signal);
+        if (child.pid === undefined) {
+          this.exited(instance, code, signal);
+        }
       });
     }
+
     const drained = Promise.all([
       finished(stdout, { writable: false, cleanup: true }),
       finished(stderr, { writable: false, cleanup: true }),
     ]);
+
     void drained.catch(() => {});
     let code: number | null | undefined;
     let signal: NodeJS.Signals | null | undefined;
+
     void (async () => {
       ({ code, signal } = await exited);
       instance.stopping = true;
@@ -153,24 +189,32 @@ export class Recorder {
         instance.failure = String(error);
       })
       .finally(() => this.exited(instance, code, signal));
+
     instance.writer = new JsonWriter(stdin);
     stderr.on("data", (data: Buffer) => process.stderr.write(data));
     stdin.on("error", () => {});
+
     readLines(
       stdout,
       (line) => {
-        if (this.instance !== instance) return;
+        if (this.instance !== instance) {
+          return;
+        }
+
         const message = JSON.parse(line.toString()) as RecorderMessage;
+
         if (message.type === "reply") {
           const pending = instance.pending.get(message.reply.id);
+
           if (pending) {
             instance.pending.delete(message.reply.id);
             clearTimeout(pending.timer);
             pending.onReply?.(message.reply);
-            if (message.reply.outcome === "succeeded") pending.resolve(message.reply.result);
-            else if (message.reply.outcome === "failed")
+            if (message.reply.outcome === "succeeded") {
+              pending.resolve(message.reply.result);
+            } else if (message.reply.outcome === "failed") {
               pending.reject(new AppError(message.reply.error.code, message.reply.error.message));
-            else
+            } else {
               pending.reject(
                 new OperationError(
                   message.reply.error.code,
@@ -179,8 +223,11 @@ export class Recorder {
                   message.reply.result,
                 ),
               );
+            }
           }
-        } else this.events.message(message);
+        } else {
+          this.events.message(message);
+        }
       },
       (error) => {
         instance.failure = error.message;
@@ -188,15 +235,20 @@ export class Recorder {
       },
     );
   }
+
   private exited(
     instance: Instance,
     code: number | null = null,
     signal: NodeJS.Signals | null = null,
   ): void {
-    if (instance.finished) return;
+    if (instance.finished) {
+      return;
+    }
+
     instance.finished = true;
     instance.stopping = true;
     instance.writer?.close();
+
     const reason =
       instance.failure?.trim() ||
       (signal
@@ -204,41 +256,57 @@ export class Recorder {
         : code !== null
           ? `Terminal recorder exited with code ${code}`
           : "Terminal recorder exited");
+
     console.error(reason);
     for (const pending of instance.pending.values()) {
       clearTimeout(pending.timer);
+
       pending.reject(
         pending.readOnly
           ? new AppError("recording_unavailable", reason)
           : new OperationError("recording_unavailable", reason, "unknown"),
       );
     }
+
     instance.pending.clear();
     this.instance = undefined;
     this.events.exit(reason);
     instance.finish();
   }
+
   async request<T>(message: RecorderCall): Promise<T> {
     return this.call<T>(await this.ensure(), message);
   }
+
   async endSession(
     sessionId: string,
     options: { terminateProgram?: () => Promise<void> } = {},
   ): Promise<void> {
     const instance = this.instance;
-    if (!instance) return;
+
+    if (!instance) {
+      return;
+    }
+
     let receipt: Reply | undefined;
     let termination: Promise<void> | undefined;
     const terminateProgram = options.terminateProgram;
+
     const terminate = terminateProgram
       ? (): Promise<void> => (termination ??= terminateProgram())
       : undefined;
+
     const finishStopping = async (): Promise<void> => {
-      if (terminate) await terminate();
+      if (terminate) {
+        await terminate();
+      }
+
       // The instance is unavailable for writes before its buffered end results finish draining.
       await instance.done;
     };
+
     let failure: { error: unknown } | undefined;
+
     try {
       await instance.ready;
       if (!instance.stopping) {
@@ -253,39 +321,64 @@ export class Recorder {
     } catch (error) {
       failure = { error };
     }
+
     try {
       if (instance.stopping) {
         await finishStopping();
+
         return;
       }
+
       if (failure) {
         const { error } = failure;
+
         if (!receipt) {
           if (!terminate && error instanceof AppError && error.code === "recording_unavailable") {
-            if (!(error instanceof OperationError) || error.outcome === "failed") return;
+            if (!(error instanceof OperationError) || error.outcome === "failed") {
+              return;
+            }
           }
+
           // A missing acknowledgement cannot authorize termination after a definite send failure.
           throw error;
         }
-        if (receipt.outcome === "failed" && receipt.error.code === "recording_unavailable") return;
-        if (receipt.outcome === "failed" || !terminate) throw error;
+
+        if (receipt.outcome === "failed" && receipt.error.code === "recording_unavailable") {
+          return;
+        }
+
+        if (receipt.outcome === "failed" || !terminate) {
+          throw error;
+        }
+
         await terminate();
       }
     } finally {
-      if (termination) await termination;
+      if (termination) {
+        await termination;
+      }
     }
-    if (instance.stopping) await finishStopping();
+
+    if (instance.stopping) {
+      await finishStopping();
+    }
   }
+
   create(message: CreateTerminal): Creation {
     const instance = this.ensure();
     const id = randomUUID();
+
     return {
       result: instance.then((owner) =>
         this.call<TerminalIdentity>(owner, { type: "create", ...message }, id),
       ),
       cancel: async () => {
         const owner = await instance.catch(() => undefined);
-        if (!owner || owner.finished) return;
+
+        if (!owner || owner.finished) {
+          return;
+        }
+
         try {
           await this.call(owner, {
             type: "cancelCreate",
@@ -299,6 +392,7 @@ export class Recorder {
       },
     };
   }
+
   private call<T>(
     instance: Instance,
     message: RecorderCall,
@@ -319,9 +413,12 @@ export class Recorder {
                   instance.pending.delete(id);
                   reject(error);
                 });
+
                 return;
               }
+
               instance.pending.delete(id);
+
               reject(
                 new OperationError(
                   "timeout",
@@ -330,6 +427,7 @@ export class Recorder {
                 ),
               );
             }, limits.interactionTimeout);
+
       instance.pending.set(id, {
         resolve: (value) => resolve(value as T),
         reject,
@@ -337,6 +435,7 @@ export class Recorder {
         readOnly: message.type === "snapshot" || message.type === "wait",
         onReply: callbacks?.onReply,
       });
+
       try {
         this.write(instance, { ...message, id } as RecorderRequest);
       } catch (error) {
@@ -346,37 +445,65 @@ export class Recorder {
       }
     });
   }
+
   private write(instance: Instance, message: RecorderRequest) {
-    if (instance.stopping || !instance.writer)
+    if (instance.stopping || !instance.writer) {
       throw new AppError("recording_unavailable", "Terminal recorder is unavailable");
+    }
+
     const owner = "attachmentId" in message ? message.attachmentId : undefined;
-    if (!instance.writer.send(message, owner))
+
+    if (!instance.writer.send(message, owner)) {
       throw new AppError("limit_exceeded", "Terminal IPC send backlog limit reached");
+    }
   }
+
   send(message: RecorderRequest) {
-    if (!this.instance)
+    if (!this.instance) {
       throw new AppError("recording_unavailable", "Terminal recorder is unavailable");
+    }
+
     this.write(this.instance, message);
   }
+
   detach(sessionId: string, attachmentId: string) {
     this.instance?.writer?.discard(attachmentId);
-    if (this.available) this.send({ type: "detach", sessionId, attachmentId });
+    if (this.available) {
+      this.send({ type: "detach", sessionId, attachmentId });
+    }
   }
+
   private terminate(instance: Instance) {
-    if (instance.job) instance.job.terminate();
-    else instance.child?.kill("SIGKILL");
+    if (instance.job) {
+      instance.job.terminate();
+    } else {
+      instance.child?.kill("SIGKILL");
+    }
   }
+
   private stop(instance: Instance, force = false) {
     instance.stopping = true;
-    if (force) this.terminate(instance);
+    if (force) {
+      this.terminate(instance);
+    }
+
     return (instance.closing ??= (async () => {
       await instance.ready.catch(() => {});
-      if (instance.finished) return;
+      if (instance.finished) {
+        return;
+      }
+
       const deadline = setTimeout(() => this.terminate(instance), limits.interactionTimeout);
+
       instance.writer?.close();
-      if (force) this.terminate(instance);
-      else if (instance.job) instance.job.stdin!.end();
-      else instance.child?.kill("SIGTERM");
+      if (force) {
+        this.terminate(instance);
+      } else if (instance.job) {
+        instance.job.stdin!.end();
+      } else {
+        instance.child?.kill("SIGTERM");
+      }
+
       try {
         await instance.done;
       } finally {
@@ -384,6 +511,7 @@ export class Recorder {
       }
     })());
   }
+
   close() {
     return (this.closing ??= this.instance ? this.stop(this.instance) : Promise.resolve());
   }

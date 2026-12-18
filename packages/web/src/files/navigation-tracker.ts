@@ -18,19 +18,26 @@ type Range = { from: number; to: number };
 
 function unchangedRange(changes: ChangeDesc, range: Range): Range | undefined {
   let touched = false;
+
   changes.iterChangedRanges((from, to) => {
     if (
       (from < range.to && to > range.from) ||
       (from === to && from > range.from && from < range.to)
-    )
+    ) {
       touched = true;
+    }
   });
-  if (touched) return;
+
+  if (touched) {
+    return;
+  }
+
   return { from: changes.mapPos(range.from, 1), to: changes.mapPos(range.to, -1) };
 }
 
 function occurrence(doc: Text, range: Range): NameOccurrence {
   const line = doc.lineAt(range.from);
+
   return {
     ...range,
     line: line.number,
@@ -59,12 +66,18 @@ export class NavigationDocument {
     this.initial = this.current = doc;
     this.changes = ChangeSet.empty(doc.length).desc;
     // A draft first loaded after rg completes is clean and can bind disk hits synchronously.
-    if (doc.toString() === baseText) this.mapDisk = searchPositionMapper(doc, doc, []);
+    if (doc.toString() === baseText) {
+      this.mapDisk = searchPositionMapper(doc, doc, []);
+    }
   }
 
   async prepareDisk(signal: AbortSignal): Promise<ReturnType<typeof searchPositionMapper>> {
-    if (this.mapDisk) return this.mapDisk;
+    if (this.mapDisk) {
+      return this.mapDisk;
+    }
+
     const changes = await diffText(this.baseText, this.initial.toString(), signal);
+
     return searchPositionMapper(Text.of(this.baseText.split("\n")), this.initial, changes);
   }
 
@@ -74,17 +87,27 @@ export class NavigationDocument {
 
   update(transactions: readonly Transaction[], current: Text) {
     for (const transaction of transactions) {
-      if (transaction.startState.doc !== this.current) this.valid = false;
-      if (this.valid && transaction.docChanged)
+      if (transaction.startState.doc !== this.current) {
+        this.valid = false;
+      }
+
+      if (this.valid && transaction.docChanged) {
         this.changes = this.changes.composeDesc(transaction.changes);
+      }
+
       this.current = transaction.newDoc;
     }
-    if (this.current !== current) this.valid = false;
+
+    if (this.current !== current) {
+      this.valid = false;
+    }
   }
 
   invalidate() {
     const changed = this.valid;
+
     this.valid = false;
+
     return changed;
   }
 
@@ -93,13 +116,18 @@ export class NavigationDocument {
   }
 
   local(range: Range): NameOccurrence | undefined {
-    if (!this.valid) return;
+    if (!this.valid) {
+      return;
+    }
+
     const mapped = unchangedRange(this.changes, range);
+
     return mapped && occurrence(this.current, mapped);
   }
 
   disk(match: SearchMatch, query: string) {
     this.findDisk ??= searchPositionFinder(this.baseRaw);
+
     const position = this.mapDisk?.(
       this.findDisk(match.line ?? 1, query, match.ranges?.[0]?.[0], {
         byteColumn: match.byteColumn,
@@ -107,20 +135,29 @@ export class NavigationDocument {
       }),
       query,
     );
+
     // A disk hit that never mapped is still a search result, not a known deleted identity.
-    if (!position) return { status: "unmapped" as const };
+    if (!position) {
+      return { status: "unmapped" as const };
+    }
+
     const from = this.initial.line(position.line).from + position.column;
     const mapped = this.local({ from, to: from + query.length });
+
     return mapped
       ? { status: "mapped" as const, occurrence: mapped, draftId: this.draftId }
       : { status: "missing" as const };
   }
 
   point(position: { line: number; column: number }) {
-    if (!this.valid) return;
+    if (!this.valid) {
+      return;
+    }
+
     const line = this.initial.line(position.line);
     const mapped = this.changes.mapPos(line.from + position.column, 1);
     const currentLine = this.current.lineAt(mapped);
+
     return { line: currentLine.number, column: mapped - currentLine.from };
   }
 }
@@ -149,6 +186,7 @@ export class NavigationTracker implements NavigationPositions {
     selection: Range;
     scroll?: { position: number; offsetX: number; offsetY: number };
   };
+
   private listeners = new Set<() => void>();
   private stopEdits: () => void;
   private stopDrafts: () => void;
@@ -160,37 +198,58 @@ export class NavigationTracker implements NavigationPositions {
   ) {
     // Background drafts can change while rg is pending. Capture their existing states now.
     const origin = store.find({ ...target, path: request.origin.path }, request.origin.draftId);
-    if (origin?.state) this.track(origin);
-    for (const draft of store.snapshot()) {
-      if (this.belongs(draft) && draft.state && !this.files.has(draft.path)) this.track(draft);
+
+    if (origin?.state) {
+      this.track(origin);
     }
+
+    for (const draft of store.snapshot()) {
+      if (this.belongs(draft) && draft.state && !this.files.has(draft.path)) {
+        this.track(draft);
+      }
+    }
+
     this.stopEdits = store.subscribeTransactions((draft, transactions) => {
       const tracked = this.files.get(draft.path);
-      if (!tracked || tracked.draft !== draft) return;
+
+      if (!tracked || tracked.draft !== draft) {
+        return;
+      }
+
       if (transactions) {
         tracked.document.update(transactions, draft.state!.doc);
         const reading = this.reading;
+
         if (reading?.draftId === draft.id) {
           for (const transaction of transactions) {
             const from = transaction.changes.mapPos(reading.selection.from, 1);
+
             reading.selection = {
               from,
               to: Math.max(from, transaction.changes.mapPos(reading.selection.to, -1)),
             };
-            if (reading.scroll)
+
+            if (reading.scroll) {
               reading.scroll.position = transaction.changes.mapPos(reading.scroll.position, 1);
+            }
           }
         }
       } else {
         tracked.document.invalidate();
-        if (this.reading?.draftId === draft.id) this.reading = undefined;
+        if (this.reading?.draftId === draft.id) {
+          this.reading = undefined;
+        }
       }
+
       this.refresh();
     });
+
     this.stopDrafts = store.subscribe(() => {
       let changed = false;
+
       for (const tracked of this.files.values()) {
         const { draft } = tracked;
+
         if (
           !store.has(draft) ||
           draft.path !== tracked.path ||
@@ -198,19 +257,30 @@ export class NavigationTracker implements NavigationPositions {
           draft.state?.doc !== tracked.document.doc
         ) {
           changed = tracked.document.invalidate() || changed;
-          if (this.reading?.draftId === draft.id) this.reading = undefined;
+          if (this.reading?.draftId === draft.id) {
+            this.reading = undefined;
+          }
         }
       }
+
       for (const path of this.paths) {
-        if (this.files.has(path)) continue;
+        if (this.files.has(path)) {
+          continue;
+        }
+
         const draft = store.find({ ...target, path });
+
         if (draft?.state) {
           this.track(draft);
           changed = true;
         }
       }
-      if (changed) this.refresh();
+
+      if (changed) {
+        this.refresh();
+      }
     });
+
     this.refresh();
   }
 
@@ -232,11 +302,15 @@ export class NavigationTracker implements NavigationPositions {
       request: this.request,
       positions: this,
     });
-    for (const listener of this.listeners) listener();
+
+    for (const listener of this.listeners) {
+      listener();
+    }
   }
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
+
     return () => this.listeners.delete(listener);
   };
 
@@ -248,32 +322,60 @@ export class NavigationTracker implements NavigationPositions {
     onResult?: (result: SearchResult | undefined) => void,
   ): Promise<void> {
     const paths = new Set(result?.matches.map((match) => match.path));
+
     io.commit(() => {
-      if (this.disposed) return;
+      if (this.disposed) {
+        return;
+      }
+
       this.result = undefined;
       this.paths = paths;
       for (const path of paths) {
-        if (this.files.has(path)) continue;
+        if (this.files.has(path)) {
+          continue;
+        }
+
         const draft = this.store.find({ ...this.target, path });
-        if (draft?.state) this.track(draft);
+
+        if (draft?.state) {
+          this.track(draft);
+        }
       }
+
       this.refresh();
     });
+
     const mappings: PreparedDiskMapping[] = [];
+
     for (const path of paths) {
       io.signal.throwIfAborted();
       const document = this.disposed ? undefined : this.files.get(path)?.document;
-      if (!document) continue;
+
+      if (!document) {
+        continue;
+      }
+
       const mapping = await document.prepareDisk(io.signal);
+
       mappings.push({ document, mapping });
     }
+
     io.commit(() => {
-      if (this.disposed) return;
-      for (const { document, mapping } of mappings) document.applyDiskMapping(mapping);
+      if (this.disposed) {
+        return;
+      }
+
+      for (const { document, mapping } of mappings) {
+        document.applyDiskMapping(mapping);
+      }
+
       this.result = result;
       for (const path of this.files.keys()) {
-        if (path !== this.request.origin.path && !paths.has(path)) this.files.delete(path);
+        if (path !== this.request.origin.path && !paths.has(path)) {
+          this.files.delete(path);
+        }
       }
+
       this.refresh();
       onResult?.(result);
     });
@@ -299,9 +401,14 @@ export class NavigationTracker implements NavigationPositions {
     const { context, origin } = this.request;
     const document = this.files.get(origin.path)?.document;
     const range = document?.local(context.queryRange);
-    if (!range) return this.missingLocation();
+
+    if (!range) {
+      return this.missingLocation();
+    }
+
     const snapshot = origin.scrollSnapshot;
     const point = snapshot && document?.point(snapshot);
+
     return {
       line: range.line,
       column: range.column + origin.column - context.queryRange.column,
@@ -317,10 +424,15 @@ export class NavigationTracker implements NavigationPositions {
   captureReading(key: string, location: TextLocation) {
     const entry = this.entries.find((candidate) => candidate.key === key);
     const tracked = entry && this.files.get(entry.match.path);
-    if (!entry || !tracked || entry.source !== "draft") return;
+
+    if (!entry || !tracked || entry.source !== "draft") {
+      return;
+    }
+
     const doc = tracked.document.doc;
     const line = doc.line(location.line);
     const scroll = location.scrollSnapshot;
+
     this.reading = {
       key,
       draftId: tracked.draft.id,
@@ -338,13 +450,19 @@ export class NavigationTracker implements NavigationPositions {
 
   entryLocation(key: string, restoreReading = false): TextLocation {
     const entry = this.entries.find((candidate) => candidate.key === key);
-    if (!entry) return this.missingLocation();
+
+    if (!entry) {
+      return this.missingLocation();
+    }
+
     const { match } = entry;
     const reading = this.reading;
+
     if (restoreReading && reading?.key === key && entry.source === "draft") {
       const doc = this.files.get(match.path)!.document.doc;
       const line = doc.lineAt(reading.selection.from);
       const scrollLine = reading.scroll && doc.lineAt(reading.scroll.position);
+
       return {
         line: line.number,
         column: reading.selection.from - line.from,
@@ -361,7 +479,11 @@ export class NavigationTracker implements NavigationPositions {
             : undefined,
       };
     }
-    if (entry.source === "disk" && this.files.has(match.path)) return this.missingLocation();
+
+    if (entry.source === "disk" && this.files.has(match.path)) {
+      return this.missingLocation();
+    }
+
     return {
       line: match.line ?? 1,
       range: match.ranges?.[0],

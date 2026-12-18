@@ -29,7 +29,10 @@ import {
 const linuxPaneOomScoreAdjustment = 500;
 
 function configurationError(line: string): AppError | undefined {
-  if (!/^%config-error(?: |$)/.test(line)) return;
+  if (!/^%config-error(?: |$)/.test(line)) {
+    return;
+  }
+
   return new AppError(recorderStartupCheckFailed, `tmux configuration failed: ${line}`);
 }
 
@@ -41,11 +44,13 @@ interface Pending {
   // its block stays pending until dispose rejects it too.
   consumeReply?: (lines: string[]) => void;
 }
+
 interface CapturedScreen {
   cols: number;
   rows: number;
   data: string;
 }
+
 interface ControlEvents {
   output: (data: Buffer) => void;
   resize: (cols: number, rows: number) => void;
@@ -53,25 +58,37 @@ interface ControlEvents {
   dead: (code: number | null) => void;
   fault: (error: Error) => void;
 }
+
 export function decodeOutput(value: Buffer) {
   const backslashByte = 0x5c;
   const result = Buffer.allocUnsafe(value.length);
   let length = 0;
+
   for (let index = 0; index < value.length; index++) {
     if (value[index] === backslashByte) {
-      if (index + 3 >= value.length) throw new Error("Invalid tmux output escape");
+      if (index + 3 >= value.length) {
+        throw new Error("Invalid tmux output escape");
+      }
+
       // tmux writes a single byte as three octal digits, from 000 through 377.
       const first = value[index + 1]!;
       const second = value[index + 2]!;
       const third = value[index + 3]!;
-      if (first < 48 || first > 51 || second < 48 || second > 55 || third < 48 || third > 55)
+
+      if (first < 48 || first > 51 || second < 48 || second > 55 || third < 48 || third > 55) {
         throw new Error("Invalid tmux output escape");
+      }
+
       result[length++] = ((first - 48) << 6) | ((second - 48) << 3) | (third - 48);
       index += 3;
-    } else result[length++] = value[index]!;
+    } else {
+      result[length++] = value[index]!;
+    }
   }
+
   return result.subarray(0, length);
 }
+
 export class Control {
   private child?: ChildProcessWithoutNullStreams;
   private job?: JobChild;
@@ -96,13 +113,16 @@ export class Control {
     started: number;
     timer?: NodeJS.Timeout;
   }>();
+
   private abort = new AbortController();
   private get disposed(): boolean {
     return this.abort.signal.aborted;
   }
+
   get signal() {
     return this.abort.signal;
   }
+
   schedule = (run: () => void) => {
     const deadline = {
       run,
@@ -110,21 +130,31 @@ export class Control {
       started: Date.now(),
       timer: undefined as NodeJS.Timeout | undefined,
     };
+
     const cancel = () => {
       clearTimeout(deadline.timer);
       this.deadlines.delete(deadline);
     };
+
     const fire = () => {
       cancel();
       run();
     };
+
     deadline.run = fire;
     this.deadlines.add(deadline);
-    if (!this.paused) deadline.timer = setTimeout(fire, deadline.remaining);
+    if (!this.paused) {
+      deadline.timer = setTimeout(fire, deadline.remaining);
+    }
+
     return cancel;
   };
+
   setPaused(paused: boolean) {
-    if (this.paused === paused || this.disposed) return;
+    if (this.paused === paused || this.disposed) {
+      return;
+    }
+
     this.paused = paused;
     for (const deadline of this.deadlines) {
       if (paused) {
@@ -135,17 +165,27 @@ export class Control {
         deadline.timer = setTimeout(deadline.run, deadline.remaining);
       }
     }
-    if (paused) this.stdout?.pause();
-    else {
+
+    if (paused) {
+      this.stdout?.pause();
+    } else {
       this.stdout?.resume();
-      for (const resume of this.resumed) resume();
+      for (const resume of this.resumed) {
+        resume();
+      }
+
       this.resumed.clear();
     }
   }
+
   waitReadable() {
-    if (!this.paused || this.disposed) return Promise.resolve();
+    if (!this.paused || this.disposed) {
+      return Promise.resolve();
+    }
+
     return new Promise<void>((resolve) => this.resumed.add(resolve));
   }
+
   constructor(
     private options: TerminalSource,
     private events: ControlEvents,
@@ -160,33 +200,51 @@ export class Control {
       throw this.abort.signal.reason;
     }));
   }
+
   private async initialize(): Promise<TerminalIdentity> {
     const o = this.options;
     const creating = o.type === "create";
     const { config } = sessionFiles(dirname(o.socket));
-    if (creating && process.platform !== "win32")
+
+    if (creating && process.platform !== "win32") {
       await writeFile(config, terminalPreset(o), { mode: 0o600 });
-    if (this.disposed) throw new AppError("cancelled", "Terminal creation interrupted");
+    }
+
+    if (this.disposed) {
+      throw new AppError("cancelled", "Terminal creation interrupted");
+    }
+
     const started = this.expect(
       creating
         ? (lines) => {
             // Prestarted tmux can report config errors inside new-session's successful reply.
             for (const line of lines.slice(1)) {
               const error = configurationError(line);
-              if (error) throw error;
+
+              if (error) {
+                throw error;
+              }
             }
           }
         : undefined,
     );
+
     void started.catch(() => {});
     let shell: string[] = [];
+
     if (o.type === "create") {
-      if (o.command === undefined) shell = [o.shell, "-l"];
-      else shell = [o.shell, "-lc", o.command];
+      if (o.command === undefined) {
+        shell = [o.shell, "-l"];
+      } else {
+        shell = [o.shell, "-lc", o.command];
+      }
     }
+
     let pane: string[];
-    if (process.platform === "win32") pane = paneCommand(o.socket);
-    else if (process.platform === "linux")
+
+    if (process.platform === "win32") {
+      pane = paneCommand(o.socket);
+    } else if (process.platform === "linux") {
       pane = [
         "/bin/sh",
         "-c",
@@ -194,7 +252,10 @@ export class Control {
         "kiteline-pane",
         ...shell,
       ];
-    else pane = shell;
+    } else {
+      pane = shell;
+    }
+
     const command = creating
       ? [
           "new-session",
@@ -213,11 +274,17 @@ export class Control {
           ...pane.map((value) => value.replace(/;$/, "\\;")),
         ]
       : ["attach-session", "-f", "flow-control", "-E", "-t", tmuxSession];
-    if (!creating) this.identity = o;
+
+    if (!creating) {
+      this.identity = o;
+    }
+
     let stdout;
     let stderr;
+
     if (process.platform === "win32") {
       const args = ["-N", "-S", msysPath(o.socket), "-f", msysPath(config), "-u", "-C", ...command];
+
       this.job = await spawnJob(
         join(msysDirectory, "usr/bin/script.exe"),
         [
@@ -230,15 +297,20 @@ export class Control {
         ],
         { cwd: creating ? o.workspacePath : undefined, env: tmuxEnvironment() },
       );
+
       const job = this.job;
+
       this.stdin = job.stdin!;
       stdout = job.stdout!;
       stderr = job.stderr!;
+
       const drained = Promise.all([
         finished(stdout, { writable: false, cleanup: true }),
         finished(stderr, { writable: false, cleanup: true }),
       ]);
+
       void drained.catch(() => {});
+
       this.stopped = (async () => {
         await job.exited;
         this.fail(new Error(this.stderr.text().trim() || "tmux control connection closed"));
@@ -254,10 +326,12 @@ export class Control {
         env: { ...tmuxEnvironment(), ...(creating ? terminalIdentityEnvironment(o) : {}) },
         stdio: "pipe",
       });
+
       this.stdin = this.child.stdin;
       stdout = this.child.stdout;
       stderr = this.child.stderr;
       this.child.on("error", (error) => this.fail(error));
+
       this.stopped = new Promise<void>((resolve) => {
         this.child!.on("close", () => {
           this.fail(new Error(this.stderr.text().trim() || "tmux control connection closed"));
@@ -265,72 +339,104 @@ export class Control {
         });
       });
     }
+
     this.stdin.on("error", (error) => this.fail(error));
+
     stderr.on("data", (data: Buffer) => {
       this.stderr.append(data);
     });
+
     this.stdout = stdout;
+
     readLines(
       stdout,
       (line) => this.line(line),
       (error) => this.fail(error),
     );
+
     if (this.disposed) {
       this.terminate();
       throw new AppError("cancelled", "Terminal creation interrupted");
     }
+
     const output = await started;
+
     const identity = creating
       ? output
       : await this.command(`display-message -p -t ${tmuxSession} '#{pane_id} #{window_id}'`);
+
     const match = /^(%\d+) (@\d+)$/.exec(identity[0] ?? "");
-    if (!match) throw new Error("tmux did not return the terminal identity");
+
+    if (!match) {
+      throw new Error("tmux did not return the terminal identity");
+    }
+
     this.identity = {
       socket: o.socket,
       paneId: match[1]!,
       windowId: match[2]!,
     };
+
     await this.command("display-message -p '#{client_flags}'", (flags) => {
-      if (!flags[0]?.split(",").includes("flow-control"))
+      if (!flags[0]?.split(",").includes("flow-control")) {
         throw new AppError(
           recorderStartupCheckFailed,
           "tmux control client is missing the flow-control flag",
         );
+      }
     });
+
     await this.command(`refresh-client -B 'life:%*:${this.lifeFormat}'`);
+
     const life = await this.command(
       `display-message -p -t ${this.identity.paneId} '${this.lifeFormat}'`,
     );
+
     this.abort.signal.throwIfAborted();
     this.life(life[0] ?? "");
     this.initializing = false;
-    if (this.initialDeath !== undefined) this.events.dead(this.initialDeath);
+    if (this.initialDeath !== undefined) {
+      this.events.dead(this.initialDeath);
+    }
+
     return this.identity;
   }
+
   async capture(): Promise<void> {
-    if (this.disposed) throw new AppError("recording_unavailable", "Recording interrupted");
+    if (this.disposed) {
+      throw new AppError("recording_unavailable", "Recording interrupted");
+    }
+
     const pane = this.identity!.paneId;
     let fields: number[] = [];
+
     const state = this.expect((format) => {
       const values = format[0]?.split(" ").map(Number);
-      if (!values || values.length !== 7 || values.some((value) => !Number.isSafeInteger(value)))
+
+      if (!values || values.length !== 7 || values.some((value) => !Number.isSafeInteger(value))) {
         throw new AppError("io_error", "Could not read the existing terminal screen");
+      }
+
       fields = values;
     });
+
     const screen = this.expect((lines) => {
       const [cols, rows, alternate, cursorX, cursorY, cursorVisible, applicationCursor] = fields;
       const resetTerminal = "\x1bc";
       const restoreBuffer = alternate ? "\x1b[?1049h" : "";
       const disableWrapping = "\x1b[?7l";
+
       // Position each row directly, including the last row, so recovery cannot scroll it away.
       const restoreRows = lines
         .slice(0, rows)
         .map((line, index) => `\x1b[${index + 1};1H${line}\x1b[0m`)
         .join("");
+
       const enableWrapping = "\x1b[?7h";
       const restoreCursor = `\x1b[${cursorY! + 1};${cursorX! + 1}H`;
       const restoreCursorVisibility = `\x1b[?25${cursorVisible ? "h" : "l"}`;
       const restoreCursorKeys = `\x1b[?1${applicationCursor ? "h" : "l"}`;
+
       // Restore before readLines delivers notifications following this reply in the same chunk.
       this.events.restore({
         cols: cols!,
@@ -345,20 +451,26 @@ export class Control {
           restoreCursorVisibility +
           restoreCursorKeys,
       });
+
       this.captured = true;
     });
+
     const completed = Promise.all([state, screen]);
+
     this.stdin!.write(
       `display-message -p -t ${pane} '#{pane_width} #{pane_height} #{alternate_on} #{cursor_x} #{cursor_y} #{cursor_flag} #{keypad_cursor_flag}' ; ` +
         `capture-pane -p -e -t ${pane}\n`,
     );
+
     await completed;
   }
+
   private expect(consumeReply?: (lines: string[]) => void): Promise<string[]> {
     return new Promise<string[]>((resolve, reject) => {
       const cancel = this.schedule(() =>
         this.fail(new AppError("timeout", "tmux control command timed out")),
       );
+
       this.pending.push({
         resolve,
         reject,
@@ -367,123 +479,203 @@ export class Control {
       });
     });
   }
+
   command(value: string, consumeReply?: (lines: string[]) => void): Promise<string[]> {
-    if (this.disposed)
+    if (this.disposed) {
       return Promise.reject(new AppError("recording_unavailable", "Recording interrupted"));
+    }
+
     const result = this.expect(consumeReply);
+
     this.stdin!.write(value + "\n");
+
     return result;
   }
+
   async resize(cols: number, rows: number, signal?: AbortSignal) {
-    if (!this.identity) throw new AppError("busy", "Terminal is still being created");
+    if (!this.identity) {
+      throw new AppError("busy", "Terminal is still being created");
+    }
+
     await this.command(`select-window -t ${this.identity.windowId}`);
     signal?.throwIfAborted();
     await this.command(`refresh-client -C ${cols}x${rows}`);
   }
+
   private get lifeFormat(): string {
     return process.platform === "win32" ? "#{pane_dead}" : "#{pane_dead} #{pane_dead_status}";
   }
+
   private life(value: string): void {
     const state = readPaneLife(this.options.socket, value);
+
     if (state && !state.alive) {
-      if (this.initializing) this.initialDeath = state.exitCode;
-      else this.events.dead(state.exitCode);
+      if (this.initializing) {
+        this.initialDeath = state.exitCode;
+      } else {
+        this.events.dead(state.exitCode);
+      }
     }
   }
+
   private line(line: Buffer): void {
-    if (this.disposed) return;
+    if (this.disposed) {
+      return;
+    }
+
     const text = line.toString("utf8");
+
     if (this.block) {
       const block = this.block;
+
       if (text === `%end ${block.guard}` || text === `%error ${block.guard}`) {
         const error = text.startsWith("%error ")
           ? new AppError("command_failed", block.lines.join("\n"))
           : undefined;
-        if (error && this.initializing) throw error;
+
+        if (error && this.initializing) {
+          throw error;
+        }
+
         if (block.pending.consumeReply) {
-          if (error) throw error;
+          if (error) {
+            throw error;
+          }
+
           block.pending.consumeReply(block.lines);
         }
+
         this.block = undefined;
         block.pending.cancel();
-        if (error) block.pending.reject(error);
-        else block.pending.resolve(block.lines);
+        if (error) {
+          block.pending.reject(error);
+        } else {
+          block.pending.resolve(block.lines);
+        }
       } else {
         block.bytes += line.length;
-        if (block.bytes > limits.controlMessageBytes)
+        if (block.bytes > limits.controlMessageBytes) {
           throw new AppError("limit_exceeded", "tmux command result exceeds the size limit");
+        }
+
         block.lines.push(text);
       }
+
       return;
     }
+
     const configError = configurationError(text);
-    if (configError) throw configError;
+
+    if (configError) {
+      throw configError;
+    }
+
     const beginPrefix = "%begin ";
+
     if (text.startsWith(beginPrefix)) {
       const pending = this.pending.shift();
-      if (!pending) throw new Error("tmux command stream lost its request boundary");
+
+      if (!pending) {
+        throw new Error("tmux command stream lost its request boundary");
+      }
+
       this.block = { guard: text.slice(beginPrefix.length), lines: [], bytes: 0, pending };
+
       return;
     }
+
     const output = /^%output (%\d+) /.exec(text);
+
     if (output) {
-      if (this.identity && output[1] !== this.identity.paneId)
+      if (this.identity && output[1] !== this.identity.paneId) {
         throw new Error("An unexpected pane appeared in the managed terminal");
+      }
+
       const data = decodeOutput(line.subarray(output[0].length));
-      if (this.captured) this.events.output(data);
+
+      if (this.captured) {
+        this.events.output(data);
+      }
+
       return;
     }
+
     if (text.startsWith("%layout-change ")) {
       const layout =
         /^%layout-change (?<windowId>@\d+) [^,]+,(?<cols>\d+)x(?<rows>\d+),0,0,(?<paneNumber>\d+) /.exec(
           text,
         )?.groups;
+
       if (
         !layout ||
         (this.identity &&
           (layout.windowId !== this.identity.windowId ||
             `%${layout.paneNumber}` !== this.identity.paneId))
-      )
+      ) {
         throw new Error("Managed terminal layout changed");
-      if (this.captured) this.events.resize(Number(layout.cols), Number(layout.rows));
+      }
+
+      if (this.captured) {
+        this.events.resize(Number(layout.cols), Number(layout.rows));
+      }
+
       return;
     }
+
     if (text.startsWith("%subscription-changed life ")) {
       const life = /^%subscription-changed life \$\d+ (@\d+) \d+ (%\d+) : (.*)$/.exec(text);
+
       if (
         life &&
         (!this.identity || (life[1] === this.identity.windowId && life[2] === this.identity.paneId))
-      )
+      ) {
         this.life(life[3]!);
-    } else if (/^%(?:pause|continue|extended-output|exit)(?: |$)/.test(text))
+      }
+    } else if (/^%(?:pause|continue|extended-output|exit)(?: |$)/.test(text)) {
       throw new Error(`Terminal recording interrupted: ${text}`);
+    }
   }
+
   private fail(error: Error) {
-    if (this.disposed) return;
+    if (this.disposed) {
+      return;
+    }
+
     this.dispose(error);
     this.events.fault(error);
   }
+
   dispose(error: Error = new Error("Control closed")): void {
-    if (this.disposed) return;
+    if (this.disposed) {
+      return;
+    }
+
     this.abort.abort(error);
     this.stdout?.resume();
-    for (const resume of this.resumed) resume();
+    for (const resume of this.resumed) {
+      resume();
+    }
+
     this.resumed.clear();
     if (this.block) {
       this.block.pending.cancel();
       this.block.pending.reject(error);
       this.block = undefined;
     }
+
     for (const pending of this.pending.splice(0)) {
       pending.cancel();
       pending.reject(error);
     }
+
     this.terminate();
   }
+
   private terminate() {
     this.job?.terminate();
     this.child?.kill("SIGTERM");
   }
+
   async close() {
     this.dispose();
     await this.starting?.catch(() => {});

@@ -4,6 +4,7 @@ import { deviceDisplayState } from "../src/devices/device-display-state";
 
 const online: Device = { id: "online", name: "Online", status: "online", lastSeenAt: null };
 const offline: Device = { ...online, id: "offline", status: "offline" };
+
 const incompatible: Device = {
   ...offline,
   release: { agentVersion: "old", serverVersion: "new", observedAt: "2026-12-08T00:00:00Z" },
@@ -15,6 +16,7 @@ test.each(["pending", "connected"] as const)("%s uses observed device statuses",
     text: "online",
     operable: true,
   });
+
   expect(deviceDisplayState(offline, connection)).toEqual({
     status: "offline",
     text: "offline",
@@ -28,11 +30,13 @@ test("disconnection replaces labels without changing availability or device data
     text: "connectionUnknown",
     operable: true,
   });
+
   expect(deviceDisplayState(offline, "disconnected")).toEqual({
     status: "unknown",
     text: "connectionUnknown",
     operable: false,
   });
+
   expect(online.status).toBe("online");
   expect(offline.status).toBe("offline");
 });

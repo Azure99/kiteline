@@ -42,6 +42,7 @@ test.each(checkpoints)(
     const packageJson: { dependencies: Record<string, string> } = JSON.parse(
       readFileSync(resolve(manifest), "utf8"),
     );
+
     expect(
       packageJson.dependencies[dependency],
       `Review ${checkpoint}, then update the checked version`,

@@ -52,27 +52,34 @@ export function CompareView({
   const displayState = useDeviceDisplayStates();
   const deviceState = displayState(deviceId);
   const statusLabel = useGitStatusLabel();
+
   const [state] = useState(
     () => new GitComparisonState(deviceId, workspaceId, repoId, resource, selection),
   );
+
   useSyncExternalStore(state.subscribe, state.snapshot);
   const enabled = active && visible;
   const { busy, error, handle } = useRepoRead(repoId, discovery, state.options({ enabled }));
+
   useLayoutEffect(() => state.attachReader(handle), [state, handle]);
   useImperativeHandle(ref, () => ({ refresh: () => void state.refresh() }), [state]);
 
   const { value, bases, defaultBaseRef, selectedBaseRef } = state.view();
   const selectedBase = bases.find((base) => base.ref === selectedBaseRef);
   const unavailable = deviceState.status !== "online";
+
   const baseLabel = selectedBase
     ? t(($) => $.git.compareBase, { base: selectedBase.name })
     : t(($) => $.git.chooseBase);
+
   let emptyMessage: string = t(($) => $.git.noFileChanges);
+
   if (value && !value.baseRef) {
     emptyMessage = t(($) => $.git.noDefaultBase);
   } else if (value && !value.mergeBaseOid && selectedBase) {
     emptyMessage = t(($) => $.git.noMergeBase, { base: selectedBase.name });
   }
+
   return (
     <section className="flex min-h-0 flex-1 flex-col" aria-busy={busy}>
       {(!unavailable || value) && (
@@ -131,18 +138,25 @@ export function CompareView({
               </div>
             );
           }
+
           const path = file.path;
           const untracked = file.status === "?";
+
           const selected =
             target?.side === "compare" &&
             target.baseRef === value.baseRef &&
             target.path === path &&
             !!target.untracked === untracked;
+
           const pathTitle = file.oldPath
             ? `${path}\n${t(($) => $.git.previousPath, { path: file.oldPath })}`
             : path;
+
           const openDiff = (focusContent?: boolean): void => {
-            if (!value.baseRef || !selectedBase) return;
+            if (!value.baseRef || !selectedBase) {
+              return;
+            }
+
             onTarget(
               {
                 side: "compare",
@@ -154,6 +168,7 @@ export function CompareView({
               focusContent,
             );
           };
+
           return (
             <button
               key={`${untracked ? "untracked" : "tracked"}:${path}`}
@@ -165,8 +180,10 @@ export function CompareView({
                   event.altKey ||
                   event.metaKey ||
                   event.shiftKey
-                )
+                ) {
                   return;
+                }
+
                 event.preventDefault();
                 openDiff(true);
               }}

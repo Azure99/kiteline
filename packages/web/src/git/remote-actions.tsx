@@ -34,6 +34,7 @@ export function RemoteActions({
   const [value, setValue] = useState<GitRemotes>();
   const activity = useGitActivity(actions, target);
   const { deviceId, workspaceId, repoId } = target;
+
   const {
     error,
     handle,
@@ -47,32 +48,48 @@ export function RemoteActions({
       setValue(result);
     },
   });
+
   useWorkspaceChanges(deviceId, workspaceId, active, handle);
   const disabled = !active || !!activity.request;
+
   const pullLabel = value?.upstream
     ? t(($) => $.git.pullTarget, { target: value.upstream })
     : t(($) => $.git.pullConfigured);
+
   const pushLabel = value?.pushTarget
     ? t(($) => $.git.pushTarget, { target: value.pushTarget })
     : value?.defaultPushRemote
       ? t(($) => $.git.pushConfiguredRemote, { remote: value.defaultPushRemote })
       : t(($) => $.git.pushConfigured);
+
   const pull = (): void => {
-    if (!head) return;
+    if (!head) {
+      return;
+    }
+
     if (programWarning) {
       const confirmation = programWarningConfirmation(
         t,
         t(($) => $.git.pullConfirm),
         programWarning,
       );
-      if (!window.confirm(confirmation)) return;
+
+      if (!window.confirm(confirmation)) {
+        return;
+      }
     }
+
     void actions.run(target, "git.pull", { expectedHead: head });
   };
+
   const push = () => {
-    if (head) void actions.run(target, "git.push", { expectedHead: head });
+    if (head) {
+      void actions.run(target, "git.push", { expectedHead: head });
+    }
   };
+
   const menuLabel = t(($) => $.git.remoteActions);
+
   return (
     <div className="flex shrink-0 items-center">
       <Menu>

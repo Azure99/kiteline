@@ -12,11 +12,13 @@ const exec = promisify(execFile);
 
 export async function isolateGitEnvironment(): Promise<string> {
   const home = await mkdtemp(join(tmpdir(), "kiteline-git-env-"));
+
   // Git uses HOME; native Windows Known Folders require the real USERPROFILE.
   vi.stubEnv("HOME", home);
   vi.stubEnv("XDG_CONFIG_HOME", join(home, ".config"));
   vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
   vi.stubEnv("GIT_CONFIG_GLOBAL", undefined);
+
   return home;
 }
 
@@ -24,23 +26,31 @@ export async function gitRepoFixture(
   root: string,
 ): Promise<(...args: string[]) => PromiseWithChild<{ stdout: string; stderr: string }>> {
   const cli = (...args: string[]) => exec("git", args, { cwd: root });
+
   await cli("init");
   await cli("symbolic-ref", "HEAD", "refs/heads/main");
   await cli("config", "core.autocrlf", "false");
   // Serialization-budget fixtures deliberately exceed Git for Windows' default path limit.
-  if (process.platform === "win32") await cli("config", "core.longpaths", "true");
+  if (process.platform === "win32") {
+    await cli("config", "core.longpaths", "true");
+  }
+
   await cli("config", "user.name", "Kiteline Test");
   await cli("config", "user.email", "kiteline@example.test");
+
   return cli;
 }
 
 export async function workspaceFixture(root: string, metadata: MetadataStore) {
   const workspace = await metadata.add(root);
+
   const repos = new Repositories(metadata, new CursorBudget(), {
     observed: () => {},
     complete: () => {},
   });
+
   const found = await repos.discover(workspace.id, undefined, new AbortController().signal);
+
   return { workspace, repos, repo: found.repos[0]! };
 }
 

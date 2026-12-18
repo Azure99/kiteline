@@ -57,10 +57,12 @@ export class WorkspaceMemories {
   forTarget(target: WorkspaceTarget): WorkspaceRecord {
     const key = workspaceKey(target);
     let record = this.records.get(key);
+
     if (!record) {
       record = { terminalScreens: new Map(), browsing: new Map() };
       this.records.set(key, record);
     }
+
     return record;
   }
 
@@ -68,9 +70,13 @@ export class WorkspaceMemories {
     record.terminalLayout = layout;
     try {
       const layouts: [string, TerminalLayout][] = [];
+
       for (const [key, record] of this.records) {
-        if (record.terminalLayout !== undefined) layouts.push([key, record.terminalLayout]);
+        if (record.terminalLayout !== undefined) {
+          layouts.push([key, record.terminalLayout]);
+        }
       }
+
       writeTerminalLayouts(sessionStorage, layouts);
     } catch {
       // The in-memory layout remains available.
@@ -80,14 +86,25 @@ export class WorkspaceMemories {
   observeDevices(devices: Device[]): void {
     for (const [key, record] of this.records) {
       const device = devices.find((entry) => key.startsWith(`${entry.id}:`));
+
       if (device) {
-        if (!device.snapshot) continue;
+        if (!device.snapshot) {
+          continue;
+        }
+
         const present = device.snapshot.workspaces.some(
           (workspace) => workspaceKey({ deviceId: device.id, workspaceId: workspace.id }) === key,
         );
-        if (present) continue;
+
+        if (present) {
+          continue;
+        }
       }
-      for (const { screens } of record.terminalScreens.values()) screens.dispose();
+
+      for (const { screens } of record.terminalScreens.values()) {
+        screens.dispose();
+      }
+
       record.terminalScreens.clear();
     }
   }
@@ -95,9 +112,13 @@ export class WorkspaceMemories {
   clear(): void {
     for (const record of this.records.values()) {
       endFileNavigation(record);
-      for (const { screens } of record.terminalScreens.values()) screens.dispose();
+      for (const { screens } of record.terminalScreens.values()) {
+        screens.dispose();
+      }
+
       record.terminalScreens.clear();
     }
+
     this.records.clear();
     try {
       sessionStorage.removeItem(terminalLayoutsKey);

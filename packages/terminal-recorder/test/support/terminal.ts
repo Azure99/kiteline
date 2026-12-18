@@ -16,9 +16,14 @@ export const terminalShell = process.platform === "win32" ? powershellPath() : "
 const directoryCleanupBudgetMs = 10000;
 
 export async function terminalDirectory(): Promise<string> {
-  if (process.platform !== "win32") return mkdtemp(join(tmpdir(), "kt-"));
+  if (process.platform !== "win32") {
+    return mkdtemp(join(tmpdir(), "kt-"));
+  }
+
   const directory = join(tmpdir(), `kt-${randomBytes(6).toString("hex")}`);
+
   windowsNative().privateDirectory(directory);
+
   return directory;
 }
 
@@ -46,6 +51,7 @@ export async function removeTerminalDirectory(directory: string): Promise<void> 
   let attempt = 0;
   let firstBusyError: Error | undefined;
   let lastRecord: DirectoryCleanupAttempt | undefined;
+
   while (true) {
     attempt++;
     try {
@@ -54,14 +60,18 @@ export async function removeTerminalDirectory(directory: string): Promise<void> 
         lastRecord.outcome = "removed";
         lastRecord.totalElapsedMs = Math.round(performance.now() - startedAt);
       }
+
       return;
     } catch (error) {
       if (
         process.platform !== "win32" ||
         !(error instanceof Error && "code" in error && error.code === "EBUSY")
-      )
+      ) {
         throw error;
+      }
+
       firstBusyError ??= error;
+
       const record: DirectoryCleanupAttempt = {
         test: task?.name ?? "unknown test",
         file: task?.file.filepath ?? "unknown file",
@@ -71,18 +81,28 @@ export async function removeTerminalDirectory(directory: string): Promise<void> 
         budgetMs: directoryCleanupBudgetMs,
         outcome: "retry",
       };
+
       console.info("terminal-directory-cleanup " + JSON.stringify(record));
-      if (task) (task.meta.terminalDirectoryCleanup ??= []).push(record);
+      if (task) {
+        (task.meta.terminalDirectoryCleanup ??= []).push(record);
+      }
+
       lastRecord = record;
     }
+
     // Observed Windows cleanup briefly returned EBUSY; the cause was not identified.
     const remainingMs = deadline - performance.now();
-    if (remainingMs > 0) await setTimeout(Math.min(attempt === 1 ? 50 : 100, remainingMs));
+
+    if (remainingMs > 0) {
+      await setTimeout(Math.min(attempt === 1 ? 50 : 100, remainingMs));
+    }
+
     if (performance.now() >= deadline) {
       if (lastRecord) {
         lastRecord.outcome = "exhausted";
         lastRecord.totalElapsedMs = Math.round(performance.now() - startedAt);
       }
+
       firstBusyError.message += ` (terminal directory cleanup: ${attempt} attempts, ${Math.round(performance.now() - startedAt)} ms elapsed)`;
       throw firstBusyError;
     }
@@ -90,11 +110,15 @@ export async function removeTerminalDirectory(directory: string): Promise<void> 
 }
 
 export function terminalCommand(args: string[]): string {
-  if (process.platform !== "win32") return "exec " + shellWords(args);
+  if (process.platform !== "win32") {
+    return "exec " + shellWords(args);
+  }
+
   const wrapper = fileURLToPath(new URL("./spawn-terminal.mjs", import.meta.url));
   // PowerShell's native argument handling must preserve quotes inside the child's argv.
   const parameters = Buffer.from(JSON.stringify(args)).toString("base64");
   const invocation = [process.execPath, wrapper, parameters].map(powershellQuote).join(" ");
+
   return `& ${invocation}; exit $LASTEXITCODE`;
 }
 
@@ -111,8 +135,12 @@ export const finishingNodeCommand = createNodeCommand(
 export async function prepareTerminal(options: CreateTerminal): Promise<() => Promise<void>> {
   const server =
     process.platform === "win32" ? await startTerminalServer(options, 5000) : undefined;
+
   return async () => {
-    if (!server) return;
+    if (!server) {
+      return;
+    }
+
     await server.job.stop();
     await server.drained;
   };

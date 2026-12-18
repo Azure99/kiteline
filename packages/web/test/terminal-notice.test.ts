@@ -9,14 +9,17 @@ import { setLanguagePreference } from "../src/i18n";
 
 const device = vi.hoisted(() => ({ id: "device", status: "online" }));
 const connection = vi.hoisted(() => ({ status: "connected" }));
+
 vi.mock("../src/devices/use-device-connection-status", () => ({
   useBrowserConnection: () => ({ devices: [device], status: connection.status }),
 }));
+
 afterEach(async () => {
   device.status = "online";
   connection.status = "connected";
   await setLanguagePreference("auto");
 });
+
 function notice({
   compatible = true,
   state = { status: "error", error: new ApiError("offline", "connection closed") },
@@ -62,6 +65,7 @@ test.each([
   async (state) => {
     await setLanguagePreference("en");
     const markup = notice({ state, localError: new Error("Clipboard access failed") });
+
     expect(markup).toContain("Clipboard access failed");
     expect(markup).toContain("Reconnect");
     expect(markup).not.toContain("Device offline");
@@ -73,13 +77,18 @@ function action(markup: string, label: string): string {
   const button = [...markup.matchAll(/<button\b[^>]*>[\s\S]*?<\/button>/g)].find(([text]) =>
     text.includes(label),
   );
-  if (!button) throw new Error(`No ${label} action was rendered`);
+
+  if (!button) {
+    throw new Error(`No ${label} action was rendered`);
+  }
+
   return button[0];
 }
 
 test("recovery actions follow raw device availability and compatibility", async () => {
   await setLanguagePreference("en");
   const state: DisplayState = { status: "error", error: new ApiError("timeout", "Restore failed") };
+
   expect(action(notice({ state }), "Reconnect")).not.toContain(' disabled=""');
   expect(action(notice({ state }), "Retry with less history")).not.toContain(' disabled=""');
   connection.status = "disconnected";
@@ -90,6 +99,7 @@ test("recovery actions follow raw device availability and compatibility", async 
   expect(notice({ state })).not.toContain("Retry with less history");
   device.status = "online";
   expect(action(notice({ compatible: false, state }), "Reconnect")).toContain(' disabled=""');
+
   expect(action(notice({ compatible: false, state }), "Retry with less history")).toContain(
     ' disabled=""',
   );
@@ -98,10 +108,13 @@ test("recovery actions follow raw device availability and compatibility", async 
 test("an incompatible server shows disconnected even while the old channel is ready", async () => {
   await setLanguagePreference("en");
   const state: DisplayState = { status: "ready" };
+
   expect(notice({ state })).toBe("");
   const disconnected = notice({ compatible: false, state });
+
   expect(disconnected).toContain("Connection closed");
   expect(disconnected).not.toContain('aria-label="Dismiss"');
+
   expect(
     notice({ compatible: false, state, localError: new Error("Clipboard access failed") }),
   ).toContain("Clipboard access failed");

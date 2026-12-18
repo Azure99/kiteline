@@ -27,19 +27,27 @@ export function FileContent({
   const [image, setImage] = useState<DiskImage>();
   const { deviceId, workspaceId, path, deviceName, workspaceName } = target;
   const deviceState = displayState(deviceId);
+
   const { busy, error, refresh } = useRead({
     enabled: active,
     resource: deviceFilesResource(deviceId),
     dependencies: [deviceId, workspaceId, path, deviceName, workspaceName, store],
     read: async ({ signal }) => {
-      if (store.find(target)) return;
+      if (store.find(target)) {
+        return;
+      }
+
       return readContent(target, signal);
     },
     receive: (content) => {
-      if (!content || !isWorkspaceRoute(currentRoute(), target)) return;
+      if (!content || !isWorkspaceRoute(currentRoute(), target)) {
+        return;
+      }
+
       if (content.kind === "text") {
         const actual = { ...target, path: content.value.target.path };
         const draft = store.open(actual, content.value);
+
         onResolvePath(path, actual.path, draft);
       } else {
         setImage(content.value);
@@ -47,7 +55,9 @@ export function FileContent({
       }
     },
   });
+
   const reload = () => void refresh();
+
   return (
     <>
       {!!error && (

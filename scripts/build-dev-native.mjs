@@ -8,6 +8,7 @@ const destination = resolve(root, "dist/native");
 const directory = mkdtempSync("/var/tmp/kiteline-native-");
 const { tmux, ripgrep } = JSON.parse(readFileSync(resolve(root, "release/inputs.json"), "utf8"));
 const tarball = resolve(releaseCache, "static-sources", tmux.sha256);
+
 function run(command, args, cwd = directory) {
   return execute(command, args, { cwd });
 }
@@ -17,8 +18,11 @@ try {
   fetchPinned(tmux, tarball);
   run("tar", ["-xzf", tarball]);
   const source = resolve(directory, `tmux-${tmux.version}`);
-  for (const file of tmuxPatchFiles(root))
+
+  for (const file of tmuxPatchFiles(root)) {
     run("patch", ["--fuzz=0", "-p1", "-i", resolve(root, file)], source);
+  }
+
   run("./configure", ["--quiet", "--disable-sixel", `--prefix=${destination}`], source);
   run("make", ["-s", "-j2"], source);
   mkdirSync(resolve(destination, "bin"), { recursive: true });
@@ -26,8 +30,10 @@ try {
   mkdirSync(resolve(destination, "licenses"), { recursive: true });
   cpSync(resolve(source, "COPYING"), resolve(destination, "licenses/tmux.txt"));
   const terminfoSource = resolve(root, "native/tmux/tmux.terminfo");
+
   mkdirSync(resolve(destination, "share/terminfo"), { recursive: true });
   run("tic", ["-x", "-o", resolve(destination, "share/terminfo"), terminfoSource]);
+
   run("cc", [
     "-Wall",
     "-Wextra",
@@ -37,6 +43,7 @@ try {
     "-o",
     resolve(destination, "bin/rename-noreplace"),
   ]);
+
   run("cc", [
     "-Wall",
     "-Wextra",
@@ -47,7 +54,9 @@ try {
     "-o",
     resolve(destination, "bin/pty-bridge"),
   ]);
+
   prepareRipgrep(destination, process.arch === "x64" ? "amd64" : process.arch);
+
   writeFileSync(
     resolve(destination, "identity.json"),
     JSON.stringify(

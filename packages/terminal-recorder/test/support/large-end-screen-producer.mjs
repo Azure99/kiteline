@@ -7,9 +7,11 @@ const gatePollIntervalMs = 10;
 const keepAliveIntervalMs = 60000;
 
 let row = "";
+
 for (let column = 0; column < cols; column++) {
   row += `\x1b[38;5;${column % paletteColorCount}mX`;
 }
+
 process.stdout.write((row + "\r\n").repeat(rows) + marker);
 
 if (naturalExitCode === null) {
@@ -18,5 +20,6 @@ if (naturalExitCode === null) {
   while (!existsSync(exitGate)) {
     await delay(gatePollIntervalMs);
   }
+
   process.exit(naturalExitCode);
 }

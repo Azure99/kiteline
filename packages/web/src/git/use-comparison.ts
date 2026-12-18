@@ -49,6 +49,7 @@ export class GitComparisonState {
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
+
     return () => this.listeners.delete(listener);
   };
 
@@ -56,12 +57,15 @@ export class GitComparisonState {
 
   private notify(): void {
     this.version++;
-    for (const listener of this.listeners) listener();
+    for (const listener of this.listeners) {
+      listener();
+    }
   }
 
   attachReader(reader: ReadHandle): () => void {
     this.reader = reader;
     const detach = this.automatic.attach(reader);
+
     return () => {
       detach();
       this.reader = undefined;
@@ -77,7 +81,10 @@ export class GitComparisonState {
   }
 
   chooseBase = (baseRef: string): void => {
-    if (baseRef === (this.selection.baseRef ?? this.value?.baseRef)) return;
+    if (baseRef === (this.selection.baseRef ?? this.value?.baseRef)) {
+      return;
+    }
+
     this.selection.baseRef = baseRef;
     this.clearWindow();
   };
@@ -85,17 +92,23 @@ export class GitComparisonState {
   refresh = (): Promise<void> => {
     this.requestedPage = undefined;
     this.requestedPages = 1;
+
     return this.reader?.refresh() ?? Promise.resolve();
   };
 
   loadMore = (): Promise<void> => {
-    if (!this.value?.baseRef || this.value.nextOffset === undefined) return Promise.resolve();
+    if (!this.value?.baseRef || this.value.nextOffset === undefined) {
+      return Promise.resolve();
+    }
+
     this.requestedPage = {
       baseRef: this.value.baseRef,
       offset: this.value.nextOffset,
       expectedListToken: this.value.listToken,
     };
+
     this.requestedPages = this.loadedPages + 1;
+
     return this.reader?.refresh() ?? Promise.resolve();
   };
 
@@ -111,9 +124,11 @@ export class GitComparisonState {
     let files = target ? (this.value?.files ?? []) : [];
     let pages = target ? this.loadedPages : 0;
     let remainingPages = io.recovered ? this.requestedPages : 1;
+
     try {
       while (true) {
         let comparison: GitComparison;
+
         try {
           comparison = await rpc(
             this.deviceId,
@@ -128,7 +143,10 @@ export class GitComparisonState {
             io.signal,
           );
         } catch (error) {
-          if (io.signal.aborted) throw error;
+          if (io.signal.aborted) {
+            throw error;
+          }
+
           if (baseRef && error instanceof ApiError && error.code === "invalid_argument") {
             const available = await rpc(
               this.deviceId,
@@ -136,6 +154,7 @@ export class GitComparisonState {
               { workspaceId: this.workspaceId, repoId: this.repoId },
               io.signal,
             );
+
             if (!available.bases.some((base) => base.ref === baseRef)) {
               io.commit(() => {
                 this.bases = available.bases;
@@ -143,12 +162,18 @@ export class GitComparisonState {
                 this.notify();
               });
             }
+
             throw error;
           }
+
           if (!expectedListToken || !(error instanceof ApiError) || error.code !== "conflict") {
             throw error;
           }
-          if (!io.commit(() => this.clearWindow())) throw io.signal.reason;
+
+          if (!io.commit(() => this.clearWindow())) {
+            throw io.signal.reason;
+          }
+
           baseRef = selectedBaseRef;
           offset = 0;
           expectedListToken = undefined;
@@ -157,12 +182,14 @@ export class GitComparisonState {
           remainingPages = 1;
           continue;
         }
+
         files = [...files, ...comparison.files];
         pages++;
         remainingPages--;
         if (remainingPages === 0 || comparison.nextOffset === undefined) {
           return { comparison: { ...comparison, files }, pages };
         }
+
         baseRef = comparison.baseRef;
         offset = comparison.nextOffset;
         expectedListToken = comparison.listToken;
@@ -174,6 +201,7 @@ export class GitComparisonState {
 
   options({ enabled }: { enabled: boolean }): ReadOptions<ComparisonReadResult> {
     const baseRef = this.selection.baseRef;
+
     return {
       enabled,
       dependencies: [this.deviceId, this.workspaceId, this.repoId, baseRef],

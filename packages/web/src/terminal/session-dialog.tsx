@@ -40,11 +40,14 @@ export function SessionDialog({
   const { kind } = action;
   const [name, setName] = useState(action.session.name);
   const initiallySelected = useRef(false);
+
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !busy) onClose();
+        if (!open && !busy) {
+          onClose();
+        }
       }}
     >
       <DialogContent>
@@ -60,8 +63,11 @@ export function SessionDialog({
           className="flex min-h-0 flex-col"
           onSubmit={(event) => {
             event.preventDefault();
+
             void onChange(kind, action.session.id, name).then((done) => {
-              if (done) onClose();
+              if (done) {
+                onClose();
+              }
             });
           }}
         >
@@ -73,7 +79,10 @@ export function SessionDialog({
                 maxLength={limits.nameLength}
                 onChange={(event) => setName(event.target.value)}
                 onFocus={(event) => {
-                  if (initiallySelected.current) return;
+                  if (initiallySelected.current) {
+                    return;
+                  }
+
                   initiallySelected.current = true;
                   event.currentTarget.select();
                 }}

@@ -29,12 +29,15 @@ export function scheduleRpc(
   signal: AbortSignal,
 ) {
   tasks.assertAvailable();
+
   const offset = () =>
     params.offset === undefined ? 0 : integer(params.offset, "offset", 0, Number.MAX_SAFE_INTEGER);
+
   const acknowledge = () =>
     params.acknowledgeRunId === undefined
       ? undefined
       : checkFileId(params.acknowledgeRunId, "acknowledgeRunId");
+
   switch (method) {
     case "tasks.list":
       return tasks.list(offset()) satisfies RpcResult<typeof method>;
@@ -48,9 +51,13 @@ export function scheduleRpc(
       >;
     case "tasks.update": {
       const changes = record(params.changes);
-      for (const key of Object.keys(changes))
-        if (!taskInputKeys.some((field) => field === key))
+
+      for (const key of Object.keys(changes)) {
+        if (!taskInputKeys.some((field) => field === key)) {
           throw new AppError("invalid_argument", `Unknown task field: ${key}`);
+        }
+      }
+
       return tasks.update(
         checkFileId(params.taskId),
         integer(params.expectedRevision, "expectedRevision", 1, Number.MAX_SAFE_INTEGER),
@@ -58,6 +65,7 @@ export function scheduleRpc(
         signal,
       ) satisfies Promise<RpcResult<typeof method>>;
     }
+
     case "tasks.pause":
       return tasks.setPaused(checkFileId(params.taskId), true, signal) satisfies Promise<
         RpcResult<typeof method>
@@ -94,8 +102,11 @@ export function scheduleRpc(
       >;
     case "runs.output": {
       const stream = string(params.stream, "stream");
-      if (stream !== "stdout" && stream !== "stderr")
+
+      if (stream !== "stdout" && stream !== "stderr") {
         throw new AppError("invalid_argument", "stream must be stdout or stderr");
+      }
+
       return tasks.output(
         checkFileId(params.runId, "runId"),
         stream,
@@ -106,8 +117,10 @@ export function scheduleRpc(
         signal,
       ) satisfies Promise<RpcResult<typeof method>>;
     }
+
     default: {
       const unhandled: never = method;
+
       throw new AppError("unsupported", `Unsupported operation: ${unhandled}`);
     }
   }

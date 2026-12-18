@@ -14,6 +14,7 @@ import { serveRpc, succeed } from "./support/rpc-http";
 const states: DeviceSessionState[] = [];
 const connections: BrowserConnection[] = [];
 const workspaceId = "workspace";
+
 const original: Session = {
   id: "original",
   workspaceId,
@@ -24,6 +25,7 @@ const original: Session = {
   webStatus: "available",
   historyGap: false,
 };
+
 const elsewhere: Session = {
   ...original,
   id: "elsewhere",
@@ -31,11 +33,18 @@ const elsewhere: Session = {
   name: "Other workspace terminal",
   programStatus: { states: ["working"], records: 1 },
 };
+
 const created: Session = { ...original, id: "created", name: "Created terminal" };
 
 afterEach(() => {
-  for (const state of states.splice(0)) state.dispose();
-  for (const connection of connections.splice(0)) connection.dispose();
+  for (const state of states.splice(0)) {
+    state.dispose();
+  }
+
+  for (const connection of connections.splice(0)) {
+    connection.dispose();
+  }
+
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -46,15 +55,19 @@ function sessionTable(connection?: BrowserConnection): DeviceSessionState {
     new ReadController({ visible: () => true, subscribe: () => () => {} }),
     connection,
   );
+
   states.push(state);
+
   return state;
 }
 
 test("a complete empty list remains distinguishable from an unread table after going offline", async () => {
   const state = sessionTable();
+
   expect(state.loaded).toBe(false);
   expect(state.sessions).toEqual([]);
   expect(state.handle.snapshot().valid).toBe(false);
+
   await serveRpc(
     (request, response) => succeed(response, request, { sessions: [] }),
     async () => {
@@ -75,23 +88,37 @@ test.each(["current", "stale", "unread"] as const)(
   async (condition) => {
     const state = sessionTable();
     let holdLists = condition === "unread";
+
     await serveRpc(
       (request, response) => {
-        if (request.method === "sessions.create") succeed(response, request, created);
-        else if (!holdLists) succeed(response, request, { sessions: [original, elsewhere] });
+        if (request.method === "sessions.create") {
+          succeed(response, request, created);
+        } else if (!holdLists) {
+          succeed(response, request, { sessions: [original, elsewhere] });
+        }
       },
       async () => {
         state.updateEnabled({ enabled: true });
-        if (condition !== "unread") await state.handle.idle();
+        if (condition !== "unread") {
+          await state.handle.idle();
+        }
+
         holdLists = true;
-        if (condition === "stale") state.handle.cancel();
+        if (condition === "stale") {
+          state.handle.cancel();
+        }
+
         const changes = vi.fn();
+
         state.subscribe(changes);
         const result = await state.createSession(workspaceId);
+
         expect(result).toEqual({ session: created });
+
         expect(state.sessions).toEqual(
           condition === "unread" ? [created] : [original, elsewhere, created],
         );
+
         expect(state.loaded).toBe(condition !== "unread");
         expect(state.handle.snapshot().valid).toBe(condition === "current");
         expect(changes).toHaveBeenCalled();
@@ -104,21 +131,28 @@ test("rename and end merge their successful results without replacing other work
   const state = sessionTable();
   let holdLists = false;
   const renamed = { ...original, name: "Renamed terminal" };
+
   await serveRpc(
     (request, response) => {
-      if (request.method === "sessions.rename") succeed(response, request, renamed);
-      else if (request.method === "sessions.end") succeed(response, request, { ended: true });
-      else if (!holdLists) succeed(response, request, { sessions: [original, elsewhere] });
+      if (request.method === "sessions.rename") {
+        succeed(response, request, renamed);
+      } else if (request.method === "sessions.end") {
+        succeed(response, request, { ended: true });
+      } else if (!holdLists) {
+        succeed(response, request, { sessions: [original, elsewhere] });
+      }
     },
     async () => {
       state.updateEnabled({ enabled: true });
       await state.handle.idle();
       holdLists = true;
+
       await state.changeSession(workspaceId, {
         kind: "rename",
         sessionId: original.id,
         name: renamed.name,
       });
+
       expect(state.sessions).toEqual([renamed, elsewhere]);
       expect(state.handle.snapshot().valid).toBe(true);
       await state.changeSession(workspaceId, { kind: "end", sessionId: original.id });
@@ -133,6 +167,7 @@ test("creation confirmation merges only the requested session from its workspace
   let holdDeviceLists = false;
   const unrelated = { ...original, id: "unrelated" };
   const confirmations: Record<string, unknown>[] = [];
+
   await serveRpc(
     (request, response) => {
       if (request.method === "sessions.create") {
@@ -156,6 +191,7 @@ test("creation confirmation merges only the requested session from its workspace
       await state.handle.idle();
       holdDeviceLists = true;
       const result = await state.createSession(workspaceId);
+
       expect(result.session).toEqual(created);
       expect(result.error).toMatchObject({ message: "Creation result was not confirmed" });
       expect(confirmations).toEqual([{ workspaceId }]);
@@ -171,6 +207,7 @@ test("visible consumers share one 15-second fallback and one dismissible list er
   const state = sessionTable();
   let requests = 0;
   let fail = false;
+
   await serveRpc(
     (request, response) => {
       requests++;
@@ -182,13 +219,16 @@ test("visible consumers share one 15-second fallback and one dismissible list er
             error: { code: "io_error", message: "List failed" },
           }),
         );
-      } else succeed(response, request, { sessions: [original] });
+      } else {
+        succeed(response, request, { sessions: [original] });
+      }
     },
     async () => {
       state.updateEnabled({ enabled: true });
       await state.handle.idle();
       const stopTerminal = state.observeVisible();
       const stopDetail = state.observeVisible();
+
       vi.advanceTimersByTime(15_000);
       await state.handle.idle();
       expect(requests).toBe(2);
@@ -199,9 +239,11 @@ test("visible consumers share one 15-second fallback and one dismissible list er
       expect(requests).toBe(3);
       const terminal = vi.fn();
       const comment = vi.fn();
+
       state.subscribe(terminal);
       state.subscribe(comment);
       const error = state.handle.snapshot().error;
+
       expect(error).toMatchObject({ message: "List failed" });
       state.handle.dismissError(error);
       expect(state.handle.snapshot().error).toBeUndefined();
@@ -220,6 +262,7 @@ test.each(["never connected", "connected then lost"] as const)(
   async (condition) => {
     const device: Device = { id: "device", name: "Device", status: "online", lastSeenAt: null };
     const socket = new FakeSocket();
+
     const connection = new BrowserConnection({
       devices: async () => ({ devices: [device] }),
       socket: () => socket.transport,
@@ -228,21 +271,30 @@ test.each(["never connected", "connected then lost"] as const)(
       message: () => {},
       opened: () => {},
     });
+
     connections.push(connection);
     connection.start();
     await Promise.resolve();
     let holdLists = false;
+
     await serveRpc(
       (request, response) => {
-        if (request.method === "sessions.create") succeed(response, request, created);
-        else if (!holdLists) succeed(response, request, { sessions: [original, elsewhere] });
+        if (request.method === "sessions.create") {
+          succeed(response, request, created);
+        } else if (!holdLists) {
+          succeed(response, request, { sessions: [original, elsewhere] });
+        }
       },
       async () => {
         const state = sessionTable(connection);
+
         state.updateEnabled({ enabled: true });
         await state.handle.idle();
         expect(state.handle.snapshot().valid).toBe(true);
-        if (condition === "connected then lost") socket.open();
+        if (condition === "connected then lost") {
+          socket.open();
+        }
+
         holdLists = true;
         socket.closed();
         expect(connection.snapshot().status).toBe("disconnected");
@@ -269,11 +321,14 @@ test.each([
     const events = new EventTarget();
     const sockets: FakeSocket[] = [];
     const device: Device = { id: "device", name: "Device", status: "online", lastSeenAt: null };
+
     const connection = new BrowserConnection({
       devices: async () => ({ devices: [device] }),
       socket: () => {
         const socket = new FakeSocket();
+
         sockets.push(socket);
+
         return socket.transport;
       },
       visible: () => false,
@@ -281,39 +336,50 @@ test.each([
       message: () => {},
       opened: (detail) => events.dispatchEvent(new CustomEvent("connected", { detail })),
     });
+
     connections.push(connection);
     connection.start();
     await Promise.resolve();
     sockets[0]!.open();
     let requests = 0;
     let failLists = false;
+
     await serveRpc(
       (request, response) => {
         requests++;
         expect(request.method).toBe("sessions.list");
-        if (failLists) response.writeHead(503).end("Connection unavailable");
-        else succeed(response, request, { sessions: [original] });
+        if (failLists) {
+          response.writeHead(503).end("Connection unavailable");
+        } else {
+          succeed(response, request, { sessions: [original] });
+        }
       },
       async () => {
         const fetchRequests = vi.spyOn(globalThis, "fetch");
+
         const controller = new ReadController({
           visible: () => true,
           subscribe(recovered) {
             events.addEventListener("connected", recovered);
+
             return () => events.removeEventListener("connected", recovered);
           },
           confirmConnection: async () => connection.snapshot().status === "connected",
         });
+
         const state = new DeviceSessionState(device.id, controller, connection);
+
         states.push(state);
         await state.handle.idle();
         expect(requests).toBe(1);
         expect(state.view()).toMatchObject({ loaded: true, valid: true, usableAsCurrent: true });
         const stopVisible = state.observeVisible();
+
         failLists = !httpAvailable;
         sockets[0]!.closed();
         await state.handle.idle();
         expect(requests).toBe(2);
+
         expect(state.view()).toMatchObject({
           loaded: true,
           valid: httpAvailable,
@@ -321,12 +387,14 @@ test.each([
           error: undefined,
           sessions: [original],
         });
+
         for (const elapsed of [15_000, 15_000, 2000]) {
           await vi.advanceTimersByTimeAsync(elapsed);
           await state.handle.idle();
           expect(state.view().valid).toBe(httpAvailable);
           expect(state.view().error).toBeUndefined();
         }
+
         expect(requests).toBe(4);
         expect(fetchRequests).toHaveBeenCalledTimes(4);
         failLists = false;
@@ -335,6 +403,7 @@ test.each([
         expect(connection.snapshot().status).toBe("connected");
         await state.handle.idle();
         expect(requests).toBe(5);
+
         expect(fetchRequests.mock.calls.map(([, options]) => options?.signal?.aborted)).toEqual([
           false,
           false,
@@ -342,6 +411,7 @@ test.each([
           false,
           false,
         ]);
+
         expect(state.view()).toMatchObject({ loaded: true, valid: true, usableAsCurrent: true });
         stopVisible();
       },
@@ -354,11 +424,14 @@ test("recovery keeps the previous business error, and device enablement keeps th
   const events = new EventTarget();
   const sockets: FakeSocket[] = [];
   const device: Device = { id: "device", name: "Device", status: "online", lastSeenAt: null };
+
   const connection = new BrowserConnection({
     devices: async () => ({ devices: [device] }),
     socket: () => {
       const socket = new FakeSocket();
+
       sockets.push(socket);
+
       return socket.transport;
     },
     visible: () => false,
@@ -366,6 +439,7 @@ test("recovery keeps the previous business error, and device enablement keeps th
     message: () => {},
     opened: (detail) => events.dispatchEvent(new CustomEvent("connected", { detail })),
   });
+
   connections.push(connection);
   connection.start();
   await Promise.resolve();
@@ -373,14 +447,18 @@ test("recovery keeps the previous business error, and device enablement keeps th
   let outcome: "success" | "disconnect-error" | "reconnect-error" = "success";
   const reconnectReceived = deferred<void>();
   const releaseReconnect = deferred<void>();
+
   await serveRpc(
     (request, response) => {
       expect(request.method).toBe("sessions.list");
       const receivedOutcome = outcome;
+
       if (receivedOutcome === "success") {
         succeed(response, request, { sessions: [original] });
+
         return;
       }
+
       const rejectList = (): void => {
         response.end(
           JSON.stringify({
@@ -390,27 +468,35 @@ test("recovery keeps the previous business error, and device enablement keeps th
           }),
         );
       };
+
       if (receivedOutcome === "reconnect-error") {
         reconnectReceived.resolve();
         void releaseReconnect.promise.then(rejectList);
-      } else rejectList();
+      } else {
+        rejectList();
+      }
     },
     async () => {
       const fetchRequests = vi.spyOn(globalThis, "fetch");
+
       const controller = new ReadController({
         visible: () => true,
         subscribe(recovered) {
           events.addEventListener("connected", recovered);
+
           return () => events.removeEventListener("connected", recovered);
         },
       });
+
       const state = new DeviceSessionState(device.id, controller, connection);
+
       states.push(state);
       await state.handle.idle();
       outcome = "disconnect-error";
       sockets[0]!.closed();
       await state.handle.idle();
       const previousError = state.view().error;
+
       expect(previousError).toMatchObject({ message: "disconnect-error" });
       await vi.advanceTimersByTimeAsync(1500);
       outcome = "reconnect-error";
@@ -421,10 +507,13 @@ test("recovery keeps the previous business error, and device enablement keeps th
       releaseReconnect.resolve();
       await state.handle.idle();
       const currentError = state.view().error;
+
       expect(currentError).toMatchObject({ message: "reconnect-error" });
+
       sockets[1]!.receive(
         JSON.stringify({ type: "devices.changed", devices: [{ ...device, status: "offline" }] }),
       );
+
       expect(state.view()).toMatchObject({ valid: false, error: currentError });
       expect(fetchRequests).toHaveBeenCalledTimes(3);
       outcome = "success";
@@ -435,6 +524,7 @@ test("recovery keeps the previous business error, and device enablement keeps th
       sockets[1]!.receive(JSON.stringify({ type: "devices.changed", devices: [device] }));
       await state.handle.idle();
       expect(fetchRequests).toHaveBeenCalledTimes(4);
+
       expect(fetchRequests.mock.calls.map(([, options]) => options?.signal?.aborted)).toEqual([
         false,
         false,
@@ -451,17 +541,21 @@ test.each(["before first open", "already connected", "with an offline device"] a
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const events = new EventTarget();
     const sockets: FakeSocket[] = [];
+
     let device: Device = {
       id: "device",
       name: "Device",
       status: initialConnection === "with an offline device" ? "offline" : "online",
       lastSeenAt: null,
     };
+
     const connection = new BrowserConnection({
       devices: async () => ({ devices: [device] }),
       socket: () => {
         const socket = new FakeSocket();
+
         sockets.push(socket);
+
         return socket.transport;
       },
       visible: () => false,
@@ -469,10 +563,14 @@ test.each(["before first open", "already connected", "with an offline device"] a
       message: () => {},
       opened: (detail) => events.dispatchEvent(new CustomEvent("connected", { detail })),
     });
+
     connections.push(connection);
     connection.start();
     await Promise.resolve();
-    if (initialConnection !== "before first open") sockets[0]!.open();
+    if (initialConnection !== "before first open") {
+      sockets[0]!.open();
+    }
+
     let visible = true;
     let listMode: "ordinary" | "old-read" | "current-read" = "ordinary";
     const oldReadReceived = deferred<void>();
@@ -482,41 +580,52 @@ test.each(["before first open", "already connected", "with an offline device"] a
     const trace: string[] = [];
     const confirmed = { ...original, name: "Confirmed after recovery" };
     const obsolete = { ...original, name: "Obsolete receipt" };
+
     await serveRpc(
       (request, response) => {
         expect(request.method).toBe("sessions.list");
         if (request.params.workspaceId) {
           trace.push("dependent");
           succeed(response, request, { sessions: [confirmed] });
+
           return;
         }
+
         trace.push("table");
         if (listMode === "old-read") {
           oldReadReceived.resolve();
+
           void releaseOldRead.promise.then(() =>
             succeed(response, request, { sessions: [obsolete] }),
           );
         } else if (listMode === "current-read") {
           currentReadReceived.resolve();
+
           void releaseCurrentRead.promise.then(() =>
             succeed(response, request, { sessions: [confirmed] }),
           );
-        } else succeed(response, request, { sessions: [original] });
+        } else {
+          succeed(response, request, { sessions: [original] });
+        }
       },
       async () => {
         const fetchRequests = vi.spyOn(globalThis, "fetch");
+
         const controller = new ReadController({
           visible: () => visible,
           subscribe(recovered, visibility) {
             events.addEventListener("connected", recovered);
             events.addEventListener("visible", visibility);
+
             return () => {
               events.removeEventListener("connected", recovered);
               events.removeEventListener("visible", visibility);
             };
           },
         });
+
         const state = new DeviceSessionState(device.id, controller, connection);
+
         states.push(state);
         await state.handle.idle();
         if (initialConnection === "with an offline device") {
@@ -526,26 +635,32 @@ test.each(["before first open", "already connected", "with an offline device"] a
           sockets[0]!.receive(JSON.stringify({ type: "devices.changed", devices: [device] }));
           await state.handle.idle();
         }
+
         expect(fetchRequests).toHaveBeenCalledTimes(1);
         if (initialConnection === "before first open") {
           sockets[0]!.open();
           await state.handle.idle();
           expect(fetchRequests).toHaveBeenCalledTimes(2);
         }
+
         expect(state.view()).toMatchObject({ valid: true, usableAsCurrent: true });
         const dependentResults: Session[][] = [];
+
         const dependent = state.register(workspaceId, original.id, {
           enabled: true,
           read: ({ signal }) => rpc("device", "sessions.list", { workspaceId }, signal),
           receive: ({ sessions }) => dependentResults.push(sessions),
         });
+
         await dependent.idle();
         expect(dependentResults).toEqual([[confirmed]]);
         listMode = "old-read";
         const oldRefresh = state.handle.refresh();
+
         await oldReadReceived.promise;
         const oldSignal = fetchRequests.mock.calls.at(-1)?.[1]?.signal;
         const requestsBeforeHiding = fetchRequests.mock.calls.length;
+
         visible = false;
         events.dispatchEvent(new Event("visible"));
         sockets[0]!.closed();
@@ -575,6 +690,7 @@ test.each(["before first open", "already connected", "with an offline device"] a
         expect(dependentResults).toEqual([[confirmed], [confirmed]]);
         expect(state.view()).toMatchObject({ valid: true, error: undefined });
         const requestsBeforeDisposal = fetchRequests.mock.calls.length;
+
         state.dispose();
         sockets[1]!.receive(JSON.stringify({ type: "devices.changed", devices: [device] }));
         expect(fetchRequests).toHaveBeenCalledTimes(requestsBeforeDisposal);
@@ -589,6 +705,7 @@ test.each(["create", "rename", "end"] as const)(
   async (operation) => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const state = sessionTable();
+
     const device: Device = {
       id: "device",
       name: "Device",
@@ -605,6 +722,7 @@ test.each(["create", "rename", "end"] as const)(
         settings: { historyLines: 5000 },
       },
     };
+
     const renamed = { ...original, name: "Renamed during refresh" };
     const refreshReceived = deferred<void>();
     const writeReceived = deferred<void>();
@@ -613,34 +731,61 @@ test.each(["create", "rename", "end"] as const)(
     let holdLists = false;
     let writeCompleted = false;
     const observations: Array<boolean | undefined> = [];
+
     const observeBadge = (): void => {
       const statuses = workspaceStatuses(
         [device],
         { device: { sessions: state.sessions, usableAsCurrent: state.handle.snapshot().valid } },
         [],
       );
+
       observations.push(statuses.get(`device/${elsewhere.workspaceId}`)?.stale);
     };
+
     await serveRpc(
       (request, response) => {
         if (request.method === "sessions.list") {
-          if (!holdLists) succeed(response, request, { sessions: [original, elsewhere] });
-          else if (writeCompleted) {
+          if (!holdLists) {
+            succeed(response, request, { sessions: [original, elsewhere] });
+          } else if (writeCompleted) {
             refillReceived.resolve();
             let sessions = [original, elsewhere];
-            if (operation === "create") sessions = [...sessions, created];
-            if (operation === "rename") sessions = [renamed, elsewhere];
-            if (operation === "end") sessions = [elsewhere];
+
+            if (operation === "create") {
+              sessions = [...sessions, created];
+            }
+
+            if (operation === "rename") {
+              sessions = [renamed, elsewhere];
+            }
+
+            if (operation === "end") {
+              sessions = [elsewhere];
+            }
+
             succeed(response, request, { sessions });
-          } else refreshReceived.resolve();
+          } else {
+            refreshReceived.resolve();
+          }
+
           return;
         }
+
         writeReceived.resolve();
+
         void releaseWrite.promise.then(() => {
           writeCompleted = true;
-          if (operation === "create") succeed(response, request, created);
-          if (operation === "rename") succeed(response, request, renamed);
-          if (operation === "end") succeed(response, request, { ended: true });
+          if (operation === "create") {
+            succeed(response, request, created);
+          }
+
+          if (operation === "rename") {
+            succeed(response, request, renamed);
+          }
+
+          if (operation === "end") {
+            succeed(response, request, { ended: true });
+          }
         });
       },
       async () => {
@@ -649,18 +794,24 @@ test.each(["create", "rename", "end"] as const)(
         state.subscribe(observeBadge);
         observeBadge();
         const stopVisible = state.observeVisible();
+
         holdLists = true;
         vi.advanceTimersByTime(15_000);
         await refreshReceived.promise;
         let mutation: Promise<SessionCreation | void>;
-        if (operation === "create") mutation = state.createSession(workspaceId);
-        else if (operation === "rename") {
+
+        if (operation === "create") {
+          mutation = state.createSession(workspaceId);
+        } else if (operation === "rename") {
           mutation = state.changeSession(workspaceId, {
             kind: "rename",
             sessionId: original.id,
             name: renamed.name,
           });
-        } else mutation = state.changeSession(workspaceId, { kind: "end", sessionId: original.id });
+        } else {
+          mutation = state.changeSession(workspaceId, { kind: "end", sessionId: original.id });
+        }
+
         await writeReceived.promise;
         observeBadge();
         releaseWrite.resolve();

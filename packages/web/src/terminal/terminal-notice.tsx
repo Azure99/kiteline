@@ -37,16 +37,26 @@ export function TerminalNotice({
   const [dismissedState, setDismissedState] = useState<DisplayState>();
   const readyNoticeDismissed = state.status === "ready" && dismissedState === state;
   const code = state.error instanceof ApiError ? state.error.code : undefined;
+
   const screenRetry =
     state.status === "error" && ["limit_exceeded", "timeout", "busy"].includes(code ?? "");
+
   const missing = !!state.missing || (state.status === "error" && code === "not_found");
+
   const connectionNotice =
     !compatible ||
     code === "offline" ||
     state.notice === "connectionLost" ||
     state.status === "connecting";
-  if (offline && connectionNotice && !notice && !missing && state.status !== "ended") return null;
-  if (compatible && readyNoticeDismissed && !notice) return null;
+
+  if (offline && connectionNotice && !notice && !missing && state.status !== "ended") {
+    return null;
+  }
+
+  if (compatible && readyNoticeDismissed && !notice) {
+    return null;
+  }
+
   if (
     compatible &&
     state.status === "ready" &&
@@ -55,9 +65,12 @@ export function TerminalNotice({
     !state.historyGap &&
     !state.historyLimited &&
     !notice
-  )
+  ) {
     return null;
+  }
+
   let message: ReactNode;
+
   if (notice) {
     message = <ErrorNotice error={notice} />;
   } else if (missing) {
@@ -89,6 +102,7 @@ export function TerminalNotice({
   } else if (state.historyLimited) {
     message = t(($) => $.terminal.historyLimited);
   }
+
   return (
     <div
       className="terminal-notice flex flex-wrap items-start gap-2 px-3 py-1 text-xs"
@@ -141,8 +155,11 @@ export function TerminalNotice({
         <IconButton
           label={t(($) => $.common.dismiss)}
           onClick={() => {
-            if (notice) onDismiss();
-            else setDismissedState(state);
+            if (notice) {
+              onDismiss();
+            } else {
+              setDismissedState(state);
+            }
           }}
         >
           <X />

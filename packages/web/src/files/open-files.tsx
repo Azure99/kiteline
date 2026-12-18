@@ -31,24 +31,33 @@ export function OpenFiles({
   const { t } = useTranslation();
   const [naming, setNaming] = useState<Draft>();
   const { copied, error: copyError, copy, reset } = useCopyFeedback();
+
   useEffect(() => {
-    if (!open) reset();
+    if (!open) {
+      reset();
+    }
   }, [open, reset]);
 
   const drafts = useDrafts(store);
   const closing = drafts.find((item) => item.id === store.closing);
   const closingProblem = closing && draftProblem(closing);
   const route = useRoute();
+
   const selected = drafts.find(
     (draft) =>
       draft.deviceId === route.deviceId &&
       draft.workspaceId === route.workspaceId &&
       draft.id === route.query.draft,
   );
+
   const selectedPath = selected?.path;
+
   useEffect(() => {
-    if (selected) syncDraftPath(selected);
+    if (selected) {
+      syncDraftPath(selected);
+    }
   }, [selected, selectedPath, route.query.file]);
+
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
@@ -123,7 +132,9 @@ export function OpenFiles({
       <Dialog
         open={!!closing}
         onOpenChange={(open) => {
-          if (!open) store.setClosing();
+          if (!open) {
+            store.setClosing();
+          }
         }}
       >
         {closing && (
@@ -151,15 +162,18 @@ export function OpenFiles({
                 onClick={() => {
                   if (!closing.path) {
                     setNaming(closing);
+
                     return;
                   }
+
                   void store.save(closing).then((result) => {
                     if (
                       result.kind === "saved" &&
                       store.closing === closing.id &&
                       !isDirty(closing)
-                    )
+                    ) {
                       completeDraftClose(store, closing);
+                    }
                   });
                 }}
               >
@@ -176,7 +190,9 @@ export function OpenFiles({
           onClose={() => setNaming(undefined)}
           onSaved={() => {
             setNaming(undefined);
-            if (store.closing === naming.id && !isDirty(naming)) completeDraftClose(store, naming);
+            if (store.closing === naming.id && !isDirty(naming)) {
+              completeDraftClose(store, naming);
+            }
           }}
         />
       )}

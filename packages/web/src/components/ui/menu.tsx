@@ -20,6 +20,7 @@ export function MenuCheckboxItem({ children, ...props }: Primitive.CheckboxItem.
     </Primitive.CheckboxItem>
   );
 }
+
 export function MenuRadioItem({ children, ...props }: Primitive.RadioItem.Props) {
   return (
     <Primitive.RadioItem
@@ -35,6 +36,7 @@ export function MenuRadioItem({ children, ...props }: Primitive.RadioItem.Props)
     </Primitive.RadioItem>
   );
 }
+
 export function MenuContent({ children, ...props }: Primitive.Popup.Props) {
   return (
     <Primitive.Portal>
@@ -44,6 +46,7 @@ export function MenuContent({ children, ...props }: Primitive.Popup.Props) {
     </Primitive.Portal>
   );
 }
+
 export function MenuPopup(props: Primitive.Popup.Props) {
   return (
     <Primitive.Popup
@@ -52,6 +55,7 @@ export function MenuPopup(props: Primitive.Popup.Props) {
     />
   );
 }
+
 export function MenuItem(props: Primitive.Item.Props) {
   return (
     <Primitive.Item

@@ -31,14 +31,18 @@ test.skipIf(process.platform !== "win32")(
   "a dead Windows pane uses the published DWORD and leaves a missing exit code unknown",
   async () => {
     const directory = await terminalDirectory();
+
     onTestFinished(() => removeTerminalDirectory(directory));
     const { socket, paneExit } = sessionFiles(directory);
+
     expect(readPaneLife(socket, "1 7")).toEqual({ alive: false, exitCode: null });
     const status = Buffer.alloc(4);
+
     status.writeUInt32LE(0xc0000005);
     await writeFile(paneExit, status);
     expect(readPaneLife(socket, "1 7")).toEqual({ alive: false, exitCode: 0xc0000005 });
     expect(readPaneLife(socket, "1")).toEqual({ alive: false, exitCode: 0xc0000005 });
+
     expect(readPaneLife(join(directory, "other", "tmux.sock"), "1 7")).toEqual({
       alive: false,
       exitCode: null,

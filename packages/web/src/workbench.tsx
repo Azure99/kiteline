@@ -139,6 +139,7 @@ export function Workbench({
   const [composeDrafts] = useState(() => new ComposeDrafts());
   const [gitActions] = useState(() => new GitActions());
   const [error, setError] = useState<WorkbenchError>();
+
   useEffect(
     function watchDownloadFailuresAndPageExit() {
       const unload = (event: BeforeUnloadEvent) => {
@@ -147,16 +148,19 @@ export function Workbench({
           event.returnValue = "";
         }
       };
+
       const failed = (event: WindowEventMap["kiteline:event"]) => {
         const message = event.detail;
+
         if (
           message.type === "channel.failed" &&
           message.purpose === "download" &&
           message.error.code !== "cancelled"
-        )
+        ) {
           setError((current) => {
             const failures =
               current && "downloadFailures" in current ? current.downloadFailures : [];
+
             return {
               downloadFailures: [
                 ...failures.filter(
@@ -169,9 +173,12 @@ export function Workbench({
               ],
             };
           });
+        }
       };
+
       window.addEventListener("beforeunload", unload);
       window.addEventListener("kiteline:event", failed);
+
       return () => {
         window.removeEventListener("beforeunload", unload);
         window.removeEventListener("kiteline:event", failed);
@@ -179,17 +186,23 @@ export function Workbench({
     },
     [drafts],
   );
+
   useEffect(trackViewport, []);
   useEffect(preventFileNavigation, []);
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [sidebarWidth, setSidebarWidth] = useState<number>();
+
   const expireSession = useCallback(() => {
     setSession(undefined);
     drafts.setClosing();
   }, [setSession, drafts]);
+
   async function signOut(): Promise<void> {
-    if (drafts.snapshot().some(isDirty) && !window.confirm(t(($) => $.shell.discardLogout))) return;
+    if (drafts.snapshot().some(isDirty) && !window.confirm(t(($) => $.shell.discardLogout))) {
+      return;
+    }
+
     try {
       await signOutBrowser(() => {
         memories.clear();
@@ -202,9 +215,11 @@ export function Workbench({
       setError({ cause: error });
     }
   }
+
   useEffect(
     function watchSessionExpiration() {
       window.addEventListener("kiteline:unauthenticated", expireSession);
+
       return () => window.removeEventListener("kiteline:unauthenticated", expireSession);
     },
     [expireSession],
@@ -213,36 +228,57 @@ export function Workbench({
   const displayState = useDeviceDisplayStates();
   const control = useBrowserControlConnection(authenticated, route.deviceId, route.workspaceId);
   const { devices, loaded: devicesLoaded, status: connectionStatus } = control;
+
   useEffect(() => {
-    if (devicesLoaded && connectionStatus === "connected") memories.observeDevices(devices);
+    if (devicesLoaded && connectionStatus === "connected") {
+      memories.observeDevices(devices);
+    }
   }, [memories, devices, devicesLoaded, connectionStatus]);
+
   const recents = useRecentWorkspaces(route, devices, devicesLoaded, authenticated);
   const device = devices.find((d) => d.id === route.deviceId);
   const workspace = device?.snapshot?.workspaces.find((w) => w.id === route.workspaceId);
   let unavailable: string | undefined;
+
   if (route.deviceId && !device) {
-    if (devicesLoaded) unavailable = t(($) => $.shell.deviceMissing);
-    else if (connectionStatus === "disconnected") unavailable = t(($) => $.common.disconnected);
-    else unavailable = t(($) => $.shell.connectingDevice);
+    if (devicesLoaded) {
+      unavailable = t(($) => $.shell.deviceMissing);
+    } else if (connectionStatus === "disconnected") {
+      unavailable = t(($) => $.common.disconnected);
+    } else {
+      unavailable = t(($) => $.shell.connectingDevice);
+    }
   } else if (route.workspaceId && device && !workspace) {
-    if (device.snapshot) unavailable = t(($) => $.shell.workspaceMissing);
-    else if (displayState(device).status === "online") unavailable = t(($) => $.common.loading);
-    else unavailable = t(($) => $.common[displayState(device).text]);
+    if (device.snapshot) {
+      unavailable = t(($) => $.shell.workspaceMissing);
+    } else if (displayState(device).status === "online") {
+      unavailable = t(($) => $.common.loading);
+    } else {
+      unavailable = t(($) => $.common[displayState(device).text]);
+    }
   }
+
   let contextTitle: string = t(($) => $.shell.home);
-  if (!route.valid) contextTitle = t(($) => $.shell.pageMissing);
-  else if (route.tasks)
+
+  if (!route.valid) {
+    contextTitle = t(($) => $.shell.pageMissing);
+  } else if (route.tasks) {
     contextTitle = `${t(($) => $.schedules.title)}${device ? ` · ${device.name}` : ""}`;
-  else if (route.deviceId) {
-    if (unavailable) contextTitle = unavailable;
-    else if (device) contextTitle = device.name;
+  } else if (route.deviceId) {
+    if (unavailable) {
+      contextTitle = unavailable;
+    } else if (device) {
+      contextTitle = device.name;
+    }
   }
+
   const title =
     session && route.valid && device && workspace && route.tool
       ? `${workspace.name} · ${t(($) => $.common[route.tool!])} · ${device.name} · Kiteline`
       : session
         ? `${contextTitle} · Kiteline`
         : "Kiteline";
+
   const terminalFocus = useTerminalFocus(
     session &&
       route.valid &&
@@ -255,9 +291,13 @@ export function Workbench({
       ? workspaceKey({ deviceId: device.id, workspaceId: workspace.id })
       : undefined,
   );
+
   useLayoutEffect(() => {
-    if (authenticated) drafts.observeDevices(devices);
+    if (authenticated) {
+      drafts.observeDevices(devices);
+    }
   }, [drafts, devices, authenticated]);
+
   return session ? (
     <SignedInWorkbench
       route={route}
@@ -295,6 +335,7 @@ function PageTitle({ title, reminderCount = 0 }: { title: string; reminderCount?
   useEffect(() => {
     document.title = `${reminderCount ? `(${reminderCount}) ` : ""}${title}`;
   }, [title, reminderCount]);
+
   return null;
 }
 
@@ -307,13 +348,18 @@ function ReminderButton({
 }): ReactNode {
   const { t } = useTranslation();
   const trigger = useRef<HTMLButtonElement>(null);
+
   useLayoutEffect(() => {
     const button = trigger.current;
     const main = content.current;
+
     return () => {
-      if (button && document.activeElement === button) main?.focus({ preventScroll: true });
+      if (button && document.activeElement === button) {
+        main?.focus({ preventScroll: true });
+      }
     };
   }, [content]);
+
   return (
     <IconButton ref={trigger} label={t(($) => $.status.nextReminder)} onClick={onClick}>
       <Bell />
@@ -391,6 +437,7 @@ function SignedInWorkbench({
   const [action, setAction] = useState<DeviceAction>();
   const [portDevice, setPortDevice] = useState<string>();
   const [notificationsChanging, setNotificationsChanging] = useState(false);
+
   const [uploads] = useState(
     () =>
       new Uploads((batch, result) => {
@@ -401,16 +448,24 @@ function SignedInWorkbench({
         });
       }),
   );
+
   const uploadState = useSyncExternalStore(uploads.subscribe, uploads.snapshot);
+
   useEffect(() => () => uploads.dispose(), [uploads]);
   const uploadsBusy = uploadState.batches.some((batch) => batch.busy);
+
   useEffect(() => {
-    if (!uploadsBusy) return;
+    if (!uploadsBusy) {
+      return;
+    }
+
     const unload = (event: BeforeUnloadEvent): void => {
       event.preventDefault();
       event.returnValue = "";
     };
+
     window.addEventListener("beforeunload", unload);
+
     return () => window.removeEventListener("beforeunload", unload);
   }, [uploadsBusy]);
 
@@ -422,25 +477,43 @@ function SignedInWorkbench({
     folder: string;
     action: FileAction;
   }>();
+
   const [reports, setReports] = useState(new Map<string, ReceivedReport>());
+
   useEffect(function watchTerminalReports() {
     const receiveTerminalReports = (event: WindowEventMap["kiteline:event"]) => {
       const message = event.detail;
-      if (message.type === "notices.reset") setReports(new Map());
-      if (message.type === "terminal.notice" && retainsNotice(message.notice))
+
+      if (message.type === "notices.reset") {
+        setReports(new Map());
+      }
+
+      if (message.type === "terminal.notice" && retainsNotice(message.notice)) {
         setReports((previous) => new Map(previous).set(reportKey(message), message));
-      if (message.type === "notice.cleared")
+      }
+
+      if (message.type === "notice.cleared") {
         setReports((previous) => {
           const key = reportKey(message);
-          if (previous.get(key)?.noticeId !== message.noticeId) return previous;
+
+          if (previous.get(key)?.noticeId !== message.noticeId) {
+            return previous;
+          }
+
           const next = new Map(previous);
+
           next.delete(key);
+
           return next;
         });
+      }
     };
+
     window.addEventListener("kiteline:event", receiveTerminalReports);
+
     return () => window.removeEventListener("kiteline:event", receiveTerminalReports);
   }, []);
+
   const navigationReports = [...reports.values()]
     .filter((report) =>
       devices.some(
@@ -450,8 +523,11 @@ function SignedInWorkbench({
       ),
     )
     .sort((a, b) => b.receivedAt - a.receivedAt);
+
   const notificationPreference = useBrowserNotificationPreference();
+
   useSystemNotifications(notificationPreference.enabled, devices, (cause) => setError({ cause }));
+
   async function toggleNotifications(enabled: boolean) {
     setNotificationsChanging(true);
     try {
@@ -462,12 +538,20 @@ function SignedInWorkbench({
       setNotificationsChanging(false);
     }
   }
+
   const activateTerminal = useCallback(
     (deviceId: string, workspaceId: string, sessionId: string, operation = false) => {
-      if (document.hidden) return;
+      if (document.hidden) {
+        return;
+      }
+
       const target = { deviceId, workspaceId, sessionId };
       const noticeId = reports.get(reportKey(target))?.noticeId;
-      if (!terminalView.activations.claim(target, noticeId, operation)) return;
+
+      if (!terminalView.activations.claim(target, noticeId, operation)) {
+        return;
+      }
+
       void post(`/api/devices/${encodeURIComponent(deviceId)}/notices/activate`, {
         workspaceId,
         sessionId,
@@ -475,16 +559,22 @@ function SignedInWorkbench({
         .then(() => closeActivatedNotification(target))
         .catch((cause: unknown) => {
           const notice = responseNotice(cause);
-          if (notice === undefined) terminalView.activations.retry(target);
-          else setError({ cause: notice });
+
+          if (notice === undefined) {
+            terminalView.activations.retry(target);
+          } else {
+            setError({ cause: notice });
+          }
         });
     },
     [terminalView.activations, reports, setError],
   );
+
   const deviceSessions = useDeviceSessions(devices);
   const statuses = workspaceStatuses(devices, deviceSessions, navigationReports);
   const reminders = reminderTerminals(statuses);
   const reminderCount = reminders.length;
+
   function openTerminal(
     terminal: { deviceId: string; workspaceId: string; sessionId: string },
     keyboard = false,
@@ -493,26 +583,33 @@ function SignedInWorkbench({
       keyboard,
     });
   }
+
   useNotificationTarget(() => showContent({ keyboard: true }));
 
   const routePath = currentPath();
+
   useEffect(
     function closeMobileNavigationAfterRouteChange() {
       setMobileNavigation(false);
     },
     [routePath],
   );
+
   useEffect(
     function closePortWhenDeviceChanges() {
       setPortDevice(undefined);
     },
     [route.deviceId],
   );
+
   const portTarget = devices.find((d) => d.id === portDevice);
   const directoryTarget = devices.find((item) => item.id === directoryDevice?.device.id);
+
   const directoryEnvironment =
     directoryTarget?.status === "online" ? directoryTarget.environment : undefined;
+
   const navigationVisible = !terminalFocus.active && (mobile ? mobileNavigation : sidebarOpen);
+
   const orphan =
     route.tool === "files" && route.deviceId && route.workspaceId && (!device || !workspace)
       ? drafts.find(
@@ -524,6 +621,7 @@ function SignedInWorkbench({
           route.query.draft,
         )
       : undefined;
+
   function choose(
     path: string,
     {
@@ -532,6 +630,7 @@ function SignedInWorkbench({
     }: { restoreWorkspace?: boolean; keyboard?: boolean } = {},
   ) {
     const destination = parseRoute(new URL(path, window.location.origin));
+
     const saved =
       restoreWorkspace &&
       destination.deviceId &&
@@ -540,40 +639,57 @@ function SignedInWorkbench({
         ? memories.get({ deviceId: destination.deviceId, workspaceId: destination.workspaceId })
             ?.presentation?.path
         : undefined;
+
     const target = saved ?? path;
+
     navigate(target);
     const next = currentRoute();
-    if (next.tool === "terminal")
+
+    if (next.tool === "terminal") {
       terminalView.requestView({
         deviceId: next.deviceId!,
         workspaceId: next.workspaceId!,
         sessionId: next.query.session,
       });
+    }
+
     showContent({ keyboard });
   }
+
   function openWorkspace(target: WorkspaceTarget, origin: string): void {
-    if (currentPath() === origin) choose(workspacePath(target.deviceId, target.workspaceId));
+    if (currentPath() === origin) {
+      choose(workspacePath(target.deviceId, target.workspaceId));
+    }
   }
+
   function showContent({ keyboard }: { keyboard: boolean }) {
-    if (keyboard && mobile && mobileNavigation) focusContentAfterClose.current = true;
+    if (keyboard && mobile && mobileNavigation) {
+      focusContentAfterClose.current = true;
+    }
+
     setMobileNavigation(false);
     setError(undefined);
-    if (keyboard && !(mobile && mobileNavigation))
+    if (keyboard && !(mobile && mobileNavigation)) {
       mainContent.current?.focus({ preventScroll: true });
+    }
   }
+
   function openBinding() {
     bindingReturnFocus.current = mobile && mobileNavigation ? navigationToggle.current : true;
     setMobileNavigation(false);
     setBinding(true);
   }
+
   const deviceActions: DeviceActions = {
     navigate: choose,
     addWorkspace: (device) => setDirectoryDevice({ device, origin: currentPath() }),
     openAction: setAction,
     openPort: setPortDevice,
   };
+
   const sessionListErrors = useSessionListErrorPresentation(deviceSessions);
   const mainContentCovered = mobile && navigationVisible;
+
   const navigationProps = {
     sessionListErrors,
     statuses,
@@ -586,10 +702,13 @@ function SignedInWorkbench({
     tool: route.tool,
     onBind: openBinding,
   };
+
   const navigationReminders = !navigationVisible ? reminderCount : 0;
+
   const navigationLabel = navigationVisible
     ? t(($) => $.shell.collapseSidebar)
     : t(($) => $.shell.expandSidebar);
+
   const navigationButton = (
     <IconButton
       ref={navigationToggle}
@@ -602,9 +721,15 @@ function SignedInWorkbench({
       aria-controls="device-sidebar"
       className="relative"
       onClick={() => {
-        if (terminalFocus.active) terminalFocus.exit();
-        if (mobile) setMobileNavigation(true);
-        else setSidebarOpen(!navigationVisible);
+        if (terminalFocus.active) {
+          terminalFocus.exit();
+        }
+
+        if (mobile) {
+          setMobileNavigation(true);
+        } else {
+          setSidebarOpen(!navigationVisible);
+        }
       }}
     >
       {navigationVisible ? <PanelLeftClose /> : <PanelLeftOpen />}
@@ -615,8 +740,9 @@ function SignedInWorkbench({
       )}
     </IconButton>
   );
+
   function renderMain(): ReactElement {
-    if (!route.valid)
+    if (!route.valid) {
       return (
         <div className="p-6">
           {t(($) => $.shell.pageMissing)}
@@ -625,9 +751,13 @@ function SignedInWorkbench({
           </Button>
         </div>
       );
-    if (route.tasks)
+    }
+
+    if (route.tasks) {
       return <TasksPage devices={devices} devicesLoaded={devicesLoaded} route={route.tasks} />;
-    if (!route.deviceId)
+    }
+
+    if (!route.deviceId) {
       return (
         <Home
           devices={devices}
@@ -637,7 +767,9 @@ function SignedInWorkbench({
           onBind={openBinding}
         />
       );
-    if (orphan)
+    }
+
+    if (orphan) {
       return (
         <ViewBoundary key={orphan.id} active>
           <DraftView
@@ -651,7 +783,9 @@ function SignedInWorkbench({
           />
         </ViewBoundary>
       );
-    if (!device)
+    }
+
+    if (!device) {
       return (
         <div className="space-y-3 p-6">
           <p className="text-muted-foreground">{unavailable}</p>
@@ -660,8 +794,10 @@ function SignedInWorkbench({
           </Button>
         </div>
       );
+    }
+
     if (route.workspaceId) {
-      if (!workspace)
+      if (!workspace) {
         return (
           <div className="space-y-3 p-6">
             <p className="text-muted-foreground">{unavailable}</p>
@@ -670,6 +806,8 @@ function SignedInWorkbench({
             </Button>
           </div>
         );
+      }
+
       return (
         <ViewBoundary
           key={workspaceKey({ deviceId: device.id, workspaceId: workspace.id })}
@@ -721,12 +859,14 @@ function SignedInWorkbench({
                 },
                 { purpose: "upload", folder },
               );
+
               uploads.show(id);
             }}
           />
         </ViewBoundary>
       );
     }
+
     return (
       <DeviceDetail
         key={device.id}
@@ -738,6 +878,7 @@ function SignedInWorkbench({
       />
     );
   }
+
   return (
     <ComposeProvider drafts={composeDrafts} uploads={uploads}>
       <PageTitle title={title} reminderCount={reminderCount} />
@@ -766,8 +907,10 @@ function SignedInWorkbench({
           returnFocus={() => {
             if (focusContentAfterClose.current) {
               focusContentAfterClose.current = false;
+
               return mainContent.current;
             }
+
             return navigationToggle.current;
           }}
           label={t(($) => $.shell.deviceWorkspaces)}
@@ -833,6 +976,7 @@ function SignedInWorkbench({
                     className={
                       uploadState.batches.some((batch) => {
                         const summary = uploadSummary(batch);
+
                         return summary.failed + summary.unknown > 0;
                       })
                         ? "text-xs text-destructive"
@@ -848,7 +992,10 @@ function SignedInWorkbench({
                   (terminalFocus.canFullscreen || terminalFocus.fullscreen) && (
                     <MenuItem
                       onClick={() => {
-                        if (mobile) setMobileNavigation(false);
+                        if (mobile) {
+                          setMobileNavigation(false);
+                        }
+
                         void terminalFocus.toggleFullscreen();
                       }}
                     >
@@ -893,27 +1040,38 @@ function SignedInWorkbench({
                 {uploadState.batches.map((item) => {
                   const summary = uploadSummary(item);
                   const failed = summary.failed + summary.unknown > 0;
+
                   const destination =
                     item.source.purpose === "attachment"
                       ? t(($) => $.files.attachDestination, { target: item.label })
                       : t(($) => $.files.uploadDestination, { target: item.label });
+
                   let status: string;
+
                   const attachmentLabel =
                     item.source.purpose === "attachment"
                       ? attachmentResultLabel(t, summary)
                       : undefined;
-                  if (attachmentLabel) status = attachmentLabel;
-                  else if (item.busy) status = t(($) => $.files.batchInProgress);
-                  else if (summary.failed && summary.unknown)
+
+                  if (attachmentLabel) {
+                    status = attachmentLabel;
+                  } else if (item.busy) {
+                    status = t(($) => $.files.batchInProgress);
+                  } else if (summary.failed && summary.unknown) {
                     status = t(($) => $.files.batchMixedResults, {
                       failed: summary.failed,
                       unknown: summary.unknown,
                     });
-                  else if (summary.unknown) status = t(($) => $.files.resultUnconfirmed);
-                  else if (summary.failed)
+                  } else if (summary.unknown) {
+                    status = t(($) => $.files.resultUnconfirmed);
+                  } else if (summary.failed) {
                     status = t(($) => $.files.attachFailed, { count: summary.failed });
-                  else if (item.cancelled) status = t(($) => $.common.cancelled);
-                  else status = t(($) => $.files.notUploaded);
+                  } else if (item.cancelled) {
+                    status = t(($) => $.common.cancelled);
+                  } else {
+                    status = t(($) => $.files.notUploaded);
+                  }
+
                   return (
                     <MenuItem key={item.id} onClick={() => uploads.show(item.id)}>
                       {failed ? <CircleAlert className="text-destructive" /> : <Upload />}
@@ -994,7 +1152,10 @@ function SignedInWorkbench({
                     workspaceId: route.workspaceId,
                     sessionId: route.query.session,
                   });
-                  if (next) openTerminal(next, event.detail === 0);
+
+                  if (next) {
+                    openTerminal(next, event.detail === 0);
+                  }
                 }}
               />
             )}
@@ -1019,10 +1180,13 @@ function SignedInWorkbench({
                     <ul className="scroll-area max-h-36 space-y-1 overflow-auto">
                       {error.downloadFailures.map((failure) => {
                         const device = devices.find((item) => item.id === failure.deviceId);
+
                         const workspace = device?.snapshot?.workspaces.find(
                           (item) => item.id === failure.workspaceId,
                         );
+
                         const cause = apiError(failure.error);
+
                         return (
                           <li
                             key={JSON.stringify([
@@ -1120,6 +1284,7 @@ function SignedInWorkbench({
           onClose={() => setFileOperation(undefined)}
           onResult={(items) => {
             const { deviceId, workspaceId, action } = fileOperation;
+
             emit("kiteline:files-operated", { deviceId, workspaceId, kind: action.kind, items });
           }}
         />
@@ -1133,6 +1298,7 @@ function SignedInWorkbench({
           onClose={() => setDirectoryDevice(undefined)}
           onAdded={(w) => {
             const id = directoryDevice.device.id;
+
             setDirectoryDevice(undefined);
             openWorkspace({ deviceId: id, workspaceId: w.id }, directoryDevice.origin);
           }}

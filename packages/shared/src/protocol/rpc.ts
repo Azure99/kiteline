@@ -46,14 +46,23 @@ import type {
 } from "./terminal-observation.js";
 
 type Contract<P, R, E = unknown> = { params: P; result: R; errorResult: E };
+
 type WorkspaceParams = { workspaceId: string };
+
 type FileParams = WorkspaceParams & { path: string };
+
 type RepoParams = WorkspaceParams & { repoId: string };
+
 type SessionParams = WorkspaceParams & { sessionId: string };
+
 type GitOutput = { stdout: string; stderr: string; truncated: boolean };
+
 type GitPaths = RepoParams & { paths: string[] };
+
 type GitFinish = RepoParams & { expectedOperation: { kind: GitOperation["kind"]; token: string } };
+
 type BranchTarget = RepoParams & { name: string; refOid: string };
+
 type FileResults = { items: FileItemResult[] };
 
 interface GitWriteMethods {
@@ -195,6 +204,7 @@ interface RpcMethods extends GitWriteMethods {
 }
 
 export type RpcMethod = keyof RpcMethods;
+
 interface RpcTraits {
   responseLoss: "read-error" | "unknown";
   deadline: "rpcTimeout" | "searchTimeout" | "gitWriteTimeout" | "none";
@@ -206,11 +216,13 @@ const read = {
   deadline: "rpcTimeout",
   oversizedSuccess: "unknown",
 } satisfies RpcTraits;
+
 const write = {
   responseLoss: "unknown",
   deadline: "rpcTimeout",
   oversizedSuccess: "unknown",
 } satisfies RpcTraits;
+
 const gitWrite = {
   responseLoss: "unknown",
   deadline: "gitWriteTimeout",
@@ -288,6 +300,7 @@ export const rpcTraits = {
 export function isRpcMethod(value: string): value is RpcMethod {
   return Object.hasOwn(rpcTraits, value);
 }
+
 export type RpcParams<M extends RpcMethod> = RpcMethods[M]["params"];
 export type RpcResult<M extends RpcMethod> = RpcMethods[M]["result"];
 export type RpcReply<M extends RpcMethod> = Reply<
@@ -300,7 +313,9 @@ export type RpcArguments<M extends RpcMethod = RpcMethod> = {
 }[M];
 
 export type GitWriteMethod = keyof GitWriteMethods;
+
 type GitParams<M extends GitWriteMethod> = Omit<RpcParams<M>, keyof RepoParams>;
+
 export type GitWriteArguments = {
   [M in GitWriteMethod]: [method: M, params: GitParams<M>];
 }[GitWriteMethod];

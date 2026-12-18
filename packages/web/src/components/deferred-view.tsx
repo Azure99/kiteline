@@ -16,12 +16,14 @@ import { useWebCompatible } from "../lib/release";
 
 function Loading() {
   const { t } = useTranslation();
+
   return (
     <div role="status" className="p-4 text-sm text-muted-foreground">
       {t(($) => $.common.loading)}
     </div>
   );
 }
+
 function Failure({
   error,
   releaseNotice = false,
@@ -37,6 +39,7 @@ function Failure({
 }): ReactElement {
   const { t } = useTranslation();
   const compatible = useWebCompatible();
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto bg-background p-4">
       {releaseNotice && <ReleaseNotice />}
@@ -63,6 +66,7 @@ function Failure({
     </div>
   );
 }
+
 export class ViewBoundary extends Component<
   { children: ReactNode; active: boolean; releaseNotice?: boolean; actions?: ReactNode },
   { failed: boolean; error?: unknown }
@@ -71,6 +75,7 @@ export class ViewBoundary extends Component<
   static getDerivedStateFromError(error: unknown) {
     return { failed: true, error };
   }
+
   render() {
     return this.state.failed
       ? this.props.active && (
@@ -95,18 +100,28 @@ export function deferredView<P extends object>(
     const [attempt, setAttempt] = useState(0);
     const visible = options.active?.(props) ?? true;
     const [opened, setOpened] = useState(visible);
+
     const [result, setResult] = useState<
       | { kind: "loading" }
       | { kind: "ready"; View: ComponentType<P> }
       | { kind: "failed"; error: unknown }
     >({ kind: "loading" });
+
     useEffect(() => {
-      if (visible) setOpened(true);
+      if (visible) {
+        setOpened(true);
+      }
     }, [visible]);
+
     const ready = result.kind === "ready";
+
     useEffect(() => {
-      if (!opened || ready) return;
+      if (!opened || ready) {
+        return;
+      }
+
       let current = true;
+
       void load().then(
         ({ default: View }) => {
           if (current) {
@@ -114,14 +129,21 @@ export function deferredView<P extends object>(
           }
         },
         (error: unknown) => {
-          if (current) setResult({ kind: "failed", error });
+          if (current) {
+            setResult({ kind: "failed", error });
+          }
         },
       );
+
       return () => {
         current = false;
       };
     }, [opened, resourceRetry, attempt, ready]);
-    if (!opened) return null;
+
+    if (!opened) {
+      return null;
+    }
+
     const content =
       result.kind === "ready" ? (
         <result.View {...props} />
@@ -137,6 +159,7 @@ export function deferredView<P extends object>(
           <Loading />
         )
       ) : null;
+
     return (
       <ViewBoundary active={visible} releaseNotice={options.releaseNotice}>
         {content}

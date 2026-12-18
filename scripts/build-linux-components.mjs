@@ -16,6 +16,7 @@ import {
 import { prepareRipgrep } from "./prepare-ripgrep.mjs";
 
 const root = resolve(import.meta.dirname, "..");
+
 const sourceFiles = [
   "release/agent-linux.json",
   "release/node-static.json",
@@ -36,6 +37,7 @@ export function linuxInputs(architecture) {
   const release = json(join(root, "release/inputs.json"));
   const nodeRecipe = json(join(root, "release/node-static.json"));
   const recipe = json(join(root, "release/agent-linux.json"));
+
   return {
     architecture,
     node: {
@@ -59,21 +61,27 @@ export function buildLinuxComponents(destination, architecture) {
   const expected = linuxInputs(architecture);
   const release = json(join(root, "release/inputs.json"));
   const temporary = mkdtempSync("/var/tmp/kiteline-linux-");
+
   try {
     prepareInputs(temporary, root, sourceFiles, expected, {
       downloadCache: join(releaseCache, "static-sources"),
     });
+
     run("tar", ["-xzf", join(temporary, "node.tar.gz"), "-C", temporary]);
     const nodeBuild = json(join(temporary, "runtime/build.json"));
+
     if (
       nodeBuild.nodeVersion !== expected.node.version ||
       nodeBuild.recipeRevision !== expected.node.recipeRevision ||
       nodeBuild.architecture !== architecture
-    )
+    ) {
       throw new Error(
         `Static Node component must match Node ${expected.node.version}, recipe revision ${expected.node.recipeRevision} and architecture ${architecture}`,
       );
+    }
+
     const output = join(temporary, "output");
+
     run("docker", [
       "build",
       "--platform",
@@ -94,8 +102,11 @@ export function buildLinuxComponents(destination, architecture) {
       `type=local,dest=${output}`,
       temporary,
     ]);
+
     const native = join(output, "native");
+
     prepareRipgrep(native, architecture, join(temporary, "rg.tar.gz"));
+
     writeJson(join(native, "identity.json"), {
       linkage: "static-musl",
       node: `v${expected.node.version}`,
@@ -105,6 +116,7 @@ export function buildLinuxComponents(destination, architecture) {
       inputs: expected,
       files: files(output),
     });
+
     mkdirSync(destination);
     run("cp", ["-a", `${output}/.`, destination]);
   } finally {

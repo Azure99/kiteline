@@ -30,6 +30,7 @@ export class MetadataStore {
     ],
     settings: { historyLines: defaultTerminalHistoryLines },
   };
+
   private queue: Promise<unknown> = Promise.resolve();
   readonly environment: AgentEnvironment;
   constructor(
@@ -37,6 +38,7 @@ export class MetadataStore {
     private readonly onChange: (snapshot: Metadata) => void,
   ) {
     const windows = process.platform === "win32" ? windowsNative().identity() : undefined;
+
     this.environment = checkEnvironment({
       os: windows ? "windows" : process.platform === "darwin" ? "macos" : "linux",
       homePath: windows?.home ?? homedir(),
@@ -44,19 +46,25 @@ export class MetadataStore {
       dataDir: config.dataDir,
     });
   }
+
   get value(): Readonly<Metadata> {
     return this.current;
   }
+
   async load() {
     try {
       this.current = checkMetadata(
         await readJson(resolve(this.config.dataDir, stateFiles.metadata)),
       );
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        throw error;
+      }
     }
+
     this.checkBudget(this.current);
   }
+
   hello(snapshot = this.current): Extract<AgentControlMessage, { type: "hello" }> {
     return {
       type: "hello",
@@ -65,17 +73,21 @@ export class MetadataStore {
       environment: this.environment,
     };
   }
+
   private checkBudget(snapshot: Metadata) {
     for (const message of [
       this.hello(snapshot),
       { type: "metadata.snapshot", snapshot } satisfies AgentControlMessage,
-    ])
-      if (Buffer.byteLength(JSON.stringify(message)) > limits.controlMessageBytes)
+    ]) {
+      if (Buffer.byteLength(JSON.stringify(message)) > limits.controlMessageBytes) {
         throw new AppError(
           "limit_exceeded",
           "Device registration information exceeds the control message size limit",
         );
+      }
+    }
   }
+
   private commit<T>(
     change: (candidate: Metadata) => T | Promise<T>,
     signal?: AbortSignal,
@@ -84,61 +96,97 @@ export class MetadataStore {
       signal?.throwIfAborted();
       const candidate = structuredClone(this.current);
       const result = await change(candidate);
+
       candidate.revision++;
       this.checkBudget(candidate);
       await atomicJson(resolve(this.config.dataDir, stateFiles.metadata), candidate);
       this.current = candidate;
       this.onChange(candidate);
+
       return result;
     });
+
     this.queue = operation.catch(() => {});
+
     return operation;
   }
+
   // Synchronous directory allocation and session registration serialize with workspace changes.
   withSessionRegistration<T>(register: (metadata: Readonly<Metadata>) => T): Promise<T> {
     const operation = this.queue.then(() => register(this.current));
+
     this.queue = operation.catch(() => {});
+
     return operation;
   }
+
   async add(absolutePath: string, name?: string, signal?: AbortSignal) {
     devicePath(absolutePath);
+
     return this.commit(async (metadata) => {
       const path = await realPath(absolutePath);
       const info = await stat(path, { bigint: true });
-      if (!info.isDirectory()) throw new AppError("invalid_argument", "Select a directory");
+
+      if (!info.isDirectory()) {
+        throw new AppError("invalid_argument", "Select a directory");
+      }
+
       for (const workspace of metadata.workspaces) {
-        if (workspace.path === path) return workspace;
+        if (workspace.path === path) {
+          return workspace;
+        }
+
         // An inaccessible old registration must not block a valid new directory.
         const other = await stat(workspace.path, { bigint: true }).catch(() => undefined);
-        if (other && sameObject(info, other)) return workspace;
+
+        if (other && sameObject(info, other)) {
+          return workspace;
+        }
       }
+
       signal?.throwIfAborted();
       const workspace = { id: randomUUID(), path, name: name ?? (basename(path) || path) };
+
       metadata.workspaces.push(workspace);
+
       return workspace;
     }, signal);
   }
+
   workspace(id: string) {
     const workspace = this.current.workspaces.find((w) => w.id === id);
-    if (!workspace) throw new AppError("not_found", "Workspace does not exist");
+
+    if (!workspace) {
+      throw new AppError("not_found", "Workspace does not exist");
+    }
+
     return workspace;
   }
 
   rename(id: string, name: string, signal?: AbortSignal) {
     return this.commit((metadata) => {
       const workspace = metadata.workspaces.find((item) => item.id === id);
-      if (!workspace) throw new AppError("not_found", "Workspace does not exist");
+
+      if (!workspace) {
+        throw new AppError("not_found", "Workspace does not exist");
+      }
+
       workspace.name = name;
+
       return workspace;
     }, signal);
   }
 
   remove(id: string, hasSessions: () => boolean, signal?: AbortSignal) {
     this.workspace(id);
+
     return this.commit((metadata) => {
-      if (hasSessions())
+      if (hasSessions()) {
         throw new AppError("busy", "End the terminal sessions in the workspace first");
+      }
+
       metadata.workspaces = metadata.workspaces.filter((item) => item.id !== id);
+
       return { removed: true };
     }, signal);
   }
@@ -146,19 +194,29 @@ export class MetadataStore {
   updateSettings(historyLines: number, signal?: AbortSignal) {
     return this.commit((metadata) => {
       metadata.settings.historyLines = historyLines;
+
       return metadata.settings;
     }, signal);
   }
 
   putShortcut(input: Omit<Shortcut, "id"> & { id?: string }, signal?: AbortSignal) {
     const id = input.id ?? randomUUID();
+
     return this.commit((metadata) => {
       const previous = metadata.shortcuts.find((item) => item.id === id);
-      if (input.id !== undefined && !previous)
+
+      if (input.id !== undefined && !previous) {
         throw new AppError("not_found", "Shortcut does not exist");
+      }
+
       const shortcut = { ...input, id };
-      if (previous) Object.assign(previous, shortcut);
-      else metadata.shortcuts.push(shortcut);
+
+      if (previous) {
+        Object.assign(previous, shortcut);
+      } else {
+        metadata.shortcuts.push(shortcut);
+      }
+
       return shortcut;
     }, signal);
   }
@@ -166,6 +224,7 @@ export class MetadataStore {
   removeShortcut(id: string, signal?: AbortSignal) {
     return this.commit((metadata) => {
       metadata.shortcuts = metadata.shortcuts.filter((item) => item.id !== id);
+
       return { removed: true };
     }, signal);
   }

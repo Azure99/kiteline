@@ -9,6 +9,7 @@ const pingIntervalMs = 15_000;
 const establishmentTimeoutMs = 30_000;
 const reconnectDelayMs = 1500;
 const elapsedBeforeEarlyProbeMs = 9000;
+
 afterEach(() => {
   connections.splice(0).forEach((connection) => connection.dispose());
   vi.useRealTimers();
@@ -39,11 +40,14 @@ function fixture(
   const sockets: FakeSocket[] = [];
   const terminal = { inbound: vi.fn(), disconnected: vi.fn(), disconnect: vi.fn() };
   let visible = true;
+
   const options = {
     devices: load,
     socket: () => {
       const socket = new FakeSocket();
+
       sockets.push(socket);
+
       return socket.transport;
     },
     visible: () => visible,
@@ -51,10 +55,13 @@ function fixture(
     message: vi.fn(),
     opened: vi.fn(),
   };
+
   const connection = new BrowserConnection(options);
+
   connection.observeTerminal(terminal);
   connections.push(connection);
   connection.start();
+
   return {
     connection,
     sockets,
@@ -73,12 +80,14 @@ function fixture(
 async function opened(f: ReturnType<typeof fixture>): Promise<FakeSocket> {
   await Promise.resolve();
   f.sockets.at(-1)!.open();
+
   return f.sockets.at(-1)!;
 }
 
 test("visible probes, online/error probes and visibility do not extend the first ten seconds", async () => {
   const f = fixture();
   const socket = await opened(f);
+
   expect(socket.send).toHaveBeenCalledWith('{"type":"ping"}');
   await vi.advanceTimersByTimeAsync(elapsedBeforeEarlyProbeMs);
   f.connection.probe();
@@ -95,6 +104,7 @@ test("visible probes, online/error probes and visibility do not extend the first
 test("every inbound frame clears the deadline but only pong is reported as pong", async () => {
   const f = fixture();
   const socket = await opened(f);
+
   await vi.advanceTimersByTimeAsync(elapsedBeforeEarlyProbeMs);
   socket.receive('{"type":"notices.reset"}');
   await vi.advanceTimersByTimeAsync(pingIntervalMs - elapsedBeforeEarlyProbeMs);
@@ -114,6 +124,7 @@ test("an explicit event close only reconnects events, retains devices, and ignor
   const devices: Device[] = [{ id: "d", name: "Device", status: "online", lastSeenAt: null }];
   const f = fixture(vi.fn(async () => ({ devices })));
   const socket = await opened(f);
+
   socket.closed();
   expect(f.connection.snapshot()).toMatchObject({ status: "disconnected", devices });
   expect(f.connection.snapshot().devices).toBe(devices);
@@ -127,6 +138,7 @@ test("an explicit event close only reconnects events, retains devices, and ignor
   expect(f.sockets).toHaveLength(2);
   f.sockets[1]!.open();
   f.connection.watch([{ deviceId: "d", workspaceId: "w" }]);
+
   expect(f.sockets[1]!.send).toHaveBeenLastCalledWith(
     '{"type":"watch.set","targets":[{"deviceId":"d","workspaceId":"w"}]}',
   );
@@ -136,6 +148,7 @@ test("both event establishment steps time out and late HTTP results cannot repla
   const first = deferred<{ devices: Device[] }>();
   const load = vi.fn((_signal: AbortSignal) => first.promise);
   const f = fixture(load);
+
   await vi.advanceTimersByTimeAsync(establishmentTimeoutMs);
   expect(load.mock.calls[0]![0].aborted).toBe(true);
   load.mockImplementation(async () => ({ devices: [] }));
@@ -151,6 +164,7 @@ test("both event establishment steps time out and late HTTP results cannot repla
 test("initial loading stays pending until a failed attempt, including an incompatible version", async () => {
   const result = deferred<{ devices: Device[] }>();
   const f = fixture(vi.fn(() => result.promise));
+
   expect(f.connection.snapshot()).toEqual({ status: "pending", connectionGeneration: 0 });
   f.options.compatible.mockReturnValue(false);
   result.resolve({ devices: [] });
@@ -161,6 +175,7 @@ test("initial loading stays pending until a failed attempt, including an incompa
 
 test("dispose forgets devices from the previous login", async () => {
   const f = fixture();
+
   await opened(f);
   f.connection.dispose();
   expect(f.connection.snapshot()).toEqual({ status: "pending", connectionGeneration: 0 });
@@ -169,6 +184,7 @@ test("dispose forgets devices from the previous login", async () => {
 test("opened distinguishes the first successful handshake from every later connection", async () => {
   const current = fixture();
   const socket = await opened(current);
+
   expect(current.options.opened).toHaveBeenLastCalledWith({ initial: true });
   expect(current.connection.snapshot().connectionGeneration).toBe(0);
   socket.closed();
@@ -182,12 +198,15 @@ test("opened distinguishes the first successful handshake from every later conne
   expect(current.connection.snapshot().connectionGeneration).toBe(2);
 
   const failedFirstAttempt = fixture();
+
   await Promise.resolve();
   failedFirstAttempt.sockets.at(-1)!.error();
   await vi.advanceTimersByTimeAsync(reconnectDelayMs);
   failedFirstAttempt.sockets.at(-1)!.open();
+
   expect(failedFirstAttempt.options.opened).toHaveBeenCalledExactlyOnceWith({
     initial: true,
   });
+
   expect(failedFirstAttempt.connection.snapshot().connectionGeneration).toBe(0);
 });

@@ -26,6 +26,7 @@ export function CliSetupDialog({
   const version = useServerVersion() ?? appVersion;
   const download = cliDownload(version, target);
   const login = loginCommand(location.origin, target === "windows-amd64" ? "powershell" : "unix");
+
   return (
     <DialogContent>
       <DialogHeader>

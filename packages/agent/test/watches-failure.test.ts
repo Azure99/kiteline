@@ -14,16 +14,20 @@ interface WorkerFailureCase {
 const fixture = vi.hoisted((): { input: WatchFailureWorkerInput | undefined } => ({
   input: undefined,
 }));
+
 vi.mock("node:worker_threads", async (original) => {
   const actual = await original<typeof import("node:worker_threads")>();
+
   return {
     ...actual,
     Worker: class extends actual.Worker {
       constructor(path: string | URL, options?: WorkerOptions) {
         if (fixture.input === undefined) {
           super(path, options);
+
           return;
         }
+
         super(new URL("./support/watch-failure-worker.ts", import.meta.url), {
           ...options,
           workerData: fixture.input,
@@ -32,6 +36,7 @@ vi.mock("node:worker_threads", async (original) => {
     },
   };
 });
+
 import { WorkspaceWatches } from "../src/watches.js";
 
 test.skipIf(process.platform !== "linux").each(["unreadable", "invalid"])(
@@ -40,14 +45,21 @@ test.skipIf(process.platform !== "linux").each(["unreadable", "invalid"])(
     const root: string = await mkdtemp(join(tmpdir(), "kiteline-watch-quota-"));
     const events: WorkspaceEvent[] = [];
     const watches = new WorkspaceWatches((event) => events.push(event));
+
     try {
       const quotaPath: string = join(root, "quota");
-      if (quota === "invalid") await writeFile(quotaPath, "invalid");
+
+      if (quota === "invalid") {
+        await writeFile(quotaPath, "invalid");
+      }
+
       fixture.input = { scenario: "quota", quotaPath };
       watches.set([{ id: "a", name: "a", path: root }]);
+
       await expect
         .poll(() => events, { timeout: 5000 })
         .toContainEqual({ type: "watch.status", workspaceId: "a", status: "normal" });
+
       expect(
         events.some((event) => event.type === "watch.status" && event.status === "degraded"),
       ).toBe(false);
@@ -71,16 +83,20 @@ test.skipIf(process.platform !== "linux").each(workerFailures)(
     const events: WorkspaceEvent[] = [];
     const watches = new WorkspaceWatches((event) => events.push(event));
     const workspaces = [{ id: "a", name: "a", path: root }];
+
     try {
       fixture.input = { scenario };
       watches.set(workspaces);
+
       await expect
         .poll(() => events, { timeout: 5000 })
         .toEqual([{ type: "watch.status", workspaceId: "a", status: "degraded", reason }]);
+
       await watches.close();
       fixture.input = undefined;
       events.length = 0;
       watches.set(workspaces);
+
       await expect
         .poll(
           () => events.some((event) => event.type === "watch.status" && event.status === "normal"),

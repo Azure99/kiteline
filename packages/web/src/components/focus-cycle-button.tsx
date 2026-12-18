@@ -21,6 +21,7 @@ export function FocusCycleButton({
   const { t } = useTranslation();
   let label = enterFocusLabel;
   let Glyph = Scan;
+
   if (next === "exitFocus") {
     label = t(($) => (fullscreen ? $.terminal.exitFullscreen : $.terminal.exitFocus));
     Glyph = Minimize;
@@ -28,6 +29,7 @@ export function FocusCycleButton({
     label = t(($) => $.terminal.enterFullscreen);
     Glyph = Fullscreen;
   }
+
   return (
     <IconButton label={label} aria-pressed={active} onClick={onClick} onPointerDown={onPointerDown}>
       <Glyph />

@@ -24,19 +24,24 @@ function fixture(): {
   online(value: boolean): void;
 } {
   vi.stubGlobal("document", { visibilityState: "visible" });
+
   const snapshot: BrowserConnectionSnapshot = {
     status: "connected",
     devices: [{ id: "device", name: "Device", status: "online", lastSeenAt: null }],
   };
+
   const observeTerminal = vi.fn(
     (_observer: Parameters<BrowserConnection["observeTerminal"]>[0]) => () => {},
   );
+
   const connection = { snapshot: () => snapshot, probe: vi.fn(), observeTerminal };
   let state: DisplayState = { status: "ready" };
   let visible = true;
+
   const restore = vi.fn((_history: string) => {
     state = { status: "connecting" };
   });
+
   const recovery = new TerminalReconnection(connection, {
     deviceId: "device",
     state: () => state,
@@ -44,11 +49,14 @@ function fixture(): {
     restore,
     disconnect: () => change({ status: "error", notice: "connectionLost" }),
   });
+
   const observer = observeTerminal.mock.calls[0]![0];
+
   function change(next: DisplayState): void {
     state = next;
     recovery.probeAfterError();
   }
+
   return {
     connection,
     observer,
@@ -71,6 +79,7 @@ function fixture(): {
         ...device,
         status: value ? "online" : "offline",
       }));
+
       recovery.restoreWhenReady();
     },
   };
@@ -85,6 +94,7 @@ test.each(recoverableFailures)(
   "$name retries with history only after a later event and while visible and online",
   ({ state }) => {
     const f = fixture();
+
     f.observer.inbound({ pong: false, snapshot: f.connection.snapshot() });
     f.change(state);
     f.recovery.restoreWhenReady();
@@ -103,6 +113,7 @@ test.each(recoverableFailures)(
 
 test("showing a hidden failed terminal waits for events to reconnect before using its attempt", () => {
   const f = fixture();
+
   f.visible(false);
   f.change({ status: "error", notice: "connectionLost" });
   f.observer.inbound({ pong: false, snapshot: f.connection.snapshot() });
@@ -118,6 +129,7 @@ test("showing a hidden failed terminal waits for events to reconnect before usin
 
 test("reopening a retained screen restores immediately on an established event connection", () => {
   const f = fixture();
+
   f.visible(false);
   f.change({ status: "connecting" });
   f.recovery.reopen();
@@ -128,6 +140,7 @@ test("reopening a retained screen restores immediately on an established event c
 
 test("an ended retained screen cannot reopen while waiting for the server", () => {
   const f = fixture();
+
   f.closeEvents();
   f.change({ status: "connecting" });
   f.recovery.reopen();
@@ -139,10 +152,12 @@ test("an ended retained screen cannot reopen while waiting for the server", () =
 
 test("only the slow display limit retries with the current screen", () => {
   const f = fixture();
+
   f.change({
     status: "error",
     error: new ApiError("limit_exceeded", "slow", "failed", { reason: "slow_display" }),
   });
+
   f.observer.inbound({ pong: false, snapshot: f.connection.snapshot() });
   expect(f.restore).toHaveBeenCalledExactlyOnceWith("screen");
 });
@@ -158,6 +173,7 @@ test.each([
   "io_error",
 ])("%s and ended never retry", (code) => {
   const f = fixture();
+
   f.change({ status: "error", error: new ApiError(code, code) });
   f.observer.inbound({ pong: true, snapshot: f.connection.snapshot() });
   expect(f.restore).not.toHaveBeenCalled();
@@ -169,6 +185,7 @@ test.each([
 test("failed automatic attempts including silent death fall back until ready then a new pong", () => {
   const f = fixture();
   const failure: DisplayState = { status: "error", notice: "connectionLost" };
+
   f.change(failure);
   f.observer.inbound({ pong: true, snapshot: f.connection.snapshot() });
   expect(f.restore).toHaveBeenCalledTimes(1);

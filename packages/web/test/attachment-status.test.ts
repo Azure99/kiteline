@@ -59,8 +59,10 @@ const cases: AttachmentWording[] = [
 for (const language of ["en", "zh-CN"] as const) {
   test.each(cases)(`attachment results in ${language}: $name`, async (sample) => {
     const instance = createInstance();
+
     await instance.init({ resources, lng: language, interpolation: { escapeValue: false } });
     const expected = language === "en" ? sample.en : sample.zhCN;
+
     expect(attachmentResultLabel(instance.t, sample.summary)).toBe(expected);
   });
 }

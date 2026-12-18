@@ -10,6 +10,7 @@ export const virtualKeyboard = (navigator as Navigator & { virtualKeyboard?: Key
 
 let keyboardOpen = false;
 let keyboardRequested = false;
+
 export const isKeyboardOpen = () => keyboardOpen;
 export const prepareKeyboard = () => {
   keyboardRequested = true;
@@ -26,40 +27,57 @@ export function trackViewport() {
   const fullHeights = new Map([[fullscreen, { width, scale, height: fullHeight }]]);
   let visibleHeight = fullHeight;
   let revealFrame = 0;
+
   const resize = () => {
     const nextWidth = viewport?.width ?? window.innerWidth;
     const nextScale = viewport?.scale ?? 1;
     const top = viewport?.offsetTop ?? 0;
     let height = viewport?.height ?? window.innerHeight;
     const rect = keyboard?.boundingRect;
+
     const occluded =
       !!rect && rect.height > 0 && rect.width > 0 && rect.bottom > top && rect.top < top + height;
-    if (occluded) height = Math.max(0, Math.min(top + height, rect.top) - top);
+
+    if (occluded) {
+      height = Math.max(0, Math.min(top + height, rect.top) - top);
+    }
+
     const focused = document.activeElement;
+
     const editing =
       focused instanceof HTMLTextAreaElement ||
       focused instanceof HTMLInputElement ||
       (focused instanceof HTMLElement && focused.isContentEditable);
+
     const nextFullscreen = !!document.fullscreenElement;
     const known = fullHeights.get(nextFullscreen);
+
     const knownHeight =
       known && Math.abs(known.width - nextWidth) <= 1 && known.scale === nextScale
         ? known.height
         : undefined;
+
     const changedAxis = Math.abs(width - nextWidth) > 1 || scale !== nextScale;
+
     if (changedAxis) {
       fullHeight = height;
     } else if (fullscreen !== nextFullscreen) {
       fullHeight = knownHeight ?? fullHeight;
     }
+
     const mobile = isMobile();
+
     keyboardOpen =
       mobile &&
       (occluded ||
         (!changedAxis &&
           (keyboardOpen || editing) &&
           fullHeight - height > (keyboardOpen || keyboardRequested ? 1 : 100)));
-    if (changedAxis || (!editing && !keyboardOpen)) keyboardRequested = false;
+
+    if (changedAxis || (!editing && !keyboardOpen)) {
+      keyboardRequested = false;
+    }
+
     // The address bar can retract before the fullscreen event reaches the page.
     if (
       !keyboardOpen &&
@@ -71,16 +89,19 @@ export function trackViewport() {
     } else {
       fullHeight = knownHeight ?? Math.max(fullHeight, height);
     }
+
     width = nextWidth;
     scale = nextScale;
     fullscreen = nextFullscreen;
     document.documentElement.style.setProperty("--app-height", `${height}px`);
     document.documentElement.style.setProperty("--app-top", `${top}px`);
+
     // Pinch shrink does not mean the shell has moved above the bottom safe area.
     document.documentElement.style.setProperty(
       "--app-viewport-unzoomed",
       nextScale === 1 ? "1" : "0",
     );
+
     window.dispatchEvent(new Event("kiteline:viewport"));
     if (
       height < visibleHeight &&
@@ -88,12 +109,17 @@ export function trackViewport() {
       !focused.closest(".xterm")
     ) {
       cancelAnimationFrame(revealFrame);
+
       revealFrame = requestAnimationFrame(() => {
-        if (document.activeElement === focused) focused.scrollIntoView({ block: "nearest" });
+        if (document.activeElement === focused) {
+          focused.scrollIntoView({ block: "nearest" });
+        }
       });
     }
+
     visibleHeight = height;
   };
+
   resize();
   viewport?.addEventListener("resize", resize);
   viewport?.addEventListener("scroll", resize);
@@ -101,6 +127,7 @@ export function trackViewport() {
   window.addEventListener("resize", resize);
   document.addEventListener("focusin", resize);
   document.addEventListener("fullscreenchange", resize);
+
   return () => {
     cancelAnimationFrame(revealFrame);
     viewport?.removeEventListener("resize", resize);

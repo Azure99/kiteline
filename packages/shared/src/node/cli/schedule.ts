@@ -10,7 +10,9 @@ import {
   type ScheduledTaskInput,
   type TaskSchedule,
 } from "../../protocol/index.js";
+
 export type ScheduleMethod = Extract<RpcMethod, `tasks.${string}` | `runs.${string}`>;
+
 const scheduleDefinitions = {
   list: {
     syntax: "list [--offset N]",
@@ -87,6 +89,7 @@ const scheduleDefinitions = {
     options: { stream: { type: "string" }, offset: { type: "string" }, limit: { type: "string" } },
   },
 } as const satisfies Record<string, { syntax: string; options: ParseArgsOptionsConfig }>;
+
 export const scheduleCommands: Readonly<Record<string, CommandHelp>> = Object.fromEntries(
   Object.entries(scheduleDefinitions).map(([name, definition]) => [
     `schedule ${name}`,
@@ -100,11 +103,15 @@ export const scheduleCommands: Readonly<Record<string, CommandHelp>> = Object.fr
 );
 export function scheduleHelp(command?: string): string {
   const definition = Object.entries(scheduleDefinitions).find(([name]) => name === command)?.[1];
-  if (command && !["--help", "-h"].includes(command) && !definition)
+
+  if (command && !["--help", "-h"].includes(command) && !definition) {
     throw new AppError("invalid_argument", `Unknown command: schedule ${command}. Use --help.`);
+  }
+
   const lines = definition
     ? [definition.syntax]
     : Object.values(scheduleDefinitions).map((entry) => entry.syntax);
+
   return `Scheduled Tasks - kiteline-agent schedule
 
 ${lines.map((line) => "  kiteline-agent schedule " + line + " [--json]").join("\n")}
@@ -179,9 +186,18 @@ function scheduleOption(
   cron: string | undefined,
   at: string | undefined,
 ): TaskSchedule | undefined {
-  if (cron !== undefined && at !== undefined) throw new Error("Choose --cron or --at, not both");
-  if (cron !== undefined) return { kind: "cron", expression: cron };
-  if (at !== undefined) return { kind: "once", at };
+  if (cron !== undefined && at !== undefined) {
+    throw new Error("Choose --cron or --at, not both");
+  }
+
+  if (cron !== undefined) {
+    return { kind: "cron", expression: cron };
+  }
+
+  if (at !== undefined) {
+    return { kind: "once", at };
+  }
+
   return undefined;
 }
 
@@ -190,9 +206,14 @@ function numberOption(
   key: string,
   fallback?: number,
 ): number | undefined {
-  if (value === undefined) return fallback;
-  if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)))
+  if (value === undefined) {
+    return fallback;
+  }
+
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) {
     throw new Error(`--${key} must be a non-negative integer`);
+  }
+
   return Number(value);
 }
 
@@ -212,6 +233,7 @@ export type SchedulePlan = {
 
 export function parseSchedulePlan(args: string[]): SchedulePlan {
   const name = args[0];
+
   const parse = <T extends ParseArgsOptionsConfig>(
     definition: { syntax: string; options: T },
     positionalCount: number,
@@ -222,42 +244,62 @@ export function parseSchedulePlan(args: string[]): SchedulePlan {
       allowPositionals: true,
       strict: true,
     });
-    if (parsed.positionals.length !== positionalCount)
+
+    if (parsed.positionals.length !== positionalCount) {
       throw new Error(`Usage: kiteline-agent schedule ${definition.syntax}`);
+    }
+
     return parsed;
   };
+
   switch (name) {
     case "list": {
       const { values } = parse(scheduleDefinitions.list, 0);
       const offset = numberOption(values.offset, "offset", 0);
+
       return {
         verification: commandLine("local", ["schedule", "list"]),
         execute: (request) => request("tasks.list", { offset }),
       };
     }
+
     case "show": {
       const { positionals } = parse(scheduleDefinitions.show, 1);
       const taskId = positionals[0]!;
+
       return {
         taskId,
         verification: commandLine("local", ["schedule", "show", taskId]),
         execute: (request) => request("tasks.get", { taskId }),
       };
     }
+
     case "preview": {
       const { values } = parse(scheduleDefinitions.preview, 0);
       const schedule = scheduleOption(values.cron, values.at);
-      if (!schedule) throw new Error("--cron or --at is required");
+
+      if (!schedule) {
+        throw new Error("--cron or --at is required");
+      }
+
       return {
         verification: commandLine("local", ["schedule", "list"]),
         execute: (request) => request("tasks.preview", { schedule, timezone: values.timezone }),
       };
     }
+
     case "create": {
       const { values } = parse(scheduleDefinitions.create, 0);
       const schedule = scheduleOption(values.cron, values.at);
-      if (!schedule) throw new Error("--cron or --at is required");
-      if (!values.name || !values.command) throw new Error("--name and --command are required");
+
+      if (!schedule) {
+        throw new Error("--cron or --at is required");
+      }
+
+      if (!values.name || !values.command) {
+        throw new Error("--name and --command are required");
+      }
+
       const input: ScheduledTaskInput = {
         name: values.name,
         command: values.command,
@@ -265,15 +307,19 @@ export function parseSchedulePlan(args: string[]): SchedulePlan {
         timezone: values.timezone,
         schedule,
       };
+
       const taskId = values["task-id"] ?? randomUUID();
+
       return {
         taskId,
         verification: commandLine("local", ["schedule", "show", taskId]),
         execute: (request) => request("tasks.create", { taskId, input }),
       };
     }
+
     case "update": {
       const { values, positionals } = parse(scheduleDefinitions.update, 1);
+
       const changes: Partial<ScheduledTaskInput> = {
         name: values.name,
         command: values.command,
@@ -281,23 +327,30 @@ export function parseSchedulePlan(args: string[]): SchedulePlan {
         timezone: values.timezone,
         schedule: scheduleOption(values.cron, values.at),
       };
-      if (Object.values(changes).every((value) => value === undefined))
+
+      if (Object.values(changes).every((value) => value === undefined)) {
         throw new Error("Provide at least one field to update");
+      }
+
       const revision = numberOption(values["expected-revision"], "expected-revision");
       const taskId = positionals[0]!;
+
       return {
         taskId,
         verification: commandLine("local", ["schedule", "show", taskId]),
         execute: async (request) => {
           const expectedRevision = revision ?? (await request("tasks.get", { taskId })).revision;
+
           return request("tasks.update", { taskId, expectedRevision, changes });
         },
       };
     }
+
     case "run": {
       const { values, positionals } = parse(scheduleDefinitions.run, 1);
       const taskId = positionals[0]!;
       const runId = values["run-id"] ?? randomUUID();
+
       return {
         taskId,
         runId,
@@ -305,29 +358,39 @@ export function parseSchedulePlan(args: string[]): SchedulePlan {
         execute: (request) => request("tasks.run", { taskId, runId }),
       };
     }
+
     case "pause": {
       const { positionals } = parse(scheduleDefinitions.pause, 1);
       const taskId = positionals[0]!;
+
       return {
         taskId,
         verification: commandLine("local", ["schedule", "show", taskId]),
         execute: (request) => request("tasks.pause", { taskId }),
       };
     }
+
     case "resume": {
       const { positionals } = parse(scheduleDefinitions.resume, 1);
       const taskId = positionals[0]!;
+
       return {
         taskId,
         verification: commandLine("local", ["schedule", "show", taskId]),
         execute: (request) => request("tasks.resume", { taskId }),
       };
     }
+
     case "acknowledge": {
       const { values, positionals } = parse(scheduleDefinitions.acknowledge, 1);
       const runId = values["run-id"];
-      if (!runId) throw new Error("--run-id is required");
+
+      if (!runId) {
+        throw new Error("--run-id is required");
+      }
+
       const taskId = positionals[0]!;
+
       return {
         taskId,
         runId,
@@ -335,9 +398,11 @@ export function parseSchedulePlan(args: string[]): SchedulePlan {
         execute: (request) => request("tasks.acknowledge", { taskId, runId }),
       };
     }
+
     case "delete": {
       const { values, positionals } = parse(scheduleDefinitions.delete, 1);
       const taskId = positionals[0]!;
+
       return {
         taskId,
         verification: commandLine("local", ["schedule", "show", taskId]),
@@ -346,39 +411,47 @@ export function parseSchedulePlan(args: string[]): SchedulePlan {
           request("tasks.delete", { taskId, acknowledgeRunId: values["acknowledge-run"] }),
       };
     }
+
     case "runs": {
       const { values, positionals } = parse(scheduleDefinitions.runs, 1);
       const offset = numberOption(values.offset, "offset", 0);
       const taskId = positionals[0]!;
+
       return {
         taskId,
         verification: commandLine("local", ["schedule", "show", taskId]),
         execute: (request) => request("runs.list", { taskId, offset }),
       };
     }
+
     case "status": {
       const { positionals } = parse(scheduleDefinitions.status, 1);
       const runId = positionals[0]!;
+
       return {
         runId,
         verification: commandLine("local", ["schedule", "status", runId]),
         execute: (request) => request("runs.get", { runId }),
       };
     }
+
     case "stop": {
       const { positionals } = parse(scheduleDefinitions.stop, 1);
       const runId = positionals[0]!;
+
       return {
         runId,
         verification: commandLine("local", ["schedule", "status", runId]),
         execute: (request) => request("runs.stop", { runId }),
       };
     }
+
     case "output": {
       const { values, positionals } = parse(scheduleDefinitions.output, 1);
       const offset = numberOption(values.offset, "offset", 0);
       const limit = numberOption(values.limit, "limit");
       const runId = positionals[0]!;
+
       return {
         runId,
         verification: commandLine("local", ["schedule", "status", runId]),
@@ -386,6 +459,7 @@ export function parseSchedulePlan(args: string[]): SchedulePlan {
           request("runs.output", { runId, stream: values.stream ?? "stdout", offset, limit }),
       };
     }
+
     default:
       throw new Error("Unknown schedule subcommand; use kiteline-agent schedule --help");
   }

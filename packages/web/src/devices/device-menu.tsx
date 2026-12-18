@@ -40,6 +40,7 @@ export function DeviceMenu({
   const [settings, setSettings] = useState(false);
   const [upgrade, setUpgrade] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
+
   const items = (
     <DeviceMenuItems
       device={device}
@@ -48,6 +49,7 @@ export function DeviceMenu({
       onUpgrade={() => setUpgrade(true)}
     />
   );
+
   return (
     <>
       {children ? (
@@ -98,6 +100,7 @@ function DeviceMenuItems({
   onUpgrade: () => void;
 }) {
   const { t } = useTranslation();
+
   return (
     <>
       <MenuItem onClick={() => actions.navigate(devicePath(device.id))}>

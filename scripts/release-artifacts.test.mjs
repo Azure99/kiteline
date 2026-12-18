@@ -31,6 +31,7 @@ test.each([
 
 test("candidate Compose preserves the deployment template and defaults to the release version", () => {
   const template = readFileSync(new URL("../deploy/compose.yaml", import.meta.url), "utf8");
+
   expect(candidateCompose(template, "1.2.3")).toBe(
     template.replace(
       "${KITELINE_VERSION:?Set KITELINE_VERSION to the release version}",

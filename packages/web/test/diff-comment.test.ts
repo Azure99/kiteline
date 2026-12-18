@@ -100,19 +100,24 @@ index 8baef1b..792b3b2 100644
 -old();
 +updated();
 `;
+
   const file = parseDiff(patch)[0]!;
   const [context, removed, inserted] = file.hunks[0]!.changes;
+
   expect(removed?.type).toBe("delete");
   expect(inserted?.type).toBe("insert");
   const oldReference = diffCommentLine(file, removed!, "old");
   const newReference = diffCommentLine(file, inserted!, "new");
   const contextReference = diffCommentLine(file, context!, "old");
+
   expect(formatDiffComment({ ...oldReference, source: { side: "staged" } }, "Keep it.")).toBe(
     "src/old.ts:2 (staged, old line)\n-old();\n\nKeep it.",
   );
+
   expect(formatDiffComment({ ...newReference, source: { side: "staged" } }, "Check it.")).toBe(
     "src/new.ts:2 (staged)\n+updated();\n\nCheck it.",
   );
+
   expect(formatDiffComment({ ...contextReference, source: { side: "staged" } }, "Explain.")).toBe(
     "src/new.ts:1 (staged)\n keep();\n\nExplain.",
   );
@@ -128,23 +133,34 @@ index 8baef1b..792b3b2 100644
 -old();
 +updated();
 `)[0]!;
+
   const split = diffCommentRows(file, file, "split");
+
   expect(split.map(({ line }) => ({ content: line.change.content, side: line.side }))).toEqual([
     { content: "keep();", side: "old" },
     { content: "keep();", side: "new" },
     { content: "old();", side: "old" },
     { content: "updated();", side: "new" },
   ]);
+
   const unified = diffCommentRows(file, file, "unified");
+
   expect(unified.map(({ line }) => line.change.content)).toEqual([
     "keep();",
     "old();",
     "updated();",
   ]);
-  for (const row of split) expect(findDiffCommentRow(unified, row.line)).toBeDefined();
-  for (const row of unified) expect(findDiffCommentRow(split, row.line)).toBeDefined();
+
+  for (const row of split) {
+    expect(findDiffCommentRow(unified, row.line)).toBeDefined();
+  }
+
+  for (const row of unified) {
+    expect(findDiffCommentRow(split, row.line)).toBeDefined();
+  }
 
   const original = split.find(({ line }) => line.change.type === "delete")!.line;
+
   expect(
     findDiffCommentRow(split, {
       ...original,
@@ -155,6 +171,7 @@ index 8baef1b..792b3b2 100644
 
 test("a split context line has one comment editor and disables adding without a terminal", async () => {
   await setLanguagePreference("en");
+
   const file = parseDiff(`diff --git a/src/main.ts b/src/main.ts
 index 8baef1b..792b3b2 100644
 --- a/src/main.ts
@@ -164,7 +181,9 @@ index 8baef1b..792b3b2 100644
 -old();
 +updated();
 `)[0]!;
+
   const context = file.hunks[0]!.changes.find((change) => change.type === "normal")!;
+
   const editor = createElement(DiffCommentEditor, {
     deviceId: "device",
     terminals: [],
@@ -176,6 +195,7 @@ index 8baef1b..792b3b2 100644
     onCancel() {},
     onOpenTerminal() {},
   });
+
   const markup = renderToStaticMarkup(
     createElement(Diff, {
       diffType: file.type,
@@ -185,6 +205,7 @@ index 8baef1b..792b3b2 100644
       children: (hunks) => hunks.map((hunk) => createElement(Hunk, { key: hunk.content, hunk })),
     }),
   );
+
   expect(markup.match(/<textarea\b/g)).toHaveLength(1);
   expect(markup).toContain("Open workspace terminal");
   expect(markup).toMatch(/<button[^>]*disabled[^>]*>Add to compose<\/button>/);
@@ -192,6 +213,7 @@ index 8baef1b..792b3b2 100644
 
 test("an unfinished first terminal read keeps its status instead of claiming there are no terminals", async () => {
   await setLanguagePreference("en");
+
   const markup = renderToStaticMarkup(
     createElement(DiffCommentEditor, {
       deviceId: "device",
@@ -206,6 +228,7 @@ test("an unfinished first terminal read keeps its status instead of claiming the
       onOpenTerminal() {},
     }),
   );
+
   expect(markup).toContain('role="status"');
   expect(markup).toContain("Reading");
   expect(markup).not.toContain("Open workspace terminal");
@@ -218,6 +241,7 @@ test.each([
   "a device terminal-list error preserves its reason and diagnostic in $language",
   async ({ language, description, dismiss }) => {
     await setLanguagePreference(language === "en" ? "en" : "zh-CN");
+
     const markup = renderToStaticMarkup(
       createElement(
         TooltipProvider,
@@ -231,6 +255,7 @@ test.each([
         }),
       ),
     );
+
     expect(markup).toContain(description);
     expect(markup).toContain("Session database could not be opened");
     expect(markup).toContain("sessions");

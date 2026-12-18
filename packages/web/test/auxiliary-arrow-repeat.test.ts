@@ -6,6 +6,7 @@ function input() {
   const sent: string[] = [];
   const modes = { applicationCursorKeysMode: false };
   let modifiers = releasedModifiers;
+
   const terminal = {
     element: new EventTarget(),
     textarea: new EventTarget(),
@@ -14,12 +15,15 @@ function input() {
     attachCustomKeyEventHandler() {},
     input: (value: string) => sent.push(value),
   } as unknown as Terminal;
+
   const auxiliary = new AuxiliaryInput(terminal, (value) => (modifiers = value));
+
   return { auxiliary, sent, modes, modifiers: () => modifiers };
 }
 
 test("a held chord repeats without consuming a later modifier latch", () => {
   const { auxiliary, sent, modifiers } = input();
+
   auxiliary.toggle("ctrlKey");
   const chord: Modifiers = { ...modifiers() };
 
@@ -41,6 +45,7 @@ test("a held chord repeats without consuming a later modifier latch", () => {
 
 test("each repeated arrow uses the current application cursor mode", () => {
   const { auxiliary, sent, modes } = input();
+
   auxiliary.key("ArrowUp");
   modes.applicationCursorKeysMode = true;
   auxiliary.key("ArrowUp", releasedModifiers);

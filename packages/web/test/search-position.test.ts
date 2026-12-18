@@ -7,6 +7,7 @@ import { mapSearchPosition, searchPosition } from "../src/files/search-position"
 // Editor coordinates of the hit: the position in the decoded, LF-normalized text.
 function editorAt(raw: string, line: number, column: number, query: string) {
   const { text } = decodeText(new TextEncoder().encode(raw));
+
   return text.split("\n")[line - 1]!.slice(column, column + query.length);
 }
 
@@ -21,14 +22,17 @@ test.each([
   ["CR followed by CRLF", "a\r\r\nHIT\n", 2, [0, 3], { line: 3, column: 0 }],
 ] as const)("%s ripgrep coordinates map to the editor hit", (_, raw, line, range, expected) => {
   const query = "HIT";
+
   expect(searchPosition(raw, line, query, range[0])).toEqual(expected);
   expect(editorAt(raw, expected.line, expected.column, query)).toBe(query);
 });
 
 test("a hit beyond the snippet uses the first occurrence in ripgrep's line", () => {
   const raw = `${"row\r".repeat(600)}HIT x HIT\rtail`;
+
   expect(searchPosition(raw, 1, "HIT")).toEqual({ line: 601, column: 0 });
   const long = `head\n${"v=1;".repeat(1000)}HIT;HIT\nend\n`;
+
   expect(searchPosition(long, 2, "HIT")).toEqual({ line: 2, column: 4000 });
 });
 
@@ -63,19 +67,23 @@ test.each([
   "rg's byte column locates the first whole-word hit: %s",
   (_, raw, line, query, prefix, expected) => {
     const byteColumn = new TextEncoder().encode(prefix).length;
+
     expect(searchPosition(raw, line, query, undefined, { byteColumn, wholeWord: true })).toEqual(
       expected,
     );
+
     expect(editorAt(raw, expected.line, expected.column, query)).toBe(query);
   },
 );
 
 test("whole-word results without rg coordinates use the editor's find fallback", () => {
   expect(searchPosition("fooBar foo", 1, "foo", undefined, { wholeWord: true })).toBeUndefined();
+
   expect(searchPosition("fooBar foo", 1, "foo", 7, { wholeWord: true })).toEqual({
     line: 1,
     column: 7,
   });
+
   expect(searchPosition("foo", 1, "foo", undefined, { byteColumn: 99 })).toBeUndefined();
 });
 
@@ -93,6 +101,7 @@ test.each([
   ["new occurrence before", "HIT();\nhead\n  HIT();\ntail", { line: 3, column: 2 }],
 ] as const)("unchanged disk hit maps through %s", (_, current, expected) => {
   const base = "head\n  HIT();\ntail";
+
   expect(
     mapSearchPosition(
       Text.of(base.split("\n")),
@@ -108,6 +117,7 @@ test.each(["head\n  OTHER();\ntail", "head\n  HI_INSERT_T();\ntail", "head\ntail
   "a changed disk hit requests Find instead of selecting a different occurrence",
   (current) => {
     const base = "head\n  HIT();\ntail";
+
     expect(
       mapSearchPosition(
         Text.of(base.split("\n")),
@@ -125,6 +135,7 @@ test("mapping uses normalized BOM, CRLF, lone CR and UTF-16 coordinates", () => 
   const { text: base } = decodeText(new TextEncoder().encode(raw));
   const found = searchPosition(raw, 2, "HIT", 5);
   const current = Text.of(("added\n" + base).split("\n"));
+
   const mapped = mapSearchPosition(
     Text.of(base.split("\n")),
     current,
@@ -132,6 +143,7 @@ test("mapping uses normalized BOM, CRLF, lone CR and UTF-16 coordinates", () => 
     "HIT",
     diff(base, current.toString()),
   );
+
   expect(mapped).toEqual({ line: 4, column: 2 });
   expect(current.line(mapped!.line).text.slice(mapped!.column, mapped!.column + 3)).toBe("HIT");
 });

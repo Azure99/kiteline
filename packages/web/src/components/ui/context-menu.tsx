@@ -5,6 +5,7 @@ export const ContextMenu = Primitive.Root;
 export function ContextMenuTrigger(props: Primitive.Trigger.Props) {
   return <Primitive.Trigger {...props} className="select-none" />;
 }
+
 export function ContextMenuContent({
   children,
   finalFocus,

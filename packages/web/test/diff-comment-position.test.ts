@@ -43,6 +43,7 @@ test.each([
       viewport,
       buttonHeight,
     });
+
     expect(actual).toBe(top);
     expect(actual >= selected.bottom || actual + buttonHeight <= selected.top).toBe(true);
   },

@@ -7,7 +7,9 @@ test("equal text needs no worker", async () => {
 
 test("an already cancelled comparison stops before creating a worker", async () => {
   const controller = new AbortController();
+
   controller.abort();
+
   await expect(diffText("before", "after", controller.signal)).rejects.toMatchObject({
     name: "AbortError",
   });

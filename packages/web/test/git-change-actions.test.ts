@@ -6,6 +6,7 @@ import { createChangeActions } from "../src/git/selection-actions";
 import { withoutSelection, type ChangeSelection } from "../src/git/selection";
 
 const target = { deviceId: "device", workspaceId: "workspace", repoId: "repo" };
+
 const review: GitReview = {
   paths: ["file", "changed"],
   summary: [],
@@ -15,6 +16,7 @@ const review: GitReview = {
 beforeEach(() => {
   vi.stubGlobal("window", new EventTarget());
 });
+
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -22,13 +24,16 @@ afterEach(() => {
 
 function setup() {
   let finish!: (response: Response) => void;
+
   const fetch = vi.spyOn(globalThis, "fetch").mockReturnValue(
     new Promise((resolve) => {
       finish = resolve;
     }),
   );
+
   const actions = new GitActions();
   const store = new DraftStore();
+
   let selected: ChangeSelection[] = ["file", "changed", "unrelated"].flatMap((path) =>
     (["staged", "worktree"] as const).map((side) => ({
       path,
@@ -36,10 +41,13 @@ function setup() {
       signature: "original",
     })),
   );
+
   selected.push({ path: "conflicted", side: "conflict", signature: "original" });
+
   const consume = vi.fn((completed: ChangeSelection[]) => {
     selected = withoutSelection(selected, completed);
   });
+
   const changeActions = createChangeActions({
     actions,
     target,
@@ -48,6 +56,7 @@ function setup() {
     selected,
     consume,
   });
+
   return {
     actions,
     changeActions,
@@ -55,7 +64,10 @@ function setup() {
     selected: () => selected,
     changeSignature() {
       selected = selected.map((item) => {
-        if (item.path !== "changed") return item;
+        if (item.path !== "changed") {
+          return item;
+        }
+
         return { ...item, signature: "new" };
       });
     },
@@ -68,6 +80,7 @@ function setup() {
     },
     reply(outcome: Outcome) {
       const id = actions.get(target).request!.id;
+
       finish(
         Response.json({
           id,
@@ -89,18 +102,25 @@ test.each(["stage", "unstage"] as const)(
   async (kind) => {
     const state = setup();
     const paths = ["file", "changed"];
-    if (kind === "stage") paths.push("conflicted");
+
+    if (kind === "stage") {
+      paths.push("conflicted");
+    }
+
     const pending = state.changeActions.index([...paths, "file"], kind);
+
     expect(state.request()).toMatchObject({
       method: `git.${kind}`,
       params: { workspaceId: target.workspaceId, repoId: target.repoId, paths },
     });
+
     state.changeSignature();
     state.reply("succeeded");
     await pending;
     expect(state.consume).toHaveBeenCalledOnce();
     const fileSides = state.selected().filter((item) => item.path === "file");
     const conflicts = state.selected().filter((item) => item.path === "conflicted");
+
     if (kind === "unstage") {
       expect(fileSides.map((item) => item.side)).toEqual(["worktree"]);
       expect(conflicts).toHaveLength(1);
@@ -108,6 +128,7 @@ test.each(["stage", "unstage"] as const)(
       expect(fileSides.map((item) => item.side)).toEqual(["staged"]);
       expect(conflicts).toEqual([]);
     }
+
     expect(state.selected().filter((item) => item.path === "changed")).toHaveLength(2);
     expect(state.selected().filter((item) => item.path === "unrelated")).toHaveLength(2);
   },
@@ -118,8 +139,13 @@ test.each(["worktree", "all"] as const)(
   async (scope) => {
     const state = setup();
     const reviewed = { ...review, paths: [...review.paths] };
-    if (scope === "all") reviewed.paths.push("conflicted");
+
+    if (scope === "all") {
+      reviewed.paths.push("conflicted");
+    }
+
     const pending = state.changeActions.discard(reviewed, scope);
+
     expect(state.request()).toMatchObject({
       method: "git.discard",
       params: {
@@ -130,11 +156,13 @@ test.each(["worktree", "all"] as const)(
         reviewToken: reviewed.reviewToken,
       },
     });
+
     state.changeSignature();
     state.reply("succeeded");
     await pending;
     const remainingFileSides = state.selected().filter((item) => item.path === "file");
     const conflicts = state.selected().filter((item) => item.path === "conflicted");
+
     if (scope === "all") {
       expect(remainingFileSides).toEqual([]);
       expect(conflicts).toEqual([]);
@@ -142,6 +170,7 @@ test.each(["worktree", "all"] as const)(
       expect(remainingFileSides.map((item) => item.side)).toEqual(["staged"]);
       expect(conflicts).toHaveLength(1);
     }
+
     expect(state.selected().filter((item) => item.path === "changed")).toHaveLength(2);
     expect(state.selected().filter((item) => item.path === "unrelated")).toHaveLength(2);
   },
@@ -153,6 +182,7 @@ test.each(["failed", "partial", "unknown"] as const)(
     const state = setup();
     const original = state.selected();
     const pending = state.changeActions.discard(review, "all");
+
     state.reply(outcome);
     await pending;
     expect(state.consume).not.toHaveBeenCalled();
@@ -164,6 +194,7 @@ test("a busy action that never starts does not consume selection", async () => {
   const state = setup();
   const original = state.selected();
   const pending = state.actions.run(target, "git.stage", { paths: ["other"] });
+
   await state.changeActions.index(["file"], "unstage");
   expect(state.fetch).toHaveBeenCalledOnce();
   expect(state.consume).not.toHaveBeenCalled();

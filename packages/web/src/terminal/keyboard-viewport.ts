@@ -15,18 +15,22 @@ export class KeyboardViewport {
     private onReading: () => void,
   ) {
     this.container = terminal.element!.parentElement!;
+
     this.subscriptions = [
       terminal.onWriteParsed(() => {
         if (this.shortHistory !== undefined && terminal.buffer.active.baseY > 0) {
           terminal.scrollToLine(this.shortHistory);
           this.shortHistory = undefined;
         }
+
         this.schedule();
       }),
       terminal.onScroll(this.schedule),
       terminal.onResize(this.schedule),
       terminal.onSelectionChange(() => {
-        if (this.active && terminal.hasSelection()) this.startReading();
+        if (this.active && terminal.hasSelection()) {
+          this.startReading();
+        }
       }),
       terminal.buffer.onBufferChange(() => {
         this.reading = false;
@@ -34,61 +38,102 @@ export class KeyboardViewport {
         this.schedule();
       }),
     ];
+
     this.stopScroll = listenTerminalScroll(terminal, (x, y) => this.scroll(x, y));
   }
+
   update(active: boolean) {
     if (active !== this.active) {
       this.active = active;
       this.container.classList.toggle("terminal-keyboard-clipped", active);
       this.reading = false;
       this.shortHistory = undefined;
-      if (!active) this.container.scrollTop = 0;
-      else if (this.terminal.hasSelection()) this.startReading();
+      if (!active) {
+        this.container.scrollTop = 0;
+      } else if (this.terminal.hasSelection()) {
+        this.startReading();
+      }
     }
+
     this.schedule();
   }
+
   isReading() {
     return this.active && this.reading;
   }
+
   followInput(force = false) {
     // A hidden cursor does not locate the controls the user has panned into view.
-    if (!force && this.isReading() && !this.terminal.modes.showCursor) return;
+    if (!force && this.isReading() && !this.terminal.modes.showCursor) {
+      return;
+    }
+
     this.reading = false;
     this.shortHistory = undefined;
     this.schedule();
   }
+
   private startReading() {
     this.reading = true;
     const buffer = this.terminal.buffer.active;
-    if (buffer.type === "normal" && buffer.baseY === 0) this.shortHistory = buffer.viewportY;
+
+    if (buffer.type === "normal" && buffer.baseY === 0) {
+      this.shortHistory = buffer.viewportY;
+    }
+
     this.onReading();
   }
+
   private scroll(x: number, y: number) {
     if (
       !this.active ||
       this.terminal.buffer.active.type !== "normal" ||
       this.terminal.modes.mouseTrackingMode !== "none"
-    )
+    ) {
       return false;
+    }
+
     const moved = scrollClippedScreen(this.terminal, x, y);
-    if (moved) this.startReading();
+
+    if (moved) {
+      this.startReading();
+    }
+
     return moved;
   }
+
   private schedule = () => {
     cancelAnimationFrame(this.frame);
+
     this.frame = requestAnimationFrame(() => {
-      if (!this.active || this.reading || this.terminal.hasSelection()) return;
+      if (!this.active || this.reading || this.terminal.hasSelection()) {
+        return;
+      }
+
       const buffer = this.terminal.buffer.active;
-      if (buffer.viewportY !== buffer.baseY) return;
+
+      if (buffer.viewportY !== buffer.baseY) {
+        return;
+      }
+
       const clip = this.container.getBoundingClientRect();
-      if (!clip.width || !clip.height) return;
+
+      if (!clip.width || !clip.height) {
+        return;
+      }
+
       const screen = this.terminal.screenElement!.getBoundingClientRect();
       const cell = this.terminal.dimensions!.css.cell.height;
       const top = screen.top + buffer.cursorY * cell;
-      if (top + cell > clip.bottom) this.container.scrollTop += top + cell - clip.bottom;
-      else if (top < clip.top) this.container.scrollTop -= clip.top - top;
+
+      if (top + cell > clip.bottom) {
+        this.container.scrollTop += top + cell - clip.bottom;
+      } else if (top < clip.top) {
+        this.container.scrollTop -= clip.top - top;
+      }
     });
   };
+
   dispose() {
     cancelAnimationFrame(this.frame);
     this.subscriptions.forEach((subscription) => subscription.dispose());

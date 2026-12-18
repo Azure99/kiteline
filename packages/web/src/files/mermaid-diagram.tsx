@@ -10,13 +10,16 @@ export function MermaidDiagram({ text }: { text: string }) {
   const theme = useTheme();
   const [svg, setSvg] = useState<string>();
   const [error, setError] = useState<unknown>();
+
   useEffect(() => {
     let current = true;
+
     setError(undefined);
     const css = getComputedStyle(document.documentElement);
     const color = (name: string) => css.getPropertyValue(name).trim();
     const textColor = color("--color-foreground");
     const lineColor = color("--color-muted-foreground");
+
     mermaid.initialize({
       startOnLoad: false,
       securityLevel: "strict",
@@ -45,18 +48,25 @@ export function MermaidDiagram({ text }: { text: string }) {
       sequence: { useMaxWidth: false },
       suppressErrorRendering: true,
     });
+
     mermaid.render(`diagram-${newId()}`, text).then(
       (result) => {
-        if (current) setSvg(result.svg);
+        if (current) {
+          setSvg(result.svg);
+        }
       },
       (reason: unknown) => {
-        if (current) setError(reason);
+        if (current) {
+          setError(reason);
+        }
       },
     );
+
     return () => {
       current = false;
     };
   }, [text, theme]);
+
   return (
     <>
       {svg && (

@@ -22,10 +22,13 @@ import {
 
 const config = vi.hoisted(() => {
   const options: { extra: string; binary?: string } = { extra: "" };
+
   return options;
 });
+
 vi.mock("@kiteline/shared/terminal/node", async (original) => {
   const actual = await original<typeof import("@kiteline/shared/terminal/node")>();
+
   return {
     ...actual,
     get tmuxBinary() {
@@ -35,6 +38,7 @@ vi.mock("@kiteline/shared/terminal/node", async (original) => {
       actual.terminalPreset(...args) + config.extra,
   };
 });
+
 afterEach(() => {
   config.extra = "";
   config.binary = undefined;
@@ -42,9 +46,11 @@ afterEach(() => {
 });
 
 const invalidConfiguration = "set -g definitely-invalid-option on\n";
+
 // A new-session hook emits its own reply block, obscuring the startup check failure.
 function useClientWithoutFlowControl(): void {
   const binary = process.platform === "win32" ? msysPath(tmuxBinary) : tmuxBinary;
+
   vi.stubEnv("KITELINE_TEST_TMUX_BINARY", binary);
   config.binary = fileURLToPath(new URL("./support/tmux-without-flow-control.sh", import.meta.url));
 }
@@ -65,6 +71,7 @@ async function fixture(): Promise<{
 }> {
   const directory = await terminalDirectory();
   const socket = join(directory, "tmux.sock");
+
   const options: Extract<TerminalSource, { type: "create" }> = {
     type: "create",
     sessionId: "startup",
@@ -76,32 +83,42 @@ async function fixture(): Promise<{
     rows: 24,
     historyLines: 100,
   };
+
   const stopServer = await prepareTerminal(options);
   const controls: Control[] = [];
   let foregroundServer: ReturnType<typeof spawn> | undefined;
   let serverClosed: Promise<void> | undefined;
+
   return {
     options,
     control(source: TerminalSource = options): Control {
       const control = controlFor(source);
+
       controls.push(control);
+
       return control;
     },
     async startForegroundServer(): Promise<void> {
       await writeFile(sessionFiles(directory).config, terminalPreset(options));
+
       foregroundServer = spawn(
         tmuxBinary,
         ["-D", "-S", socket, "-f", sessionFiles(directory).config, "-u"],
         { env: tmuxEnvironment(), stdio: "ignore" },
       );
+
       serverClosed = new Promise<void>((resolve) => foregroundServer!.on("close", () => resolve()));
+
       await expect
         .poll(() => tmux(socket, ["show-options", "-s", "-qv", "exit-empty"]))
         .toBe("off\n");
     },
     async close(): Promise<void> {
       try {
-        for (const control of controls) await control.close();
+        for (const control of controls) {
+          await control.close();
+        }
+
         await tmux(socket, ["kill-server"]);
       } finally {
         foregroundServer?.kill("SIGKILL");
@@ -116,11 +133,13 @@ async function fixture(): Promise<{
 test("real Control accepts flow control and a literal config-error reply", async () => {
   const f = await fixture();
   const control = f.control();
+
   onTestFinished(async () => {
     await f.close();
   }, 30000);
 
   await control.start();
+
   expect(await control.command("display-message -p -l '%config-error literal reply'")).toEqual([
     "%config-error literal reply",
   ]);
@@ -128,7 +147,9 @@ test("real Control accepts flow control and a literal config-error reply", async
 
 test("real Control rejects a client started without flow control", async () => {
   const f = await fixture();
+
   useClientWithoutFlowControl();
+
   onTestFinished(async () => {
     await f.close();
   }, 30000);
@@ -142,6 +163,7 @@ test("real Control rejects a client started without flow control", async () => {
 test("real Control rejects invalid startup configuration", async () => {
   config.extra = invalidConfiguration;
   const f = await fixture();
+
   onTestFinished(async () => {
     await f.close();
   }, 30000);
@@ -158,11 +180,13 @@ test.skipIf(process.platform === "win32")(
   async () => {
     config.extra = invalidConfiguration;
     const f = await fixture();
+
     onTestFinished(async () => {
       await f.close();
     }, 30000);
 
     await f.startForegroundServer();
+
     await expect(f.control().start()).rejects.toMatchObject({
       code: recorderStartupCheckFailed,
       message: expect.stringContaining("%config-error"),
@@ -172,6 +196,7 @@ test.skipIf(process.platform === "win32")(
 
 test("recovery rejects missing flow control without replacing or killing the pane", async () => {
   const f = await fixture();
+
   onTestFinished(async () => {
     await f.close();
   }, 30000);
@@ -179,14 +204,18 @@ test("recovery rejects missing flow control without replacing or killing the pan
   const original = f.control();
   const identity = await original.start();
   const panePid = await tmux(f.options.socket, ["display-message", "-p", "#{pane_pid}"]);
+
   await original.close();
   useClientWithoutFlowControl();
   const recovered = f.control({ ...f.options, type: "recover", ...identity });
+
   await expect(recovered.start()).rejects.toMatchObject({
     code: recorderStartupCheckFailed,
     message: expect.stringContaining("flow-control"),
   });
+
   expect(await tmux(f.options.socket, ["display-message", "-p", "#{pane_pid}"])).toBe(panePid);
+
   expect((await tmux(f.options.socket, ["display-message", "-p", "#{pane_dead}"])).trim()).toBe(
     "0",
   );

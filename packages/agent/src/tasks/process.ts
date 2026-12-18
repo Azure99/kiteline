@@ -24,6 +24,7 @@ export class TaskProcess {
     signal: NodeJS.Signals | null;
     diagnostic?: string;
   }>;
+
   readonly pid?: number;
   stopReason?: "requested_stop" | "agent_stop";
   private readonly groupDone: Promise<void>;
@@ -37,14 +38,23 @@ export class TaskProcess {
     outputs: ReturnType<TaskOutputs["forRun"]>,
   ): Promise<TaskProcess> {
     let environment: NodeJS.ProcessEnv = { ...process.env };
-    if (process.platform === "win32") environment = internalNodeEnvironment();
+
+    if (process.platform === "win32") {
+      environment = internalNodeEnvironment();
+    }
+
     for (const key of Object.keys(environment)) {
       const name = process.platform === "win32" ? key.toUpperCase() : key;
+
       const terminalIdentity = Object.values(terminalIdentityEnvironmentNames).some(
         (identityName) => identityName === name,
       );
-      if (terminalIdentity) delete environment[key];
+
+      if (terminalIdentity) {
+        delete environment[key];
+      }
     }
+
     const child =
       process.platform === "win32"
         ? await spawnJob(
@@ -77,6 +87,7 @@ export class TaskProcess {
             stdio: ["ignore", "pipe", "pipe"],
             env: environment,
           });
+
     return new TaskProcess(child, outputs);
   }
 
@@ -86,31 +97,45 @@ export class TaskProcess {
   ) {
     this.pid = child.pid;
     let failure: string | undefined;
+
     const exited =
       child instanceof JobChild
         ? child.exited.then((result) => ({ exitCode: result.code, signal: null }))
         : new Promise<{ exitCode: number | null; signal: NodeJS.Signals | null }>((resolve) => {
             child.on("error", (error) => {
               failure = diagnostic(error);
-              if (!this.pid) resolve({ exitCode: null, signal: null });
+              if (!this.pid) {
+                resolve({ exitCode: null, signal: null });
+              }
             });
+
             child.once("exit", (exitCode, signal) => resolve({ exitCode, signal }));
           });
+
     const output = Promise.all([
       this.drain(this.child.stdout!, "stdout", outputs.path("stdout")),
       this.drain(this.child.stderr!, "stderr", outputs.path("stderr")),
     ]);
+
     const groupDone = (async () => {
       await exited;
-      if (child instanceof JobChild) await child.empty;
-      else if (this.pid) await waitForGroup(this.pid, (error) => this.reportLifecycleError(error));
+      if (child instanceof JobChild) {
+        await child.empty;
+      } else if (this.pid) {
+        await waitForGroup(this.pid, (error) => this.reportLifecycleError(error));
+      }
+
       this.groupEnded = true;
     })();
+
     this.groupDone = groupDone;
+
     this.done = (async () => {
       const result = await exited;
+
       await groupDone;
       await this.stopping;
+
       // A descendant that left the process group can hold the pipes open indefinitely; stop
       // waiting shortly after the group ends and record the output as incomplete.
       const timer = setTimeout(() => {
@@ -120,29 +145,40 @@ export class TaskProcess {
           this.child.stderr!.destroy();
         }
       }, 1000);
+
       try {
         await output;
       } finally {
         clearTimeout(timer);
       }
+
       return { ...result, diagnostic: failure ?? this.lifecycleDiagnostic };
     })();
   }
 
   stop(reason: "requested_stop" | "agent_stop") {
-    if (this.groupEnded) return Promise.resolve();
+    if (this.groupEnded) {
+      return Promise.resolve();
+    }
+
     this.stopReason ??= reason;
     this.stopping ??= this.stopGroup();
+
     return this.stopping;
   }
 
   private async stopGroup() {
-    if (!this.pid) return;
+    if (!this.pid) {
+      return;
+    }
+
     if (this.child instanceof JobChild) {
       this.child.terminate();
       await this.groupDone;
+
       return;
     }
+
     await stopGroup(this.pid, this.groupDone, taskLimits.stopGraceMs, (error) =>
       this.reportLifecycleError(error),
     );
@@ -158,6 +194,7 @@ export class TaskProcess {
   private async drain(stream: Readable, name: "stdout" | "stderr", path: string) {
     let file: FileHandle | undefined;
     const key = name === "stdout" ? "stdoutBytes" : "stderrBytes";
+
     const opening = (async () => {
       try {
         file = await open(path, "wx", 0o600);
@@ -165,21 +202,35 @@ export class TaskProcess {
         this.output.error ??= diagnostic(error);
       }
     })();
+
     // Subscribe before awaiting disk I/O: Node resumes unread pipes when a child exits.
     try {
       for await (const bytes of stream) {
         await opening;
         const chunk = Buffer.from(bytes as Uint8Array);
-        if (!file || this.output.error) continue;
+
+        if (!file || this.output.error) {
+          continue;
+        }
+
         const reserved = this.outputs.reserve(chunk.length);
-        if (reserved < chunk.length) this.output.truncated = true;
+
+        if (reserved < chunk.length) {
+          this.output.truncated = true;
+        }
+
         // Reserve before awaiting: stdout and stderr share both budgets.
         this.output[key] += reserved;
         let written = 0;
+
         try {
           while (written < reserved) {
             const part = await file.write(chunk, written, reserved - written, null);
-            if (!part.bytesWritten) throw new Error("Output write made no progress");
+
+            if (!part.bytesWritten) {
+              throw new Error("Output write made no progress");
+            }
+
             written += part.bytesWritten;
           }
         } catch (error) {

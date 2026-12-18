@@ -10,17 +10,28 @@ interface JobOptions {
 }
 
 function quote(value: string) {
-  if (value.includes("\0")) throw new Error("Process arguments cannot contain NUL");
+  if (value.includes("\0")) {
+    throw new Error("Process arguments cannot contain NUL");
+  }
+
   return `"${value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1")}"`;
 }
+
 function environmentBlock(environment: NodeJS.ProcessEnv) {
   const values = new Map<string, [string, string]>();
+
   for (const [key, value] of Object.entries(environment)) {
-    if (value === undefined) continue;
-    if (key.includes("\0") || key.includes("=") || value.includes("\0"))
+    if (value === undefined) {
+      continue;
+    }
+
+    if (key.includes("\0") || key.includes("=") || value.includes("\0")) {
       throw new Error("Invalid process environment");
+    }
+
     values.set(key.toUpperCase(), [key, value]);
   }
+
   return (
     [...values.entries()]
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
@@ -35,9 +46,11 @@ export class JobChild {
   readonly exited = new Promise<{ code: number }>((resolve) => {
     this.resolveExit = resolve;
   });
+
   readonly empty = new Promise<void>((resolve) => {
     this.resolveEmpty = resolve;
   });
+
   private released = false;
   private terminating = false;
   private fail(error: unknown): never {
@@ -56,12 +69,15 @@ export class JobChild {
     readonly stderr: Socket | undefined,
   ) {
     const native = windowsNative();
+
     const timer = setInterval(() => {
       try {
         const status = native.jobInspect(handle);
+
         if (status.code !== undefined) {
           this.resolveExit({ code: status.code });
         }
+
         if (status.active === 0 && status.code !== undefined) {
           native.jobRelease(handle);
           clearInterval(timer);
@@ -75,23 +91,29 @@ export class JobChild {
   }
 
   terminate() {
-    if (this.released || this.terminating) return;
+    if (this.released || this.terminating) {
+      return;
+    }
+
     try {
       windowsNative().jobTerminate(this.handle);
     } catch (error) {
       this.fail(error);
     }
+
     this.terminating = true;
   }
 
   stop() {
     this.terminate();
+
     return this.empty;
   }
 }
 
 export async function spawnJob(executable: string, args: string[], options: JobOptions = {}) {
   const native = windowsNative();
+
   const child = native.jobStart(
     executable,
     [executable, ...args].map(quote).join(" "),
@@ -100,24 +122,33 @@ export async function spawnJob(executable: string, args: string[], options: JobO
     options.stdio ?? ["pipe", "pipe", "pipe"],
     options.privateConsole ?? false,
   );
+
   const streams: (Socket | undefined)[] = [];
   const unowned = new Set(child.fds.filter((fd) => fd >= 0));
   let job: JobChild | undefined;
+
   try {
     for (const [index, fd] of child.fds.entries()) {
       const stream =
         fd < 0 ? undefined : new Socket({ fd, readable: index !== 0, writable: index === 0 });
+
       unowned.delete(fd);
       streams.push(stream);
     }
+
     streams[0]?.on("error", () => {});
     job = new JobChild(child.handle, child.pid, streams[0], streams[1], streams[2]);
     native.jobResume(child.handle);
+
     return job;
   } catch (error) {
     job ??= new JobChild(child.handle, child.pid, streams[0], streams[1], streams[2]);
     const errors = [error];
-    for (const stream of streams) stream?.destroy();
+
+    for (const stream of streams) {
+      stream?.destroy();
+    }
+
     for (const fd of unowned) {
       try {
         native.closeFd(fd);
@@ -125,9 +156,12 @@ export async function spawnJob(executable: string, args: string[], options: JobO
         errors.push(cleanupError);
       }
     }
+
     await job.stop();
-    if (errors.length > 1)
+    if (errors.length > 1) {
       throw new AggregateError(errors, "Job startup and cleanup failed", { cause: error });
+    }
+
     throw error;
   }
 }

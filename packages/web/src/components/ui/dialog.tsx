@@ -17,6 +17,7 @@ export function DialogContent({
   ...props
 }: Primitive.Popup.Props & { closeLabel?: string }): ReactElement {
   const { t } = useTranslation();
+
   return (
     <Primitive.Portal>
       <Primitive.Backdrop className="dialog-backdrop fixed inset-0 z-40 bg-black/25" />
@@ -50,6 +51,7 @@ export function DialogContent({
 export function DialogHeader({ children }: { children: React.ReactNode }) {
   return <div className="shrink-0 border-b border-border px-5 py-4 pr-14">{children}</div>;
 }
+
 export function DialogFooter({ children }: { children: React.ReactNode }) {
   return (
     <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border px-5 py-3">

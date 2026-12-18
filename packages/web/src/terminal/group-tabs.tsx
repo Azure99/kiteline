@@ -14,54 +14,75 @@ import { members, type MemberPosition, type TerminalGroup, type TerminalLayout }
 import { ReportMark } from "./reports";
 
 type Target = { groupId?: string; position?: MemberPosition; key: string };
+
 function memberTarget(event: DragEvent, group: TerminalGroup, id: string): Target {
   const bounds = event.currentTarget.getBoundingClientRect();
   const after = event.clientX > bounds.left + bounds.width / 2;
+
   return {
     groupId: group.id,
     position: { anchor: id, side: after ? "after" : "before" },
     key: `${id}:${after ? "after" : "before"}`,
   };
 }
+
 export function useTerminalDrag(
   move: (id: string, groupId?: string, position?: MemberPosition) => void,
 ) {
   const id = useRef<string | undefined>(undefined);
   const [dragging, setDragging] = useState(false);
   const [target, setTarget] = useState<Target>();
+
   function end() {
     id.current = undefined;
     setDragging(false);
     setTarget(undefined);
   }
+
   function start(event: DragEvent, sessionId: string) {
     id.current = sessionId;
     event.dataTransfer.setData("text/plain", sessionId);
     event.dataTransfer.effectAllowed = "move";
     setDragging(true);
   }
+
   function over(event: DragEvent, next: Target) {
-    if (!id.current) return;
+    if (!id.current) {
+      return;
+    }
+
     event.preventDefault();
     event.dataTransfer.dropEffect = "move";
     setTarget(next);
   }
+
   function drop(event: DragEvent, next: Target) {
-    if (!id.current) return;
+    if (!id.current) {
+      return;
+    }
+
     event.preventDefault();
     const sessionId = id.current;
+
     end();
     move(sessionId, next.groupId, next.position);
   }
+
   useEffect(() => {
     const cancel = (event: KeyboardEvent) => {
-      if (event.key === "Escape") end();
+      if (event.key === "Escape") {
+        end();
+      }
     };
+
     window.addEventListener("keydown", cancel);
+
     return () => window.removeEventListener("keydown", cancel);
   }, []);
+
   return { dragging, target, start, end, over, drop };
 }
+
 export function GroupTabs({
   layout,
   name,
@@ -82,21 +103,36 @@ export function GroupTabs({
   const { t } = useTranslation();
   const strip = useRef<HTMLDivElement>(null);
   const active = layout.groups.find((group) => group.id === layout.current)?.active;
+
   useLayoutEffect(() => {
     const element = strip.current;
-    if (!element) return;
+
+    if (!element) {
+      return;
+    }
+
     const reveal = () => {
       const tab = element.querySelector('[data-selected="true"]');
-      if (!tab || !element.clientWidth) return;
+
+      if (!tab || !element.clientWidth) {
+        return;
+      }
+
       const box = element.getBoundingClientRect();
       const current = tab.getBoundingClientRect();
-      if (current.width > box.width || current.left < box.left)
+
+      if (current.width > box.width || current.left < box.left) {
         element.scrollLeft += current.left - box.left;
-      else if (current.right > box.right) element.scrollLeft += current.right - box.right;
+      } else if (current.right > box.right) {
+        element.scrollLeft += current.right - box.right;
+      }
     };
+
     reveal();
     const observer = new ResizeObserver(reveal);
+
     observer.observe(element);
+
     return () => observer.disconnect();
   }, [active]);
 
@@ -110,6 +146,7 @@ export function GroupTabs({
         .map((group) => {
           const index = layout.groups.indexOf(group);
           const target = { groupId: group.id, key: group.id };
+
           return (
             <div
               key={group.id}

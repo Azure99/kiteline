@@ -9,6 +9,7 @@ export function useBrowserConnection(): BrowserConnectionSnapshot {
 
 export function useDeviceDisplayStates(): (device: Device | string) => DeviceDisplayState {
   const { status, devices } = useBrowserConnection();
+
   return (device) =>
     deviceDisplayState(
       typeof device === "string" ? devices?.find((entry) => entry.id === device) : device,

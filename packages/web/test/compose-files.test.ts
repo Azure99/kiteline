@@ -37,8 +37,10 @@ const insertions: InsertionCase[] = [
     caret: 13,
   },
 ];
+
 test.each(insertions)("attachment whitespace at $name", ({ text, selection, expected, caret }) => {
   const draft = new ComposeDrafts().get(target);
+
   draft.setOpen(true);
   draft.setText(text, selection);
   insertAttachments(draft, ["P"]);
@@ -48,15 +50,18 @@ test.each(insertions)("attachment whitespace at $name", ({ text, selection, expe
 
 test.each(["", "xyz", "xyz ", "xyz\n"])("closed compose appends to %j", (text) => {
   const draft = new ComposeDrafts().get(target);
+
   draft.setText(text, [0, 0]);
   insertAttachments(draft, ["P"]);
   const expected = text + (text && !/\s$/.test(text) ? " " : "") + "P ";
+
   expect(draft.snapshot().text).toBe(expected);
   expect(draft.selection).toEqual([expected.length, expected.length]);
 });
 
 test("one batch, a later batch and retry receipts have one separating space", () => {
   const draft = new ComposeDrafts().get(target);
+
   draft.setOpen(true);
   insertAttachments(draft, ["P1", "P2"]);
   expect(draft.snapshot().text).toBe("P1 P2 ");
@@ -71,6 +76,7 @@ test("an empty receipt leaves its draft and other terminals unchanged", () => {
   const drafts = new ComposeDrafts();
   const draft = drafts.get(target);
   const other = drafts.get({ ...target, sessionId: "other" });
+
   other.setText("another draft", [3, 3]);
   draft.setText("keep selected", [0, 4]);
   insertAttachments(draft, []);

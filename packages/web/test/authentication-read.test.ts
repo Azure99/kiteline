@@ -17,36 +17,49 @@ test.each([
   async ({ path, reply }) => {
     let respond = false;
     let received!: () => void;
+
     const firstRequest = new Promise<void>((resolve) => {
       received = resolve;
     });
+
     const requests: string[] = [];
+
     const server = createServer((request, response) => {
       requests.push(new URL(request.url!, "http://local").pathname);
-      if (respond)
+      if (respond) {
         response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(reply));
-      else received();
+      } else {
+        received();
+      }
     });
+
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     const address = server.address();
-    if (!address || typeof address === "string")
+
+    if (!address || typeof address === "string") {
       throw new Error("The test HTTP server has no TCP address");
+    }
+
     const origin = `http://127.0.0.1:${address.port}`;
     const nativeFetch = globalThis.fetch;
+
     vi.stubGlobal("window", new EventTarget());
+
     vi.stubGlobal(
       "fetch",
       vi.fn<typeof globalThis.fetch>((input, options) =>
         nativeFetch(new URL(String(input), origin), options),
       ),
     );
+
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       const rejected = expect(readAuthentication(path)).rejects.toMatchObject({
         code: "timeout",
         category: "connection",
       });
+
       await firstRequest;
       await vi.advanceTimersByTimeAsync(limits.interactionTimeout);
       await rejected;
@@ -56,6 +69,7 @@ test.each([
     } finally {
       vi.useRealTimers();
       server.closeAllConnections();
+
       await new Promise<void>((resolve, reject) =>
         server.close((error) => (error ? reject(error) : resolve())),
       );

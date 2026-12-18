@@ -13,28 +13,36 @@ import {
 } from "@kiteline/shared/node/cli";
 
 const cleanups: (() => Promise<unknown>)[] = [];
+
 afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  for (const cleanup of cleanups.splice(0).reverse()) {
+    await cleanup();
+  }
 });
 
 async function execute(command: string): Promise<unknown> {
   const root = await mkdtemp(join(tmpdir(), "kiteline-verification-"));
+
   cleanups.push(() => rm(root, { recursive: true, force: true }));
   const script = resolve(import.meta.dirname, "support/parse-command.mjs");
+
   for (const launcher of ["kiteline", "kiteline-agent"]) {
-    if (process.platform === "win32")
+    if (process.platform === "win32") {
       await writeFile(
         join(root, `${launcher}.ps1`),
         `& ${powershellQuote(process.execPath)} ${powershellQuote(script)} @args\nexit $LASTEXITCODE\n`,
       );
-    else
+    } else {
       await writeFile(
         join(root, launcher),
         `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(script)} "$@"\n`,
         { mode: 0o755 },
       );
+    }
   }
+
   const env = { ...process.env, PATH: `${root}${delimiter}${process.env.PATH}` };
+
   const result =
     process.platform === "win32"
       ? await promisify(execFile)(
@@ -43,6 +51,7 @@ async function execute(command: string): Promise<unknown> {
           { env },
         )
       : await promisify(execFile)("/bin/sh", ["-c", command], { env });
+
   return JSON.parse(result.stdout);
 }
 
@@ -66,6 +75,7 @@ test.each([
       { mode: "contains", contains, timeoutMs: 50, tail: 2, attrs: true },
       true,
     );
+
     expect(await execute(command)).toMatchObject({
       command: "terminal wait",
       target: { device: "-device", workspace: "--workspace", session: "--session" },
@@ -85,10 +95,12 @@ test.each([
   "printed upload verification retains the literal path %s through the shell and parser",
   async (path) => {
     const plan = parse(["files", "upload", "--file", "source", "--", path]);
+
     const { verification } = commandVerification("remote", plan, {
       deviceId: "d",
       workspaceId: "w",
     });
+
     expect(await execute(verification)).toMatchObject({
       command: "web url",
       path,
@@ -102,6 +114,7 @@ test.each(["--help", "-h", "-run", "regular_run"])(
   "printed schedule verification retains the positional run ID %s",
   async (runId) => {
     const command = commandLine("local", ["schedule", "status", runId]);
+
     expect(await execute(command)).toEqual({ method: "runs.get", params: { runId } });
   },
 );

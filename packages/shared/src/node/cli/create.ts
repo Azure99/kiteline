@@ -21,9 +21,14 @@ export async function createTerminalCommand(
   context: { entry: Transport; target: SelectedTarget },
 ): Promise<void> {
   const session = await rpc.create({ workspaceId, ...plan.params });
-  if (!plan.wait) return writeResult(session, sessionLines([session]), { json: plan.json });
+
+  if (!plan.wait) {
+    return writeResult(session, sessionLines([session]), { json: plan.json });
+  }
+
   process.stderr.write(`sessionId=${session.id}\n`);
   const target = { workspaceId, sessionId: session.id };
+
   const continuation = waitContinuation(
     context.entry,
     { ...context.target, ...target },
@@ -33,7 +38,9 @@ export async function createTerminalCommand(
     },
     plan.json,
   );
+
   let reply: ScreenWaitResult;
+
   try {
     reply = await waitForTerminalEnd(target, rpc, plan.observation);
   } catch (error) {
@@ -41,6 +48,7 @@ export async function createTerminalCommand(
       error instanceof ApiError
         ? { code: peerErrorCode(error.code), message: error.message, details: error.details }
         : asError(error);
+
     return reportFailure(
       OperationError.from(detail, "partial", { sessionId: session.id, session }),
       {
@@ -49,12 +57,18 @@ export async function createTerminalCommand(
       },
     );
   }
+
   const verification = reply.reason === "timeout" ? continuation : undefined;
+
   const value = {
     sessionId: session.id,
     ...(reply.reason === "ended" ? {} : { session }),
     ...reply,
   };
-  if (plan.json) return writeResult(value, "", { json: true, verification });
+
+  if (plan.json) {
+    return writeResult(value, "", { json: true, verification });
+  }
+
   writeScreenResult(reply, { json: false, attrs: plan.observation.attrs, verification });
 }

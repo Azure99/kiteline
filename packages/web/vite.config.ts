@@ -5,6 +5,7 @@ import tailwindcss from "@tailwindcss/vite";
 import { xtermAlias, xtermTransform } from "./xterm-config.js";
 
 const serverProxy = { target: "http://127.0.0.1:8080", ws: true };
+
 export default defineConfig({
   resolve: { alias: xtermAlias },
   oxc: xtermTransform,
@@ -24,18 +25,25 @@ export default defineConfig({
           ["vite.txt", new URL("./LICENSE.md", import.meta.resolve("vite/package.json"))],
           // build.license covers the main bundle, but merge is only in the diff worker.
           ["codemirror-merge.txt", new URL("../LICENSE", import.meta.resolve("@codemirror/merge"))],
-        ] as const)
+        ] as const) {
           this.emitFile({
             type: "asset",
             fileName: `licenses/${name}`,
             source: readFileSync(source, "utf8"),
           });
+        }
+
         const xtermCss = readFileSync(
           new URL(import.meta.resolve("@xterm/xterm/css/xterm.css")),
           "utf8",
         );
+
         const xtermLicense = xtermCss.match(/^\/\*[\s\S]*?\*\//)?.[0];
-        if (!xtermLicense) throw new Error("xterm CSS license header is missing");
+
+        if (!xtermLicense) {
+          throw new Error("xterm CSS license header is missing");
+        }
+
         this.emitFile({
           type: "asset",
           fileName: "licenses/xterm-css.txt",

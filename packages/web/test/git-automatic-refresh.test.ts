@@ -5,6 +5,7 @@ import { createReadControllerFixture } from "./support/read-controller";
 const minimumAutomaticInterval = 1_000;
 
 beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] }));
+
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -17,6 +18,7 @@ test("automatic refresh after a short read starts one second after that read fin
   const invalidate = vi.fn();
   const refresh = new GitAutomaticRefresh(invalidate);
   const finishRead = refresh.readStarted();
+
   vi.advanceTimersByTime(readDuration);
   finishRead();
   refresh.request();
@@ -35,6 +37,7 @@ test("fractional remaining time does not start automatic refresh before its dead
   const startedAt: number[] = [];
   const refresh = new GitAutomaticRefresh(() => startedAt.push(performance.now()));
   const finishRead = refresh.readStarted();
+
   finishRead();
   vi.advanceTimersByTime(automaticRequestDelay);
   refresh.request();
@@ -52,6 +55,7 @@ test("slow reads wait their own duration after finishing and automatic requests 
   const invalidate = vi.fn();
   const refresh = new GitAutomaticRefresh(invalidate);
   const finishRead = refresh.readStarted();
+
   vi.advanceTimersByTime(slowReadDuration);
   finishRead();
   refresh.request();
@@ -67,6 +71,7 @@ test("automatic changes arriving during a read wait until its finish and minimum
   const invalidate = vi.fn();
   const refresh = new GitAutomaticRefresh(invalidate);
   const finishRead = refresh.readStarted();
+
   refresh.request();
   vi.advanceTimersByTime(readDuration);
   expect(invalidate).not.toHaveBeenCalled();
@@ -82,10 +87,12 @@ test("an immediate read consumes a scheduled automatic refresh without delaying 
   const invalidate = vi.fn();
   const refresh = new GitAutomaticRefresh(invalidate);
   const finishInitialRead = refresh.readStarted();
+
   finishInitialRead();
   refresh.request();
   vi.advanceTimersByTime(manualRefreshDelay);
   const finishImmediateRead = refresh.readStarted();
+
   vi.advanceTimersByTime(immediateReadDuration);
   finishImmediateRead();
   vi.advanceTimersByTime(observationDuration);
@@ -98,8 +105,10 @@ test("an older cancelled read finishing cannot overwrite the timing of its repla
   const invalidate = vi.fn();
   const refresh = new GitAutomaticRefresh(invalidate);
   const finishCancelledRead = refresh.readStarted();
+
   vi.advanceTimersByTime(cancelledReadDuration);
   const finishReplacementRead = refresh.readStarted();
+
   vi.advanceTimersByTime(replacementReadDuration);
   finishReplacementRead();
   finishCancelledRead();
@@ -113,6 +122,7 @@ test("disabling a consumer cancels its scheduled automatic refresh", () => {
   const invalidate = vi.fn();
   const refresh = new GitAutomaticRefresh(invalidate);
   const finishRead = refresh.readStarted();
+
   finishRead();
   refresh.request();
   refresh.cancelPending();
@@ -125,27 +135,35 @@ test("shared Git wiring listens for changes and cancels a pending debounce when 
   const refresh = new GitReadRefresh("device", "workspace");
   const page = createReadControllerFixture();
   const controller = page.controller;
+
   const read = vi.fn(async () => {
     const finish = refresh.readStarted();
+
     finish();
   });
+
   const handle = controller.register({ enabled: true, read, cancelled: refresh.cancelled });
   const detach = refresh.attach(handle);
+
   try {
     await handle.idle();
+
     window.dispatchEvent(
       new CustomEvent("kiteline:event", {
         detail: { type: "workspace.changed", deviceId: "device", workspaceId: "workspace" },
       }),
     );
+
     handle.cancel();
     await vi.advanceTimersByTimeAsync(minimumAutomaticInterval);
     expect(read).toHaveBeenCalledOnce();
+
     window.dispatchEvent(
       new CustomEvent("kiteline:event", {
         detail: { type: "workspace.changed", deviceId: "device", workspaceId: "workspace" },
       }),
     );
+
     await vi.advanceTimersByTimeAsync(minimumAutomaticInterval);
     await handle.idle();
     expect(read).toHaveBeenCalledTimes(2);
@@ -162,25 +180,34 @@ test.each(["recovery", "write completion"] as const)(
     const page = createReadControllerFixture();
     const refresh = new GitReadRefresh("device", "workspace");
     const startedAt: number[] = [];
+
     const handle = page.register({
       enabled: true,
       cancelled: refresh.cancelled,
       foreground: refresh.request,
       read: async () => {
         const finish = refresh.readStarted();
+
         startedAt.push(performance.now());
         finish();
       },
     });
+
     const detach = refresh.attach(handle);
+
     try {
       await handle.idle();
       refresh.request();
       const immediateDelay = minimumAutomaticInterval / 4;
+
       await vi.advanceTimersByTimeAsync(immediateDelay);
       expect(startedAt).toEqual([0]);
-      if (trigger === "recovery") page.recover();
-      else await handle.beginWrite()();
+      if (trigger === "recovery") {
+        page.recover();
+      } else {
+        await handle.beginWrite()();
+      }
+
       await handle.idle();
       expect(startedAt).toEqual([0, immediateDelay]);
       await vi.advanceTimersByTimeAsync(minimumAutomaticInterval);

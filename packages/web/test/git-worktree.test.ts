@@ -37,6 +37,7 @@ test.each(["/projects/main", "C:/projects/主项目"])(
     expect(action(rootPath, { worktreePath: rootPath })).toBe("");
     for (const path of [`${rootPath}-feature`, `${rootPath}/nested`]) {
       const markup = action(rootPath, { worktreePath: path });
+
       expect(markup).toContain("Add as workspace");
       expect(markup).not.toContain('disabled=""');
     }
@@ -51,6 +52,7 @@ test.each([
   async (language, label) => {
     await setLanguagePreference(language);
     const markup = action("/projects/main", { worktreePath: "/projects/feature", disabled: true });
+
     expect(markup).toContain(label);
     expect(markup).toContain('disabled=""');
   },
@@ -67,10 +69,12 @@ test.each([
       const path = `${rootPath}-feature`;
       const registered = { id: "registered", name: "Feature", path };
       const markup = action(rootPath, { worktreePath: path, workspaces: [registered] });
+
       expect(markup).toContain(open);
       expect(markup).not.toContain(add);
       expect(markup).not.toContain('disabled=""');
       const other = action(rootPath, { worktreePath: `${path}-other`, workspaces: [registered] });
+
       expect(other).toContain(add);
       expect(other).not.toContain(open);
     }

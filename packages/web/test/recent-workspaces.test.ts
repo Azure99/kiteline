@@ -15,7 +15,9 @@ const visit = (workspaceId: string) => ({
 
 test("recent visits retain eight distinct targets and replace the last tool on return", () => {
   let recents: RecentWorkspace[] = Array.from({ length: 8 }, (_, i) => visit(String(i)));
+
   recents = visitWorkspace(recents, visit("new"));
+
   expect(recents.map((entry) => entry.workspaceId)).toEqual([
     "new",
     "0",
@@ -26,9 +28,12 @@ test("recent visits retain eight distinct targets and replace the last tool on r
     "5",
     "6",
   ]);
+
   const returned = visitWorkspace(recents, { ...visit("2"), lastTool: "files" });
+
   expect(returned[0]).toMatchObject({ workspaceId: "2", lastTool: "files" });
   expect(returned).toHaveLength(8);
+
   expect(
     readRecents([null, {}, { ...visit("bad"), lastTool: "other" }, ...returned, ...returned]),
   ).toEqual(returned);
@@ -36,11 +41,13 @@ test("recent visits retain eight distinct targets and replace the last tool on r
 
 test("recent targets are removed only when the complete device facts prove them unavailable", () => {
   const recents = [visit("kept"), visit("gone")];
+
   const device = {
     id: "device",
     status: "online",
     snapshot: { workspaces: [{ id: "kept" }] },
   } as Device;
+
   expect(pruneRecents(recents, [{ ...device, status: "offline" }])).toBe(recents);
   expect(pruneRecents(recents, [{ ...device, snapshot: undefined }])).toBe(recents);
   expect(pruneRecents(recents, [device])).toEqual([visit("kept")]);

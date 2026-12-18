@@ -16,6 +16,7 @@ const namedKeys: Record<string, [number, string]> = {
   ArrowDown: [40, "ArrowDown"],
   " ": [32, "Space"],
 };
+
 const punctuation: [string, number, string][] = [
   [";:", 186, "Semicolon"],
   ["=+", 187, "Equal"],
@@ -33,24 +34,28 @@ const punctuation: [string, number, string][] = [
 function describe(key: string): IKeyboardEvent {
   let [keyCode, code] = namedKeys[key] ?? [0, ""];
   let shiftKey = false;
+
   if (/^[a-z]$/i.test(key)) {
     keyCode = key.toUpperCase().charCodeAt(0);
     code = `Key${key.toUpperCase()}`;
   } else {
     const digit = "0123456789".indexOf(key);
     const shiftedDigit = ")!@#$%^&*(".indexOf(key);
+
     if (key.length === 1 && (digit >= 0 || shiftedDigit >= 0)) {
       keyCode = 48 + Math.max(digit, shiftedDigit);
       code = `Digit${keyCode - 48}`;
       shiftKey = shiftedDigit >= 0;
     } else {
       const entry = punctuation.find(([pair]) => key.length === 1 && pair.includes(key));
+
       if (entry) {
         [, keyCode, code] = entry;
         shiftKey = entry[0][1] === key;
       }
     }
   }
+
   return {
     key,
     keyCode,
@@ -80,21 +85,37 @@ export class AuxiliaryInput {
     terminal.textarea!.addEventListener("compositionstart", this.compositionStart);
     terminal.textarea!.addEventListener("compositionend", this.compositionEnd);
   }
+
   toggle(key: keyof Modifiers) {
-    if (this.terminal.options.disableStdin) return;
+    if (this.terminal.options.disableStdin) {
+      return;
+    }
+
     this.modifiers = { ...this.modifiers, [key]: !this.modifiers[key] };
-    if (!Object.values(this.modifiers).some(Boolean)) this.modifiers = releasedModifiers;
+    if (!Object.values(this.modifiers).some(Boolean)) {
+      this.modifiers = releasedModifiers;
+    }
+
     this.changed(this.modifiers);
   }
+
   release() {
-    if (this.modifiers === releasedModifiers) return;
+    if (this.modifiers === releasedModifiers) {
+      return;
+    }
+
     this.modifiers = releasedModifiers;
     this.changed(this.modifiers);
   }
+
   key(key: string, modifiers?: Modifiers) {
-    if (this.terminal.options.disableStdin) return;
+    if (this.terminal.options.disableStdin) {
+      return;
+    }
+
     this.dispatch(describe(key), modifiers);
   }
+
   private encode(event: IKeyboardEvent, modifiers = this.modifiers) {
     const merged = {
       ...event,
@@ -102,8 +123,10 @@ export class AuxiliaryInput {
       ctrlKey: event.ctrlKey || modifiers.ctrlKey,
       altKey: event.altKey || modifiers.altKey,
     };
+
     if (modifiers.shiftKey && !event.shiftKey) {
       const pair = punctuation.find((entry) => entry[1] === event.keyCode)?.[0];
+
       merged.key =
         pair?.[1] ??
         (event.keyCode >= 48 && event.keyCode <= 57
@@ -112,6 +135,7 @@ export class AuxiliaryInput {
             ? event.key.toUpperCase()
             : event.key);
     }
+
     // Match typed keys, including application cursor mode; isMac=false makes virtual Alt Meta.
     const result = evaluateKeyboardEvent(
       merged,
@@ -119,6 +143,7 @@ export class AuxiliaryInput {
       false,
       true,
     );
+
     // xterm's keypress path supplies characters such as plain Space after keydown.
     if (
       result.key === undefined &&
@@ -126,29 +151,52 @@ export class AuxiliaryInput {
       !merged.ctrlKey &&
       !merged.altKey &&
       !merged.metaKey
-    )
+    ) {
       result.key = merged.key;
+    }
+
     return result;
   }
+
   private dispatch(event: IKeyboardEvent, modifiers?: Modifiers) {
     const result = this.encode(event, modifiers);
-    if (!modifiers) this.release();
-    if (result.type === KeyboardResultType.PAGE_UP || result.type === KeyboardResultType.PAGE_DOWN)
+
+    if (!modifiers) {
+      this.release();
+    }
+
+    if (
+      result.type === KeyboardResultType.PAGE_UP ||
+      result.type === KeyboardResultType.PAGE_DOWN
+    ) {
       this.terminal.scrollLines(
         (this.terminal.rows - 1) * (result.type === KeyboardResultType.PAGE_UP ? -1 : 1),
       );
-    else if (result.key !== undefined) this.terminal.input(result.key, true);
+    } else if (result.key !== undefined) {
+      this.terminal.input(result.key, true);
+    }
   }
+
   private keyEvent = (event: KeyboardEvent) => {
     if (event.type === "keyup") {
       this.handled = false;
+
       return true;
     }
-    if (event.type === "keypress" && this.handled) return false;
-    if (event.type !== "keydown") return true;
-    this.handled = false;
-    if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "v")
+
+    if (event.type === "keypress" && this.handled) {
       return false;
+    }
+
+    if (event.type !== "keydown") {
+      return true;
+    }
+
+    this.handled = false;
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "v") {
+      return false;
+    }
+
     if (
       this.terminal.options.disableStdin ||
       this.composing ||
@@ -158,10 +206,13 @@ export class AuxiliaryInput {
       event.getModifierState("AltGraph") ||
       (event.key.length === 1 && event.key.charCodeAt(0) > 127) ||
       this.modifiers === releasedModifiers
-    )
+    ) {
       return true;
+    }
+
     this.handled = true;
     event.preventDefault();
+
     this.dispatch({
       key: event.key,
       keyCode: event.keyCode,
@@ -172,39 +223,55 @@ export class AuxiliaryInput {
       altKey: event.altKey,
       metaKey: event.metaKey,
     });
+
     return false;
   };
+
   private inputEvent = (event: Event) => {
     if (this.handled) {
       event.stopImmediatePropagation();
+
       return;
     }
+
     this.textInput = event as InputEvent;
     clearTimeout(this.inputTimer);
+
     this.inputTimer = window.setTimeout(() => {
       this.textInput = undefined;
     }, 0);
   };
+
   forward(text: string) {
     const input = this.textInput;
-    if (!input || input.data !== text || this.composing) return text;
+
+    if (!input || input.data !== text || this.composing) {
+      return text;
+    }
+
     this.textInput = undefined;
     const result = /^[\x20-\x7e]$/.test(text) ? this.encode(describe(text)).key : text;
+
     this.release();
+
     return result;
   }
+
   private compositionStart = () => {
     this.composing = true;
   };
+
   private compositionEnd = () => {
     this.composing = false;
     // xterm queues the committed text before this listener. Keep its input and modifiers until then.
     clearTimeout(this.inputTimer);
+
     this.inputTimer = window.setTimeout(() => {
       this.textInput = undefined;
       this.release();
     }, 0);
   };
+
   dispose() {
     clearTimeout(this.inputTimer);
     this.terminal.element?.removeEventListener("input", this.inputEvent, true);

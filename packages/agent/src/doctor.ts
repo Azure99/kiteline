@@ -15,9 +15,11 @@ interface Item {
   status: "ok" | "warn" | "error";
   detail: string;
 }
+
 export interface DoctorReport {
   items: Item[];
 }
+
 interface Runtime {
   server: string;
   connected: boolean;
@@ -29,14 +31,17 @@ interface Runtime {
   sessions: Session[];
   schedules: ReturnType<ScheduledTasks["status"]>;
 }
+
 export async function diagnose(
   config: Pick<AgentConfig, "dataDir" | "runDir">,
   signal: AbortSignal,
   runtime?: Runtime,
 ): Promise<DoctorReport> {
   const items: Item[] = [];
+
   const add = (name: string, detail: string, status: Item["status"] = "ok") =>
     items.push({ name, detail, status });
+
   async function check(name: string, action: () => Promise<string>) {
     signal.throwIfAborted();
     try {
@@ -46,37 +51,55 @@ export async function diagnose(
       add(name, error instanceof Error ? error.message.slice(0, 4096) : String(error), "error");
     }
   }
+
   const windows = process.platform === "win32";
   const macos = process.platform === "darwin";
+
   const command = (file: string, args: string[], env = process.env) =>
     toolCommand(file, args, { env, signal });
+
   add(
     "Configuration",
     `data=${config.dataDir}; run=${config.runDir}; metadata=${join(config.dataDir, stateFiles.metadata)}; schedules=${join(config.dataDir, stateFiles.tasks)}`,
   );
+
   add("Node", `${process.execPath}; ${process.version} ${process.arch}; agent=${appVersion}`);
   let nativeLinkage: string | undefined;
+
   await check("Native build", async () => {
     const identity = JSON.parse(await readFile(join(nativeDirectory, "identity.json"), "utf8"));
+
     nativeLinkage = identity.linkage;
+
     return `tmux=${identity.tmux}; linkage=${nativeLinkage}`;
   });
+
   await check("Recorder entry", async () => {
     await access(recorderEntry, constants.R_OK);
+
     return `profile=${terminalProfile}`;
   });
-  if (!nativeLinkage)
+
+  if (!nativeLinkage) {
     add("Native linkage", "Unknown; shared library requirements could not be verified", "warn");
-  else if (!windows && !macos)
+  } else if (!windows && !macos) {
     for (const name of ["tmux", "rename-noreplace"]) {
       await check(`${name} shared libraries`, async () => {
-        if (nativeLinkage === "static-musl")
+        if (nativeLinkage === "static-musl") {
           return "Static musl; no host dynamic libraries required";
+        }
+
         const result = await command("ldd", [join(nativeDirectory, "bin", name)]);
-        if (result.includes("not found")) throw new Error(result);
+
+        if (result.includes("not found")) {
+          throw new Error(result);
+        }
+
         return result;
       });
     }
+  }
+
   await checkComponents(check, command);
   if (!runtime) {
     add(
@@ -84,17 +107,22 @@ export async function diagnose(
       "Runtime environment has not been checked; only the current installation and configuration were checked",
       "warn",
     );
+
     return { items };
   }
+
   const identity = windows ? windowsNative().identity() : undefined;
+
   add(
     "Agent",
     `version=${appVersion}; pid=${process.pid}; ${identity ? `SID=${identity.sid}; Session=${identity.sessionId}; profile=${identity.home}` : `uid=${process.getuid?.()}`}; cwd=${process.cwd()}; metadata revision=${runtime.revision}`,
   );
+
   add(
     "Environment",
     `HOME=${process.env.HOME ?? ""}\n${windows ? `USERPROFILE=${process.env.USERPROFILE ?? ""}\n` : ""}PATH=${process.env.PATH ?? ""}`,
   );
+
   add(
     "server",
     runtime.server +
@@ -103,25 +131,31 @@ export async function diagnose(
       (runtime.connectionError ? `; ${runtime.connectionError}` : ""),
     runtime.connected ? "ok" : "warn",
   );
+
   add(
     "Recorder",
     runtime.recorderPid ? `pid=${runtime.recorderPid}` : "Not running",
     runtime.sessions.length && !runtime.recorderPid ? "warn" : "ok",
   );
+
   const schedules = runtime.schedules;
   const scheduleErrors = [schedules.loadError, ...schedules.failures].filter(Boolean).join("; ");
+
   add(
     "Scheduled Tasks",
     `ready=${!schedules.loadError}; tasks=${schedules.tasks}; active=${schedules.active}; needs_review=${schedules.needsReview}${scheduleErrors ? `; ${scheduleErrors}` : ""}`,
     scheduleErrors ? "error" : schedules.needsReview ? "warn" : "ok",
   );
-  for (const session of runtime.sessions)
+
+  for (const session of runtime.sessions) {
     add(
       `Terminal ${session.id}`,
       `${session.state}; recording=${session.webStatus}${session.webReason ? `; ${session.webReason}` : ""}`,
       session.webStatus === "unavailable" ? "warn" : "ok",
     );
-  if (windows)
+  }
+
+  if (windows) {
     await check("PowerShell encoding", () =>
       command(runtime.shell, [
         "-NoProfile",
@@ -130,7 +164,10 @@ export async function diagnose(
         "[Console]::OutputEncoding.WebName",
       ]),
     );
+  }
+
   await checkHostEnvironment(runtime.shell, check, command);
+
   await check("Git configuration sources", async () => {
     try {
       const value = await command("git", [
@@ -139,14 +176,18 @@ export async function diagnose(
         "--get-regexp",
         "^(user\\.|credential\\.|core\\.sshcommand|gpg\\.|commit\\.gpgsign)",
       ]);
+
       return `cwd=${process.cwd()}\n${value}
 Repository-specific includeIf/configuration and actual authentication are verified separately by synchronization results`;
     } catch (error) {
-      if ((error as { code?: number }).code === 1)
+      if ((error as { code?: number }).code === 1) {
         return `cwd=${process.cwd()}; no matching configuration entries`;
+      }
+
       throw error;
     }
   });
+
   if (windows) {
     try {
       add(
@@ -161,14 +202,24 @@ Repository-specific includeIf/configuration and actual authentication are verifi
       );
     }
   }
-  if (process.env.SSH_AUTH_SOCK)
+
+  if (process.env.SSH_AUTH_SOCK) {
     await check("SSH_AUTH_SOCK", async () => {
       const path = process.env.SSH_AUTH_SOCK!;
-      if (windows)
+
+      if (windows) {
         return `${path}; configured endpoint; authentication is verified by actual synchronization`;
-      if (!(await stat(path)).isSocket()) throw new Error(`${path} is not a socket`);
+      }
+
+      if (!(await stat(path)).isSocket()) {
+        throw new Error(`${path} is not a socket`);
+      }
+
       await access(path, constants.R_OK | constants.W_OK);
+
       return `${path}; accessible; authentication must be verified by an actual synchronization`;
     });
+  }
+
   return { items };
 }

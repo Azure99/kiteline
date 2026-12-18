@@ -27,38 +27,49 @@ async function serve(
   run: (events: EventTarget, headers: Promise<void>) => Promise<void>,
 ): Promise<void> {
   const events = new EventTarget();
+
   vi.stubGlobal("window", events);
   vi.stubGlobal("document", Object.assign(new EventTarget(), { hidden: false }));
   let received!: () => void;
+
   const headers = new Promise<void>((resolve) => {
     received = resolve;
   });
+
   await serveHttp(createServer(handle), () => run(events, headers), received);
 }
 
 test("an enabled search replaces its old HTTP request after recovery", async () => {
   let received!: () => void;
+
   const incoming = new Promise<void>((resolve) => {
     received = resolve;
   });
+
   let finishOld: (() => void) | undefined;
   let requests = 0;
   const values: unknown[] = [];
+
   await serve(
     (request, response) => {
       request.resume();
+
       request.on("end", () => {
         requests++;
+
         const reply = (path: string): string =>
           JSON.stringify({
             id: "reply",
             outcome: "succeeded",
             result: { matches: [{ path }], truncated: false },
           });
+
         if (requests === 1) {
           finishOld = () => response.writeHead(200).end(reply("old.txt"));
           received();
-        } else response.writeHead(200).end(reply("current.txt"));
+        } else {
+          response.writeHead(200).end(reply("current.txt"));
+        }
       });
     },
     async (events) => {
@@ -80,12 +91,15 @@ test("an enabled search replaces its old HTTP request after recovery", async () 
           values.push(value);
         },
       });
+
       try {
         await incoming;
         events.dispatchEvent(new Event("kiteline:connected"));
+
         await vi.waitFor(() =>
           expect(values).toEqual([{ matches: [{ path: "current.txt" }], truncated: false }]),
         );
+
         finishOld?.();
         finishOld = undefined;
         await setImmediate();
@@ -101,13 +115,16 @@ test("an enabled search replaces its old HTTP request after recovery", async () 
 
 test("foreground Git discovery retains the confirmed repository while content refreshes", async () => {
   let received!: () => void;
+
   const incoming = new Promise<void>((resolve) => {
     received = resolve;
   });
+
   let finishDiscovery: (() => void) | undefined;
   let discoveries = 0;
   const calls: string[] = [];
   const values: string[] = [];
+
   const repository: Repo = {
     id: "repository",
     path: ".",
@@ -117,32 +134,43 @@ test("foreground Git discovery retains the confirmed repository while content re
     linked: false,
     available: true,
   };
+
   await serve(
     (request, response) => {
       let body = "";
+
       request.setEncoding("utf8");
+
       request.on("data", (chunk: string) => {
         body += chunk;
       });
+
       request.on("end", () => {
         if (request.method === "POST") {
           const input = record(JSON.parse(body));
+
           expect(input.method).toBe("repos.discover");
           calls.push("discovery");
+
           const reply = (): void =>
             sendRpcResult(response, string(input.id), {
               repos: [repository],
               issues: [],
               complete: true,
             });
+
           if (++discoveries !== 2) {
             reply();
+
             return;
           }
+
           finishDiscovery = reply;
           received();
+
           return;
         }
+
         expect(new URL(request.url!, "http://local").pathname).toBe("/content");
         calls.push("content");
         response.writeHead(200).end(JSON.stringify({ value: "/content" }));
@@ -150,6 +178,7 @@ test("foreground Git discovery retains the confirmed repository while content re
     },
     async () => {
       const workspace = new WorkspaceGitState("device", "workspace", { resourceFor: () => ({}) });
+
       const content = workspace.register(repository.id, {
         enabled: true,
         read: ({ signal }) => api<{ value: string }>("/content", { signal }),
@@ -157,6 +186,7 @@ test("foreground Git discovery retains the confirmed repository while content re
           values.push(value);
         },
       });
+
       try {
         workspace.updateView({ online: true, files: false, git: true });
         await workspace.discovery.idle();
@@ -191,15 +221,19 @@ test("foreground Git discovery retains the confirmed repository while content re
 
 test("HTTP refreshes start during a write and its completion rereads the resource once", async () => {
   let requests = 0;
+
   await serve(
     (request, response) => {
       request.resume();
+
       request.on("end", () => {
         requests++;
         if (requests === 2) {
           response.destroy();
+
           return;
         }
+
         response.writeHead(200).end(
           JSON.stringify({
             id: "discovery",
@@ -215,9 +249,11 @@ test("HTTP refreshes start during a write and its completion rereads the resourc
         read: ({ signal }) => rpc("device", "repos.discover", { workspaceId: "workspace" }, signal),
         receive: () => undefined,
       });
+
       try {
         await reader.idle();
         const finish = reader.beginWrite();
+
         await reader.refresh();
         expect(requests).toBe(2);
         expect(reader.snapshot().error).toBeUndefined();
@@ -233,21 +269,26 @@ test("HTTP refreshes start during a write and its completion rereads the resourc
 
 test("workspace changes let the original HTTP content read finish and coalesce its refill", async () => {
   let received!: () => void;
+
   const incoming = new Promise<void>((resolve) => {
     received = resolve;
   });
+
   let finishContent: (() => void) | undefined;
   let contentRequests = 0;
   const signals: AbortSignal[] = [];
   const values: string[] = [];
+
   await serve(
     (request, response) => {
       request.resume();
+
       request.on("end", () => {
         expect(new URL(request.url!, "http://local").pathname).toBe("/content");
         if (++contentRequests === 1) {
           finishContent = () =>
             response.writeHead(200).end(JSON.stringify({ value: "original content" }));
+
           received();
         } else {
           response.writeHead(200).end(JSON.stringify({ value: "coalesced content" }));
@@ -259,18 +300,22 @@ test("workspace changes let the original HTTP content read finish and coalesce i
         enabled: true,
         read: ({ signal }) => {
           signals.push(signal);
+
           return api<{ value: string }>("/content", { signal });
         },
         receive: (result) => {
           values.push(result.value);
         },
       });
+
       const invalidate = vi.fn(content.queueRefresh);
+
       const stopContent = watchWorkspaceChanges({
         deviceId: "device",
         workspaceId: "workspace",
         invalidate,
       });
+
       const changeWorkspace = (): void => {
         events.dispatchEvent(
           new CustomEvent("kiteline:event", {
@@ -278,6 +323,7 @@ test("workspace changes let the original HTTP content read finish and coalesce i
           }),
         );
       };
+
       try {
         await incoming;
         changeWorkspace();
@@ -304,15 +350,19 @@ test("workspace changes let the original HTTP content read finish and coalesce i
 test("a session list retains its published result through a silent HTTP reread failure", async () => {
   let requests = 0;
   let failRead: (() => void) | undefined;
+
   await serve(
     (request, response) => {
       request.resume();
+
       request.on("end", () => {
         requests++;
         if (requests === 2) {
           failRead = () => response.destroy();
+
           return;
         }
+
         response
           .writeHead(200)
           .end(JSON.stringify({ id: "list", outcome: "succeeded", result: { sessions: [] } }));
@@ -320,6 +370,7 @@ test("a session list retains its published result through a silent HTTP reread f
     },
     async () => {
       const values: unknown[] = [];
+
       const reader = readController.register({
         enabled: true,
         read: ({ signal }) => rpc("device", "sessions.list", {}, signal),
@@ -327,9 +378,11 @@ test("a session list retains its published result through a silent HTTP reread f
           values.push(value);
         },
       });
+
       try {
         await reader.idle();
         const reread = reader.refresh();
+
         await vi.waitFor(() => expect(requests).toBe(2));
         expect(reader.snapshot().busy).toBe(true);
         expect(values).toEqual([{ sessions: [] }]);
@@ -367,16 +420,21 @@ test.each([
   "events establishment and recovery do not cancel $kind $params.purpose",
   async (item) => {
     let received!: () => void;
+
     const incoming = new Promise<void>((resolve) => {
       received = resolve;
     });
+
     let complete!: () => void;
     const ready = { channelId: "channel", meta: { size: 4 } };
+
     await serve(
       (request, response) => {
         let body = "";
+
         request.setEncoding("utf8");
         request.on("data", (chunk: string) => (body += chunk));
+
         request.on("end", () => {
           expect(JSON.parse(body)).toEqual(item);
           complete = () => response.writeHead(200).end(JSON.stringify(ready));
@@ -386,6 +444,7 @@ test.each([
       async (events) => {
         const opened = openChannel("device", item.kind, item.params);
         const settled = vi.fn();
+
         void opened.then(settled, settled);
         await incoming;
         events.dispatchEvent(new Event("kiteline:connected"));
@@ -402,23 +461,30 @@ test.each([
 
 test("a silent terminal reservation can be released and requested after recovery", async () => {
   let received!: () => void;
+
   const incoming = new Promise<void>((resolve) => {
     received = resolve;
   });
+
   let healthy = false;
   let requests = 0;
   const ready = { channelId: "recovered", meta: { size: 4 } };
+
   await serve(
     (request, response) => {
       requests++;
       request.resume();
-      if (healthy) response.writeHead(200).end(JSON.stringify(ready));
-      else received();
+      if (healthy) {
+        response.writeHead(200).end(JSON.stringify(ready));
+      } else {
+        received();
+      }
     },
     async (events) => {
       const params = { workspaceId: "w", sessionId: "s" };
       const opened = openTerminalChannel("device", params);
       const failed = expect(opened).rejects.toMatchObject({ category: "connection" });
+
       await incoming;
       events.dispatchEvent(new Event("kiteline:connected"));
       await failed;
@@ -431,28 +497,35 @@ test("a silent terminal reservation can be released and requested after recovery
 
 test("a truncated 200 JSON body is unreachable, while malformed JSON and business errors remain errors", async () => {
   let interrupt!: () => void;
+
   await serve(
     (request, response) => {
       const path = new URL(request.url!, "http://local").pathname;
+
       if (path === "/partial") {
         response.writeHead(200, { "content-type": "application/json" });
         response.write('{"devices":');
         interrupt = () => response.destroy();
-      } else if (path === "/invalid") response.writeHead(200).end("invalid JSON");
-      else
+      } else if (path === "/invalid") {
+        response.writeHead(200).end("invalid JSON");
+      } else {
         response
           .writeHead(500)
           .end(JSON.stringify({ error: { code: "io_error", message: "Explicit server error" } }));
+      }
     },
     async (_events, headers) => {
       const result = api("/partial").catch((error: unknown) => error);
+
       await headers;
       await setImmediate();
       interrupt();
       const failure = await result;
+
       expect(failure).toMatchObject({ code: "io_error", category: "connection" });
       expect(responseNotice(failure)).toBeUndefined();
       await expect(api("/invalid")).rejects.toBeInstanceOf(SyntaxError);
+
       await expect(api("/business")).rejects.toMatchObject({
         code: "io_error",
         message: "Explicit server error",
@@ -467,6 +540,7 @@ test.each(["first page", "continuation", "release response", "inactive release r
   async (phase) => {
     const agent = createDirectoryAgent();
     const entries = ["a", "b", "c", "d", "e", "f"];
+
     agent.set(".", entries);
     const requests = new Map<string, AbortController>();
     let holdNext = false;
@@ -474,57 +548,78 @@ test.each(["first page", "continuation", "release response", "inactive release r
     let complete: (() => void) | undefined;
     let heldCursor: string | undefined;
     let received!: () => void;
+
     const incoming = new Promise<void>((resolve) => {
       received = resolve;
     });
+
     await serve(
       (request, response) => {
         const path = new URL(request.url!, "http://local").pathname;
+
         if (request.method === "DELETE") {
           const id = decodeURIComponent(path.slice(path.lastIndexOf("/") + 1));
           const active = requests.get(id);
+
           active?.abort();
           response.writeHead(200).end(JSON.stringify({ found: !!active }));
+
           return;
         }
+
         let body = "";
+
         request.setEncoding("utf8");
         request.on("data", (chunk: string) => (body += chunk));
+
         request.on("end", () => {
           void (async () => {
             const input = record(JSON.parse(body));
             const id = string(input.id);
             const params = record(input.params);
+
             if (input.method === "cursors.release") {
               await agent.release(string(params.id));
               if (holdRelease) {
                 holdRelease = false;
+
                 complete = () =>
                   response
                     .writeHead(200)
                     .end(JSON.stringify({ id, outcome: "succeeded", result: {} }));
+
                 received();
+
                 return;
               }
+
               response.writeHead(200).end(JSON.stringify({ id, outcome: "succeeded", result: {} }));
+
               return;
             }
+
             expect(input.method).toBe("files.list");
             const controller = new AbortController();
+
             requests.set(id, controller);
+
             const result = await agent.list(
               { path: string(params.path), cursor: optionalString(params.cursor) },
               controller.signal,
             );
+
             requests.delete(id);
             const reply = JSON.stringify({ id, outcome: "succeeded", result });
+
             if (holdNext) {
               holdNext = false;
               heldCursor = result.entries.nextCursor;
               complete = () => response.writeHead(200).end(reply);
               received();
+
               return;
             }
+
             response.writeHead(200).end(reply);
           })().catch((error: unknown) => {
             response.destroy(error instanceof Error ? error : new Error(String(error)));
@@ -537,10 +632,15 @@ test.each(["first page", "continuation", "release response", "inactive release r
           workspaceId: "workspace",
           onListed: () => {},
         });
+
         store.setActive(true);
         try {
-          if (phase !== "first page") await store.load(".", "refresh");
+          if (phase !== "first page") {
+            await store.load(".", "refresh");
+          }
+
           let reading: Promise<unknown>;
+
           if (phase === "inactive release response") {
             holdRelease = true;
             store.setActive(false);
@@ -552,21 +652,29 @@ test.each(["first page", "continuation", "release response", "inactive release r
             holdNext = true;
             reading = store.load(".", phase === "continuation" ? "append" : "refresh");
           }
+
           await incoming;
           events.dispatchEvent(new Event("kiteline:connected"));
           if (phase === "inactive release response") {
             store.setActive(true);
             reading = store.load(".", "background");
           }
+
           await reading;
           await vi.waitFor(() => expect(store.snapshot()["."]?.busy).toBe(false));
           const current = store.snapshot()["."];
+
           expect(current?.listing?.entries.items.map((entry) => entry.name)).toEqual(
             entries.slice(0, phase === "continuation" ? 4 : 2),
           );
+
           expect(current?.error).toBeUndefined();
-          if (phase === "first page") expect(agent.live()).toContain(heldCursor);
+          if (phase === "first page") {
+            expect(agent.live()).toContain(heldCursor);
+          }
+
           const release = complete;
+
           complete = undefined;
           release?.();
           await vi.waitFor(() => expect(agent.live()).toEqual([current?.cursor]));
@@ -584,19 +692,23 @@ test.each(["first page", "continuation", "release response", "inactive release r
 test("recovery releases a hung JSON body and lets the serial workspace reader refill", async () => {
   let healthy = false;
   let requests = 0;
+
   await serve(
     (request, response) => {
       requests++;
       request.resume();
       response.writeHead(200, { "content-type": "application/json" });
-      if (healthy)
+      if (healthy) {
         response.end(
           JSON.stringify({ id: "reply", outcome: "succeeded", result: { sessions: [] } }),
         );
-      else response.write('{"id":');
+      } else {
+        response.write('{"id":');
+      }
     },
     async (events, headers) => {
       const values: unknown[] = [];
+
       const reader = readController.register({
         enabled: true,
         read: ({ signal }) => rpc("device", "sessions.list", { workspaceId: "workspace" }, signal),
@@ -604,6 +716,7 @@ test("recovery releases a hung JSON body and lets the serial workspace reader re
           values.push(value);
         },
       });
+
       try {
         await headers;
         await setImmediate();
@@ -648,15 +761,19 @@ test.each([
   },
 ])("events recovery leaves an unmanaged $name request alone", async (item) => {
   let received!: () => void;
+
   const incoming = new Promise<void>((resolve) => {
     received = resolve;
   });
+
   let complete!: () => void;
   let requests = 0;
+
   await serve(
     (request, response) => {
       requests++;
       request.resume();
+
       complete = () =>
         response
           .writeHead(200)
@@ -667,10 +784,12 @@ test.each([
                 : item.result,
             ),
           );
+
       received();
     },
     async (events) => {
       const result = item.read();
+
       await incoming;
       events.dispatchEvent(new Event("kiteline:connected"));
       await setImmediate();
@@ -690,70 +809,98 @@ test.each([
   const before = diskText({ path: "a.txt", text: "before", revision: "before" });
   const after = diskText({ path: "a.txt", text: "AFTER RECOVERY", revision: "after" });
   let received!: () => void;
+
   const incoming = new Promise<void>((resolve) => {
     received = resolve;
   });
+
   let healthy = false;
   let reservations = 0;
   let contents = 0;
+
   await serve(
     (request, response) => {
       const path = new URL(request.url!, "http://local").pathname;
+
       request.resume();
       if (request.method === "DELETE") {
         response.writeHead(200).end(JSON.stringify({ found: true }));
+
         return;
       }
+
       if (request.method === "POST") {
         reservations++;
         if (!healthy && item.phase === "reservation") {
           received();
+
           return;
         }
+
         response.writeHead(200).end(
           JSON.stringify({
             channelId: `read-${reservations}`,
             meta: { ...after.meta, targetPath: "a.txt" },
           }),
         );
+
         return;
       }
+
       expect(path).toMatch(/^\/api\/channels\/read-\d+\/content$/);
       contents++;
       if (!healthy) {
-        if (item.phase === "content body") response.writeHead(200).write("AFTER");
+        if (item.phase === "content body") {
+          response.writeHead(200).write("AFTER");
+        }
+
         received();
+
         return;
       }
+
       response.writeHead(200).end(after.raw);
     },
     async (events) => {
       const store = new DraftStore();
+
       store.observeDevices([
         { id: "device", name: "Device", status: "online", lastSeenAt: null, editorBytes: 1024 },
       ]);
+
       const draft = store.open(
         { ...before.target, deviceName: "Device", workspaceName: "Workspace" },
         before,
       );
-      if (item.dirty)
+
+      if (item.dirty) {
         store.update(draft, draft.state!.update({ changes: { from: 6, insert: " local" } }).state);
+      }
+
       const priorFailure = new Error("An earlier explicit operation failed");
+
       draft.error = priorFailure;
+
       const reader = readController.register({
         enabled: true,
         resource: deviceFilesResource(draft.deviceId),
         read: (io) => store.observe(draft, io),
       });
+
       try {
         await incoming;
         expect(draft.state!.doc.toString()).toBe(item.dirty ? "before local" : "before");
         healthy = true;
         events.dispatchEvent(new Event("kiteline:connected"));
+
         await vi.waitFor(() => {
-          if (item.dirty) expect(draft.diskChanged).toBe(true);
-          else expect(draft.state!.doc.toString()).toBe(after.text);
+          if (item.dirty) {
+            expect(draft.diskChanged).toBe(true);
+          } else {
+            expect(draft.state!.doc.toString()).toBe(after.text);
+          }
         });
+
         expect(draft.state!.doc.toString()).toBe(item.dirty ? "before local" : after.text);
         expect(isDirty(draft)).toBe(item.dirty);
         expect(draft.revision).toBe(item.dirty ? "before" : "after");
@@ -770,6 +917,7 @@ test.each([
 
 test("an original file content stream keeps consuming across events recovery", async () => {
   let complete!: () => void;
+
   await serve(
     (_request, response) => {
       response.writeHead(200, { "content-type": "application/octet-stream" });
@@ -778,6 +926,7 @@ test("an original file content stream keeps consuming across events recovery", a
     },
     async (events, headers) => {
       const reading = request("/api/channels/channel/content", {}, (response) => response.text());
+
       await headers;
       await setImmediate();
       events.dispatchEvent(new Event("kiteline:connected"));
@@ -797,29 +946,38 @@ async function directoryHttp(
   }) => Promise<void>,
 ): Promise<void> {
   const agent = createDirectoryAgent();
+
   agent.set(".", ["a", "b", "c"]);
   agent.set("canonical", ["a", "b", "c"]);
   agent.alias("alias", "canonical");
   const requests: string[] = [];
+
   await serve(
     (request, response) => {
       if (request.method === "DELETE") {
         request.resume();
         response.writeHead(200).end(JSON.stringify({ found: false }));
+
         return;
       }
+
       let body = "";
+
       request.setEncoding("utf8");
+
       request.on("data", (chunk: string) => {
         body += chunk;
       });
+
       request.on("end", () => {
         void (async () => {
           const input = record(JSON.parse(body));
           const params = record(input.params);
           const method = string(input.method);
+
           requests.push(method);
           let result: unknown;
+
           if (method === "files.list") {
             result = await agent.list(
               { path: string(params.path), cursor: optionalString(params.cursor) },
@@ -830,6 +988,7 @@ async function directoryHttp(
             await agent.release(string(params.id));
             result = {};
           }
+
           response
             .writeHead(200)
             .end(JSON.stringify({ id: string(input.id), outcome: "succeeded", result }));
@@ -844,6 +1003,7 @@ async function directoryHttp(
         workspaceId: "workspace",
         onListed: () => {},
       });
+
       try {
         await run({ agent, store, events, requests });
       } finally {
@@ -861,40 +1021,58 @@ test.each(["enabled child", "collapsed child"] as const)(
       agent.set(".", ["root.txt"]);
       agent.set("child", ["inside.txt"]);
       const activePaths = [".", "child"];
+
       store.setActive(true, activePaths);
+
       await vi.waitFor(() => {
         expect(store.snapshot()["."]).toMatchObject({ busy: false, listing: { path: "." } });
         expect(store.snapshot().child).toMatchObject({ busy: false, listing: { path: "child" } });
       });
+
       const countListings = (): number =>
         requests.filter((method) => method === "files.list").length;
+
       const initialRequests = countListings();
       const initialReads = agent.log.filter((line) => line.startsWith("read ")).length;
       const finishParent = agent.hold(".");
       const finishChild = agent.hold("child");
+
       try {
         store.refresh();
+
         await vi.waitFor(() => {
           expect(countListings()).toBe(initialRequests + activePaths.length);
+
           expect(agent.log.filter((line) => line.startsWith("read "))).toHaveLength(
             initialReads + activePaths.length,
           );
         });
+
         const childVisible = visibility === "enabled child";
         const recoveryPaths = childVisible ? activePaths : ["."];
-        if (childVisible) agent.fail("child", new Error("Controlled child HTTP disconnection"));
-        else store.setActive(true, recoveryPaths);
+
+        if (childVisible) {
+          agent.fail("child", new Error("Controlled child HTTP disconnection"));
+        } else {
+          store.setActive(true, recoveryPaths);
+        }
+
         const beforeRecovery = countListings();
+
         events.dispatchEvent(new Event("kiteline:connected"));
+
         await vi.waitFor(() => {
           expect(countListings()).toBe(beforeRecovery + recoveryPaths.length);
           expect(store.snapshot()["."]?.busy).toBe(false);
           expect(store.snapshot().child?.busy).toBe(false);
         });
+
         expect(store.snapshot().child?.error).toBeUndefined();
+
         expect(store.snapshot().child?.listing?.entries.items.map(({ name }) => name)).toEqual([
           "inside.txt",
         ]);
+
         finishParent();
         finishChild();
         await vi.waitFor(() => expect(agent.live()).toEqual([]));
@@ -912,27 +1090,37 @@ test.each(["enabled child", "collapsed child"] as const)(
 test("a newly visible directory suppresses connection failures and retains content on recovery", async () => {
   let failing = true;
   const listed: string[] = [];
+
   await serve(
     (request, response) => {
       if (request.method === "DELETE") {
         request.resume();
         response.writeHead(200).end(JSON.stringify({ found: false }));
+
         return;
       }
+
       let body = "";
+
       request.setEncoding("utf8");
+
       request.on("data", (chunk: string) => {
         body += chunk;
       });
+
       request.on("end", () => {
         const input = record(JSON.parse(body));
+
         expect(input.method).toBe("files.list");
         const path = string(record(input.params).path);
+
         listed.push(path);
         if (path === "child" && failing) {
           response.destroy();
+
           return;
         }
+
         response.writeHead(200).end(
           JSON.stringify({
             id: input.id,
@@ -958,35 +1146,46 @@ test("a newly visible directory suppresses connection failures and retains conte
         workspaceId: "workspace",
         onListed: () => {},
       });
+
       try {
         store.setActive(true, ["."]);
+
         await vi.waitFor(() =>
           expect(store.snapshot()["."]).toMatchObject({ busy: false, listing: { path: "." } }),
         );
+
         const opening = store.load("child", "refresh");
+
         store.setActive(true, [".", "child"]);
         await opening;
         expect(listed).toEqual([".", "child"]);
+
         expect(store.snapshot().child).toMatchObject({
           busy: false,
         });
+
         expect(store.snapshot().child?.error).toBeUndefined();
         expect(store.snapshot().child?.listing).toBeUndefined();
 
         failing = false;
         await store.load("child", "refresh");
         expect(store.snapshot().child?.error).toBeUndefined();
+
         expect(store.snapshot().child?.listing?.entries.items.map(({ name }) => name)).toEqual([
           "current.txt",
         ]);
+
         failing = true;
         events.dispatchEvent(new Event("kiteline:connected"));
+
         await vi.waitFor(() => {
           expect(listed.filter((path) => path === "child")).toHaveLength(3);
           expect(store.snapshot().child?.busy).toBe(false);
           expect(store.snapshot()["."]?.busy).toBe(false);
         });
+
         expect(store.snapshot().child?.error).toBeUndefined();
+
         expect(store.snapshot().child?.listing?.entries.items.map(({ name }) => name)).toEqual([
           "current.txt",
         ]);
@@ -1000,12 +1199,14 @@ test("a newly visible directory suppresses connection failures and retains conte
 test("a cold visible directory starts its first HTTP listing from activation", async () => {
   await directoryHttp(async ({ store, requests }) => {
     store.setActive(true, ["."]);
+
     await vi.waitFor(() =>
       expect(store.snapshot()["."]?.listing?.entries.items.map(({ name }) => name)).toEqual([
         "a",
         "b",
       ]),
     );
+
     expect(requests.filter((method) => method === "files.list")).toHaveLength(1);
   });
 });
@@ -1015,19 +1216,24 @@ test("an alias disposed during canonical cleanup cannot register another directo
     store.setActive(true);
     await store.load("canonical", "refresh");
     let publications = 0;
+
     const count = store.subscribe(() => {
       publications++;
     });
+
     const exit = store.subscribe(() => {
       const pages = store.snapshot();
+
       if (!pages.canonical?.cursor && pages.canonical?.listing && pages.alias?.busy) {
         exit();
         store.dispose();
       }
     });
+
     await store.load("alias", "refresh");
     await vi.waitFor(() => expect(agent.live()).toEqual([]));
     const before = publications;
+
     events.dispatchEvent(new Event("kiteline:connected"));
     expect(publications).toBe(before);
     exit();
@@ -1047,6 +1253,7 @@ test.each(["succeeded", "unknown"] as const)(
     const submittedText = "next";
     const submittedBytes = new TextEncoder().encode(submittedText).length;
     const directory = createDirectoryAgent();
+
     directory.set(".", ["before-a", "before-b", "before-c"]);
     const oldListingReply = deferred<() => void>();
     const writeReply = deferred<() => void>();
@@ -1057,44 +1264,69 @@ test.each(["succeeded", "unknown"] as const)(
     let channels = 0;
     let releaseOld: (() => void) | undefined;
     let releaseWrite: (() => void) | undefined;
+
     await serve(
       (request, response) => {
         void (async () => {
           const path = new URL(request.url!, "http://local").pathname;
+
           if (request.method === "DELETE") {
             request.resume();
             response.end(JSON.stringify({ found: false }));
+
             return;
           }
+
           if (request.method === "PUT") {
             let body = "";
-            for await (const chunk of request) body += String(chunk);
+
+            for await (const chunk of request) {
+              body += String(chunk);
+            }
+
             expect(body).toBe(submittedText);
+
             writeReply.resolve(() => {
               written = true;
               directory.set(".", ["after.txt"]);
-              if (outcome === "unknown") response.destroy();
-              else
+              if (outcome === "unknown") {
+                response.destroy();
+              } else {
                 sendRpcResult(response, "save", {
                   path: "a.txt",
                   size: submittedBytes,
                   revision: "after",
                 });
+              }
             });
+
             return;
           }
+
           if (request.method === "GET") {
             const text = contents.get(path);
-            if (text === undefined) throw new Error(`Unknown content request: ${path}`);
+
+            if (text === undefined) {
+              throw new Error(`Unknown content request: ${path}`);
+            }
+
             response.end(text);
+
             return;
           }
+
           let body = "";
-          for await (const chunk of request) body += String(chunk);
+
+          for await (const chunk of request) {
+            body += String(chunk);
+          }
+
           const input = record(JSON.parse(body));
           const params = record(input.params);
+
           if (input.kind === "file.write") {
             calls.push("write channel");
+
             response.end(
               JSON.stringify({
                 channelId: "save",
@@ -1104,15 +1336,20 @@ test.each(["succeeded", "unknown"] as const)(
                 },
               }),
             );
+
             return;
           }
+
           if (input.kind === "file.read") {
             expect(params.workspaceId).toBe("another-workspace");
             const device = path.includes("/other-device/") ? "other-device" : "device";
+
             calls.push(`${device} content`);
             const text = written ? "after" : "before";
             const channelId = `content-${channels++}`;
+
             contents.set(`/api/channels/${channelId}/content`, text);
+
             response.end(
               JSON.stringify({
                 channelId,
@@ -1127,24 +1364,35 @@ test.each(["succeeded", "unknown"] as const)(
                 },
               }),
             );
+
             return;
           }
+
           const id = string(input.id);
           const method = string(input.method);
+
           calls.push(method);
           if (method === "files.list") {
             expect(params.workspaceId).toBe("another-workspace");
+
             const result = await directory.list(
               { path: string(params.path), cursor: optionalString(params.cursor) },
               new AbortController().signal,
             );
+
             const reply = () => sendRpcResult(response, id, result);
-            if (++listings === 1) oldListingReply.resolve(reply);
-            else reply();
+
+            if (++listings === 1) {
+              oldListingReply.resolve(reply);
+            } else {
+              reply();
+            }
           } else if (method === "cursors.release") {
             await directory.release(string(params.id));
             sendRpcResult(response, id, { released: true });
-          } else throw new Error(`Unexpected file method: ${method}`);
+          } else {
+            throw new Error(`Unexpected file method: ${method}`);
+          }
         })().catch((error: Error) => response.destroy(error));
       },
       async () => {
@@ -1153,10 +1401,13 @@ test.each(["succeeded", "unknown"] as const)(
           workspaceId: "another-workspace",
           onListed() {},
         });
+
         const store = new DraftStore();
+
         store.observeDevices([
           { id: "device", name: "Device", status: "online", lastSeenAt: null, editorBytes: 1024 },
         ]);
+
         const draft = store.open(
           {
             deviceId: "device",
@@ -1167,14 +1418,17 @@ test.each(["succeeded", "unknown"] as const)(
           },
           diskText({ path: "a.txt", text: originalText, revision: "base" }),
         );
+
         store.update(
           draft,
           draft.state!.update({
             changes: { from: 0, to: originalText.length, insert: submittedText },
           }).state,
         );
+
         const delivered: string[] = [];
         let saving: ReturnType<DraftStore["save"]> | undefined;
+
         const contentOptions = (
           deviceId: string,
         ): ReadOptions<Awaited<ReturnType<typeof readContent>>> => ({
@@ -1183,17 +1437,22 @@ test.each(["succeeded", "unknown"] as const)(
           read: ({ signal }) =>
             readContent({ deviceId, workspaceId: "another-workspace", path: "a.txt" }, signal),
           receive(value) {
-            if (value.kind === "text") delivered.push(`${deviceId}:${value.value.text}`);
+            if (value.kind === "text") {
+              delivered.push(`${deviceId}:${value.value.text}`);
+            }
           },
         });
+
         const sameDeviceContent = readController.register({
           ...contentOptions("device"),
           enabled: false,
         });
+
         const otherDeviceContent = readController.register({
           ...contentOptions("other-device"),
           enabled: false,
         });
+
         try {
           pages.setActive(true, ["."]);
           releaseOld = await oldListingReply.promise;
@@ -1205,30 +1464,39 @@ test.each(["succeeded", "unknown"] as const)(
           expect(pages.snapshot()["."]?.listing).toBeUndefined();
           sameDeviceContent.update(contentOptions("device"));
           otherDeviceContent.update(contentOptions("other-device"));
+
           await Promise.all([
             pages.load(".", "refresh"),
             sameDeviceContent.idle(),
             otherDeviceContent.idle(),
           ]);
+
           expect(delivered).toContain("device:before");
           expect(delivered).toContain("other-device:before");
+
           expect(pages.snapshot()["."]?.listing?.entries.items.map(({ name }) => name)).toEqual([
             "before-a",
             "before-b",
           ]);
+
           expect(calls.filter((call) => call === "files.list")).toHaveLength(2);
           await sameDeviceContent.refresh();
           expect(calls.filter((call) => call === "device content")).toHaveLength(2);
           releaseWrite();
           releaseWrite = undefined;
           const result = await saving;
+
           expect(result.kind).toBe(outcome === "succeeded" ? "saved" : "failed");
-          if (outcome === "unknown") expect(draft.unknownSave?.target.path).toBe("a.txt");
+          if (outcome === "unknown") {
+            expect(draft.unknownSave?.target.path).toBe("a.txt");
+          }
+
           await vi.waitFor(() =>
             expect(
               pages.snapshot()["."]?.listing?.entries.items.map((entry) => entry.name),
             ).toEqual(["after.txt"]),
           );
+
           await sameDeviceContent.idle();
           expect(delivered).toContain("device:after");
           expect(calls.filter((call) => call === "files.list")).toHaveLength(3);
@@ -1259,15 +1527,18 @@ test("disk inspection retries are ordinary commands that abort on recovery and p
   let releaseBody: (() => void) | undefined;
   let releaseResumed: (() => void) | undefined;
   const disk = diskText({ path: "a.txt", text: "disk", revision: "disk" });
+
   await serve(
     (request, response) => {
       void (async () => {
         const path = new URL(request.url!, "http://local").pathname;
+
         if (request.method === "DELETE") {
           request.resume();
           response.end(JSON.stringify({ found: false }));
         } else if (request.method === "PUT") {
           request.resume();
+
           response.end(
             JSON.stringify({
               outcome: "failed",
@@ -1276,8 +1547,13 @@ test("disk inspection retries are ordinary commands that abort on recovery and p
           );
         } else if (request.method === "POST") {
           let body = "";
-          for await (const chunk of request) body += String(chunk);
+
+          for await (const chunk of request) {
+            body += String(chunk);
+          }
+
           const input = record(JSON.parse(body));
+
           if (input.kind === "file.write") {
             response.end(
               JSON.stringify({
@@ -1287,6 +1563,7 @@ test("disk inspection retries are ordinary commands that abort on recovery and p
             );
           } else {
             inspections++;
+
             const reply = () =>
               response.end(
                 JSON.stringify({
@@ -1294,22 +1571,31 @@ test("disk inspection retries are ordinary commands that abort on recovery and p
                   meta: { ...disk.meta, targetPath: "a.txt" },
                 }),
               );
-            if (inspections === 2) readMetadata.resolve(reply);
-            else reply();
+
+            if (inspections === 2) {
+              readMetadata.resolve(reply);
+            } else {
+              reply();
+            }
           }
-        } else if (path === "/api/channels/inspection-1/content") response.destroy();
-        else if (path === "/api/channels/inspection-2/content")
+        } else if (path === "/api/channels/inspection-1/content") {
+          response.destroy();
+        } else if (path === "/api/channels/inspection-2/content") {
           readBody.resolve(() => response.end(disk.raw));
-        else if (path === "/api/channels/inspection-3/content")
+        } else if (path === "/api/channels/inspection-3/content") {
           resumedBody.resolve(() => response.end(disk.raw));
-        else throw new Error(`Unexpected disk inspection request: ${path}`);
+        } else {
+          throw new Error(`Unexpected disk inspection request: ${path}`);
+        }
       })().catch((error: Error) => response.destroy(error));
     },
     async (events) => {
       const store = new DraftStore();
+
       store.observeDevices([
         { id: "device", name: "Device", status: "online", lastSeenAt: null, editorBytes: 1024 },
       ]);
+
       const draft = store.open(
         {
           deviceId: "device",
@@ -1320,16 +1606,21 @@ test("disk inspection retries are ordinary commands that abort on recovery and p
         },
         diskText({ path: "a.txt", text: "base", revision: "base" }),
       );
+
       try {
         expect(await store.save(draft)).toMatchObject({ kind: "failed" });
         const saveFailure = draft.error;
+
         expect(saveFailure).toMatchObject({ code: "permission_denied" });
+
         expect(await store.inspect(draft)).toMatchObject({
           kind: "failed",
           error: { category: "connection" },
         });
+
         expect(draft.error).toBe(saveFailure);
         const retry = store.inspect(draft);
+
         expect(store.canSave(draft)).toBe(false);
         releaseMetadata = await readMetadata.promise;
         expect(store.canSave(draft)).toBe(false);
@@ -1338,10 +1629,12 @@ test("disk inspection retries are ordinary commands that abort on recovery and p
         releaseBody = await readBody.promise;
         expect(draft.error).toBe(saveFailure);
         events.dispatchEvent(new Event("kiteline:connected"));
+
         expect(await retry).toMatchObject({
           kind: "failed",
           error: { category: "connection" },
         });
+
         expect(draft.operation).toBeUndefined();
         expect(store.canSave(draft)).toBe(true);
         releaseBody();
@@ -1351,15 +1644,18 @@ test("disk inspection retries are ordinary commands that abort on recovery and p
         expect(inspections).toBe(2);
         expect(draft.state!.doc.toString()).toBe("base");
         const explicitRetry = store.inspect(draft);
+
         releaseResumed = await resumedBody.promise;
         expect(store.canSave(draft)).toBe(false);
         releaseResumed();
         releaseResumed = undefined;
+
         expect(await explicitRetry).toMatchObject({
           kind: "read",
           disk: { raw: disk.raw, meta: { revision: disk.meta.revision }, target: disk.target },
           unconfirmedSave: false,
         });
+
         expect(draft.error).toBe(saveFailure);
         expect(store.canSave(draft)).toBe(true);
         expect(inspections).toBe(3);
@@ -1379,45 +1675,62 @@ test("an unknown save blocks an old independent inspection while its explicit co
   let reads = 0;
   let writes = 0;
   const saved = diskText({ path: "a.txt", text: "next", revision: "saved" });
+
   await serve(
     (request, response) => {
       void (async () => {
         const path = new URL(request.url!, "http://local").pathname;
+
         if (request.method === "DELETE") {
           request.resume();
           response.end(JSON.stringify({ found: false }));
         } else if (request.method === "PUT") {
           let body = "";
-          for await (const chunk of request) body += String(chunk);
+
+          for await (const chunk of request) {
+            body += String(chunk);
+          }
+
           expect(body).toBe(saved.raw);
           writes++;
           response.destroy();
         } else if (request.method === "POST") {
           let body = "";
-          for await (const chunk of request) body += String(chunk);
+
+          for await (const chunk of request) {
+            body += String(chunk);
+          }
+
           const input = record(JSON.parse(body));
-          if (input.kind === "file.write")
+
+          if (input.kind === "file.write") {
             response.end(
               JSON.stringify({ channelId: "save", meta: { ...saved.meta, targetPath: "a.txt" } }),
             );
-          else
+          } else {
             response.end(
               JSON.stringify({
                 channelId: `read-${++reads}`,
                 meta: { ...saved.meta, targetPath: "a.txt" },
               }),
             );
-        } else if (path === "/api/channels/read-1/content") response.destroy();
-        else if (path === "/api/channels/read-2/content")
+          }
+        } else if (path === "/api/channels/read-1/content") {
+          response.destroy();
+        } else if (path === "/api/channels/read-2/content") {
           confirmationBody.resolve(() => response.end(saved.raw));
-        else throw new Error(`Unexpected confirmation request: ${path}`);
+        } else {
+          throw new Error(`Unexpected confirmation request: ${path}`);
+        }
       })().catch((error: Error) => response.destroy(error));
     },
     async (events) => {
       const store = new DraftStore();
+
       store.observeDevices([
         { id: "device", name: "Device", status: "online", lastSeenAt: null, editorBytes: 1024 },
       ]);
+
       const draft = store.open(
         {
           deviceId: "device",
@@ -1428,21 +1741,25 @@ test("an unknown save blocks an old independent inspection while its explicit co
         },
         diskText({ path: "a.txt", text: "base", revision: "base" }),
       );
+
       try {
         expect(await store.inspect(draft)).toMatchObject({
           kind: "failed",
           error: { category: "connection" },
         });
+
         store.update(
           draft,
           draft.state!.update({
             changes: { from: 0, to: draft.state!.doc.length, insert: saved.text },
           }).state,
         );
+
         expect(await store.save(draft)).toMatchObject({
           kind: "failed",
           error: { outcome: "unknown" },
         });
+
         events.dispatchEvent(new Event("kiteline:connected"));
         await setImmediate();
         expect(reads).toBe(1);
@@ -1451,8 +1768,10 @@ test("an unknown save blocks an old independent inspection while its explicit co
         expect(await store.inspect(draft)).toEqual({ kind: "ignored" });
 
         const confirming = store.check(draft);
+
         releaseConfirmation = await confirmationBody.promise;
         const confirmation = draft.operation;
+
         expect(confirmation?.kind).toBe("checking");
         events.dispatchEvent(new Event("kiteline:connected"));
         expect(draft.operation).toBe(confirmation);

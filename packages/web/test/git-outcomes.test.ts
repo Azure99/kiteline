@@ -16,9 +16,11 @@ vi.mock("../src/git/actions", async (importOriginal) => ({
 }));
 
 const target = { deviceId: "device", workspaceId: "workspace", repoId: "repo" };
+
 function render(element: ReactElement) {
   return renderToStaticMarkup(createElement(TooltipProvider, null, element));
 }
+
 function feedback(actions: GitActions) {
   return render(createElement(GitFeedback, { actions, target, onLocate() {}, onTerminal() {} }));
 }
@@ -38,6 +40,7 @@ test.each([
     const actions = new GitActions();
     const value = actions.get(target);
     const stderr = "first diagnostic\nsecond diagnostic\n";
+
     const error = new ApiError(
       "io_error",
       stderr.trim(),
@@ -50,14 +53,19 @@ test.each([
         changedPaths: outcome === "partial" ? ["changed.txt"] : [],
       },
     );
+
     value.completion = { method: "git.stage", outcome, error };
     const markup = feedback(actions);
+
     expect(markup).toContain(`Stage · ${label}`);
     expect(markup).toContain("standard output\n");
     expect(markup).toContain(stderr);
     expect(markup.match(/first diagnostic/g)).toHaveLength(1);
     expect(markup).toContain("Only the beginning of the output was retained");
-    if (outcome === "partial") expect(markup).toContain("changed.txt");
+    if (outcome === "partial") {
+      expect(markup).toContain("changed.txt");
+    }
+
     expect(markup).toContain("blocked.txt");
     expect(markup).toContain("Non-UTF-8 path: invalid bytes");
     expect(markup).toContain("Additional blocking paths are not shown");
@@ -71,12 +79,15 @@ test("Git feedback leaves an absent outcome unlabeled", async () => {
   await setLanguagePreference("en");
   const actions = new GitActions();
   const value = actions.get(target);
+
   value.completion = {
     method: "git.fetch",
     outcome: undefined,
     error: new ApiError("offline", "Device is offline"),
   };
+
   const markup = feedback(actions);
+
   expect(markup).toContain("Fetch");
   expect(markup).toContain("Device is offline");
   expect(markup).not.toContain("Fetch ·");
@@ -86,6 +97,7 @@ test("Git feedback merges identical streams while retaining a distinct error mes
   await setLanguagePreference("en");
   const actions = new GitActions();
   const value = actions.get(target);
+
   value.completion = {
     method: "git.fetch",
     outcome: "unknown",
@@ -94,7 +106,9 @@ test("Git feedback merges identical streams while retaining a distinct error mes
       stderr: "same output\nnext line\n",
     }),
   };
+
   const markup = feedback(actions);
+
   expect(markup).toContain("connection interrupted\nsame output\nnext line\n");
   expect(markup.match(/same output/g)).toHaveLength(1);
 });
@@ -118,8 +132,10 @@ test.each([
     await setLanguagePreference("en");
     const actions = new GitActions();
     const result = { stdout: stderr, stderr, truncated: false, headOid: null };
+
     actions.get(target).completion = { method: "git.continue", outcome: "succeeded", result };
     const markup = feedback(actions);
+
     expect(markup).toContain("Continue · Completed");
     expect(markup).toContain(`>${diagnostic}</pre>`);
     expect(markup).not.toContain("\r");
@@ -144,12 +160,15 @@ test.each([
   async (stderr, diagnostic) => {
     await setLanguagePreference("en");
     const actions = new GitActions();
+
     const error = new ApiError("io_error", stderr.trim(), "failed", undefined, {
       stdout: "standard output\n",
       stderr,
     });
+
     actions.get(target).completion = { method: "git.continue", outcome: "failed", error };
     const markup = feedback(actions);
+
     expect(error.message).not.toBe(stderr);
     expect(markup).toContain("Continue · Not completed");
     expect(markup).toContain("standard output\n\n" + diagnostic);
@@ -165,13 +184,16 @@ test("pending feedback offers cancellation without dismissal and successful inde
   await setLanguagePreference("en");
   const actions = new GitActions();
   const value = actions.get(target);
+
   value.request = { id: "request", method: "git.fetch", phase: "queued", cancelling: false };
   const markup = feedback(actions);
+
   expect(markup).toContain("Fetch · queued");
   expect(markup).toContain("Cancel operation");
   expect(markup).not.toContain('aria-label="Close"');
   value.request.cancelError = new ApiError("io_error", "Cancellation failed");
   const cancellation = feedback(actions);
+
   expect(cancellation).toContain("Fetch · queued");
   expect(cancellation).toContain("Cancellation failed");
   expect(cancellation).toContain("Cancel operation");
@@ -188,16 +210,20 @@ test("successful feedback names Fetch and shows the actual commit OID for a comm
   await setLanguagePreference("en");
   const actions = new GitActions();
   const value = actions.get(target);
+
   value.completion = {
     method: "git.fetch",
     outcome: "succeeded",
     result: { stdout: "Fetched refs\n", stderr: "", truncated: false },
   };
+
   expect(feedback(actions)).toContain("Fetch · Completed");
   expect(feedback(actions)).toContain("Fetched refs\n");
   const oid = "0123456789abcdef0123456789abcdef01234567";
+
   value.completion = { method: "git.commit", outcome: "succeeded", result: { commitOid: oid } };
   const markup = feedback(actions);
+
   expect(markup).toContain(`title="${oid}"`);
   expect(markup).toContain("Commit: 01234567");
 });
@@ -207,6 +233,7 @@ test.each(["en", "zh-CN"] as const)(
   async (language) => {
     await setLanguagePreference(language);
     const actions = new GitActions();
+
     for (const [method, label] of [
       ["git.fetch", "Fetch"],
       ["git.pull", "Pull"],
@@ -217,6 +244,7 @@ test.each(["en", "zh-CN"] as const)(
         outcome: "succeeded",
         result: { stdout: "", stderr: "", truncated: false },
       };
+
       expect(feedback(actions)).toContain(`${label} ·`);
     }
   },
@@ -243,17 +271,22 @@ test.each([
   "discard review groups actual actions with the %s/%s restore source",
   async (language, scope, deletes, restores, warning) => {
     await setLanguagePreference(language);
+
     const summary: GitReview["summary"] = [
       { path: "restore.txt", action: "restore" },
       { path: "delete one.txt", action: "delete" },
       { path: "delete\ntwo.txt", action: "delete" },
     ];
+
     const markup = render(createElement(DiscardSummary, { summary, scope }));
+
     expect(markup).toContain(deletes);
     expect(markup).toContain(restores);
     expect(markup).toContain(warning);
     expect(markup.indexOf(deletes)).toBeLessThan(markup.indexOf(restores));
-    for (const entry of summary) expect(markup).toContain(entry.path);
+    for (const entry of summary) {
+      expect(markup).toContain(entry.path);
+    }
   },
 );
 
@@ -264,6 +297,7 @@ test.each([
   "operation conflict hints use the machine field and preserve permissions in %s",
   async (language, translated, continueLabel, abortLabel, operationLabel) => {
     await setLanguagePreference(language);
+
     const reasons: {
       kind: GitOperation["kind"];
       blocked?: GitOperation["blocked"];
@@ -298,6 +332,7 @@ test.each([
         displayed: "Permission denied reading rebase state",
       },
     ];
+
     for (const { kind, blocked, reason, displayed } of reasons) {
       const markup = render(
         createElement(OperationBar, {
@@ -315,15 +350,27 @@ test.each([
           onTerminal() {},
         }),
       );
+
       expect(markup).toContain(displayed);
-      if (reason !== displayed) expect(markup).not.toContain(reason);
+      if (reason !== displayed) {
+        expect(markup).not.toContain(reason);
+      }
+
       const buttons = markup.match(/<button\b[^>]*>[\s\S]*?<\/button>/g)!;
+
       expect(buttons.find((button) => button.includes(continueLabel))).toMatch(/\sdisabled=/);
       const abort = buttons.find((button) => button.includes(abortLabel));
+
       expect(abort).toBeDefined();
-      if (kind === "unknown") expect(abort).toMatch(/\sdisabled=/);
-      else expect(abort).not.toMatch(/\sdisabled=/);
-      if (kind === "merge") expect(markup).toContain(operationLabel);
+      if (kind === "unknown") {
+        expect(abort).toMatch(/\sdisabled=/);
+      } else {
+        expect(abort).not.toMatch(/\sdisabled=/);
+      }
+
+      if (kind === "merge") {
+        expect(markup).toContain(operationLabel);
+      }
     }
   },
 );

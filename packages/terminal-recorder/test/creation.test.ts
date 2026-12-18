@@ -22,11 +22,13 @@ test.skipIf(process.platform !== "linux")(
   "an unwritable OOM adjustment stays silent and still executes the shell",
   async () => {
     const root = await terminalDirectory();
+
     onTestFinished(async () => {
       await removeTerminalDirectory(root);
     }, 30000);
 
     const preload = join(root, "deny-oom-adjustment.so");
+
     await execute("cc", [
       "-shared",
       "-fPIC",
@@ -38,6 +40,7 @@ test.skipIf(process.platform !== "linux")(
       "-o",
       preload,
     ]);
+
     const { stdout } = await execute(
       process.execPath,
       [fileURLToPath(new URL("./support/oom-adjustment-child.ts", import.meta.url)), root],
@@ -50,6 +53,7 @@ test.skipIf(process.platform !== "linux")(
         },
       },
     );
+
     expect(JSON.parse(stdout)).toEqual({
       denied: "EACCES",
       exitCode: 37,
@@ -72,7 +76,9 @@ for (const name of ["C#Sharp", "literal#(printf changed)", "end;", "space ' \" $
       const root = await terminalDirectory();
       const workspacePath = join(root, name);
       const socket = join(root, "tmux.sock");
+
       await mkdir(workspacePath);
+
       const options = {
         type: "create" as const,
         sessionId: "literal",
@@ -84,10 +90,12 @@ for (const name of ["C#Sharp", "literal#(printf changed)", "end;", "space ' \" $
         rows: 24,
         historyLines: 100,
       };
+
       const faults: Error[] = [];
       const paneDeaths: { exitCode: number | null }[] = [];
       const output = new BytePrefix(failureOutputMaximumBytes);
       const stopServer = await prepareTerminal(options);
+
       const control = new Control(
         options,
         {
@@ -99,6 +107,7 @@ for (const name of ["C#Sharp", "literal#(printf changed)", "end;", "space ' \" $
         },
         3000,
       );
+
       onTestFinished(async () => {
         try {
           await control.close();
@@ -110,11 +119,13 @@ for (const name of ["C#Sharp", "literal#(printf changed)", "end;", "space ' \" $
       }, 30000);
 
       await control.start();
+
       const command = nodeCommand(
         "require('node:fs').writeFileSync('identity.json', JSON.stringify({ " +
           "cwd: process.cwd(), workspace: process.env.KITELINE_WORKSPACE_ID, " +
           "session: process.env.KITELINE_SESSION_ID }))",
       );
+
       await tmux(socket, ["send-keys", "-l", command]);
       await tmux(socket, ["send-keys", "Enter"]);
       try {
@@ -135,8 +146,10 @@ for (const name of ["C#Sharp", "literal#(printf changed)", "end;", "space ' \" $
           output: output.text(),
           outputTruncated: output.truncated,
         });
+
         throw error;
       }
+
       expect(faults).toEqual([]);
     },
     literalWorkspaceCaseTimeoutMs,
@@ -155,6 +168,7 @@ test.skipIf(process.platform === "win32").each([
   const faults: Error[] = [];
   let end!: (code: number | null) => void;
   const ended = new Promise<number | null>((resolve) => (end = resolve));
+
   const control = new Control(
     {
       type: "create",
@@ -177,6 +191,7 @@ test.skipIf(process.platform === "win32").each([
     },
     3000,
   );
+
   onTestFinished(async () => {
     control.dispose();
     await tmux(socket, ["kill-server"]).catch(() => {});
@@ -199,11 +214,14 @@ test.skipIf(process.platform === "win32").each([undefined, "printf 'done;'; exit
     const root = await terminalDirectory();
     const shell = join(root, "shell space;");
     const socket = join(root, "tmux.sock");
+
     await writeFile(shell, '#!/bin/sh\nprintf "%s\\0" "$@" > shell-args\nexec /bin/bash "$@"\n', {
       mode: 0o700,
     });
+
     let end!: (code: number | null) => void;
     const ended = new Promise<number | null>((resolve) => (end = resolve));
+
     const control = new Control(
       {
         type: "create",
@@ -220,6 +238,7 @@ test.skipIf(process.platform === "win32").each([undefined, "printf 'done;'; exit
       { output: () => {}, resize: () => {}, restore: () => {}, dead: end, fault: () => {} },
       3000,
     );
+
     onTestFinished(async () => {
       await control.close();
       await tmux(socket, ["kill-server"]);
@@ -227,23 +246,33 @@ test.skipIf(process.platform === "win32").each([undefined, "printf 'done;'; exit
     }, 30000);
 
     await control.start();
+
     await expect
       .poll(() => readFile(join(root, "shell-args"), "utf8"))
       .toBe(command === undefined ? "-l\0" : `-lc\0${command}\0`);
-    if (command !== undefined) expect(await ended).toBe(37);
-    else if (process.platform === "linux") {
+
+    if (command !== undefined) {
+      expect(await ended).toBe(37);
+    } else if (process.platform === "linux") {
       const ids = (await tmux(socket, ["display-message", "-p", "#{pid} #{pane_pid}"]))
         .trim()
         .split(" ");
+
       const clients = (await tmux(socket, ["list-clients", "-F", "#{client_pid}"]))
         .trim()
         .split("\n");
+
       const adjustment = (pid: string) =>
         readFile(`/proc/${pid}/oom_score_adj`, "utf8").then(Number);
+
       const inherited = await adjustment(String(process.pid));
+
       expect(await adjustment(ids[0]!)).toBe(inherited);
       expect(await adjustment(ids[1]!)).toBe(500);
-      for (const pid of clients) expect(await adjustment(pid)).toBe(inherited);
+      for (const pid of clients) {
+        expect(await adjustment(pid)).toBe(inherited);
+      }
+
       await tmux(socket, ["send-keys", "-l", "cat /proc/self/oom_score_adj > child-adj"]);
       await tmux(socket, ["send-keys", "Enter"]);
       await expect.poll(() => readFile(join(root, "child-adj"), "utf8")).toBe("500\n");

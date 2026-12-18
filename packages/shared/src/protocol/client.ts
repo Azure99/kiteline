@@ -34,16 +34,20 @@ export class ApiError extends Error {
 export function apiError(error: KitelineError, outcome?: Outcome, result?: unknown) {
   return new ApiError(error.code, error.message, outcome, error.details, result);
 }
+
 const gatewayStatuses = new Set([502, 503, 504]);
+
 export const noOperationResult = "No operation result was received";
 
 function isKitelineError(value: unknown): value is KitelineError {
   const error = value as KitelineError | null;
+
   return typeof error?.code === "string" && typeof error.message === "string";
 }
 
 function isReply(value: unknown): value is Reply {
   const reply = value as Reply | null;
+
   return (
     !!reply &&
     typeof reply === "object" &&
@@ -55,9 +59,17 @@ function isReply(value: unknown): value is Reply {
 
 function httpError(status: number, body: unknown): ApiError {
   const error = (body as { error?: unknown } | null)?.error;
-  if (!isKitelineError(error)) throw new Error(`Invalid HTTP ${status} error response`);
+
+  if (!isKitelineError(error)) {
+    throw new Error(`Invalid HTTP ${status} error response`);
+  }
+
   const failure = apiError(error);
-  if (gatewayStatuses.has(status)) failure.category = "gateway";
+
+  if (gatewayStatuses.has(status)) {
+    failure.category = "gateway";
+  }
+
   return failure;
 }
 
@@ -69,27 +81,34 @@ export function fileWriteReply(
   purpose: "save" | "upload" | "attachment",
 ): UploadedFile | SavedFile {
   const reply = body as Reply<SavedFile> | null;
+
   if (isReply(reply)) {
     if (reply.outcome === "succeeded") {
       const result = reply.result;
+
       if (
         typeof result?.path === "string" &&
         typeof result.size === "number" &&
         (purpose !== "save" || typeof result.revision === "string")
-      )
+      ) {
         return result;
+      }
     } else {
       throw apiError(reply.error, reply.outcome, reply.result);
     }
   }
+
   throw new ApiError("io_error", "The file write result is incomplete", "unknown");
 }
+
 type ResponseLoss = (typeof rpcTraits)[keyof typeof rpcTraits]["responseLoss"];
+
 type PublicChannelParams = Omit<ChannelParams, "http.proxy" | "file.read"> & {
   "file.read": ChannelParams["file.read"] & {
     purpose: Exclude<FileReadPurpose, "download">;
   };
 };
+
 type ContentParams<T> = T extends unknown ? Omit<T, "workspaceId" | "path"> : never;
 
 export function fileDownloadPath(target: FileTarget) {
@@ -98,7 +117,9 @@ export function fileDownloadPath(target: FileTarget) {
 
 export function versionedPath(path: string) {
   const url = new URL(path, "https://kiteline.invalid");
+
   url.searchParams.set("appVersion", appVersion);
+
   return url.pathname + url.search;
 }
 
@@ -147,9 +168,14 @@ export function createApiClient(host: ClientHost): {
 } {
   function responseError(status: number, body: unknown): ApiError {
     const failure = httpError(status, body);
-    if (status === 401) host.unauthenticated?.();
+
+    if (status === 401) {
+      host.unauthenticated?.();
+    }
+
     return failure;
   }
+
   async function request<T>(
     path: string,
     options: RequestInit,
@@ -159,23 +185,39 @@ export function createApiClient(host: ClientHost): {
       : "read-error",
   ): Promise<T> {
     let response: Response | undefined;
+
     try {
       return await host.request(versionedPath(path), options, async (received) => {
         response = received;
         host.observeServerVersion?.(response.headers.get("x-kiteline-version"));
-        if (!response.ok) throw responseError(response.status, await response.json());
+        if (!response.ok) {
+          throw responseError(response.status, await response.json());
+        }
+
         return consume(response);
       });
     } catch (error) {
-      if (error instanceof ApiError) throw error;
+      if (error instanceof ApiError) {
+        throw error;
+      }
+
       const serverUnreachable =
         error instanceof TypeError || !!(response && gatewayStatuses.has(response.status));
+
       if (responseLoss === "unknown") {
         const failure = new ApiError("io_error", noOperationResult, "unknown");
-        if (serverUnreachable) failure.category = "connection";
+
+        if (serverUnreachable) {
+          failure.category = "connection";
+        }
+
         throw failure;
       }
-      if (options.signal?.aborted) throw error;
+
+      if (options.signal?.aborted) {
+        throw error;
+      }
+
       if (serverUnreachable) {
         const failure = new ApiError(
           "io_error",
@@ -183,12 +225,15 @@ export function createApiClient(host: ClientHost): {
             ? `HTTP ${response.status} ${response.statusText}`
             : (error as Error).message,
         );
+
         failure.category = "connection";
         throw failure;
       }
+
       throw error;
     }
   }
+
   function api<T>(
     path: string,
     options: RequestInit = {},
@@ -207,6 +252,7 @@ export function createApiClient(host: ClientHost): {
       responseLoss,
     );
   }
+
   function post<T>(
     path: string,
     value: unknown = {},
@@ -215,12 +261,14 @@ export function createApiClient(host: ClientHost): {
   ): Promise<T> {
     return api<T>(path, { method: "POST", body: JSON.stringify(value), signal }, responseLoss);
   }
+
   function cancelRequest(deviceId: string, requestId: string) {
     return api(
       `/api/devices/${encodeURIComponent(deviceId)}/requests/${encodeURIComponent(requestId)}`,
       { method: "DELETE" },
     );
   }
+
   function openChannel<K extends keyof PublicChannelParams>(
     deviceId: string,
     kind: K,
@@ -234,11 +282,13 @@ export function createApiClient(host: ClientHost): {
       "read-error",
     );
   }
+
   function cancelChannel(channelId: string) {
     return api<{ found: boolean }>(`/api/channels/${encodeURIComponent(channelId)}`, {
       method: "DELETE",
     });
   }
+
   async function fileChannel<K extends "file.read" | "file.write">(
     target: FileTarget,
     kind: K,
@@ -250,44 +300,57 @@ export function createApiClient(host: ClientHost): {
       path: target.path,
       ...params,
     };
+
     const ready = await openChannel(
       target.deviceId,
       kind,
       channelParams as PublicChannelParams[K],
       signal,
     );
+
     if (signal?.aborted) {
       void cancelChannel(ready.channelId).catch(() => {});
       throw new DOMException("The operation was aborted", "AbortError");
     }
+
     return ready;
   }
+
   async function rpcReply<A extends RpcArguments>(
     deviceId: string,
     id: string,
     [method, params, signal]: A,
   ): Promise<RpcReply<A[0]>> {
     const responseLoss = rpcTraits[method].responseLoss;
+
     const reply = await post<RpcReply<A[0]>>(
       `/api/devices/${encodeURIComponent(deviceId)}/rpc`,
       { id, method, params },
       signal,
       responseLoss,
     );
-    if (!isReply(reply))
+
+    if (!isReply(reply)) {
       throw new ApiError(
         "io_error",
         "The RPC reply is incomplete",
         responseLoss === "unknown" ? "unknown" : "failed",
       );
+    }
+
     return reply;
   }
+
   async function rpc<A extends RpcArguments>(
     deviceId: string,
     ...args: A
   ): Promise<RpcResult<A[0]>> {
     const reply = await rpcReply(deviceId, host.newId(), args);
-    if (reply.outcome !== "succeeded") throw apiError(reply.error, reply.outcome, reply.result);
+
+    if (reply.outcome !== "succeeded") {
+      throw apiError(reply.error, reply.outcome, reply.result);
+    }
+
     return reply.result;
   }
 

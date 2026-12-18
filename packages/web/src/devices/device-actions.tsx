@@ -44,43 +44,54 @@ export function DeviceActionDialog({
   const [busy, setBusy] = useState(false);
   const [deleted, setDeleted] = useState(false);
   const [error, setError] = useState<unknown>();
+
   const workspaceBusy =
     action.type === "workspace-remove" && error instanceof ApiError && error.code === "busy";
+
   const mounted = useRef(false);
+
   useEffect(() => {
     mounted.current = true;
+
     return () => {
       mounted.current = false;
     };
   }, []);
+
   const title = {
     rename: t(($) => $.devices.renameDevice),
     delete: t(($) => $.devices.deleteDevice),
     "workspace-rename": t(($) => $.devices.renameWorkspace),
     "workspace-remove": t(($) => $.devices.removeWorkspace),
   }[action.type];
+
   async function submit(event: FormEvent) {
     event.preventDefault();
     setBusy(true);
     setError(undefined);
     try {
-      if (action.type === "rename")
+      if (action.type === "rename") {
         await api(`/api/devices/${action.device.id}`, {
           method: "PATCH",
           body: JSON.stringify({ name }),
         });
-      else if (action.type === "delete")
+      } else if (action.type === "delete") {
         await api(`/api/devices/${action.device.id}`, { method: "DELETE" });
-      else if (action.type === "workspace-rename")
+      } else if (action.type === "workspace-rename") {
         await rpc(action.device.id, "workspaces.rename", {
           workspaceId: action.workspace.id,
           name,
         });
-      else if (action.type === "workspace-remove")
+      } else if (action.type === "workspace-remove") {
         await rpc(action.device.id, "workspaces.remove", { workspaceId: action.workspace.id });
+      }
+
       if (mounted.current) {
-        if (action.type === "delete") setDeleted(true);
-        else onClose();
+        if (action.type === "delete") {
+          setDeleted(true);
+        } else {
+          onClose();
+        }
       }
     } catch (error) {
       setError(error);
@@ -88,11 +99,14 @@ export function DeviceActionDialog({
       setBusy(false);
     }
   }
+
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !busy) onClose();
+        if (!open && !busy) {
+          onClose();
+        }
       }}
     >
       <DialogContent>

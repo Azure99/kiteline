@@ -42,6 +42,7 @@ interface GitActivity {
   };
   completion?: GitCompletion;
 }
+
 const key = (target: GitTarget) => `${target.deviceId}:${target.workspaceId}:${target.repoId}`;
 
 export class GitActions {
@@ -51,64 +52,101 @@ export class GitActions {
   private version = 0;
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
+
     return () => {
       this.listeners.delete(listener);
     };
   };
+
   snapshot = () => this.version;
   private notify() {
     this.version++;
-    for (const listener of this.listeners) listener();
+    for (const listener of this.listeners) {
+      listener();
+    }
   }
+
   subscribeMessage(target: GitTarget, listener: () => void) {
     const id = key(target);
     let listeners = this.messageListeners.get(id);
-    if (!listeners) this.messageListeners.set(id, (listeners = new Set()));
+
+    if (!listeners) {
+      this.messageListeners.set(id, (listeners = new Set()));
+    }
+
     listeners.add(listener);
+
     return () => {
       listeners.delete(listener);
-      if (!listeners.size) this.messageListeners.delete(id);
+      if (!listeners.size) {
+        this.messageListeners.delete(id);
+      }
     };
   }
+
   private notifyMessage(target: GitTarget) {
-    for (const listener of this.messageListeners.get(key(target)) ?? []) listener();
+    for (const listener of this.messageListeners.get(key(target)) ?? []) {
+      listener();
+    }
   }
+
   get(target: GitTarget): GitActivity {
     let value = this.entries.get(key(target));
-    if (!value) this.entries.set(key(target), (value = { message: "", messageVersion: 0 }));
+
+    if (!value) {
+      this.entries.set(key(target), (value = { message: "", messageVersion: 0 }));
+    }
+
     return value;
   }
+
   clear() {
     this.entries.clear();
-    for (const listeners of this.messageListeners.values())
-      for (const listener of listeners) listener();
+    for (const listeners of this.messageListeners.values()) {
+      for (const listener of listeners) {
+        listener();
+      }
+    }
+
     this.notify();
   }
+
   message(target: GitTarget, message: string) {
     const value = this.get(target);
+
     value.message = message;
     value.messageVersion++;
     this.notifyMessage(target);
   }
+
   async run(
     target: GitTarget,
     ...[method, params]: GitWriteArguments
   ): Promise<GitCompletion | undefined> {
     const value = this.get(target);
-    if (value.request) return;
+
+    if (value.request) {
+      return;
+    }
+
     const finishReads = readController.beginWrite(value);
+
     const request = {
       id: newId(),
       method,
       phase: "queued" as FileProgress["phase"],
       cancelling: false,
     };
+
     const messageVersion = value.messageVersion;
+
     value.request = request;
     value.completion = undefined;
     this.notify();
+
     const progress = (event: WindowEventMap["kiteline:event"]) => {
       const message = event.detail;
+
       if (
         message.type === "request.progress" &&
         message.id === request.id &&
@@ -118,17 +156,24 @@ export class GitActions {
         this.notify();
       }
     };
+
     window.addEventListener("kiteline:event", progress);
     let completion: GitCompletion;
+
     try {
       const reply = await rpcReply(target.deviceId, request.id, [
         method,
         { ...params, workspaceId: target.workspaceId, repoId: target.repoId },
       ] as RpcArguments<GitWriteMethod>);
-      if (reply.outcome !== "succeeded") throw apiError(reply.error, reply.outcome, reply.result);
+
+      if (reply.outcome !== "succeeded") {
+        throw apiError(reply.error, reply.outcome, reply.result);
+      }
+
       completion = { method, outcome: "succeeded", result: reply.result };
     } catch (reason) {
       const error = reason instanceof Error ? reason : new Error(String(reason));
+
       completion = {
         method,
         outcome: error instanceof ApiError ? error.outcome : undefined,
@@ -138,6 +183,7 @@ export class GitActions {
       window.removeEventListener("kiteline:event", progress);
       void finishReads();
     }
+
     value.request = undefined;
     value.completion = completion;
     if (
@@ -149,26 +195,41 @@ export class GitActions {
       value.messageVersion++;
       this.notifyMessage(target);
     }
+
     this.notify();
+
     return completion;
   }
+
   dismiss(target: GitTarget) {
     const value = this.get(target);
-    if (value.request) return;
+
+    if (value.request) {
+      return;
+    }
+
     value.completion = undefined;
     this.notify();
   }
+
   async cancel(target: GitTarget) {
     const value = this.get(target);
     const request = value.request;
-    if (!request || request.cancelling) return;
+
+    if (!request || request.cancelling) {
+      return;
+    }
+
     request.cancelling = true;
     request.cancelError = undefined;
     this.notify();
     try {
       await cancelRequest(target.deviceId, request.id);
     } catch (error) {
-      if (value.request !== request) return;
+      if (value.request !== request) {
+        return;
+      }
+
       request.cancelError = error instanceof Error ? error : new Error(String(error));
       request.cancelling = false;
       this.notify();
@@ -177,12 +238,15 @@ export class GitActions {
 }
 export function useGitActivity(store: GitActions, target: GitTarget) {
   useSyncExternalStore(store.subscribe, store.snapshot);
+
   return store.get(target);
 }
+
 export function useGitMessage(store: GitActions, target: GitTarget) {
   useSyncExternalStore(
     (listener) => store.subscribeMessage(target, listener),
     () => store.get(target).messageVersion,
   );
+
   return store.get(target).message;
 }

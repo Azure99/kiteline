@@ -46,13 +46,15 @@ export function showDraft(draft: Draft, options: NavigationOptions = {}) {
     options,
   );
 }
+
 export function syncDraftPath(draft: Draft) {
   const route = currentRoute();
+
   if (
     isWorkspaceRoute(route, draft) &&
     route.query.draft === draft.id &&
     route.query.file !== (draft.path || undefined)
-  )
+  ) {
     updateWorkspaceQuery(
       draft,
       {
@@ -61,6 +63,7 @@ export function syncDraftPath(draft: Draft) {
       },
       { replace: true },
     );
+  }
 }
 
 export interface HistoricalFileLocation extends FileTarget {
@@ -74,19 +77,27 @@ type FileNavigationDestination = FileTarget & { draftId?: string; entryKey: stri
 
 function locationRequest(restoreReading: boolean) {
   const location = history.state?.fileNavigation as HistoricalFileLocation | undefined;
+
   return location && { ...location, requestId: newId(), restoreReading };
 }
 
 export function useHistoricalFileLocation() {
   const [location, setLocation] = useState(() => locationRequest(true));
+
   useEffect(() => {
     const listener = (event: PopStateEvent) => {
       const intent = navigationIntent(event);
-      if (intent !== "view") setLocation(locationRequest(intent !== "lookup"));
+
+      if (intent !== "view") {
+        setLocation(locationRequest(intent !== "lookup"));
+      }
     };
+
     window.addEventListener("popstate", listener);
+
     return () => window.removeEventListener("popstate", listener);
   }, []);
+
   return location;
 }
 
@@ -95,6 +106,7 @@ export function beginFileNavigation(
   navigation: { id: string; origin: { path: string; draftId: string } },
 ) {
   const { origin } = navigation;
+
   const fileNavigation: HistoricalFileLocation = {
     ...target,
     path: origin.path,
@@ -102,12 +114,17 @@ export function beginFileNavigation(
     sessionId: navigation.id,
     kind: "origin",
   };
+
   history.replaceState({ ...history.state, fileNavigation }, "");
 }
 
 export function clearFileNavigationHistory() {
-  if (!history.state?.fileNavigation) return;
+  if (!history.state?.fileNavigation) {
+    return;
+  }
+
   const state = { ...history.state };
+
   delete state.fileNavigation;
   history.replaceState(state, "");
 }
@@ -118,12 +135,14 @@ function enterFileNavigation(
   destination?: FileNavigationDestination,
 ) {
   const current = history.state?.fileNavigation as HistoricalFileLocation;
+
   const fileNavigation: HistoricalFileLocation = {
     ...(destination ?? current),
     sessionId,
     entryKey,
     kind: destination ? "document" : "preview",
   };
+
   const path = destination
     ? workspaceDestination(destination, "files", {
         file: destination.path,
@@ -133,11 +152,16 @@ function enterFileNavigation(
         reveal: undefined,
       })
     : undefined;
+
   const state = { ...(destination ? {} : history.state), fileNavigation };
+
   // One origin entry plus one candidate slot: the first candidate pushes, later ones replace.
-  if (current?.sessionId === sessionId && current.kind !== "origin")
+  if (current?.sessionId === sessionId && current.kind !== "origin") {
     history.replaceState(state, "", path);
-  else history.pushState(state, "", path);
+  } else {
+    history.pushState(state, "", path);
+  }
+
   notifyNavigation("lookup");
 }
 
@@ -151,7 +175,12 @@ export function openFileLocation(destination: FileNavigationDestination, session
 
 export function returnToFileOrigin(sessionId: string) {
   const current = history.state?.fileNavigation as HistoricalFileLocation | undefined;
-  if (current?.sessionId !== sessionId || current.kind === "origin") return false;
+
+  if (current?.sessionId !== sessionId || current.kind === "origin") {
+    return false;
+  }
+
   history.back();
+
   return true;
 }

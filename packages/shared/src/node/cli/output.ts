@@ -23,14 +23,21 @@ export interface FailureOptions<T> extends OutputOptions {
 }
 export class CliInputError extends AppError {
   static from(error: unknown): CliInputError {
-    if (error instanceof CliInputError) return error;
+    if (error instanceof CliInputError) {
+      return error;
+    }
+
     const detail = asError(error);
+
     return new CliInputError(detail.code, detail.message, detail.details);
   }
 }
 
 export function cliRequestFailure(error: unknown, responseLoss: "read-error" | "unknown"): unknown {
-  if (!(error instanceof ApiError) || error.code !== "offline") return error;
+  if (!(error instanceof ApiError) || error.code !== "offline") {
+    return error;
+  }
+
   return new ApiError(
     "offline",
     "Device connection is unavailable; reconnect and run the verification command.",
@@ -41,11 +48,19 @@ export function cliRequestFailure(error: unknown, responseLoss: "read-error" | "
 }
 
 function nextCommandLines(options: OutputOptions): string[] {
-  if (!options.verification) return [];
+  if (!options.verification) {
+    return [];
+  }
+
   const lines = [`Verification command: ${options.verification}`];
-  if (options.verificationNote) lines.push(options.verificationNote);
+
+  if (options.verificationNote) {
+    lines.push(options.verificationNote);
+  }
+
   return lines;
 }
+
 export type ScreenObservation =
   | SnapshotResult
   | ScreenWaitResult
@@ -53,14 +68,16 @@ export type ScreenObservation =
 
 export function optionRequested(args: string[], ...names: string[]): boolean {
   const end = args.indexOf("--");
+
   return args.slice(0, end === -1 ? undefined : end).some((arg) => names.includes(arg));
 }
+
 export function jsonRequested(args: string[]): boolean {
   return optionRequested(args, "--json");
 }
 
 export function writeResult<T>(value: T, text: string, options: OutputOptions): void {
-  if (options.json)
+  if (options.json) {
     process.stdout.write(
       JSON.stringify({
         outcome: "succeeded",
@@ -69,21 +86,27 @@ export function writeResult<T>(value: T, text: string, options: OutputOptions): 
         ...(options.verificationNote ? { verificationNote: options.verificationNote } : {}),
       }) + "\n",
     );
-  else {
+  } else {
     process.stdout.write(text + "\n");
     const lines = nextCommandLines(options);
-    if (lines.length) process.stderr.write(lines.join("\n") + "\n");
+
+    if (lines.length) {
+      process.stderr.write(lines.join("\n") + "\n");
+    }
   }
 }
 
 export function reportFailure<T>(error: unknown, options: FailureOptions<T>): void {
   const operation = error instanceof OperationError || error instanceof ApiError;
   const outcome = operation ? (error.outcome ?? "failed") : "failed";
+
   const detail =
     error instanceof ApiError
       ? { code: error.code, message: error.message, details: error.details }
       : asError(error);
+
   const partial = operation && error.result !== undefined ? error.result : options.result;
+
   const verification =
     outcome === "unknown" ||
     outcome === "partial" ||
@@ -91,7 +114,9 @@ export function reportFailure<T>(error: unknown, options: FailureOptions<T>): vo
     detail.code === "offline"
       ? options.verification
       : undefined;
+
   const verificationNote = verification ? options.verificationNote : undefined;
+
   if (options.json) {
     process.stdout.write(
       JSON.stringify({
@@ -104,19 +129,32 @@ export function reportFailure<T>(error: unknown, options: FailureOptions<T>): vo
     );
   } else {
     const lines = [`${outcome} [${detail.code}] ${detail.message}`];
-    if (detail.details !== undefined) lines.push(JSON.stringify(detail.details));
-    if (partial !== undefined) lines.push(`result=${JSON.stringify(partial)}`);
+
+    if (detail.details !== undefined) {
+      lines.push(JSON.stringify(detail.details));
+    }
+
+    if (partial !== undefined) {
+      lines.push(`result=${JSON.stringify(partial)}`);
+    }
+
     lines.push(...nextCommandLines({ verification, verificationNote }));
     process.stderr.write(lines.join("\n") + "\n");
   }
-  if (outcome === "unknown") process.exitCode = 3;
-  else if (!operation && error instanceof CliInputError) process.exitCode = 2;
-  else process.exitCode = 1;
+
+  if (outcome === "unknown") {
+    process.exitCode = 3;
+  } else if (!operation && error instanceof CliInputError) {
+    process.exitCode = 2;
+  } else {
+    process.exitCode = 1;
+  }
 }
 
 type ListedSession = Omit<Session, "programStatus"> & {
   programStatus: NonNullable<Session["programStatus"]> | null;
 };
+
 export function sessionResult(sessions: Session[]): { sessions: ListedSession[] } {
   return {
     sessions: sessions.map((session) => ({
@@ -127,7 +165,10 @@ export function sessionResult(sessions: Session[]): { sessions: ListedSession[] 
 }
 
 export function sessionLines(sessions: Session[]): string {
-  if (!sessions.length) return "No terminals.";
+  if (!sessions.length) {
+    return "No terminals.";
+  }
+
   return sessions
     .map((session) => {
       const fields = [
@@ -137,18 +178,29 @@ export function sessionLines(sessions: Session[]): string {
         session.state,
         session.webStatus,
       ];
-      if (session.historyGap) fields.push("historyGap");
-      if (session.webReason) fields.push(session.webReason);
+
+      if (session.historyGap) {
+        fields.push("historyGap");
+      }
+
+      if (session.webReason) {
+        fields.push(session.webReason);
+      }
+
       const status = session.programStatus?.records
         ? JSON.stringify(session.programStatus)
         : "no status reported";
+
       return fields.join("  ") + `\n  programStatus=${status}`;
     })
     .join("\n");
 }
 
 export function workspaceLines(workspaces: { id: string; name: string; path: string }[]): string {
-  if (!workspaces.length) return "No workspaces.";
+  if (!workspaces.length) {
+    return "No workspaces.";
+  }
+
   return workspaces
     .map((workspace) => `${workspace.id}  ${workspace.name}  ${workspace.path}`)
     .join("\n");
@@ -163,21 +215,28 @@ export interface TargetDevice {
   workspaces: Workspace[];
 }
 export function targetLines(devices: TargetDevice[]): string {
-  if (!devices.length) return "No authorized devices.";
+  if (!devices.length) {
+    return "No authorized devices.";
+  }
+
   return devices
     .map((device) => {
       const heading = [device.id, device.name, device.status]
         .filter((field) => field !== undefined)
         .join("  ");
+
       const source = device.workspaceSource ? " (device snapshot)" : "";
+
       const workspaces = workspaceLines(device.workspaces)
         .split("\n")
         .map((line) => `  ${line}`)
         .join("\n");
+
       return `${heading}\n  Workspaces${source}:\n${workspaces}`;
     })
     .join("\n");
 }
+
 export function shortcutLines(shortcuts: Shortcut[]): string {
   return (
     shortcuts
@@ -188,7 +247,11 @@ export function shortcutLines(shortcuts: Shortcut[]): string {
 
 function textLines(lines: ScreenLine[]): string[] {
   let end = lines.length;
-  while (end && lines[end - 1]?.text === "") end--;
+
+  while (end && lines[end - 1]?.text === "") {
+    end--;
+  }
+
   return lines.slice(0, end).map((line) => line.text);
 }
 
@@ -198,31 +261,50 @@ export function writeScreenResult(
 ): void {
   if (options.json) {
     writeResult(value, "", options);
+
     return;
   }
+
   const metadata = [`reason=${value.reason}`];
   let snapshot: TerminalScreen | undefined;
+
   if (value.reason === "ended") {
     metadata.push(
       `exitCode=${value.exitCode === null ? "unknown" : value.exitCode}`,
       `explicit=${value.explicit}`,
     );
-    if (value.snapshotError) metadata.push(`snapshotError=${JSON.stringify(value.snapshotError)}`);
+
+    if (value.snapshotError) {
+      metadata.push(`snapshotError=${JSON.stringify(value.snapshotError)}`);
+    }
+
     snapshot = value.snapshot;
-    if (!snapshot) metadata.push("snapshot=unavailable");
-  } else if ("snapshot" in value) snapshot = value.snapshot;
-  else snapshot = value;
+    if (!snapshot) {
+      metadata.push("snapshot=unavailable");
+    }
+  } else if ("snapshot" in value) {
+    snapshot = value.snapshot;
+  } else {
+    snapshot = value;
+  }
+
   if (snapshot) {
     metadata.push(
       `position=${snapshot.position.epoch}:${snapshot.position.seq}`,
       `input=${snapshot.input.epoch}:${snapshot.input.inputSeq}`,
     );
+
     const tailCount = snapshot.tail?.lines.length ?? 0;
     const lines = textLines([...(snapshot.tail?.lines ?? []), ...snapshot.screen]);
-    if (lines.length) process.stdout.write(lines.join("\n") + "\n");
+
+    if (lines.length) {
+      process.stdout.write(lines.join("\n") + "\n");
+    }
+
     const status = snapshot.programStatus.length
       ? JSON.stringify(snapshot.programStatus)
       : "no status reported";
+
     metadata.push(
       `programStatus=${status}`,
       `dims=${snapshot.cols}x${snapshot.rows}`,
@@ -232,30 +314,57 @@ export function writeScreenResult(
       `synchronizedOutput=${snapshot.synchronizedOutput}`,
       `screen=${snapshot.screen.length} printed=${Math.max(0, lines.length - tailCount)}`,
     );
-    if (snapshot.screenOmitted) metadata.push(`screenOmitted=${snapshot.screenOmitted}`);
-    if (snapshot.tail)
+
+    if (snapshot.screenOmitted) {
+      metadata.push(`screenOmitted=${snapshot.screenOmitted}`);
+    }
+
+    if (snapshot.tail) {
       metadata.push(
         `tail=${tailCount} printed=${Math.min(tailCount, lines.length)} omitted=${snapshot.tail.omitted}`,
       );
+    }
+
     for (const [part, partLines] of [
       ["tail", snapshot.tail?.lines],
       ["screen", snapshot.screen],
     ] as const) {
-      if (!partLines) continue;
+      if (!partLines) {
+        continue;
+      }
+
       const wrapped: number[] = [];
       const styled: { line: number; attrs: NonNullable<ScreenLine["attrs"]> }[] = [];
+
       for (const [index, line] of partLines.entries()) {
-        if (line.wrapped) wrapped.push(index);
-        if (line.attrs?.length) styled.push({ line: index, attrs: line.attrs });
+        if (line.wrapped) {
+          wrapped.push(index);
+        }
+
+        if (line.attrs?.length) {
+          styled.push({ line: index, attrs: line.attrs });
+        }
       }
+
       metadata.push(`${part}.wrapped=${JSON.stringify(wrapped)}`);
-      if (options.attrs) metadata.push(`${part}.attrs=${JSON.stringify(styled)}`);
+      if (options.attrs) {
+        metadata.push(`${part}.attrs=${JSON.stringify(styled)}`);
+      }
     }
   }
-  if ("record" in value) metadata.push(`record=${JSON.stringify(value.record)}`);
-  if ("retainedAfter" in value)
+
+  if ("record" in value) {
+    metadata.push(`record=${JSON.stringify(value.record)}`);
+  }
+
+  if ("retainedAfter" in value) {
     metadata.push(`retainedAfter=${JSON.stringify(value.retainedAfter)}`);
+  }
+
   process.stderr.write(metadata.join("\n") + "\n");
   const lines = nextCommandLines(options);
-  if (lines.length) process.stderr.write(lines.join("\n") + "\n");
+
+  if (lines.length) {
+    process.stderr.write(lines.join("\n") + "\n");
+  }
 }

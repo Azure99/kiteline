@@ -12,21 +12,27 @@ import { setLanguagePreference } from "../src/i18n";
 interface FixtureConnection {
   status: "pending" | "connected" | "disconnected";
 }
+
 const connection = vi.hoisted(() => {
   const state: FixtureConnection = { status: "pending" };
+
   return state;
 });
+
 vi.mock("../src/devices/use-device-connection-status", async () => {
   const { deviceDisplayState } = await import("../src/devices/device-display-state");
+
   return {
     useBrowserConnection: () => connection,
     useDeviceDisplayStates: () => (device: Device) => deviceDisplayState(device, connection.status),
   };
 });
+
 vi.mock("../src/files/drafts", async (original) => ({
   ...(await original<typeof import("../src/files/drafts")>()),
   useDrafts: () => [],
 }));
+
 afterEach(async () => {
   connection.status = "pending";
   await setLanguagePreference("auto");
@@ -34,6 +40,7 @@ afterEach(async () => {
 
 test("a pending first device list displays loading rather than no devices", async () => {
   await setLanguagePreference("en");
+
   const page = () =>
     renderToStaticMarkup(
       createElement(Home, {
@@ -44,6 +51,7 @@ test("a pending first device list displays loading rather than no devices", asyn
         onBind() {},
       }),
     );
+
   expect(page()).toContain("Loading");
   expect(page()).not.toContain("No devices");
   connection.status = "disconnected";
@@ -58,8 +66,10 @@ test.each([
 ] as const)("device navigation exposes $label to assistive technology", async (example) => {
   await setLanguagePreference("en");
   connection.status = example.connection;
+
   function Navigation(): ReactNode {
     const sessionListErrors = useSessionListErrorPresentation({});
+
     return createElement(DeviceNavigation, {
       devices: [{ id: "d", name: "Device", status: example.status, lastSeenAt: null }],
       drafts: new DraftStore(),
@@ -70,8 +80,10 @@ test.each([
       actions: { navigate() {}, addWorkspace() {}, openAction() {}, openPort() {} },
     });
   }
+
   const markup = renderToStaticMarkup(
     createElement(TooltipProvider, null, createElement(Navigation)),
   );
+
   expect(markup).toContain(`aria-description="${example.label}"`);
 });

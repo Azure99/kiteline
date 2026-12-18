@@ -24,6 +24,7 @@ function renderWorkPages(state: WorkPagesState): string {
     cancelCommentClose() {},
     discardCommentAndClose() {},
   };
+
   return renderToStaticMarkup(
     createElement(TooltipProvider, null, createElement(WorkPages, { pages })),
   );
@@ -65,6 +66,7 @@ test.each(languages)(
     const path = "src/application.ts";
     const commitOid = "6e8b08118d14ca2da64d601c7930dd621aa3f542";
     const parentOid = "b9b5a92d901dac8d63923cdceb7fb0af3b416487";
+
     const comparisons: { target: DiffTarget; source: string }[] = [
       { target: { side: "worktree", path }, source: labels.worktree },
       {
@@ -85,7 +87,9 @@ test.each(languages)(
         source: "6e8b0811 ← b9b5a92d",
       },
     ];
+
     let state: WorkPagesState = { items: [] };
+
     for (const { target } of comparisons) {
       state = openPage(state, {
         kind: "diff",
@@ -95,25 +99,31 @@ test.each(languages)(
         target,
       });
     }
+
     state = openPage(state, filePage(path));
     const markup = renderWorkPages(state);
     const titles = comparisons.map(({ source }) => `project/${path} · ${source}`);
+
     titles.push(`${path} · ${labels.files}`);
 
     const buttons = Array.from(markup.matchAll(/<button\b[^>]*>[\s\S]*?<\/button>/g), (match) => {
       const button = match[0];
       const openingTag = button.slice(0, button.indexOf(">") + 1);
+
       return {
         title: openingTag.match(/(?<= title=")[^"]*(?=")/g)?.[0],
         label: openingTag.match(/(?<= aria-label=")[^"]*(?=")/g)?.[0],
         text: button.replace(/<[^>]*>/g, ""),
       };
     });
+
     const tabs = buttons.filter((button) => button.title !== undefined);
+
     expect(tabs.map((tab) => tab.title)).toEqual(titles);
     expect(tabs.map((tab) => tab.label)).toEqual(titles);
     expect(tabs.map((tab) => tab.text)).toEqual(titles.map(() => "application.ts"));
     const closeButtons = buttons.filter((button) => button.title === undefined);
+
     expect(closeButtons.map((button) => button.label)).toEqual(
       titles.map((title) => `${labels.close} ${title}`),
     );

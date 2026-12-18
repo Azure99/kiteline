@@ -80,8 +80,10 @@ export class Uploads {
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
+
     return () => void this.listeners.delete(listener);
   };
+
   snapshot = (): UploadSnapshot => this.state;
 
   private publish(state: UploadSnapshot): void {
@@ -89,7 +91,10 @@ export class Uploads {
       ...state,
       activeId: state.activeId ?? state.batches.find((batch) => batch.prompt)?.id,
     };
-    for (const listener of this.listeners) listener();
+
+    for (const listener of this.listeners) {
+      listener();
+    }
   }
 
   private batch(id: string): UploadBatch | undefined {
@@ -107,15 +112,23 @@ export class Uploads {
 
   updateRow(id: string, rowId: number, values: Partial<UploadRow>): void {
     const batch = this.batch(id);
-    if (!batch) return;
+
+    if (!batch) {
+      return;
+    }
+
     const rows = batch.rows.map((row) => (row.id === rowId ? { ...row, ...values } : row));
+
     this.update(id, { rows });
-    if (!batch.busy && rowsComplete(rows)) this.close(id);
+    if (!batch.busy && rowsComplete(rows)) {
+      this.close(id);
+    }
   }
 
   add(request: UploadRequest, source: UploadSource): string {
     const id = newId();
     const folder = source.purpose === "upload" ? source.folder : ".";
+
     const batch: UploadBatch = {
       ...request,
       id,
@@ -131,7 +144,9 @@ export class Uploads {
       cancelled: false,
       prompt: false,
     };
+
     this.publish({ ...this.state, batches: [...this.state.batches, batch] });
+
     return id;
   }
 
@@ -162,23 +177,42 @@ export class Uploads {
 
   async run(id: string): Promise<void> {
     const batch = this.batch(id);
-    if (!batch || batch.busy) return;
+
+    if (!batch || batch.busy) {
+      return;
+    }
+
     const rows = batch.rows.map((row): UploadRow => {
-      if (row.status !== "failed" && row.status !== "cancelled") return row;
+      if (row.status !== "failed" && row.status !== "cancelled") {
+        return row;
+      }
+
       return { ...row, status: "pending", sent: 0, error: undefined };
     });
+
     const selected = rows.filter((row) => row.status === "pending");
-    if (!selected.length) return;
+
+    if (!selected.length) {
+      return;
+    }
+
     const finishReads = readController.beginWrite(deviceFilesResource(batch.deviceId));
+
     try {
       this.update(id, { rows, busy: true, cancelled: false, prompt: false });
       const completed: UploadedFile[] = [];
+
       for (const row of selected) {
-        if (this.batch(id)?.cancelled) break;
+        if (this.batch(id)?.cancelled) {
+          break;
+        }
+
         const controller = new AbortController();
         const transfer: ActiveTransfer = { controller };
+
         this.transfers.set(id, transfer);
         this.updateRow(id, row.id, { status: "sending", sent: 0, error: undefined });
+
         const destination: UploadDestination =
           batch.source.purpose === "attachment"
             ? { purpose: "attachment", deviceId: batch.deviceId, workspaceId: batch.workspaceId }
@@ -191,6 +225,7 @@ export class Uploads {
                 },
                 version: row.version,
               };
+
         try {
           const result = await uploadFile({
             destination,
@@ -201,11 +236,13 @@ export class Uploads {
               transfer.cancel = cancel;
             },
           });
+
           completed.push(result);
           this.updateRow(id, row.id, { status: "succeeded", path: result.path, error: undefined });
           this.onWritten(batch, result);
         } catch (error) {
           const unknownResult = error instanceof ApiError && error.outcome === "unknown";
+
           if (this.batch(id)?.cancelled && !unknownResult) {
             this.updateRow(id, row.id, { status: "cancelled", error: undefined });
           } else {
@@ -218,13 +255,23 @@ export class Uploads {
           this.transfers.delete(id);
         }
       }
-      if (batch.source.purpose === "attachment") batch.source.compose.onComplete(completed);
+
+      if (batch.source.purpose === "attachment") {
+        batch.source.compose.onComplete(completed);
+      }
+
       const current = this.batch(id);
-      if (!current) return;
-      if (rowsComplete(current.rows)) {
-        this.close(id);
+
+      if (!current) {
         return;
       }
+
+      if (rowsComplete(current.rows)) {
+        this.close(id);
+
+        return;
+      }
+
       if (current.cancelled && current.source.purpose === "attachment") {
         if (current.rows.some((row) => row.status === "unknown")) {
           this.update(id, { busy: false, prompt: false });
@@ -232,12 +279,15 @@ export class Uploads {
         } else {
           this.close(id);
         }
+
         return;
       }
+
       const prompt =
         batch.source.purpose === "attachment" &&
         !batch.source.compose.isComposeVisible() &&
         this.state.activeId !== id;
+
       this.update(id, { busy: false, prompt });
     } finally {
       void finishReads();
@@ -257,31 +307,48 @@ export class Uploads {
         batch.source.compose.sessionId === target.sessionId &&
         !batch.cancelled,
     );
+
     let pending = 0;
     let failed = 0;
     let unknown = 0;
     let firstFailed: UploadBatch | undefined;
+
     for (const batch of batches) {
       const counts = uploadSummary(batch);
+
       pending += counts.pending;
       failed += counts.failed;
       unknown += counts.unknown;
-      if (!firstFailed && counts.failed + counts.unknown > 0) firstFailed = batch;
+      if (!firstFailed && counts.failed + counts.unknown > 0) {
+        firstFailed = batch;
+      }
     }
+
     return { pending, failed, unknown, batch: firstFailed ?? batches[0] };
   }
 
   async cancel(id: string): Promise<void> {
     this.update(id, { cancelled: true, prompt: false });
     const transfer = this.transfers.get(id);
-    if (!transfer) return;
+
+    if (!transfer) {
+      return;
+    }
+
     try {
-      if (transfer.cancel) await transfer.cancel();
-      else transfer.controller.abort();
+      if (transfer.cancel) {
+        await transfer.cancel();
+      } else {
+        transfer.controller.abort();
+      }
     } catch (error) {
       const batch = this.batch(id);
       const row = batch?.rows.find((entry) => entry.status === "sending");
-      if (row) this.updateRow(id, row.id, { error });
+
+      if (row) {
+        this.updateRow(id, row.id, { error });
+      }
+
       this.update(id, { cancelled: false });
     }
   }
@@ -293,6 +360,9 @@ export class Uploads {
         batch.busy ? { ...batch, cancelled: true } : batch,
       ),
     });
-    for (const transfer of this.transfers.values()) transfer.controller.abort();
+
+    for (const transfer of this.transfers.values()) {
+      transfer.controller.abort();
+    }
   }
 }

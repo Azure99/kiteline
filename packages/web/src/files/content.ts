@@ -34,9 +34,11 @@ export interface DiskImage {
   blob: Blob;
   meta: FileMeta;
 }
+
 async function cancelTransfer(id: string) {
   await cancelChannel(id).catch(() => {});
 }
+
 async function readContentBytes(
   target: FileTarget,
   purpose: Extract<FileReadPurpose, "open" | "text">,
@@ -46,11 +48,15 @@ async function readContentBytes(
   const controller = new AbortController();
   let stop!: (error: unknown) => void;
   const aborted = () => stop(new DOMException("The operation was aborted", "AbortError"));
+
   const failed = (event: WindowEventMap["kiteline:event"]) => {
     const message = event.detail;
-    if (message.type === "channel.failed" && message.channelId === ready.channelId)
+
+    if (message.type === "channel.failed" && message.channelId === ready.channelId) {
       stop(apiError(message.error, message.outcome));
+    }
   };
+
   try {
     const bytes = await new Promise<Uint8Array<ArrayBuffer>>((resolve, reject) => {
       stop = (error) => {
@@ -58,19 +64,26 @@ async function readContentBytes(
         reject(error);
         controller.abort();
       };
+
       window.addEventListener("kiteline:event", failed);
       signal.addEventListener("abort", aborted, { once: true });
       if (signal.aborted) {
         aborted();
+
         return;
       }
+
       void request(
         `/api/channels/${ready.channelId}/content`,
         { signal: controller.signal },
         async (response) => new Uint8Array(await response.arrayBuffer()),
       ).then(resolve, reject);
     });
-    if (bytes.length !== ready.meta.size) throw new Error("File transfer is incomplete");
+
+    if (bytes.length !== ready.meta.size) {
+      throw new Error("File transfer is incomplete");
+    }
+
     return { bytes, meta: ready.meta };
   } catch (error) {
     void cancelTransfer(ready.channelId);
@@ -80,8 +93,10 @@ async function readContentBytes(
     signal.removeEventListener("abort", aborted);
   }
 }
+
 function diskText(target: FileTarget, bytes: Uint8Array, meta: FileMeta): DiskText {
   const { text, raw } = decodeText(bytes);
+
   return {
     target: { ...target, path: meta.targetPath! },
     meta,
@@ -89,19 +104,24 @@ function diskText(target: FileTarget, bytes: Uint8Array, meta: FileMeta): DiskTe
     raw,
   };
 }
+
 export async function readText(target: FileTarget, signal: AbortSignal) {
   const { bytes, meta } = await readContentBytes(target, "text", signal);
+
   return diskText(target, bytes, meta);
 }
+
 export async function readContent(
   target: FileTarget,
   signal: AbortSignal,
 ): Promise<{ kind: "text"; value: DiskText } | { kind: "image"; value: DiskImage }> {
   const { bytes, meta } = await readContentBytes(target, "open", signal);
+
   return meta.contentType.startsWith("image/")
     ? { kind: "image", value: { blob: new Blob([bytes], { type: meta.contentType }), meta } }
     : { kind: "text", value: diskText(target, bytes, meta) };
 }
+
 export async function writeText(
   target: FileTarget,
   bytes: Uint8Array,
@@ -120,8 +140,10 @@ export async function writeText(
     },
     signal,
   );
+
   try {
     prepared(ready.meta.targetPath!);
+
     return await request(
       `/api/channels/${ready.channelId}/content`,
       {
@@ -139,8 +161,12 @@ export async function writeText(
 }
 
 export function downloadFile(target: FileTarget) {
-  if (!webCompatible()) return;
+  if (!webCompatible()) {
+    return;
+  }
+
   const link = document.createElement("a");
+
   link.href = versionedPath(fileDownloadPath(target));
   link.download = target.path.split("/").at(-1)!;
   document.body.append(link);
@@ -189,29 +215,37 @@ export async function uploadFile({
           },
           signal,
         );
+
   if (signal.aborted) {
     void cancelTransfer(ready.channelId);
     throw new DOMException("The operation was aborted", "AbortError");
   }
+
   try {
     return await new Promise<UploadedFile>((resolve, reject) => {
       const request = new XMLHttpRequest();
       let cancelled = false;
+
       const cancel = () => {
         cancelled = true;
         void cancelTransfer(ready.channelId);
       };
+
       signal.addEventListener("abort", cancel, { once: true });
       const cleanup = () => signal.removeEventListener("abort", cancel);
+
       request.open("PUT", versionedPath(`/api/channels/${ready.channelId}/content`));
       request.responseType = "json";
       request.upload.onprogress = (event) => onProgress(event.loaded);
+
       request.onload = () => {
         cleanup();
         observeServerVersion(request.getResponseHeader("x-kiteline-version"));
         try {
-          if (request.status < 200 || request.status >= 300)
+          if (request.status < 200 || request.status >= 300) {
             throw responseError(request.status, request.response);
+          }
+
           resolve(fileWriteReply(request.response, "upload"));
         } catch (error) {
           if (
@@ -221,8 +255,10 @@ export async function uploadFile({
             error.code === "not_found"
           ) {
             reject(new ApiError("cancelled", "Upload cancelled", "failed"));
+
             return;
           }
+
           reject(
             error instanceof ApiError
               ? error
@@ -230,16 +266,23 @@ export async function uploadFile({
           );
         }
       };
+
       request.onerror = () => {
         cleanup();
         reject(new ApiError("io_error", noOperationResult, "unknown"));
       };
+
       request.send(file);
+
       onReady(() => {
         cancelled = true;
+
         return cancelChannel(ready.channelId);
       });
-      if (signal.aborted) cancel();
+
+      if (signal.aborted) {
+        cancel();
+      }
     });
   } catch (error) {
     void cancelTransfer(ready.channelId);

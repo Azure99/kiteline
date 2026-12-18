@@ -15,20 +15,25 @@ export class FakeSocket {
   close = vi.fn(() => {
     this.readyState = socketClosed;
   });
+
   open(): void {
     this.readyState = socketOpen;
     this.onopen?.(new Event("open"));
   }
+
   receive(data: ArrayBuffer | string): void {
     this.onmessage?.(new MessageEvent("message", { data }));
   }
+
   closed(): void {
     this.readyState = socketClosed;
     this.onclose?.(Object.assign(new Event("close"), { code: 1000, reason: "", wasClean: true }));
   }
+
   error(): void {
     this.onerror?.(new Event("error"));
   }
+
   get transport(): ConnectionSocket {
     return this;
   }
@@ -43,9 +48,11 @@ interface Deferred<T> {
 export function deferred<T>(): Deferred<T> {
   let resolve!: (value: T) => void;
   let reject!: (error: Error) => void;
+
   const promise = new Promise<T>((yes, no) => {
     resolve = yes;
     reject = no;
   });
+
   return { promise, resolve, reject };
 }

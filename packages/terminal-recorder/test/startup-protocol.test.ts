@@ -29,11 +29,13 @@ const processes = vi.hoisted(() => ({
 
 vi.mock("node:child_process", async (original) => {
   const actual = await original<typeof import("node:child_process")>();
+
   return { ...actual, spawn: processes.spawn };
 });
 
 vi.mock("@kiteline/shared/windows/job", async (original) => {
   const actual = await original<typeof import("@kiteline/shared/windows/job")>();
+
   return { ...actual, spawnJob: processes.spawnJob };
 });
 
@@ -44,45 +46,60 @@ async function fixture(chunks: readonly [string, ...string[]]): Promise<Control>
   const stdout = new PassThrough();
   const stderr = new PassThrough();
   let nextReply = 0;
+
   const stdin = new Writable({
     write(data: Buffer, _encoding: BufferEncoding, callback: (error?: Error | null) => void): void {
       const response = replies[nextReply++];
+
       if (response === undefined) {
         callback(new Error(`Unexpected tmux command: ${data.toString().trimEnd()}`));
+
         return;
       }
+
       stdout.write(response);
       callback();
     },
   });
+
   const exited = new Promise<{ code: number }>((resolve) => {
     child.once("close", () => resolve({ code: 0 }));
   });
+
   const terminate = (): void => {
-    if (stdout.writableEnded) return;
+    if (stdout.writableEnded) {
+      return;
+    }
+
     stdout.end();
     stderr.end();
     queueMicrotask(() => child.emit("close", 0, null));
   };
+
   const startReplay = (): void => {
     queueMicrotask(() => {
       stdout.write(initial);
     });
   };
+
   processes.spawn.mockImplementation(() => {
     startReplay();
+
     return Object.assign(child, {
       stdin,
       stdout,
       stderr,
       kill: (): boolean => {
         terminate();
+
         return true;
       },
     });
   });
+
   processes.spawnJob.mockImplementation(async () => {
     startReplay();
+
     return {
       stdin,
       stdout,
@@ -95,6 +112,7 @@ async function fixture(chunks: readonly [string, ...string[]]): Promise<Control>
       },
     };
   });
+
   const options: TerminalSource = {
     type: "create",
     sessionId: "protocol",
@@ -106,15 +124,18 @@ async function fixture(chunks: readonly [string, ...string[]]): Promise<Control>
     rows: 24,
     historyLines: 100,
   };
+
   const control = new Control(
     options,
     { output: () => {}, resize: () => {}, restore: () => {}, dead: () => {}, fault: () => {} },
     3000,
   );
+
   onTestFinished(async () => {
     await control.close();
     await removeTerminalDirectory(directory);
   }, 30_000);
+
   return control;
 }
 
@@ -156,6 +177,7 @@ flow-control
   "startup preserves a config error following the $reply reply in the same chunk",
   async ({ chunks }) => {
     const control = await fixture(chunks);
+
     await expect(control.start()).rejects.toMatchObject({
       code: recorderStartupCheckFailed,
       message: "tmux configuration failed: %config-error /fixture/tmux.conf:1: unknown option",
@@ -195,6 +217,7 @@ attached
   "startup preserves the $startupCheckFailure check failure in a successful reply before same-chunk exit",
   async ({ chunks, message }) => {
     const control = await fixture(chunks);
+
     await expect(control.start()).rejects.toMatchObject({
       code: recorderStartupCheckFailed,
       message,
@@ -229,11 +252,13 @@ still usable
 %end 1 5 0
 `,
   ]);
+
   await expect(control.start()).resolves.toEqual({
     socket: expect.any(String),
     paneId: "%0",
     windowId: "@0",
   });
+
   await expect(control.command("display-message -p 'still usable'")).resolves.toEqual([
     "still usable",
   ]);
@@ -262,7 +287,9 @@ flow-control
 %end 1 5 0
 `,
   ]);
+
   await control.start();
+
   await expect(
     control.command("display-message -p -l '%config-error literal reply'"),
   ).resolves.toEqual(["%config-error literal reply"]);
@@ -341,6 +368,7 @@ first tmux command failed
   "startup preserves the $rejectedReply command failure before a same-chunk $interruption notification",
   async ({ chunks }) => {
     const control = await fixture(chunks);
+
     await expect(control.start()).rejects.toMatchObject({
       code: "command_failed",
       message: "first tmux command failed",
@@ -375,11 +403,14 @@ flow-control
 %end 1 6 0
 `,
   ]);
+
   await control.start();
+
   await expect(control.command("display-message -p FAIL")).rejects.toMatchObject({
     code: "command_failed",
     message: "first tmux command failed",
   });
+
   await expect(control.command("display-message -p '#{client_flags}'")).resolves.toEqual([
     "flow-control",
   ]);

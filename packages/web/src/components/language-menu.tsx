@@ -6,6 +6,7 @@ import { Menu, MenuContent, MenuTrigger, MenuRadioGroup, MenuRadioItem } from ".
 
 export function LanguageMenu() {
   const { t } = useTranslation();
+
   return (
     <Menu>
       <MenuTrigger render={<IconButton label={t(($) => $.common.language)} />}>
@@ -20,6 +21,7 @@ export function LanguageMenu() {
 
 export function LanguageOptions() {
   const { t } = useTranslation();
+
   return (
     <MenuRadioGroup
       aria-label={t(($) => $.common.language)}

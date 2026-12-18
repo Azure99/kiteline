@@ -44,13 +44,18 @@ export function TouchControls({
   const service = handles ? deviceServiceLink(selected, deviceId) : undefined;
   const link = !service && /^https?:\/\/\S+$/i.test(selected) ? selected : undefined;
   const file = handles ? terminalFileTarget(selected, workspacePath) : undefined;
+
   const menuButtonCount =
     3 + Number(!!service) + Number(!!link) + Number(!!file) + Number(!!onPaste);
+
   const menuHalfWidth = (menuButtonCount * menuButtonWidth + menuHorizontalPadding) / 2;
   const tapped = useEffectEvent(onTap);
+
   useEffect(() => {
     const current = new TouchSelection(terminal, setHandles, tapped);
+
     selection.current = current;
+
     // Reconnection can dispose xterm before React cleans up this effect.
     const addon = {
       activate() {},
@@ -62,42 +67,69 @@ export function TouchControls({
         setCopying(false);
       },
     };
+
     terminal.loadAddon(addon);
+
     return () => addon.dispose();
   }, [terminal]);
+
   useEffect(() => {
-    if (notice?.kind !== "copied") return;
+    if (notice?.kind !== "copied") {
+      return;
+    }
+
     const timer = setTimeout(() => setNotice(undefined), 1600);
+
     return () => clearTimeout(timer);
   }, [notice]);
+
   async function copy() {
     const current = selection.current;
     const text = terminal.getSelection();
-    if (!current || !text || copying) return;
+
+    if (!current || !text || copying) {
+      return;
+    }
+
     const revision = current.revision;
+
     setCopying(true);
     try {
       await copyText(text);
-      if (selection.current !== current) return;
-      if (current.revision === revision) current.cancel();
+      if (selection.current !== current) {
+        return;
+      }
+
+      if (current.revision === revision) {
+        current.cancel();
+      }
+
       setNotice({ kind: "copied" });
     } catch (error) {
-      if (selection.current === current) setNotice({ kind: "error", error });
+      if (selection.current === current) {
+        setNotice({ kind: "error", error });
+      }
     } finally {
-      if (selection.current === current) setCopying(false);
+      if (selection.current === current) {
+        setCopying(false);
+      }
     }
   }
+
   return (
     <div
       ref={layer}
       className="pointer-events-none absolute inset-0"
       onPointerMove={(event) => {
-        if (event.currentTarget.hasPointerCapture(event.pointerId))
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) {
           selection.current?.moveDrag({ x: event.clientX, y: event.clientY - 12 });
+        }
       }}
       onPointerUp={(event) => {
-        if (event.currentTarget.hasPointerCapture(event.pointerId))
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) {
           event.currentTarget.releasePointerCapture(event.pointerId);
+        }
+
         selection.current?.stopDrag(true);
       }}
       onPointerCancel={() => selection.current?.stopDrag(true)}
@@ -107,6 +139,7 @@ export function TouchControls({
         <>
           {(["start", "end"] as const).map((side) => {
             const point = handles[side];
+
             return (
               point && (
                 <button
@@ -158,6 +191,7 @@ export function TouchControls({
               disabled={!terminal.getSelection()}
               onClick={() => {
                 const text = terminal.getSelection();
+
                 selection.current?.cancel();
                 onCompose(text);
               }}

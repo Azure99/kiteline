@@ -11,9 +11,11 @@ function draft(doc: string, anchor = 0, head = anchor) {
     workspaceName: "Kiteline",
     path: "",
   });
+
   item.path = "src/code.ts";
   item.state = EditorState.create({ doc, selection: { anchor, head } });
   item.baseText = doc;
+
   return item;
 }
 
@@ -27,24 +29,30 @@ test.each([
 ])("copies the touched logical lines from %j at %i..%i", (doc, anchor, head, expected) => {
   const item = draft(doc, anchor, head);
   const before = item.state;
+
   expect(codeLineReference(item)).toBe(
     String.raw`Device: "Dev \"box\""` +
       '\nWorkspace: "Kiteline"\nWorkspace-relative file: "src/code.ts"\n' +
       expected,
   );
+
   expect(item.state).toBe(before);
 });
 
 test("quotes the current buffer and identifies unnamed or missing device files", () => {
   const item = draft("const retries = 9;");
+
   item.baseText = "const retries = 0;";
   item.path = 'a "quoted"\nfile.ts';
+
   expect(codeLineReference(item)).toContain(
     String.raw`Workspace-relative file: "a \"quoted\"\nfile.ts"`,
   );
+
   expect(codeLineReference(item)).toContain(
     "Buffer line 1; unsaved or unconfirmed\n> const retries = 9;",
   );
+
   item.baseText = item.state!.doc.toString();
   item.missing = true;
   expect(codeLineReference(item)).toContain("; unsaved or unconfirmed; device file missing");

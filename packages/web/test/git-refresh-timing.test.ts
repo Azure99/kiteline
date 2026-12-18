@@ -14,6 +14,7 @@ import { deferred } from "./connection-transport";
 
 const deviceId = "development-device";
 const workspaceId = "application";
+
 const application: Repo = {
   id: "application",
   path: ".",
@@ -23,6 +24,7 @@ const application: Repo = {
   linked: false,
   available: true,
 };
+
 const library: Repo = {
   id: "library",
   path: "packages/library",
@@ -32,11 +34,13 @@ const library: Repo = {
   linked: false,
   available: true,
 };
+
 const discovered: RepoDiscovery = {
   repos: [application, library],
   complete: true,
   issues: [],
 };
+
 const cleanStatus: GitStatus = {
   head: { symbolicRef: "refs/heads/main", oid: "a".repeat(40) },
   branch: "main",
@@ -55,6 +59,7 @@ interface RecordedRpc {
   startedAt: number;
   signal: AbortSignal | null | undefined;
 }
+
 type GitReply = RepoDiscovery | GitStatus | RpcResult<"git.branches">;
 
 interface GitTimingFixture {
@@ -74,11 +79,15 @@ beforeEach(() => {
   vi.useFakeTimers({
     toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"],
   });
+
   vi.stubGlobal("window", new EventTarget());
 });
 
 afterEach(() => {
-  for (const state of states.splice(0)) state.dispose();
+  for (const state of states.splice(0)) {
+    state.dispose();
+  }
+
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -100,31 +109,40 @@ function serveGitRequests(
   respond: (request: RecordedRpc) => GitReply | Promise<GitReply> = responseFor,
 ): GitTimingFixture {
   const requests: RecordedRpc[] = [];
+
   vi.stubGlobal("fetch", async (path: RequestInfo | URL, options?: RequestInit) => {
     expect(new URL(String(path), "http://kiteline.test").pathname).toBe(
       `/api/devices/${deviceId}/rpc`,
     );
+
     expect(options?.method).toBe("POST");
     const input = record(JSON.parse(String(options?.body)));
+
     const request: RecordedRpc = {
       method: string(input.method),
       params: record(input.params),
       startedAt: performance.now(),
       signal: options?.signal,
     };
+
     requests.push(request);
     const result = await respond(request);
+
     return new Response(JSON.stringify({ id: string(input.id), outcome: "succeeded", result }), {
       headers: { "content-type": "application/json" },
     });
   });
+
   const page = createReadControllerFixture();
   const controller = page.controller;
+
   const state = new WorkspaceGitState(deviceId, workspaceId, {
     controller,
     resourceFor: () => ({}),
   });
+
   states.push(state);
+
   return {
     state,
     status: state.status(application.id),
@@ -147,6 +165,7 @@ function serveGitRequests(
 
 test("remaining in the file tree refreshes status without rediscovering on foreground, changes or polling", async () => {
   const page = serveGitRequests();
+
   page.showPanels({ files: true, git: false });
   await page.state.discovery.idle();
   await page.status.handle.idle();
@@ -160,13 +179,16 @@ test("remaining in the file tree refreshes status without rediscovering on foreg
     expect(page.requests.filter((request) => request.method === "repos.discover")).toHaveLength(1);
     expect(page.state.found(application.id), `foreground visit ${visit}`).toBe(true);
   }
+
   page.workspaceChanged();
   await vi.advanceTimersByTimeAsync(32_000);
   await page.status.handle.idle();
   expect(page.requests.filter((request) => request.method === "repos.discover")).toHaveLength(1);
+
   expect(page.requests.filter((request) => request.method === "git.status").length).toBeGreaterThan(
     1,
   );
+
   expect(page.status.view().valid).toBe(true);
 });
 
@@ -192,6 +214,7 @@ test.each([
     const panelOpenDelay = 200;
     const minimumAutomaticInterval = 1000;
     const page = serveGitRequests();
+
     page.showPanels(initial);
     await page.state.discovery.idle();
     await page.status.handle.idle();
@@ -202,11 +225,13 @@ test.each([
     page.showPanels(next);
     await page.state.discovery.idle();
     await page.status.handle.idle();
+
     expect(
       page.requests
         .filter((request) => request.method === "git.status")
         .map((request) => request.startedAt),
     ).toEqual([0, panelOpenDelay]);
+
     await vi.advanceTimersByTimeAsync(minimumAutomaticInterval);
     expect(page.requests.filter((request) => request.method === "git.status")).toHaveLength(2);
   },
@@ -216,10 +241,15 @@ test("panel changes reuse an in-flight status without cancelling it or losing a 
   const finishStatus = deferred<GitStatus>();
   const minimumAutomaticInterval = 1000;
   let statusReads = 0;
+
   const page = serveGitRequests((request) => {
-    if (request.method === "git.status" && statusReads++ === 0) return finishStatus.promise;
+    if (request.method === "git.status" && statusReads++ === 0) {
+      return finishStatus.promise;
+    }
+
     return responseFor(request);
   });
+
   page.showPanels({ files: true, git: false });
   await page.state.discovery.idle();
   page.foreground();
@@ -227,6 +257,7 @@ test("panel changes reuse an in-flight status without cancelling it or losing a 
   page.showPanels({ files: true, git: false });
   await page.state.discovery.idle();
   const statusRequests = page.requests.filter((request) => request.method === "git.status");
+
   expect(statusRequests).toHaveLength(1);
   expect(statusRequests[0]?.signal?.aborted).toBe(false);
   finishStatus.resolve(cleanStatus);
@@ -243,13 +274,18 @@ test("manual status refresh starts during the automatic waiting interval and con
   const manualRefreshDelay = 200;
   const finishStatus = deferred<GitStatus>();
   let statusReads = 0;
+
   const page = serveGitRequests((request) => {
     if (request.method === "git.status") {
       statusReads++;
-      if (statusReads === 1) return finishStatus.promise;
+      if (statusReads === 1) {
+        return finishStatus.promise;
+      }
     }
+
     return responseFor(request);
   });
+
   page.showPanels({ files: true, git: false });
   await page.state.discovery.idle();
   await vi.advanceTimersByTimeAsync(slowReadDuration);
@@ -259,17 +295,20 @@ test("manual status refresh starts during the automatic waiting interval and con
   page.foreground();
   await vi.advanceTimersByTimeAsync(manualRefreshDelay);
   await page.status.handle.refresh();
+
   expect(
     page.requests
       .filter((request) => request.method === "git.status")
       .map((request) => request.startedAt),
   ).toEqual([0, slowReadDuration + manualRefreshDelay]);
+
   await vi.advanceTimersByTimeAsync(slowReadDuration - manualRefreshDelay);
   expect(page.requests.filter((request) => request.method === "git.status")).toHaveLength(2);
 });
 
 test("changing the selected repository reads it immediately once and disables the former status owner", async () => {
   const page = serveGitRequests();
+
   page.showPanels({ files: true, git: false });
   await page.state.discovery.idle();
   await page.status.handle.idle();
@@ -277,20 +316,25 @@ test("changing the selected repository reads it immediately once and disables th
   page.foreground();
   await vi.advanceTimersByTimeAsync(200);
   const libraryStatus = page.state.status(library.id);
+
   page.state.updateView({
     online: true,
     files: true,
     git: false,
     repoId: library.id,
   });
+
   await libraryStatus.handle.idle();
+
   page.state.updateView({
     online: true,
     files: true,
     git: false,
     repoId: library.id,
   });
+
   await vi.advanceTimersByTimeAsync(1000);
+
   expect(
     page.requests
       .filter((request) => request.method === "git.status")
@@ -299,11 +343,13 @@ test("changing the selected repository reads it immediately once and disables th
     { repoId: application.id, startedAt: 0 },
     { repoId: library.id, startedAt: 200 },
   ]);
+
   expect(page.status.handle.enabled).toBe(false);
   expect(libraryStatus.handle.enabled).toBe(true);
 
   page.state.updateView({ online: true, files: false, git: false });
   const requestsBeforeHiding = page.requests.length;
+
   page.foreground();
   page.workspaceChanged();
   page.recover();
@@ -313,16 +359,20 @@ test("changing the selected repository reads it immediately once and disables th
 
 test("setting up the same workspace after cleanup resumes the visible Git discovery interval", async () => {
   const page = serveGitRequests();
+
   page.showPanels({ files: false, git: true });
   await page.state.discovery.idle();
   page.state.dispose();
   page.showPanels({ files: false, git: true });
   await page.state.discovery.idle();
+
   const scansAfterSetup = page.requests.filter(
     (request) => request.method === "repos.discover",
   ).length;
+
   await vi.advanceTimersByTimeAsync(15_000);
   await page.state.discovery.idle();
+
   expect(page.requests.filter((request) => request.method === "repos.discover")).toHaveLength(
     scansAfterSetup + 1,
   );
@@ -330,6 +380,7 @@ test("setting up the same workspace after cleanup resumes the visible Git discov
 
 test("a hidden browser sends no discovery or status even when automatic timers and changes fire", async () => {
   const page = serveGitRequests();
+
   page.showPanels({ files: false, git: true });
   await page.state.discovery.idle();
   await page.status.handle.idle();
@@ -338,6 +389,7 @@ test("a hidden browser sends no discovery or status even when automatic timers a
   await page.state.discovery.idle();
   page.hide();
   const requestsBeforeHiding = page.requests.length;
+
   page.workspaceChanged();
   await vi.advanceTimersByTimeAsync(32_000);
   expect(page.requests).toHaveLength(requestsBeforeHiding);
@@ -350,6 +402,7 @@ test("a hidden browser sends no discovery or status even when automatic timers a
 
 test("reopening the file tree retains its completed discovery and immediately refreshes the selected status once", async () => {
   const page = serveGitRequests();
+
   page.showPanels({ files: true, git: false });
   await page.state.discovery.idle();
   await page.status.handle.idle();
@@ -362,11 +415,13 @@ test("reopening the file tree retains its completed discovery and immediately re
   page.showPanels({ files: true, git: false });
   await page.status.handle.idle();
   await vi.advanceTimersByTimeAsync(0);
+
   expect(page.requests.map((request) => request.method)).toEqual([
     "repos.discover",
     "git.status",
     "git.status",
   ]);
+
   expect(page.requests.at(-1)?.startedAt).toBe(200);
   expect(page.status.view()).toMatchObject({ valid: true, value: cleanStatus });
 });
@@ -379,10 +434,15 @@ test.each([
   async ({ visibility }) => {
     const finishDiscovery = deferred<RepoDiscovery>();
     let holdDiscovery = false;
+
     const page = serveGitRequests((request) => {
-      if (request.method === "repos.discover" && holdDiscovery) return finishDiscovery.promise;
+      if (request.method === "repos.discover" && holdDiscovery) {
+        return finishDiscovery.promise;
+      }
+
       return responseFor(request);
     });
+
     page.showPanels({ files: true, git: false });
     await page.state.discovery.idle();
     await page.status.handle.idle();
@@ -394,6 +454,7 @@ test.each([
     expect(page.state.found(application.id)).toBe(false);
     expect(page.status.view()).toMatchObject({ valid: false, value: cleanStatus });
     await vi.advanceTimersByTimeAsync(200);
+
     expect(page.requests.map((request) => request.method)).toEqual([
       "repos.discover",
       "git.status",
@@ -404,22 +465,27 @@ test.each([
     if (visibility.files) {
       page.showPanels({ files: false, git: true });
     }
+
     await vi.advanceTimersByTimeAsync(200);
+
     expect(page.requests.map((request) => request.method)).toEqual([
       "repos.discover",
       "git.status",
       "repos.discover",
     ]);
+
     expect(page.status.view().valid).toBe(false);
     finishDiscovery.resolve(discovered);
     await page.state.discovery.idle();
     await page.status.handle.idle();
+
     expect(page.requests.map((request) => request.method)).toEqual([
       "repos.discover",
       "git.status",
       "repos.discover",
       "git.status",
     ]);
+
     expect(page.status.view().valid).toBe(true);
   },
 );
@@ -427,10 +493,15 @@ test.each([
 test("recovery in a hidden document consumes one pending discovery before file-tree status on foreground", async () => {
   const finishDiscovery = deferred<RepoDiscovery>();
   let holdDiscovery = false;
+
   const page = serveGitRequests((request) => {
-    if (request.method === "repos.discover" && holdDiscovery) return finishDiscovery.promise;
+    if (request.method === "repos.discover" && holdDiscovery) {
+      return finishDiscovery.promise;
+    }
+
     return responseFor(request);
   });
+
   page.showPanels({ files: true, git: false });
   await page.state.discovery.idle();
   await page.status.handle.idle();
@@ -445,21 +516,25 @@ test("recovery in a hidden document consumes one pending discovery before file-t
   expect(page.requests.map((request) => request.method)).toEqual(["repos.discover", "git.status"]);
   page.foreground();
   await vi.advanceTimersByTimeAsync(200);
+
   expect(page.requests.map((request) => request.method)).toEqual([
     "repos.discover",
     "git.status",
     "repos.discover",
   ]);
+
   expect(page.state.found(application.id)).toBe(false);
   finishDiscovery.resolve(discovered);
   await page.state.discovery.idle();
   await page.status.handle.idle();
+
   expect(page.requests.map((request) => request.method)).toEqual([
     "repos.discover",
     "git.status",
     "repos.discover",
     "git.status",
   ]);
+
   expect(page.status.view().valid).toBe(true);
 
   page.hide();
@@ -470,12 +545,14 @@ test("recovery in a hidden document consumes one pending discovery before file-t
 
 test("hidden discovery queues a write refill and explicit refresh without losing validity and merges them on return", async () => {
   const page = serveGitRequests();
+
   page.showPanels({ files: true, git: false });
   await page.state.discovery.idle();
   await page.status.handle.idle();
 
   page.showPanels({ files: false, git: false });
   const finishWrite = page.state.discovery.beginWrite();
+
   await finishWrite();
   await page.state.discovery.refresh();
   await vi.advanceTimersByTimeAsync(200);

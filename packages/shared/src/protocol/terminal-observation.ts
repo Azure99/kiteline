@@ -105,6 +105,7 @@ function parseEpoch(value: unknown) {
 
 export function parseTerminalPosition(value: unknown): TerminalPosition {
   const position = record(value);
+
   return {
     epoch: parseEpoch(position.epoch),
     seq: integer(position.seq, "seq", 0, Number.MAX_SAFE_INTEGER),
@@ -113,6 +114,7 @@ export function parseTerminalPosition(value: unknown): TerminalPosition {
 
 export function parseInputPosition(value: unknown): InputPosition {
   const position = record(value);
+
   return {
     epoch: parseEpoch(position.epoch),
     inputSeq: integer(position.inputSeq, "inputSeq", 0, Number.MAX_SAFE_INTEGER),
@@ -129,7 +131,10 @@ export function parseTerminalTail(value: unknown, name = "tail") {
 }
 
 function optionalBoolean(value: unknown, name: string) {
-  if (value === undefined || typeof value === "boolean") return value;
+  if (value === undefined || typeof value === "boolean") {
+    return value;
+  }
+
   throw new AppError("invalid_argument", `Invalid ${name}`);
 }
 
@@ -142,28 +147,41 @@ export function parseScreenOptions(params: Record<string, unknown>): ScreenOptio
 
 export function parseTerminalKey(value: unknown): (typeof terminalKeys)[number] {
   const key = terminalKeys.find((key) => key === value);
-  if (key === undefined)
+
+  if (key === undefined) {
     throw new AppError("invalid_argument", `Key must be one of: ${terminalKeys.join(", ")}`);
+  }
+
   return key;
 }
 
 export function parseSessionInput(value: unknown): SessionInput {
   const input = record(value);
+
   if (input.type === "text" || input.type === "paste") {
-    if (typeof input.text !== "string")
+    if (typeof input.text !== "string") {
       throw new AppError("invalid_argument", "Input text must be a string");
+    }
+
     return {
       type: input.type,
       text: input.text,
       enter: optionalBoolean(input.enter, "enter"),
     };
   }
-  if (input.type === "key") return { type: "key", key: parseTerminalKey(input.key) };
+
+  if (input.type === "key") {
+    return { type: "key", key: parseTerminalKey(input.key) };
+  }
+
   throw new AppError("invalid_argument", "Input must be text, paste, or a supported named key");
 }
 
 export function parseTerminalWaitMode(value: unknown): "quiet" | "change" {
-  if (value === "quiet" || value === "change") return value;
+  if (value === "quiet" || value === "change") {
+    return value;
+  }
+
   throw new AppError("invalid_argument", "Wait mode must be quiet or change");
 }
 
@@ -190,30 +208,38 @@ export function parseProgramStates(value: unknown): ProgramState[] {
     !Array.isArray(value) ||
     value.length === 0 ||
     value.some((state) => !programStates.includes(state as ProgramState))
-  )
+  ) {
     throw new AppError(
       "invalid_argument",
       `states must be a nonempty array of: ${programStates.join(", ")}`,
     );
+  }
+
   return [...new Set(value as ProgramState[])];
 }
 
 export function parseScreenWait(params: Record<string, unknown>): ScreenWait {
   const options = parseScreenOptions(params);
-  if (params.mode === "state")
+
+  if (params.mode === "state") {
     return {
       ...options,
       mode: "state",
       states: parseProgramStates(params.states),
       after: params.after === undefined ? undefined : parseTerminalPosition(params.after),
     };
+  }
+
   const mode = parseTerminalWaitMode(params.mode === undefined ? "quiet" : params.mode);
-  if (mode === "quiet")
+
+  if (mode === "quiet") {
     return {
       ...options,
       mode,
       quietMs: parseTerminalQuietMs(params.quietMs ?? defaultTerminalQuietMs),
     };
+  }
+
   return { ...options, mode, after: parseTerminalPosition(params.after) };
 }
 

@@ -11,6 +11,7 @@ interface TemporaryRecord {
   name: string;
   parent: string;
 }
+
 export class StagedEntry {
   private publication: "unpublished" | "published" | "uncertain" = "unpublished";
   constructor(
@@ -27,8 +28,10 @@ export class StagedEntry {
       await renameEntry(this.path, target, options);
       this.publication = "published";
     } catch (error) {
-      if (error instanceof OperationError && error.outcome === "unknown")
+      if (error instanceof OperationError && error.outcome === "unknown") {
         this.publication = "uncertain";
+      }
+
       throw error;
     }
   }
@@ -55,15 +58,21 @@ export class StagedFile extends StagedEntry {
   async write(bytes: Buffer, signal: AbortSignal) {
     signal.throwIfAborted();
     let offset = 0;
+
     while (offset < bytes.length) {
       signal.throwIfAborted();
+
       const { bytesWritten } = await this.handle.write(
         bytes,
         offset,
         bytes.length - offset,
         this.written,
       );
-      if (!bytesWritten) throw new AppError("io_error", "File writing could not continue");
+
+      if (!bytesWritten) {
+        throw new AppError("io_error", "File writing could not continue");
+      }
+
       offset += bytesWritten;
       this.written += bytesWritten;
     }
@@ -94,12 +103,18 @@ export class TemporaryFiles {
   async load() {
     try {
       const records = await readJson(this.path);
-      if (!Array.isArray(records)) throw new Error("Temporary records must be an array");
+
+      if (!Array.isArray(records)) {
+        throw new Error("Temporary records must be an array");
+      }
+
       this.records = records;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
         console.error("Temporary file records:", this.path, error);
+      }
     }
+
     this.startup = Promise.all(
       this.records.map((record) => withPublicationLock(() => this.removeLocked(record))),
     ).then(() => {});
@@ -115,9 +130,11 @@ export class TemporaryFiles {
       const path = join(parent, name);
       const handle = await open(path, "wx+", 0o600);
       const record = { parent, name };
+
       this.records.push(record);
       try {
         await atomicJson(this.path, this.records);
+
         return new StagedFile(path, handle, (published) =>
           withPublicationLock(() => this.removeLocked(record, published)),
         );
@@ -125,6 +142,7 @@ export class TemporaryFiles {
         await handle
           .close()
           .catch((closeError: unknown) => console.error("Temporary file close:", path, closeError));
+
         await this.removeLocked(record);
         throw error;
       }
@@ -140,11 +158,14 @@ export class TemporaryFiles {
     return withPublicationLock(async () => {
       const name = `.kiteline-${randomUUID()}.tmp`;
       const path = join(parent, name);
+
       await symlink(target, path, type);
       const record = { parent, name };
+
       this.records.push(record);
       try {
         await atomicJson(this.path, this.records);
+
         return new StagedEntry(path, (published) =>
           withPublicationLock(() => this.removeLocked(record, published)),
         );
@@ -161,12 +182,16 @@ export class TemporaryFiles {
         try {
           await unlink(join(record.parent, record.name));
         } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+            throw error;
+          }
         }
       }
+
       const next = this.records.filter(
         (item) => item.parent !== record.parent || item.name !== record.name,
       );
+
       await atomicJson(this.path, next);
       this.records = next;
     } catch (error) {

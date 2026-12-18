@@ -10,6 +10,7 @@ export function AgentPlatformChoice({
   onChange: (platform: AgentPlatform) => void;
 }) {
   const { t } = useTranslation();
+
   return (
     <fieldset className="flex flex-wrap items-center gap-3 text-sm">
       <legend className="mb-2 text-xs text-muted-foreground">{t(($) => $.devices.platform)}</legend>

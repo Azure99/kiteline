@@ -37,6 +37,7 @@ export function RemoteAttach({
   const displayState = useDeviceDisplayStates();
   const command = attachCommand(deviceId, session.workspaceId, session.id, shell);
   let unavailable: string | undefined;
+
   if (availability?.status === "ended") {
     unavailable =
       availability.exitCode === null
@@ -45,6 +46,7 @@ export function RemoteAttach({
   } else if (availability?.status === "missing") {
     unavailable = t(($) => $.terminal.cliSessionMissing);
   }
+
   return (
     <div className="space-y-4 overflow-auto p-5 text-sm">
       <div className="space-y-1 break-words">

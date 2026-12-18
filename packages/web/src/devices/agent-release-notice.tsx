@@ -18,6 +18,7 @@ export function AgentReleaseNotice({
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const release = displayState(device).status === "versionMismatch" ? device.release : undefined;
+
   return (
     <>
       {release ? (
@@ -68,7 +69,11 @@ export function DeviceOfflineNotice({ device }: { device: Device }): ReactNode {
   const { t } = useTranslation();
   const displayState = useDeviceDisplayStates();
   const state = displayState(device);
-  if (state.operable || state.status === "versionMismatch") return null;
+
+  if (state.operable || state.status === "versionMismatch") {
+    return null;
+  }
+
   return (
     <div
       role="status"

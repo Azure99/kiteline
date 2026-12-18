@@ -1,4 +1,5 @@
 import type { TranslationResources } from "./en";
+
 export const zhCN = {
   cliSetup: {
     title: "CLI 接入",

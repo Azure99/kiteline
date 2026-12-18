@@ -6,6 +6,7 @@ export function attachmentResultLabel(
   summary: UploadSummary,
 ): string | undefined {
   let result: string;
+
   if (summary.failed && summary.unknown) {
     result = translate(($) => $.files.batchMixedResults, {
       failed: summary.failed,
@@ -18,6 +19,10 @@ export function attachmentResultLabel(
   } else {
     return undefined;
   }
-  if (!summary.pending) return result;
+
+  if (!summary.pending) {
+    return result;
+  }
+
   return translate(($) => $.files.attachResultsAdding, { result, count: summary.pending });
 }

@@ -11,6 +11,7 @@ const target = { deviceId: "device", workspaceId: "workspace", sessionId: "sessi
 
 function memoryStorage(): Pick<Storage, "getItem" | "setItem" | "removeItem"> {
   const values = new Map<string, string>();
+
   return {
     getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => void values.set(key, value),
@@ -22,6 +23,7 @@ beforeEach(() => {
   vi.stubGlobal("window", new EventTarget());
   vi.stubGlobal("sessionStorage", memoryStorage());
 });
+
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -29,15 +31,18 @@ afterEach(() => {
 
 function heldResponse() {
   let finish!: (response: Response) => void;
+
   const fetch = vi.spyOn(globalThis, "fetch").mockReturnValue(
     new Promise((resolve) => {
       finish = resolve;
     }),
   );
+
   return {
     fetch,
     succeed() {
       const { id } = JSON.parse(fetch.mock.calls[0]![1]!.body as string);
+
       finish(Response.json({ id, outcome: "succeeded", result: {} }));
     },
   };
@@ -46,11 +51,13 @@ function heldResponse() {
 test("draft text and caret belong to their device and terminal across view changes", () => {
   const drafts = new ComposeDrafts();
   const first = drafts.get(target);
+
   first.setText("first\n草稿", [6, 8]);
   drafts.get({ ...target, sessionId: "other" }).setText("second");
   drafts.get({ ...target, deviceId: "other" }).setText("third");
 
   const reopened = drafts.get({ ...target });
+
   expect(reopened.snapshot().text).toBe("first\n草稿");
   expect(reopened.selection).toEqual([6, 8]);
   expect(drafts.get({ ...target, sessionId: "other" }).snapshot().text).toBe("second");
@@ -61,12 +68,14 @@ test("quoted selections append to their own terminal draft with a blank line and
   const drafts = new ComposeDrafts();
   const draft = drafts.get(target);
   const other = drafts.get({ ...target, sessionId: "other" });
+
   draft.setText("Already written", [0, 7]);
   other.setText("Other terminal");
 
   draft.append(quoteTerminalSelection("  first line\r\n\nlast line  "));
 
   const expected = "Already written\n\n>   first line\n> \n> last line  ";
+
   expect(draft.snapshot()).toMatchObject({ text: expected, open: false });
   expect(draft.selection).toEqual([expected.length, expected.length]);
   expect(other.snapshot().text).toBe("Other terminal");
@@ -76,9 +85,11 @@ test.each(["", "existing", "existing\n", "existing\n\n"])(
   "appending a comment preserves the original draft %j and separates paragraphs",
   (original) => {
     const draft = new ComposeDrafts().get(target);
+
     draft.setText(original);
     draft.append("src/main.ts:2 (staged)\n+updated\n\nPlease check.");
     const prefix = original ? "existing\n\n" : "";
+
     expect(draft.snapshot().text).toBe(
       prefix + "src/main.ts:2 (staged)\n+updated\n\nPlease check.",
     );
@@ -91,11 +102,14 @@ test.each([false, true])(
     const { fetch, succeed } = heldResponse();
     const drafts = new ComposeDrafts();
     const draft = drafts.get(target);
+
     draft.setText("first\n第二行", [3, 5]);
     const sent = draft.send(enter);
 
     const url = new URL(String(fetch.mock.calls[0]![0]), "https://kiteline.test");
+
     expect(url.pathname).toBe("/api/devices/device/rpc");
+
     expect(JSON.parse(fetch.mock.calls[0]![1]!.body as string)).toMatchObject({
       method: "sessions.send",
       params: {
@@ -104,6 +118,7 @@ test.each([false, true])(
         input: { type: "paste", text: "first\n第二行", enter },
       },
     });
+
     succeed();
     expect(await sent).toBe(true);
     expect(draft.snapshot()).toMatchObject({ text: "", sending: false });
@@ -115,16 +130,19 @@ test("a pending send survives resubscription, prevents duplicate sends and prese
   const { fetch, succeed } = heldResponse();
   const drafts = new ComposeDrafts();
   const draft = drafts.get(target);
+
   draft.setText("delivered");
   const firstView = vi.fn();
   const unsubscribe = draft.subscribe(firstView);
   const sent = draft.send(true);
+
   expect(firstView).toHaveBeenCalled();
   expect(draft.snapshot().sending).toBe(true);
   unsubscribe();
 
   const reopened = drafts.get(target);
   const nextView = vi.fn();
+
   reopened.subscribe(nextView);
   expect(reopened.snapshot().sending).toBe(true);
   expect(await reopened.send(true)).toBe(false);
@@ -142,9 +160,11 @@ test("a pending send survives resubscription, prevents duplicate sends and prese
 test("a send already started finishes after its last view unsubscribes", async () => {
   const { fetch, succeed } = heldResponse();
   const draft = new ComposeDrafts().get(target);
+
   draft.setText("already submitted", [3, 7]);
   const unsubscribe = draft.subscribe(vi.fn());
   const sent = draft.send(true);
+
   unsubscribe();
   expect(draft.snapshot().sending).toBe(true);
 
@@ -163,21 +183,27 @@ test.each(["failed", "unknown"])(
       message: "Input was not confirmed",
       details: { pane: "p" },
     };
+
     const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, options) => {
       const { id } = JSON.parse(options!.body as string);
+
       return Response.json({ id, outcome, error: diagnostic });
     });
+
     const drafts = new ComposeDrafts();
     const draft = drafts.get(target);
+
     draft.setText("keep this\n草稿", [4, 8]);
 
     expect(await draft.send(true)).toBe(false);
     const reopened = drafts.get(target);
+
     expect(reopened.snapshot()).toMatchObject({
       text: "keep this\n草稿",
       sending: false,
       error: { ...diagnostic, outcome },
     });
+
     expect(new ComposeDrafts().get(target).snapshot().text).toBe("keep this\n草稿");
     expect(reopened.snapshot().error).toBeInstanceOf(ApiError);
     expect(reopened.selection).toEqual([4, 8]);
@@ -189,38 +215,47 @@ test("a lost HTTP response keeps the paste as an unknown result", async () => {
   const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Connection lost"));
   const drafts = new ComposeDrafts();
   const draft = drafts.get(target);
+
   draft.setText("check the program before resending");
 
   expect(await draft.send(false)).toBe(false);
+
   expect(drafts.get(target).snapshot()).toMatchObject({
     text: "check the program before resending",
     sending: false,
     error: { code: "io_error", outcome: "unknown", message: "No operation result was received" },
   });
+
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
 test("refresh restores text for each complete target without replaying a pending send", async () => {
   const { fetch, succeed } = heldResponse();
   const drafts = new ComposeDrafts();
+
   drafts.get(target).setText("pending 草稿", [10, 10]);
   drafts.get({ ...target, workspaceId: "other" }).setText("other workspace");
   const sent = drafts.get(target).send(true);
 
   const refreshed = new ComposeDrafts();
+
   expect(refreshed.get(target).snapshot()).toEqual({
     text: "pending 草稿",
     sending: false,
     open: false,
   });
+
   expect(refreshed.get({ ...target, workspaceId: "other" }).snapshot().text).toBe(
     "other workspace",
   );
+
   expect(fetch).toHaveBeenCalledTimes(1);
+
   expect(JSON.parse(sessionStorage.getItem(composeDraftsKey)!)).toEqual([
     { ...target, text: "pending 草稿" },
     { ...target, workspaceId: "other", text: "other workspace" },
   ]);
+
   succeed();
   await sent;
 });
@@ -228,8 +263,10 @@ test("refresh restores text for each complete target without replaying a pending
 test("success removes only an unchanged sent prefix and moves the selection", async () => {
   const { succeed } = heldResponse();
   const draft = new ComposeDrafts().get(target);
+
   draft.setText("sent", [4, 4]);
   const sent = draft.send(true);
+
   draft.setText("sent new text", [6, 10]);
   succeed();
   expect(await sent).toBe(true);
@@ -240,8 +277,10 @@ test("success removes only an unchanged sent prefix and moves the selection", as
 test("editing the sent prefix keeps the entire draft on success", async () => {
   const { succeed } = heldResponse();
   const draft = new ComposeDrafts().get(target);
+
   draft.setText("before after", [12, 12]);
   const sent = draft.send(true);
+
   draft.setText("before BETTER after", [13, 13]);
   succeed();
   expect(await sent).toBe(true);
@@ -253,11 +292,14 @@ test("logout clears drafts without late send replies changing a new draft", asyn
   const { succeed } = heldResponse();
   const drafts = new ComposeDrafts();
   const old = drafts.get(target);
+
   old.setText("old");
   const sent = old.send(true);
+
   drafts.clear();
   expect(sessionStorage.getItem(composeDraftsKey)).toBeNull();
   const next = drafts.get(target);
+
   next.setText("new");
   succeed();
   expect(await sent).toBe(true);
@@ -269,18 +311,23 @@ test("storage read, write and clear failures stay silent and preserve in-memory 
   const unavailable = () => {
     throw new Error("storage unavailable");
   };
+
   const drafts = new ComposeDrafts({
     getItem: unavailable,
     setItem: unavailable,
     removeItem: unavailable,
   });
+
   const draft = drafts.get(target);
+
   draft.setText("keep in memory", [4, 4]);
+
   expect(drafts.get(target).snapshot()).toEqual({
     text: "keep in memory",
     sending: false,
     open: false,
   });
+
   expect(draft.selection).toEqual([4, 4]);
   expect(() => drafts.clear()).not.toThrow();
   expect(drafts.get(target).snapshot().text).toBe("");
@@ -289,9 +336,11 @@ test("storage read, write and clear failures stay silent and preserve in-memory 
 test("a completed attachment batch appends while sending and survives the sent prefix removal", async () => {
   const { succeed } = heldResponse();
   const draft = new ComposeDrafts().get(target);
+
   draft.setOpen(true);
   draft.setText("sent", [1, 3]);
   const sent = draft.send(true);
+
   insertAttachments(draft, ["/work/a.png", "/work/b.png"]);
   expect(draft.snapshot().text).toBe("sent /work/a.png /work/b.png ");
   succeed();

@@ -20,7 +20,9 @@ import { installationCommands, upgradeCommand } from "./agent-installation.js";
 import { serverLimits } from "./limits.js";
 
 type LoginContext = { login: Login };
+
 type DeviceContext = LoginContext & { deviceId: string };
+
 type BodyHandler<Context> =
   | {
       body: "none";
@@ -30,6 +32,7 @@ type BodyHandler<Context> =
       body: "json";
       handle: (context: Context & { input: Record<string, unknown> }) => void | Promise<void>;
     };
+
 type AuthenticatedRoute = {
   identity: "login" | "owner";
   version: "required" | "recovery";
@@ -37,6 +40,7 @@ type AuthenticatedRoute = {
   | ({ rawDeviceId?: undefined } & BodyHandler<LoginContext>)
   | ({ rawDeviceId: string } & BodyHandler<DeviceContext>)
 );
+
 type ApiRoute =
   | { identity: "public"; rawDeviceId?: undefined; handle: () => void }
   | {
@@ -58,26 +62,35 @@ export function createApiHandler(config: ServerConfig, store: Store, connections
     entryOrigin: string,
   ): ApiRoute {
     const path = url.pathname;
-    if (path === "/api/bootstrap" && method === "GET")
+
+    if (path === "/api/bootstrap" && method === "GET") {
       return {
         identity: "public",
         handle: () => json(response, 200, { initialized: store.initialized() }),
       };
-    if ((path === "/api/setup" || path === "/api/login") && method === "POST")
+    }
+
+    if ((path === "/api/setup" || path === "/api/login") && method === "POST") {
       return {
         identity: "password",
         handle: async (input) => {
           const value = password(input.password);
-          if (path === "/api/setup")
+
+          if (path === "/api/setup") {
             await store.setup(string(input.setupToken, "setup token", 256), value);
-          else if (!(await store.verifyPassword(value)))
+          } else if (!(await store.verifyPassword(value))) {
             throw new AppError("unauthenticated", "Incorrect password");
+          }
+
           const login = store.createLogin(serverLimits.loginLifetime);
+
           response.setHeader("set-cookie", loginCookie(entryOrigin, login.token, login.expiresAt));
           json(response, 200, { expiresAt: login.expiresAt });
         },
       };
-    if (path === "/api/session" && method === "GET")
+    }
+
+    if (path === "/api/session" && method === "GET") {
       return {
         identity: "login",
         version: "recovery",
@@ -95,64 +108,83 @@ export function createApiHandler(config: ServerConfig, store: Store, connections
                 }),
           }),
       };
-    if (path === "/api/logout" && method === "POST")
+    }
+
+    if (path === "/api/logout" && method === "POST") {
       return {
         identity: "login",
         version: "recovery",
         body: "none",
         handle: ({ login }) => {
           connections.logout(login.id);
-          if (login.kind === "owner")
+          if (login.kind === "owner") {
             response.setHeader("set-cookie", loginCookie(entryOrigin, "", ""));
+          }
+
           json(response, 200, {});
         },
       };
-    if (path === "/api/devices" && method === "GET")
+    }
+
+    if (path === "/api/devices" && method === "GET") {
       return {
         identity: "login",
         version: "recovery",
         body: "none",
         handle: ({ login }) => json(response, 200, { devices: connections.devices(login) }),
       };
-    if (path === "/api/agent/upgrade-command" && method === "GET")
+    }
+
+    if (path === "/api/agent/upgrade-command" && method === "GET") {
       return {
         identity: "owner",
         version: "recovery",
         body: "none",
         handle: () => json(response, 200, upgradeCommand(entryOrigin)),
       };
+    }
+
     if (path === "/api/credentials") {
-      if (method === "GET")
+      if (method === "GET") {
         return {
           identity: "owner",
           version: "required",
           body: "none",
           handle: () => json(response, 200, { credentials: store.credentials() }),
         };
-      if (method === "POST")
+      }
+
+      if (method === "POST") {
         return {
           identity: "owner",
           version: "required",
           body: "json",
           handle: ({ input }) => {
             const name = string(input.name, "credential name", limits.nameLength);
-            if (!Array.isArray(input.deviceIds) || !input.deviceIds.length)
+
+            if (!Array.isArray(input.deviceIds) || !input.deviceIds.length) {
               throw new AppError("invalid_argument", "Select at least one device");
+            }
+
             const deviceIds = [
               ...new Set(input.deviceIds.map((id) => string(id, "device ID", 128))),
             ];
+
             const expiresAt = input.expiresAt;
+
             if (
               expiresAt !== null &&
               (typeof expiresAt !== "string" ||
                 !Number.isFinite(Date.parse(expiresAt)) ||
                 Date.parse(expiresAt) <= Date.now() ||
                 Date.parse(expiresAt) >= Date.UTC(10000, 0, 1))
-            )
+            ) {
               throw new AppError(
                 "invalid_argument",
                 "Choose a future expiry before year 10000, or explicit null for no expiry",
               );
+            }
+
             json(
               response,
               200,
@@ -164,9 +196,12 @@ export function createApiHandler(config: ServerConfig, store: Store, connections
             );
           },
         };
+      }
     }
+
     const credential = /^\/api\/credentials\/([^/]+)$/.exec(path);
-    if (credential && method === "DELETE")
+
+    if (credential && method === "DELETE") {
       return {
         identity: "owner",
         version: "required",
@@ -174,43 +209,59 @@ export function createApiHandler(config: ServerConfig, store: Store, connections
         handle: () => {
           const id = decodePath(credential[1]!);
           const revoked = connections.revokeCredential(id);
+
           json(response, 200, { revoked });
         },
       };
-    if (path === "/api/tasks" && method === "GET")
+    }
+
+    if (path === "/api/tasks" && method === "GET") {
       return {
         identity: "login",
         version: "required",
         body: "none",
         handle: ({ login }) => {
           const deviceId = url.searchParams.get("deviceId") ?? undefined;
-          if (deviceId) requireDevice(login, deviceId);
+
+          if (deviceId) {
+            requireDevice(login, deviceId);
+          }
+
           json(response, 200, { devices: connections.taskSummaries(login, deviceId) });
         },
       };
-    if (path === "/api/bindings" && method === "POST")
+    }
+
+    if (path === "/api/bindings" && method === "POST") {
       return {
         identity: "owner",
         version: "required",
         body: "none",
         handle: () => {
           const binding = store.newBinding();
+
           json(response, 200, {
             ...binding,
             commands: installationCommands(entryOrigin, binding.code),
           });
         },
       };
+    }
+
     const binding = /^\/api\/bindings\/([^/]+)$/.exec(path);
-    if (binding && method === "GET")
+
+    if (binding && method === "GET") {
       return {
         identity: "owner",
         version: "required",
         body: "none",
         handle: () => json(response, 200, store.binding(decodePath(binding[1]!))),
       };
+    }
+
     const content = /^\/api\/channels\/([^/]+)\/content$/.exec(path);
-    if (content && (method === "GET" || method === "PUT"))
+
+    if (content && (method === "GET" || method === "PUT")) {
       return {
         identity: "login",
         version: "required",
@@ -218,8 +269,11 @@ export function createApiHandler(config: ServerConfig, store: Store, connections
         handle: ({ login }) =>
           channels.content(decodePath(content[1]!), login.id, request, response),
       };
+    }
+
     const channel = /^\/api\/channels\/([^/]+)$/.exec(path);
-    if (channel && method === "DELETE")
+
+    if (channel && method === "DELETE") {
       return {
         identity: "login",
         version: "required",
@@ -233,11 +287,15 @@ export function createApiHandler(config: ServerConfig, store: Store, connections
             ),
           }),
       };
+    }
+
     const device = /^\/api\/devices\/([^/]+)(.*)$/.exec(path);
+
     if (device) {
       const rawDeviceId = device[1]!;
       const suffix = device[2];
-      if (suffix === "/download" && method === "GET")
+
+      if (suffix === "/download" && method === "GET") {
         return {
           identity: "login",
           version: "required",
@@ -255,7 +313,9 @@ export function createApiHandler(config: ServerConfig, store: Store, connections
             );
           },
         };
-      if (suffix === "/channels" && method === "POST")
+      }
+
+      if (suffix === "/channels" && method === "POST") {
         return {
           identity: "login",
           version: "required",
@@ -268,14 +328,19 @@ export function createApiHandler(config: ServerConfig, store: Store, connections
               string(input.kind),
               record(input.params),
             );
+
             response.on("close", () => {
-              if (!response.writableFinished)
+              if (!response.writableFinished) {
                 channels.cancel(pending.id, new AppError("cancelled", "Request closed"));
+              }
             });
+
             json(response, 200, await pending.ready);
           },
         };
-      if (!suffix && method === "PATCH")
+      }
+
+      if (!suffix && method === "PATCH") {
         return {
           identity: "owner",
           version: "required",
@@ -286,10 +351,13 @@ export function createApiHandler(config: ServerConfig, store: Store, connections
               deviceId,
               string(input.name, "device name", limits.nameLength),
             );
+
             json(response, 200, {});
           },
         };
-      if (!suffix && method === "DELETE")
+      }
+
+      if (!suffix && method === "DELETE") {
         return {
           identity: "owner",
           version: "required",
@@ -300,7 +368,9 @@ export function createApiHandler(config: ServerConfig, store: Store, connections
             json(response, 200, {});
           },
         };
-      if (suffix === "/notices/activate" && method === "POST")
+      }
+
+      if (suffix === "/notices/activate" && method === "POST") {
         return {
           identity: "login",
           version: "required",
@@ -312,10 +382,13 @@ export function createApiHandler(config: ServerConfig, store: Store, connections
               string(input.workspaceId),
               string(input.sessionId),
             );
+
             json(response, 200, {});
           },
         };
-      if (suffix === "/rpc" && method === "POST")
+      }
+
+      if (suffix === "/rpc" && method === "POST") {
         return {
           identity: "login",
           version: "required",
@@ -323,6 +396,7 @@ export function createApiHandler(config: ServerConfig, store: Store, connections
           body: "json",
           handle: async ({ login, input, deviceId }) => {
             const requestId = string(input.id, "request id", 128);
+
             const pending = connections.rpc(
               deviceId,
               login,
@@ -330,14 +404,21 @@ export function createApiHandler(config: ServerConfig, store: Store, connections
               string(input.method, "method", 128),
               record(input.params),
             );
+
             response.on("close", () => {
-              if (!response.writableFinished) connections.cancel(deviceId, requestId, login.id);
+              if (!response.writableFinished) {
+                connections.cancel(deviceId, requestId, login.id);
+              }
             });
+
             json(response, 200, await pending);
           },
         };
+      }
+
       const cancel = /^\/requests\/([^/]+)$/.exec(suffix ?? "");
-      if (cancel && method === "DELETE")
+
+      if (cancel && method === "DELETE") {
         return {
           identity: "login",
           version: "required",
@@ -348,7 +429,9 @@ export function createApiHandler(config: ServerConfig, store: Store, connections
               found: connections.cancel(deviceId, decodePath(cancel[1]!), login.id),
             }),
         };
+      }
     }
+
     return {
       identity: "login",
       version: "required",
@@ -366,30 +449,53 @@ export function createApiHandler(config: ServerConfig, store: Store, connections
     entryOrigin: string,
   ) {
     const method = request.method ?? "GET";
-    if (method !== "GET" && method !== "HEAD") requireOrigin(request, entryOrigin);
+
+    if (method !== "GET" && method !== "HEAD") {
+      requireOrigin(request, entryOrigin);
+    }
+
     const route = matchApi(method, url, request, response, entryOrigin);
-    if (route.identity === "public") return route.handle();
+
+    if (route.identity === "public") {
+      return route.handle();
+    }
+
     if (route.identity === "password") {
       authenticationLimiter.check(clientAddress(request, config.trustedProxies));
+
       return route.handle(record(await body(request)));
     }
+
     const login = requireLogin(store, request, entryOrigin);
-    if (route.version === "required")
+
+    if (route.version === "required") {
       requireVersion(url.searchParams.get("appVersion"), login.kind === "owner" ? "web" : "cli");
+    }
+
     let deviceId: string | undefined;
+
     if (route.rawDeviceId !== undefined) {
       deviceId = decodePath(route.rawDeviceId);
       requireDevice(login, deviceId);
     }
-    if (route.identity === "owner") requireOwner(login);
+
+    if (route.identity === "owner") {
+      requireOwner(login);
+    }
+
     const context = { login, deviceId: deviceId! };
+
     if (route.body === "json") {
       const input = record(await body(request));
+
       // Reading the body can outlive the login that admitted the request.
-      if (requireLogin(store, request, entryOrigin).id !== login.id)
+      if (requireLogin(store, request, entryOrigin).id !== login.id) {
         throw new AppError("unauthenticated", "Login session ended");
+      }
+
       return route.handle({ ...context, input });
     }
+
     return route.handle(context);
   };
 }

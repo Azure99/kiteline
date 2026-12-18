@@ -17,11 +17,13 @@ export function createReadControllerFixture(
   const events = new EventTarget();
   const handles = new Set<ReadHandle>();
   let visible = true;
+
   const controller = new ReadController({
     visible: () => visible,
     subscribe(recovered, visibility) {
       events.addEventListener("recovered", recovered);
       events.addEventListener("visible", visibility);
+
       return () => {
         events.removeEventListener("recovered", recovered);
         events.removeEventListener("visible", visibility);
@@ -29,15 +31,19 @@ export function createReadControllerFixture(
     },
     confirmConnection: options.confirmConnection,
   });
+
   function setVisible(value: boolean): void {
     visible = value;
     events.dispatchEvent(new Event("visible"));
   }
+
   return {
     controller,
     register<T>(read: ReadOptions<T>): ReadHandle {
       const handle = controller.register(read);
+
       handles.add(handle);
+
       return handle;
     },
     recover: () => events.dispatchEvent(new Event("recovered")),
@@ -47,7 +53,10 @@ export function createReadControllerFixture(
     show: () => setVisible(true),
     setVisible,
     dispose(): void {
-      for (const handle of handles) handle.detach();
+      for (const handle of handles) {
+        handle.detach();
+      }
+
       handles.clear();
     },
   };

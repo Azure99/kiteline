@@ -8,14 +8,17 @@ const gatePollIntervalMs = 5;
 const yieldDelayMs = 1;
 
 process.stdin.setRawMode(true);
+
 function write(text) {
   const data = Buffer.from(text);
+
   for (let offset = 0; offset < data.length; ) {
     offset += writeSync(1, data, offset, data.length - offset);
   }
 }
 
 let input = Buffer.alloc(0);
+
 process.stdin.on("data", (data) => {
   input = Buffer.concat([input, data]);
   writeFileSync(join(directory, "input"), input);
@@ -26,10 +29,16 @@ process.stdin.on("data", (data) => {
 });
 
 for (let round = 0; round < rounds; round++) {
-  while (!existsSync(join(directory, "go-" + round))) await delay(gatePollIntervalMs);
+  while (!existsSync(join(directory, "go-" + round))) {
+    await delay(gatePollIntervalMs);
+  }
+
   for (let line = 0; line < linesPerRound; line++) {
     write("x".repeat(charactersPerLine) + "\r\n");
-    if (line % yieldEveryLines === 0) await delay(yieldDelayMs);
+    if (line % yieldEveryLines === 0) {
+      await delay(yieldDelayMs);
+    }
   }
+
   write("ROUND_" + round + "\r\n");
 }

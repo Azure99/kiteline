@@ -7,6 +7,7 @@ import { msysDirectory, msysPath, tmux } from "@kiteline/shared/terminal/node";
 import { powershellPath } from "../../../../scripts/test-support/terminal.ts";
 
 const execute = promisify(execFile);
+
 type ProcessIdentity = () => Promise<string>;
 
 async function windowsControlPid(pid: string): Promise<number> {
@@ -17,9 +18,13 @@ async function windowsControlPid(pid: string): Promise<number> {
     msysPath(fileURLToPath(new URL("./control-winpid.sh", import.meta.url))),
     pid,
   ]);
+
   const nativePid = Number(stdout.trim());
-  if (!Number.isSafeInteger(nativePid) || nativePid <= 0)
+
+  if (!Number.isSafeInteger(nativePid) || nativePid <= 0) {
     throw new Error("Invalid native control PID");
+  }
+
   return nativePid;
 }
 
@@ -31,9 +36,13 @@ async function linuxIdentity(pid: number): Promise<string> {
     const stateIndex = 0;
     const startTimeIndex = 19;
     const state = fields[stateIndex];
+
     return state === "Z" || state === "X" ? "" : fields[startTimeIndex]!;
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") return "";
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      return "";
+    }
+
     throw error;
   }
 }
@@ -42,11 +51,17 @@ async function macosIdentity(pid: number): Promise<string> {
   const { stdout } = await execute("/bin/ps", ["-ax", "-o", "pid=,stat=,lstart="], {
     env: { ...process.env, LC_ALL: "C" },
   });
+
   for (const line of stdout.split("\n")) {
     const [candidatePid, state, ...started] = line.trim().split(/\s+/);
-    if (Number(candidatePid) !== pid) continue;
+
+    if (Number(candidatePid) !== pid) {
+      continue;
+    }
+
     return !state || state.startsWith("Z") ? "" : started.join(" ");
   }
+
   return "";
 }
 
@@ -61,6 +76,7 @@ async function windowsIdentity(pid: number): Promise<string> {
     "-ControlPid",
     String(pid),
   ]);
+
   return stdout.trim();
 }
 
@@ -71,18 +87,33 @@ export async function controlProcessPid(socket: string): Promise<number> {
     .trim()
     .split("\n")
     .filter(Boolean);
+
   const [client] = clients;
-  if (clients.length !== 1 || !client) throw new Error("Expected one tmux control client");
+
+  if (clients.length !== 1 || !client) {
+    throw new Error("Expected one tmux control client");
+  }
+
   return process.platform === "win32" ? windowsControlPid(client) : Number(client);
 }
 
 export async function observeControlProcess(socket: string): Promise<() => Promise<boolean>> {
   const pid = await controlProcessPid(socket);
   let identity: ProcessIdentity;
-  if (process.platform === "win32") identity = () => windowsIdentity(pid);
-  else if (process.platform === "linux") identity = () => linuxIdentity(pid);
-  else identity = () => macosIdentity(pid);
+
+  if (process.platform === "win32") {
+    identity = () => windowsIdentity(pid);
+  } else if (process.platform === "linux") {
+    identity = () => linuxIdentity(pid);
+  } else {
+    identity = () => macosIdentity(pid);
+  }
+
   const started = await identity();
-  if (!started) throw new Error("Control client exited before observation");
+
+  if (!started) {
+    throw new Error("Control client exited before observation");
+  }
+
   return async () => (await identity()) === started;
 }

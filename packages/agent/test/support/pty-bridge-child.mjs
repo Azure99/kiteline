@@ -22,12 +22,22 @@ function readTerminal() {
 }
 
 const raw = spawnSync("stty", ["raw", "-echo"], { stdio: ["inherit", "ignore", "inherit"] });
-if (raw.error) throw raw.error;
-if (raw.status !== 0) throw new Error(`stty raw -echo exited ${raw.status}`);
+
+if (raw.error) {
+  throw raw.error;
+}
+
+if (raw.status !== 0) {
+  throw new Error(`stty raw -echo exited ${raw.status}`);
+}
+
 if (mode === "ignore-hangup") {
   process.on("SIGHUP", () => report({ event: "hangup" }));
 }
-if (mode !== "hold-input") readTerminal();
+
+if (mode !== "hold-input") {
+  readTerminal();
+}
 
 commands.on("line", (command) => {
   if (command.startsWith("marker:")) {
@@ -36,9 +46,11 @@ commands.on("line", (command) => {
     readTerminal();
   } else if (command === "snapshot") {
     const [cols, rows] = process.stdout.getWindowSize();
+
     report({ event: "snapshot", input: Buffer.concat(received).toString("base64"), cols, rows });
   } else if (command === "finish") {
     const tail = Buffer.from("natural-exit-tail\0\r\n".repeat(8192));
+
     process.stdout.write(tail, () => process.exit(23));
   } else if (command === "exit") {
     process.exit(0);

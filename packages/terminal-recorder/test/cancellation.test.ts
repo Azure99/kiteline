@@ -19,7 +19,9 @@ import {
 
 test("create cancellation fences both same-chunk admission and a retiring recording", async () => {
   const root = await terminalDirectory();
+
   onTestFinished(() => removeTerminalDirectory(root), 30000);
+
   const child = spawn(
     process.execPath,
     [
@@ -31,34 +33,47 @@ test("create cancellation fences both same-chunk admission and a retiring record
     ],
     { stdio: "pipe" },
   );
+
   const closed = new Promise<void>((resolve) => child.on("close", () => resolve()));
+
   onTestFinished(async () => {
     child.kill("SIGKILL");
     await closed;
   });
+
   const replies = new Map<string, (message: RecorderMessage) => void>();
   const messages: RecorderMessage[] = [];
+
   child.stderr.resume();
+
   readLines(
     child.stdout,
     (line) => {
       const message = JSON.parse(line.toString()) as RecorderMessage;
+
       messages.push(message);
-      if (message.type === "reply") replies.get(message.reply.id)?.(message);
+      if (message.type === "reply") {
+        replies.get(message.reply.id)?.(message);
+      }
     },
     (error) => {
       throw error;
     },
   );
+
   const wait = (id: string) => new Promise<RecorderMessage>((resolve) => replies.set(id, resolve));
+
   const send = (...values: RecorderRequest[]) =>
     child.stdin.write(values.map((value) => JSON.stringify(value) + "\n").join(""));
+
   const source = async (
     name: string,
     command: string,
   ): Promise<CreateTerminal & { type: "create" }> => {
     const directory = join(root, name);
+
     await mkdir(directory);
+
     const options: CreateTerminal & { type: "create" } = {
       type: "create",
       sessionId: "one",
@@ -71,32 +86,45 @@ test("create cancellation fences both same-chunk admission and a retiring record
       rows: 24,
       historyLines: 100,
     };
+
     const stopServer = await prepareTerminal(options);
+
     onTestFinished(stopServer);
+
     onTestFinished(async () => {
       try {
         await tmux(options.socket, ["kill-server"]);
       } catch (error) {
-        if (!tmuxServerMissing(error)) throw error;
+        if (!tmuxServerMissing(error)) {
+          throw error;
+        }
       }
     });
+
     return options;
   };
+
   const first = await source(
     "first",
     nodeCommand("require('node:fs').writeFileSync('late.txt', 'late')"),
   );
+
   const live = await source("live", nodeCommand("setInterval(() => {}, 60000)"));
+
   const next = await source(
     "next",
     nodeCommand("require('node:fs').writeFileSync('late.txt', 'late')"),
   );
+
   const cancelled = wait("cancel-first");
+
   send(
     { ...first, id: "first" },
     { type: "cancelCreate", id: "cancel-first", sessionId: "one", createId: "first" },
   );
+
   expect(await cancelled).toMatchObject({ reply: { outcome: "succeeded" } });
+
   expect(messages).toContainEqual(
     expect.objectContaining({
       reply: expect.objectContaining({
@@ -108,17 +136,21 @@ test("create cancellation fences both same-chunk admission and a retiring record
   );
 
   const created = wait("live");
+
   send({ ...live, id: "live" });
   expect(await created).toMatchObject({ reply: { outcome: "succeeded" } });
   const retired = wait("cancel-live");
   const nextCancelled = wait("cancel-next");
+
   send(
     { type: "cancelCreate", id: "cancel-live", sessionId: "one", createId: "live" },
     { ...next, id: "next" },
     { type: "cancelCreate", id: "cancel-next", sessionId: "one", createId: "next" },
   );
+
   expect(await retired).toMatchObject({ reply: { outcome: "succeeded" } });
   expect(await nextCancelled).toMatchObject({ reply: { outcome: "succeeded" } });
+
   expect(messages).toContainEqual(
     expect.objectContaining({
       reply: expect.objectContaining({
@@ -128,10 +160,12 @@ test("create cancellation fences both same-chunk admission and a retiring record
       }),
     }),
   );
+
   child.stdin.end();
   await closed;
-  for (const name of ["first", "next"])
+  for (const name of ["first", "next"]) {
     await expect(readFile(join(root, name, "late.txt"))).rejects.toMatchObject({
       code: "ENOENT",
     });
+  }
 }, 10000);

@@ -3,10 +3,13 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 const { virtualKeyboard } = vi.hoisted(() => {
   const virtualKeyboard = { show: vi.fn() };
+
   vi.stubGlobal("matchMedia", () => ({ matches: true }) as MediaQueryList);
   vi.stubGlobal("navigator", { virtualKeyboard });
+
   return { virtualKeyboard };
 });
+
 import { terminalKeyboard } from "../src/terminal/keyboard-input";
 
 beforeEach(() => {
@@ -19,7 +22,9 @@ afterEach(() => {
 
 function createKeyboard(mobile = true) {
   const document = { activeElement: null as EventTarget | null, hasFocus: () => true };
+
   vi.stubGlobal("document", document);
+
   const textarea = Object.assign(new EventTarget(), {
     virtualKeyboardPolicy: "",
     setAttribute(_name: string, value: string) {
@@ -30,9 +35,11 @@ function createKeyboard(mobile = true) {
       textarea.dispatchEvent(new Event("blur"));
     },
   });
+
   const focusPolicies: string[] = [];
   let selected = false;
   let onSelectionChange: (() => void) | undefined;
+
   const terminal = {
     element: new EventTarget(),
     textarea,
@@ -44,6 +51,7 @@ function createKeyboard(mobile = true) {
     hasSelection: () => selected,
     onSelectionChange(listener: () => void) {
       onSelectionChange = listener;
+
       return {
         dispose() {
           onSelectionChange = undefined;
@@ -51,6 +59,7 @@ function createKeyboard(mobile = true) {
       };
     },
   };
+
   return {
     keyboard: terminalKeyboard(terminal as unknown as Terminal, mobile),
     terminal,
@@ -66,6 +75,7 @@ function createKeyboard(mobile = true) {
 
 test("mobile activation sets automatic keyboard policy before every focus", () => {
   const input = createKeyboard();
+
   expect(input.textarea.virtualKeyboardPolicy).toBe("manual");
 
   input.keyboard.activate();
@@ -78,6 +88,7 @@ test("mobile activation sets automatic keyboard policy before every focus", () =
 
 test("a window blur keeps automatic policy until focus leaves the terminal textarea", () => {
   const input = createKeyboard();
+
   input.keyboard.activate();
 
   input.textarea.dispatchEvent(new Event("blur"));
@@ -91,6 +102,7 @@ test("a window blur keeps automatic policy until focus leaves the terminal texta
 
 test("desktop selection uses manual policy until explicit keyboard activation", () => {
   const input = createKeyboard(false);
+
   expect(input.textarea.virtualKeyboardPolicy).toBe("auto");
 
   input.select();
@@ -104,6 +116,7 @@ test("desktop selection uses manual policy until explicit keyboard activation", 
 
 test("disabled terminal input does not activate the keyboard", () => {
   const input = createKeyboard();
+
   input.terminal.options.disableStdin = true;
 
   input.keyboard.activate();
@@ -118,6 +131,7 @@ test.each([true, false])(
   "touch scrolling keeps editor focus without automatic keyboard activation (mobile=%s)",
   (mobile) => {
     const input = createKeyboard(mobile);
+
     input.keyboard.activate();
 
     input.terminal.element.dispatchEvent(new Event("touchstart"));
@@ -132,6 +146,7 @@ test.each([true, false])(
 
 test("a native permission window restores automatic policy before document focus returns", () => {
   const input = createKeyboard();
+
   input.keyboard.activate();
   input.terminal.element.dispatchEvent(new Event("touchstart"));
   input.document.hasFocus = () => false;

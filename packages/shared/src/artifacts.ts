@@ -10,5 +10,6 @@ export const serverArchitectures = ["amd64", "arm64"];
 
 export function packageNames(kind: string, version: string, target: string) {
   const name = `kiteline-${kind}-${version}-${target}`;
+
   return { name, archive: `${name}.${target.startsWith("windows-") ? "zip" : "tar.gz"}` };
 }

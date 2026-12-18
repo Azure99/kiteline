@@ -7,6 +7,7 @@ import { Menu, MenuContent, MenuTrigger, MenuRadioGroup, MenuRadioItem } from ".
 export function AppearanceOptions() {
   const { t } = useTranslation();
   const value = useAppearance();
+
   return (
     <MenuRadioGroup
       aria-label={t(($) => $.common.appearance)}
@@ -22,6 +23,7 @@ export function AppearanceOptions() {
 
 export function AppearanceMenu() {
   const { t } = useTranslation();
+
   return (
     <Menu>
       <MenuTrigger render={<IconButton label={t(($) => $.common.appearance)} />}>

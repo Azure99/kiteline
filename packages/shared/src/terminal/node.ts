@@ -36,6 +36,7 @@ export function sessionFiles(directory: string) {
 export function msysPath(path: string) {
   return path.replaceAll("\\", "/");
 }
+
 export function tmuxAttachArgs(socket: string) {
   return [
     ...(process.platform === "win32" ? ["-N"] : []),
@@ -47,9 +48,11 @@ export function tmuxAttachArgs(socket: string) {
     tmuxSession,
   ];
 }
+
 export function shellWords(args: string[]) {
   return args.map(shellQuote).join(" ");
 }
+
 export const nodeEnvironmentKeys = [
   "NODE_OPTIONS",
   "NODE_PATH",
@@ -61,14 +64,21 @@ export const nodeEnvironmentKeys = [
 ];
 export function internalNodeEnvironment() {
   const environment = { ...process.env };
-  for (const key of Object.keys(environment))
-    if (nodeEnvironmentKeys.includes(key.toUpperCase())) delete environment[key];
+
+  for (const key of Object.keys(environment)) {
+    if (nodeEnvironmentKeys.includes(key.toUpperCase())) {
+      delete environment[key];
+    }
+  }
+
   return environment;
 }
+
 export const terminalIdentityEnvironmentNames = {
   workspaceId: "KITELINE_WORKSPACE_ID",
   sessionId: "KITELINE_SESSION_ID",
 } as const;
+
 type TerminalIdentityEnvironmentName =
   (typeof terminalIdentityEnvironmentNames)[keyof typeof terminalIdentityEnvironmentNames];
 
@@ -80,16 +90,21 @@ export function terminalIdentityEnvironment(
     [terminalIdentityEnvironmentNames.sessionId]: options.sessionId,
   };
 }
+
 export function tmuxEnvironment() {
   if (process.platform === "win32") {
     const environment = internalNodeEnvironment();
-    for (const key of Object.keys(environment))
+
+    for (const key of Object.keys(environment)) {
       if (
         /^(PATH|SHELL|TERM|TERMINFO|TERMINFO_DIRS|TMUX|MSYS|MSYS2_ARG_CONV_EXCL|MSYS2_ENV_CONV_EXCL|LC_ALL|BASH_ENV|ENV|SHELLOPTS|BASHOPTS)$/i.test(
           key,
         )
-      )
+      ) {
         delete environment[key];
+      }
+    }
+
     return {
       ...environment,
       PATH: `${resolve(msysDirectory, "usr/bin")};${process.env.SystemRoot}\\System32;${process.env.SystemRoot}`,
@@ -102,6 +117,7 @@ export function tmuxEnvironment() {
       MSYS2_ENV_CONV_EXCL: "*",
     };
   }
+
   const environment: NodeJS.ProcessEnv = {
     ...process.env,
     TERMINFO_DIRS:
@@ -113,9 +129,12 @@ export function tmuxEnvironment() {
         .filter(Boolean)
         .join(":") + ":",
   };
+
   delete environment.TMUX;
+
   return environment;
 }
+
 export function terminalPreset(options: CreateTerminal) {
   return [
     ...(process.platform === "win32" ? ["set -g default-shell /usr/bin/bash"] : []),
@@ -139,6 +158,7 @@ export function terminalPreset(options: CreateTerminal) {
     "",
   ].join("\n");
 }
+
 export function tmuxServerMissing(error: unknown) {
   return (
     error instanceof Error &&
@@ -153,39 +173,55 @@ export async function tmux(
   signal?: AbortSignal,
 ): Promise<string> {
   let child;
+
   if (process.platform === "win32") {
     signal?.throwIfAborted();
+
     child = await spawnJob(tmuxBinary, ["-N", "-S", msysPath(socket), ...args], {
       env: tmuxEnvironment(),
     });
-  } else
+  } else {
     child = spawn(tmuxBinary, ["-S", socket, ...args], {
       env: { ...tmuxEnvironment(), LC_ALL: "C.UTF-8" },
       stdio: "pipe",
       signal,
     });
+  }
+
   const stdout: Buffer[] = [];
   const stderr = new BytePrefix(8192);
   let outputBytes = 0;
+
   child.stdout!.on("data", (data: Buffer) => {
     outputBytes += data.length;
-    if (outputBytes <= limits.controlMessageBytes) stdout.push(data);
+    if (outputBytes <= limits.controlMessageBytes) {
+      stdout.push(data);
+    }
   });
+
   child.stderr!.on("data", (data: Buffer) => {
     stderr.append(data);
   });
+
   child.stdin!.on("error", () => {});
   let code: number | null;
+
   if (child instanceof JobChild) {
     const job = child;
+
     const drained = Promise.all([
       finished(job.stdout!, { writable: false, cleanup: true }),
       finished(job.stderr!, { writable: false, cleanup: true }),
     ]);
+
     void drained.catch(() => {});
     const stop = () => job.terminate();
+
     signal?.addEventListener("abort", stop, { once: true });
-    if (signal?.aborted) stop();
+    if (signal?.aborted) {
+      stop();
+    }
+
     job.stdin!.end(input ?? Buffer.alloc(0));
     try {
       ({ code } = await job.exited);
@@ -194,26 +230,38 @@ export async function tmux(
       signal?.removeEventListener("abort", stop);
       await drained;
     }
+
     signal?.throwIfAborted();
   } else {
     const exited = new Promise<number | null>((resolve, reject) => {
       let failure: Error | undefined;
+
       child.once("error", (error) => {
         failure = error;
       });
+
       // Abort can emit error before the client exits; callers share tmux input buffers.
       child.once("close", (code) => {
-        if (failure) reject(failure);
-        else resolve(code);
+        if (failure) {
+          reject(failure);
+        } else {
+          resolve(code);
+        }
       });
     });
+
     child.stdin!.end(input);
     code = await exited;
   }
-  if (outputBytes > limits.controlMessageBytes)
+
+  if (outputBytes > limits.controlMessageBytes) {
     throw new AppError("limit_exceeded", "tmux output exceeds the size limit");
-  if (code !== 0)
+  }
+
+  if (code !== 0) {
     throw new AppError("command_failed", stderr.text().trim() || `tmux exited ${code}`);
+  }
+
   return Buffer.concat(stdout).toString();
 }
 
@@ -221,21 +269,34 @@ export type PaneLife = { alive: true; exitCode: null } | { alive: false; exitCod
 
 export function readPaneLife(socket: string, value: string): PaneLife | undefined {
   const match = /^([01])(?: (\d*))?$/.exec(value.trimEnd());
-  if (!match) return;
-  if (match[1] === "0") return { alive: true, exitCode: null };
+
+  if (!match) {
+    return;
+  }
+
+  if (match[1] === "0") {
+    return { alive: true, exitCode: null };
+  }
+
   let exitCode: number | null = null;
+
   if (process.platform === "win32") {
     // The wrapper publishes the complete DWORD before the pane exits.
     try {
       exitCode = readFileSync(sessionFiles(dirname(socket)).paneExit).readUInt32LE();
     } catch (error) {
-      if (!(error instanceof Error && "code" in error && error.code === "ENOENT"))
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
         console.error("Could not read the terminal exit code:", error);
+      }
     }
   } else if (match[2]) {
     const status = Number(match[2]);
-    if (Number.isInteger(status) && status <= 0xffffffff) exitCode = status;
+
+    if (Number.isInteger(status) && status <= 0xffffffff) {
+      exitCode = status;
+    }
   }
+
   return { alive: false, exitCode };
 }
 
@@ -249,7 +310,12 @@ export async function killTerminalServer(
     undefined,
     signal,
   );
+
   const state = readPaneLife(socket, output);
-  if (!state) throw new AppError("io_error", "Could not read the terminal state before ending it");
+
+  if (!state) {
+    throw new AppError("io_error", "Could not read the terminal state before ending it");
+  }
+
   return { exitCode: state.exitCode, explicit: state.alive };
 }

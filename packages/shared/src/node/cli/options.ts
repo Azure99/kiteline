@@ -61,13 +61,16 @@ const options = {
 } as const;
 
 const screen = ["tail", "attrs"] as const;
+
 export type Transport = "local" | "remote";
 export const defaultCliObservationTimeoutMs = 60_000;
 const both = ["local", "remote"] as const;
 const remote = ["remote"] as const;
 const local = ["local"] as const;
+
 const observationBoundaries = `Program done is a reported state, not proof of task success. No reported status means "no status reported"; it does not mean idle.
 `;
+
 const observationHelp = `Text stdout contains only physical terminal lines, tail first. Metadata, positions,
 wrapped 0-based line indices and requested named attrs go to stderr. --json keeps
 all lines and metadata in one structured stdout result. Attributes use cell columns.
@@ -77,10 +80,12 @@ For full command output, write it to a workspace file. Ended exitCode/explicit
 meanings and management exit codes: docs/guide/reference.md#终端与工作区.
 A missing final screen is reported as snapshot=unavailable in text diagnostics.
 `;
+
 const fileTargetHelp = `Use --device D --workspace W, or defaults in cwd .kiteline.json.
 Ignores a cwd default session; rejects explicit --session.
 PATH is workspace-relative, uses / separators and cannot contain .. segments.
 `;
+
 export interface WorkspaceSelection {
   kind: "workspace";
   device?: string;
@@ -103,17 +108,21 @@ interface TargetDefinition<T> {
   help?: Readonly<Record<Transport, string>>;
   select(raw: RawOptions, transport: Transport, command: string): T;
 }
+
 interface DescribedTarget<T> extends TargetDefinition<T> {
   help: Readonly<Record<Transport, string>>;
 }
+
 const noTarget: TargetDefinition<undefined> = {
   options: { local: [], remote: [] },
   select: () => undefined,
 };
+
 const deviceTarget: TargetDefinition<DeviceSelection> = {
   options: { local: [], remote: ["device"] },
   select: (raw) => ({ kind: "device", device: raw.device }),
 };
+
 const workspaceTarget: DescribedTarget<WorkspaceSelection> = {
   options: { local: ["workspace"], remote: ["device", "workspace"] },
   help: {
@@ -122,6 +131,7 @@ const workspaceTarget: DescribedTarget<WorkspaceSelection> = {
   },
   select: (raw) => ({ kind: "workspace", device: raw.device, workspace: raw.workspace }),
 };
+
 const listTarget: TargetDefinition<WorkspaceSelection | { kind: "allLocal" }> = {
   ...workspaceTarget,
   help: {
@@ -129,10 +139,14 @@ const listTarget: TargetDefinition<WorkspaceSelection | { kind: "allLocal" }> = 
     remote: workspaceTarget.help.remote,
   },
   select: (raw, transport, command) => {
-    if (transport === "local" && raw.workspace === undefined) return { kind: "allLocal" };
+    if (transport === "local" && raw.workspace === undefined) {
+      return { kind: "allLocal" };
+    }
+
     return workspaceTarget.select(raw, transport, command);
   },
 };
+
 const sessionTarget: DescribedTarget<SessionSelection> = {
   options: { local: ["workspace", "session"], remote: ["device", "workspace", "session"] },
   help: {
@@ -151,8 +165,10 @@ Full IDs come from targets and terminal list. Explicit options override this cal
     session: raw.session,
   }),
 };
+
 const explicitSessionHelp =
   "Requires explicit --session; saved and environment session IDs cannot select this action.\n";
+
 const explicitSessionTarget: TargetDefinition<SessionSelection> = {
   ...sessionTarget,
   help: {
@@ -160,26 +176,36 @@ const explicitSessionTarget: TargetDefinition<SessionSelection> = {
     remote: sessionTarget.help.remote + explicitSessionHelp,
   },
   select: (raw, transport, command) => {
-    if (raw.session === undefined)
+    if (raw.session === undefined) {
       throw new CliInputError("invalid_argument", `${command} requires an explicit --session.`);
+    }
+
     return sessionTarget.select(raw, transport, command);
   },
 };
+
 const webTarget: TargetDefinition<WorkspaceSelection | SessionSelection> = {
   ...sessionTarget,
   select: (raw, transport, command) => {
-    if (raw.path === undefined) return sessionTarget.select(raw, transport, command);
-    if (raw.session !== undefined)
+    if (raw.path === undefined) {
+      return sessionTarget.select(raw, transport, command);
+    }
+
+    if (raw.session !== undefined) {
       throw new CliInputError("invalid_argument", "--path cannot be combined with --session");
+    }
+
     return workspaceTarget.select(raw, transport, command);
   },
 };
+
 const fileTarget: TargetDefinition<WorkspaceSelection> = {
   ...workspaceTarget,
   help: { local: fileTargetHelp, remote: fileTargetHelp },
 };
 
 const maintenance = "bind --server HTTP_OR_HTTPS_ORIGIN [--if-unbound]";
+
 const localMaintenanceHelp =
   process.platform === "win32"
     ? `Usage: kiteline-agent ${maintenance}
@@ -188,6 +214,7 @@ Windows maintenance (PowerShell):
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File NEW_PACKAGE\\bin\\kiteline-agent.ps1 upgrade --archive RELEASE.zip
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'kiteline-agent/kiteline-agent.ps1') uninstall`
     : `Usage: kiteline-agent install --user USER | upgrade --archive RELEASE.tar.gz | uninstall | ${maintenance}`;
+
 export const cliEntries = {
   local: {
     launcher: "kiteline-agent",
@@ -226,6 +253,7 @@ export interface CommandHelp {
   json?: false;
   localDetails?: string;
 }
+
 type CommandRoute =
   | "auth"
   | "metadata"
@@ -236,13 +264,16 @@ type CommandRoute =
   | "web"
   | "runtime"
   | "guide";
+
 type OptionName = keyof typeof options;
+
 type ParsedCommand<C extends string, R extends CommandRoute, T, P> = P & {
   command: C;
   route: R;
   target: T;
   json?: boolean;
 };
+
 interface Command<C extends string, R extends CommandRoute, T, P> extends CommandHelp {
   name: C;
   route: R;
@@ -251,6 +282,7 @@ interface Command<C extends string, R extends CommandRoute, T, P> extends Comman
   positional?: "optional" | "required";
   parse(raw: RawOptions, positionals: string[], transport: Transport): ParsedCommand<C, R, T, P>;
 }
+
 function defineCommand<
   const C extends string,
   const R extends CommandRoute,
@@ -281,9 +313,11 @@ function defineCommand<
     },
   };
 }
+
 function emptyParameters(): { params?: never } {
   return {};
 }
+
 export const commands = [
   defineCommand("auth login", {
     route: "auth",
@@ -620,9 +654,11 @@ type SessionParams<M extends "sessions.snapshot" | "sessions.send" | "sessions.r
   RpcParams<M>,
   "workspaceId" | "sessionId"
 >;
+
 type WithoutTarget<T> = T extends { workspaceId: string; sessionId: string }
   ? Omit<T, "workspaceId" | "sessionId">
   : never;
+
 export type WaitParameters =
   | { mode: "exit"; timeoutMs: number; tail?: number; attrs?: boolean }
   | Exclude<WithoutTarget<RpcParams<"sessions.wait">>, { mode: "state" }>
@@ -630,13 +666,19 @@ export type WaitParameters =
   | { mode: "contains"; contains: string; timeoutMs: number; tail?: number; attrs?: boolean };
 
 function filePath(value: string | undefined): string | undefined {
-  if (value === undefined) return undefined;
+  if (value === undefined) {
+    return undefined;
+  }
+
   const path = string(value, "PATH");
-  if (posix.isAbsolute(path) || path.split("/").includes(".."))
+
+  if (posix.isAbsolute(path) || path.split("/").includes("..")) {
     throw new AppError(
       "invalid_argument",
       "PATH must be relative to the workspace without .. segments",
     );
+  }
+
   return posix.normalize(path).replace(/\/$/, "") || ".";
 }
 
@@ -644,8 +686,10 @@ function optionValue<T>(name: string, parseValue: () => T): T {
   try {
     return parseValue();
   } catch (error) {
-    if (error instanceof AppError)
+    if (error instanceof AppError) {
       throw new AppError(error.code, `--${name}: ${error.message}`, error.details);
+    }
+
     throw error;
   }
 }
@@ -656,26 +700,37 @@ function numberOption(
   name: string,
   parseValue: (value: unknown) => number,
 ): number | undefined;
+
 function numberOption(
   value: string | undefined,
   name: string,
   parseValue: (value: unknown) => number,
 ): number | undefined {
-  if (value === undefined) return undefined;
-  if (!/^\d+$/.test(value))
+  if (value === undefined) {
+    return undefined;
+  }
+
+  if (!/^\d+$/.test(value)) {
     throw new AppError("invalid_argument", `--${name} must contain only decimal digits`);
+  }
+
   return optionValue(name, () => parseValue(Number(value)));
 }
 
 function positionParts(value: string): { epoch: string; seq: number } {
   const match = /^([^:]+):(\d+)$/.exec(value);
-  if (!match) throw new AppError("invalid_argument", "Expected a position in EPOCH:SEQ format");
+
+  if (!match) {
+    throw new AppError("invalid_argument", "Expected a position in EPOCH:SEQ format");
+  }
+
   return { epoch: match[1]!, seq: Number(match[2]) };
 }
 
 function inputPosition(value: string): ReturnType<typeof parseInputPosition> {
   return optionValue("if-input", () => {
     const { epoch, seq } = positionParts(value);
+
     return parseInputPosition({ epoch, inputSeq: seq });
   });
 }
@@ -688,32 +743,49 @@ type ParsedArguments = ReturnType<
     tokens: true;
   }>
 >;
+
 function parseArguments(argv: string[]): ParsedArguments {
   let parsed;
+
   try {
     parsed = parseArgs({ args: argv, options, allowPositionals: true, tokens: true });
   } catch (error) {
     throw new AppError("invalid_argument", error instanceof Error ? error.message : String(error));
   }
+
   return parsed;
 }
 
 type RawOptions = ParsedArguments["values"];
 
 function parseSend(raw: RawOptions): SessionParams<"sessions.send"> {
-  if (raw.key !== undefined && raw.enter)
+  if (raw.key !== undefined && raw.enter) {
     throw new AppError("invalid_argument", "--enter cannot be combined with --key");
+  }
+
   const inputs: RpcParams<"sessions.send">["input"][] = [];
-  if (raw.key !== undefined)
+
+  if (raw.key !== undefined) {
     inputs.push({ type: "key", key: optionValue("key", () => parseTerminalKey(raw.key)) });
-  if (raw.paste !== undefined) inputs.push({ type: "paste", text: raw.paste, enter: raw.enter });
-  if (raw.text !== undefined) inputs.push({ type: "text", text: raw.text, enter: raw.enter });
+  }
+
+  if (raw.paste !== undefined) {
+    inputs.push({ type: "paste", text: raw.paste, enter: raw.enter });
+  }
+
+  if (raw.text !== undefined) {
+    inputs.push({ type: "text", text: raw.text, enter: raw.enter });
+  }
+
   const input = inputs[0];
-  if (inputs.length !== 1 || !input)
+
+  if (inputs.length !== 1 || !input) {
     throw new AppError(
       "invalid_argument",
       "send requires exactly one of --text, --paste, or --key",
     );
+  }
+
   return {
     input,
     ifInput: raw["if-input"] === undefined ? undefined : inputPosition(raw["if-input"]),
@@ -722,23 +794,29 @@ function parseSend(raw: RawOptions): SessionParams<"sessions.send"> {
 }
 
 function observationTimeout(value: unknown): number {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1)
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) {
     throw new AppError(
       "invalid_argument",
       "Observation timeout must be a positive safe integer in ms",
     );
+  }
+
   return value;
 }
 
 function parseWait(raw: RawOptions): WaitParameters {
   if (raw.state !== undefined || raw.contains !== undefined) {
-    if (raw.state !== undefined && raw.contains !== undefined)
+    if (raw.state !== undefined && raw.contains !== undefined) {
       throw new AppError("invalid_argument", "--state cannot be combined with --contains");
-    if (raw.mode !== undefined || raw["quiet-ms"] !== undefined)
+    }
+
+    if (raw.mode !== undefined || raw["quiet-ms"] !== undefined) {
       throw new AppError(
         "invalid_argument",
         "--state and --contains cannot use --mode or --quiet-ms",
       );
+    }
+
     const observation = {
       tail: numberOption(raw.tail, "tail", parseTerminalTail),
       attrs: raw.attrs,
@@ -746,15 +824,19 @@ function parseWait(raw: RawOptions): WaitParameters {
         numberOption(raw["timeout-ms"], "timeout-ms", observationTimeout) ??
         defaultCliObservationTimeoutMs,
     };
+
     if (raw.contains !== undefined) {
-      if (raw.after !== undefined)
+      if (raw.after !== undefined) {
         throw new AppError("invalid_argument", "--contains cannot use --after");
+      }
+
       return {
         mode: "contains" as const,
         contains: string(raw.contains, "--contains"),
         ...observation,
       };
     }
+
     return {
       mode: "state" as const,
       states: optionValue("state", () =>
@@ -769,11 +851,16 @@ function parseWait(raw: RawOptions): WaitParameters {
       ...observation,
     };
   }
+
   if (raw.mode === undefined) {
-    if (raw.after !== undefined)
+    if (raw.after !== undefined) {
       throw new AppError("invalid_argument", "--after requires --mode change or --state");
-    if (raw["quiet-ms"] !== undefined)
+    }
+
+    if (raw["quiet-ms"] !== undefined) {
       throw new AppError("invalid_argument", "--quiet-ms requires --mode quiet");
+    }
+
     return {
       mode: "exit",
       timeoutMs:
@@ -782,25 +869,36 @@ function parseWait(raw: RawOptions): WaitParameters {
       ...parseScreen(raw),
     };
   }
+
   const mode = optionValue("mode", () => parseTerminalWaitMode(raw.mode));
+
   const observation = {
     ...parseScreen(raw),
     timeoutMs: numberOption(raw["timeout-ms"], "timeout-ms", parseTerminalTimeoutMs),
   };
+
   if (mode === "change") {
-    if (raw.after === undefined)
+    if (raw.after === undefined) {
       throw new AppError("invalid_argument", "--mode change requires --after EPOCH:SEQ");
-    if (raw["quiet-ms"] !== undefined)
+    }
+
+    if (raw["quiet-ms"] !== undefined) {
       throw new AppError("invalid_argument", "--quiet-ms cannot be combined with --mode change");
+    }
+
     const after = raw.after;
+
     return {
       ...observation,
       mode,
       after: optionValue("after", () => parseTerminalPosition(positionParts(after))),
     };
   }
-  if (raw.after !== undefined)
+
+  if (raw.after !== undefined) {
     throw new AppError("invalid_argument", "--after requires --mode change");
+  }
+
   return {
     ...observation,
     mode,
@@ -809,8 +907,10 @@ function parseWait(raw: RawOptions): WaitParameters {
 }
 
 function parseResize(raw: RawOptions): SessionParams<"sessions.resize"> {
-  if (raw.cols === undefined || raw.rows === undefined)
+  if (raw.cols === undefined || raw.rows === undefined) {
     throw new AppError("invalid_argument", "resize requires --cols and --rows");
+  }
+
   return {
     cols: numberOption(raw.cols, "cols", parseTerminalCols),
     rows: numberOption(raw.rows, "rows", parseTerminalRows),
@@ -821,24 +921,30 @@ function parseResize(raw: RawOptions): SessionParams<"sessions.resize"> {
 function parseScreen(raw: RawOptions): SessionParams<"sessions.snapshot"> {
   return { tail: numberOption(raw.tail, "tail", parseTerminalTail), attrs: raw.attrs };
 }
+
 function parseCreate(raw: RawOptions): {
   params: Omit<RpcParams<"sessions.create">, "workspaceId">;
   wait?: boolean;
   observation: { timeoutMs: number; tail?: number; attrs?: boolean };
 } {
-  if (raw.command !== undefined && raw.shortcut !== undefined)
+  if (raw.command !== undefined && raw.shortcut !== undefined) {
     throw new AppError("invalid_argument", "--command cannot be combined with --shortcut");
+  }
+
   const observation = {
     ...parseScreen(raw),
     timeoutMs: numberOption(raw["timeout-ms"], "timeout-ms", observationTimeout),
   };
+
   if (
     !raw.wait &&
     (observation.timeoutMs !== undefined ||
       observation.tail !== undefined ||
       observation.attrs !== undefined)
-  )
+  ) {
     throw new AppError("invalid_argument", "--timeout-ms, --tail and --attrs require --wait");
+  }
+
   return {
     params: { name: raw.name, shortcutId: raw.shortcut, command: raw.command },
     wait: raw.wait,
@@ -848,9 +954,11 @@ function parseCreate(raw: RawOptions): {
     },
   };
 }
+
 function parseDownload(raw: RawOptions, positionals: string[]): { path: string; output: string } {
   return { path: string(filePath(positionals[2]), "PATH"), output: string(raw.output, "--output") };
 }
+
 function parseUpload(
   raw: RawOptions,
   positionals: string[],
@@ -872,57 +980,91 @@ export function parse(argv: string[], transport: Transport = "remote"): CommandP
     throw CliInputError.from(error);
   }
 }
+
 function parseCommand(argv: string[], transport: Transport): CommandPlan {
   const entry = cliEntries[transport];
   const normalized = argv.length === 1 && argv[0] === entry.rootHelpAlias ? ["--help"] : argv;
   const { values: raw, positionals, tokens } = parseArguments(normalized);
+
   const definition = commands.find((entry) => {
-    if (!entry.transports.includes(transport)) return false;
+    if (!entry.transports.includes(transport)) {
+      return false;
+    }
+
     const command = entry.positional
       ? positionals.slice(0, entry.name.split(" ").length)
       : positionals;
+
     return command.join(" ") === entry.name;
   });
+
   const requestedCommand = definition?.name ?? positionals.join(" ");
-  if (raw.help && raw.version)
+
+  if (raw.help && raw.version) {
     throw new AppError("invalid_argument", "--help cannot be combined with --version");
-  if (raw.version && entry.versionAlone && argv.length !== 1)
+  }
+
+  if (raw.version && entry.versionAlone && argv.length !== 1) {
     throw new AppError("invalid_argument", "--version must be used by itself");
-  if (raw.help || argv.length === 0) return { command: "help", requestedCommand };
-  if (raw.version && !positionals.length) return { command: "version" };
-  if (!definition)
+  }
+
+  if (raw.help || argv.length === 0) {
+    return { command: "help", requestedCommand };
+  }
+
+  if (raw.version && !positionals.length) {
+    return { command: "version" };
+  }
+
+  if (!definition) {
     throw new AppError(
       "invalid_argument",
       `Unknown command: ${requestedCommand || "(none)"}. Use --help.`,
     );
+  }
+
   const seen = new Set<OptionName>();
+
   for (const token of tokens) {
-    if (token.kind !== "option") continue;
-    if (seen.has(token.name))
+    if (token.kind !== "option") {
+      continue;
+    }
+
+    if (seen.has(token.name)) {
       throw new AppError("invalid_argument", `--${token.name} may only be specified once`);
+    }
+
     seen.add(token.name);
     if (
       token.name !== "json" &&
       !definition.options.includes(token.name) &&
       !definition.target.options[transport].includes(token.name)
-    )
+    ) {
       throw new AppError(
         "invalid_argument",
         `--${token.name} is not valid for ${requestedCommand}`,
       );
+    }
   }
+
   if (
     definition.positional === "optional" &&
     positionals.length > definition.name.split(" ").length + 1
-  )
+  ) {
     throw new AppError("invalid_argument", `${definition.name} accepts at most one PATH`);
+  }
+
   if (
     definition.positional === "required" &&
     positionals.length !== definition.name.split(" ").length + 1
-  )
+  ) {
     throw new AppError("invalid_argument", `${definition.name} requires exactly one PATH`);
-  if (definition.json === false && raw.json)
+  }
+
+  if (definition.json === false && raw.json) {
     throw new AppError("invalid_argument", `${definition.name} does not accept --json`);
+  }
+
   return definition.parse(raw, positionals, transport);
 }
 
@@ -930,28 +1072,44 @@ export function help(command = "", transport: Transport = "remote"): string {
   const available: [string, CommandHelp][] = commands
     .filter((definition) => definition.transports.includes(transport))
     .map((definition) => [definition.name, definition]);
-  if (transport === "local") available.push(...Object.entries(scheduleCommands));
+
+  if (transport === "local") {
+    available.push(...Object.entries(scheduleCommands));
+  }
+
   const entry = cliEntries[transport];
   const title = entry.launcher;
   const exact = available.find(([name]) => name === command);
+
   if (exact) {
-    if (command.startsWith("schedule ")) return scheduleHelp(command.slice(9));
+    if (command.startsWith("schedule ")) {
+      return scheduleHelp(command.slice(9));
+    }
+
     const definition = exact[1];
     const selection = commands.find((definition) => definition.name === command)?.target;
     const target = selection?.help?.[transport] ?? "";
+
     const details =
       transport === "local" ? (definition.localDetails ?? definition.details) : definition.details;
+
     const formatHelp =
       definition.json === false
         ? "\n--json is not supported. Help works offline.\n"
         : "\nUse --json for structured results. Help works offline.\n";
+
     const syntax =
       typeof definition.syntax === "string" ? definition.syntax : definition.syntax[transport];
+
     return syntax + "\n" + target + details + formatHelp;
   }
-  if (command && !available.some(([name]) => name.startsWith(command + " ")))
+
+  if (command && !available.some(([name]) => name.startsWith(command + " "))) {
     throw new CliInputError("invalid_argument", `Unknown command: ${command}. Use --help.`);
+  }
+
   const lines = available.filter(([name]) => !command || name.startsWith(command + " "));
+
   return `Agent workflows: run ${title} guide.
 Kiteline — ${entry.description}
 

@@ -61,23 +61,39 @@ export function restoreFileSearch(
   connection: { generation?: number; deviceAvailable: boolean },
 ): FileSearchState {
   const submission = state.submission;
-  if (!submission) return state;
+
+  if (!submission) {
+    return state;
+  }
+
   const connectionChanged =
     connection.generation !== undefined &&
     submission.connectionGeneration !== connection.generation;
+
   const deviceReturned = connection.deviceAvailable && submission.status === "unavailable";
-  if (!connectionChanged && !deviceReturned) return state;
+
+  if (!connectionChanged && !deviceReturned) {
+    return state;
+  }
+
   return { ...state, submission: { ...submission, status: "pending" } };
 }
 
 export function recoverFileSearch(state: FileSearchState): FileSearchState {
-  if (!state.submission) return state;
+  if (!state.submission) {
+    return state;
+  }
+
   state.submission.status = "pending";
+
   return { ...state };
 }
 
 export function resumeUnavailableFileSearch(state: FileSearchState): FileSearchState {
-  if (state.submission?.status !== "unavailable") return state;
+  if (state.submission?.status !== "unavailable") {
+    return state;
+  }
+
   return recoverFileSearch(state);
 }
 

@@ -29,11 +29,13 @@ export function TerminalSettings({ device, onClose }: { device: Device; onClose:
   const [history, setHistory] = useState(
     String(device.snapshot?.settings.historyLines ?? defaultTerminalHistoryLines),
   );
+
   const [shortcuts, setShortcuts] = useState(device.snapshot?.shortcuts ?? []);
   const [editing, setEditing] = useState<RpcParams<"shortcuts.put">>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
   const [saved, setSaved] = useState(false);
+
   async function operation(action: () => Promise<void>) {
     setBusy(true);
     setError(undefined);
@@ -47,16 +49,21 @@ export function TerminalSettings({ device, onClose }: { device: Device; onClose:
       setBusy(false);
     }
   }
+
   const disabled = busy || device.status !== "online";
+
   function editShortcut(value: RpcParams<"shortcuts.put">) {
     setEditing(value);
     setSaved(false);
   }
+
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !busy) onClose();
+        if (!open && !busy) {
+          onClose();
+        }
       }}
     >
       <DialogContent>
@@ -68,6 +75,7 @@ export function TerminalSettings({ device, onClose }: { device: Device; onClose:
             className="flex flex-wrap items-end gap-2"
             onSubmit={(event) => {
               event.preventDefault();
+
               void operation(async () => {
                 await rpc(device.id, "settings.update", { historyLines: Number(history) });
               });
@@ -132,7 +140,9 @@ export function TerminalSettings({ device, onClose }: { device: Device; onClose:
                       void operation(async () => {
                         await rpc(device.id, "shortcuts.remove", { id: shortcut.id });
                         setShortcuts((items) => items.filter((item) => item.id !== shortcut.id));
-                        if (editing?.id === shortcut.id) setEditing(undefined);
+                        if (editing?.id === shortcut.id) {
+                          setEditing(undefined);
+                        }
                       })
                     }
                   >
@@ -146,12 +156,15 @@ export function TerminalSettings({ device, onClose }: { device: Device; onClose:
                 className="mt-4 space-y-3"
                 onSubmit={(event) => {
                   event.preventDefault();
+
                   void operation(async () => {
                     const result = await rpc(device.id, "shortcuts.put", editing);
+
                     setShortcuts((items) => [
                       ...items.filter((item) => item.id !== result.id),
                       result,
                     ]);
+
                     setEditing(undefined);
                   });
                 }}

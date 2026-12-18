@@ -16,6 +16,7 @@ export function GitFilePath({
   title?: string;
 }) {
   const split = path.lastIndexOf("/");
+
   return (
     <span className="flex min-w-0 flex-1 items-center gap-2" title={title}>
       <FileIcon path={path} />
@@ -61,6 +62,7 @@ export function GitViewHeader({
   onCreateBranch?: () => void;
 }): ReactElement {
   const { t, i18n } = useTranslation();
+
   return (
     <div
       className={`flex min-h-9 shrink-0 items-center gap-1 border-b border-border px-2 text-xs max-desk:min-h-11 ${onToggle ? "bg-muted" : ""}`}

@@ -58,52 +58,79 @@ export function createDirectoryPages({
 
   function publish(next: Record<string, DirectoryPage>): void {
     pages = next;
-    for (const listener of listeners) listener();
+    for (const listener of listeners) {
+      listener();
+    }
   }
 
   function trackCleanup(read: DirectoryRead, pending: Promise<unknown>): void {
     const cleanup = read.cleanup;
+
     const settled = pending.then(
       () => undefined,
       () => undefined,
     );
+
     cleanup.add(settled);
     void settled.then(() => cleanup.delete(settled));
   }
 
   function release(path: string, cursor: string | undefined): void {
     const read = reads.get(path);
-    if (!cursor) return;
+
+    if (!cursor) {
+      return;
+    }
+
     const closing = releaseCursor(deviceId, "directory", cursor);
-    if (read) trackCleanup(read, closing);
+
+    if (read) {
+      trackCleanup(read, closing);
+    }
   }
 
   function takeReadCursor(request: ReadRequest): string | undefined {
     const cursor = request.cursor;
+
     request.cursor = undefined;
+
     return cursor;
   }
 
   function withoutCursors(match: (path: string) => boolean): Record<string, DirectoryPage> {
     const next = { ...pages };
+
     for (const [path, page] of Object.entries(pages)) {
-      if (!match(path) || !page.cursor) continue;
+      if (!match(path) || !page.cursor) {
+        continue;
+      }
+
       release(path, page.cursor);
       next[path] = { ...page, cursor: undefined };
     }
+
     return next;
   }
 
   function cancelOwned(path: string, read: DirectoryRead): void {
     const request = read.request;
+
     read.request = undefined;
     if (request) {
-      if (request.firstPage) trackCleanup(read, request.firstPage);
+      if (request.firstPage) {
+        trackCleanup(read, request.firstPage);
+      }
+
       release(path, takeReadCursor(request));
     }
+
     read.continuation = undefined;
     const next = withoutCursors((entry) => entry === path);
-    if (next[path]) next[path] = { ...next[path], busy: false };
+
+    if (next[path]) {
+      next[path] = { ...next[path], busy: false };
+    }
+
     publish(next);
   }
 
@@ -123,7 +150,11 @@ export function createDirectoryPages({
 
   function getRead(path: string): DirectoryRead {
     const existing = reads.get(path);
-    if (existing) return existing;
+
+    if (existing) {
+      return existing;
+    }
+
     const read: DirectoryRead = {
       handle: readController.register({
         enabled: false,
@@ -131,14 +162,21 @@ export function createDirectoryPages({
       }),
       cleanup: new Set(),
     };
+
     reads.set(path, read);
     updateDirectoryRead(path, read, { enabled: false });
+
     read.handle.subscribe(() => {
       const state = read.handle.snapshot();
       const page = pages[path];
-      if (!page || (page.busy === state.busy && page.error === state.error)) return;
+
+      if (!page || (page.busy === state.busy && page.error === state.error)) {
+        return;
+      }
+
       publish({ ...pages, [path]: { ...page, busy: state.busy, error: state.error } });
     });
+
     return read;
   }
 
@@ -147,6 +185,7 @@ export function createDirectoryPages({
       signal.throwIfAborted();
       await Promise.all(read.cleanup);
     }
+
     signal.throwIfAborted();
   }
 
@@ -157,35 +196,48 @@ export function createDirectoryPages({
       { workspaceId, path, cursor: request.cursor },
       signal,
     );
-    if (!request.cursor) request.firstPage = page;
+
+    if (!request.cursor) {
+      request.firstPage = page;
+    }
+
     return page;
   }
 
   async function readListing(path: string, read: DirectoryRead, io: ReadIO): Promise<void> {
-    if (io.recovered) read.cleanup = new Set();
+    if (io.recovered) {
+      read.cleanup = new Set();
+    }
+
     await waitForCleanup(read, io.signal);
     const request: ReadRequest = {};
     const initialPages = pages;
     const previous = pages[path]?.listing;
     const continuation = read.continuation;
+
     read.continuation = undefined;
     read.request = request;
     let items: Entry[] = [];
     let minimum = Math.max(previous?.entries.items.length ?? 0, read.minimum ?? 0);
     let appending = !!continuation && pages[path]?.cursor === continuation;
+
     if (appending) {
       request.cursor = continuation;
       items = previous?.entries.items.slice() ?? [];
       publish({ ...pages, [path]: { ...pages[path]!, cursor: undefined } });
     } else {
       const next = withoutCursors((entry) => entry === path);
+
       publish({
         ...next,
         [path]: { ...next[path], busy: true, error: read.handle.snapshot().error },
       });
+
       await waitForCleanup(read, io.signal);
     }
+
     let result: FileListing;
+
     while (true) {
       try {
         result = await list(path, request, io.signal);
@@ -194,19 +246,29 @@ export function createDirectoryPages({
           io.signal.throwIfAborted();
         }
       } catch (error) {
-        if (io.signal.aborted) throw error;
+        if (io.signal.aborted) {
+          throw error;
+        }
+
         const failure = classifyReadFailure(error);
+
         if (appending && failure.cursor === "not-forwarded") {
           const cursor = takeReadCursor(request);
+
           read.request = undefined;
           io.commit(() => publish({ ...pages, [path]: { ...pages[path]!, cursor } }));
           throw error;
         }
+
         const cursor = takeReadCursor(request);
-        if (cursor && failure.cursor !== "closed" && failure.cursor !== "expired")
+
+        if (cursor && failure.cursor !== "closed" && failure.cursor !== "expired") {
           release(path, cursor);
+        }
+
         // A rejected request ID rebuilds paging; the directory dialog keeps its current page.
         const restart = failure.cursor === "expired" || failure.cursor === "request-id-conflict";
+
         if (appending && restart) {
           appending = false;
           items = [];
@@ -214,29 +276,43 @@ export function createDirectoryPages({
           read.minimum = undefined;
           continue;
         }
+
         read.request = undefined;
         throw error;
       }
+
       request.cursor = result.entries.nextCursor;
       items.push(...result.entries.items);
-      if (appending || items.length >= minimum || !request.cursor) break;
+      if (appending || items.length >= minimum || !request.cursor) {
+        break;
+      }
     }
+
     const listing: LoadedListing = {
       ...result,
       entries: { items: items.sort(compareEntries), truncated: result.entries.truncated },
     };
+
     const alias = result.path !== path;
     const initial = initialPages[result.path];
+
     const replace =
       !alias || (pages[result.path] === initial && !reads.get(result.path)?.handle.snapshot().busy);
+
     if (alias && replace) {
       publish(withoutCursors((entry) => entry === result.path));
       const canonical = reads.get(result.path);
-      if (canonical) await waitForCleanup(canonical, io.signal);
+
+      if (canonical) {
+        await waitForCleanup(canonical, io.signal);
+      }
     }
+
     io.signal.throwIfAborted();
     const cursor = takeReadCursor(request);
+
     read.request = undefined;
+
     io.commit(() => {
       if (
         alias &&
@@ -246,39 +322,68 @@ export function createDirectoryPages({
       ) {
         release(path, cursor);
         const next = withoutCursors((entry) => entry === path);
+
         delete next[path];
         publish(next);
         onResolved?.(path, result.path);
+
         return;
       }
+
       const next = { ...pages };
+
       delete next[path];
       read.minimum = undefined;
-      if (alias) getRead(result.path);
+      if (alias) {
+        getRead(result.path);
+      }
+
       publish({ ...next, [result.path]: { listing, cursor, busy: false } });
       onListed(listing);
-      if (alias) onResolved?.(path, result.path);
+      if (alias) {
+        onResolved?.(path, result.path);
+      }
     });
   }
 
   async function load(path: string, mode: DirectoryReadMode, scope?: AbortSignal): Promise<void> {
-    if (!enabled || scope?.aborted) return;
-    const read = getRead(path);
-    if (mode === "append" && read.handle.snapshot().busy) return;
-    if (mode === "background" && read.handle.snapshot().busy) {
-      read.handle.queueRefresh();
+    if (!enabled || scope?.aborted) {
       return;
     }
+
+    const read = getRead(path);
+
+    if (mode === "append" && read.handle.snapshot().busy) {
+      return;
+    }
+
+    if (mode === "background" && read.handle.snapshot().busy) {
+      read.handle.queueRefresh();
+
+      return;
+    }
+
     if (mode === "append") {
       const page = pages[path];
+
       read.minimum = (page?.listing?.entries.items.length ?? 0) + 1;
-      if (read.handle.enabled) read.continuation = page?.cursor;
-    } else if (mode === "refresh") read.minimum = undefined;
+      if (read.handle.enabled) {
+        read.continuation = page?.cursor;
+      }
+    } else if (mode === "refresh") {
+      read.minimum = undefined;
+    }
+
     const stop = (): void => read.handle.stop();
+
     scope?.addEventListener("abort", stop, { once: true });
     try {
-      if (!read.handle.enabled) updateDirectoryRead(path, read, { enabled: true });
-      else await read.handle.refresh();
+      if (!read.handle.enabled) {
+        updateDirectoryRead(path, read, { enabled: true });
+      } else {
+        await read.handle.refresh();
+      }
+
       await read.handle.idle();
     } finally {
       scope?.removeEventListener("abort", stop);
@@ -287,20 +392,33 @@ export function createDirectoryPages({
 
   function setActive(active: boolean, paths: readonly string[] = []): void {
     enabled = active;
-    if (active) for (const path of paths) getRead(path);
-    for (const [path, read] of reads)
+    if (active) {
+      for (const path of paths) {
+        getRead(path);
+      }
+    }
+
+    for (const [path, read] of reads) {
       updateDirectoryRead(path, read, { enabled: active && paths.includes(path) });
-    if (!active && Object.values(pages).some((page) => page.cursor))
+    }
+
+    if (!active && Object.values(pages).some((page) => page.cursor)) {
       publish(withoutCursors(() => true));
+    }
   }
 
   function forget(path: string): void {
     for (const [key, read] of reads) {
-      if (!isWithin(key, path)) continue;
+      if (!isWithin(key, path)) {
+        continue;
+      }
+
       updateDirectoryRead(key, read, { enabled: false });
       read.minimum = undefined;
     }
+
     const next = withoutCursors((key) => isWithin(key, path));
+
     publish(Object.fromEntries(Object.entries(next).filter(([key]) => !isWithin(key, path))));
   }
 
@@ -308,6 +426,7 @@ export function createDirectoryPages({
     snapshot: () => pages,
     subscribe(listener: () => void): () => void {
       listeners.add(listener);
+
       return () => listeners.delete(listener);
     },
     load,
@@ -315,17 +434,25 @@ export function createDirectoryPages({
     setActive,
     refresh(): void {
       for (const read of reads.values()) {
-        if (!read.handle.enabled) continue;
+        if (!read.handle.enabled) {
+          continue;
+        }
+
         read.minimum = undefined;
         void read.handle.refresh();
       }
     },
     queueRefresh(): void {
-      for (const read of reads.values()) read.handle.queueRefresh();
+      for (const read of reads.values()) {
+        read.handle.queueRefresh();
+      }
     },
     dispose(): void {
       setActive(false);
-      for (const read of reads.values()) read.handle.detach();
+      for (const read of reads.values()) {
+        read.handle.detach();
+      }
+
       reads.clear();
     },
   };

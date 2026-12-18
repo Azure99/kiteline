@@ -23,12 +23,15 @@ class ObservationDeadline {
   constructor(timeoutMs: number) {
     this.at = Date.now() + timeoutMs;
   }
+
   get expired(): boolean {
     return Date.now() >= this.at;
   }
+
   get segmentEnd(): number {
     return Math.min(this.at, Date.now() + maxTerminalTimeoutMs);
   }
+
   get segmentMs(): number {
     return Math.max(1, this.segmentEnd - Date.now());
   }
@@ -50,19 +53,39 @@ export async function waitForText(
   const deadline = new ObservationDeadline(timeoutMs);
   let lastPollAt = Date.now();
   const initial = await snapshot();
-  if ("reason" in initial && initial.reason === "ended") return initial;
-  if (!("screen" in initial))
+
+  if ("reason" in initial && initial.reason === "ended") {
+    return initial;
+  }
+
+  if (!("screen" in initial)) {
     throw new AppError("io_error", "Initial snapshot did not contain a screen");
+  }
+
   let screen = initial;
+
   for (;;) {
-    if (containsText(screen, text)) return { reason: "matched", snapshot: screen };
+    if (containsText(screen, text)) {
+      return { reason: "matched", snapshot: screen };
+    }
+
     const nextPollAt = Math.min(lastPollAt + containsPollIntervalMs, deadline.at);
-    while (Date.now() < nextPollAt)
+
+    while (Date.now() < nextPollAt) {
       await new Promise((resolve) => setTimeout(resolve, nextPollAt - Date.now()));
-    if (deadline.expired) return { reason: "timeout", snapshot: screen };
+    }
+
+    if (deadline.expired) {
+      return { reason: "timeout", snapshot: screen };
+    }
+
     lastPollAt = Date.now();
     const reply = await change(screen.position, deadline.segmentMs);
-    if (reply.reason === "reset" || reply.reason === "ended") return reply;
+
+    if (reply.reason === "reset" || reply.reason === "ended") {
+      return reply;
+    }
+
     screen = reply.snapshot;
   }
 }
@@ -74,17 +97,24 @@ export async function waitForProgramState(
 ): Promise<ScreenWaitResult> {
   const deadline = new ObservationDeadline(timeoutMs);
   let cursor = after;
+
   for (;;) {
     const reply = await wait(cursor, deadline.segmentMs);
-    if (reply.reason !== "timeout" || deadline.expired) return reply;
+
+    if (reply.reason !== "timeout" || deadline.expired) {
+      return reply;
+    }
+
     cursor = reply.snapshot.position;
   }
 }
 
 type ObservationCommand = "terminal snapshot" | "terminal send" | "terminal wait";
+
 type ObservationPlan = {
   [Command in ObservationCommand]: Omit<Extract<TerminalPlan, { command: Command }>, "target">;
 }[ObservationCommand];
+
 export interface TerminalObserverRpc {
   snapshot(
     params: RpcParams<"sessions.snapshot">,
@@ -93,6 +123,7 @@ export interface TerminalObserverRpc {
   send(params: RpcParams<"sessions.send">): Promise<RpcResult<"sessions.send">>;
   wait(params: RpcParams<"sessions.wait">): Promise<RpcResult<"sessions.wait">>;
 }
+
 type SessionTarget = Pick<RpcParams<"sessions.send">, "workspaceId" | "sessionId">;
 
 export async function waitForTerminalEnd(
@@ -102,8 +133,10 @@ export async function waitForTerminalEnd(
 ): Promise<ScreenWaitResult> {
   const deadline = new ObservationDeadline(options.timeoutMs);
   let cursor: TerminalPosition | undefined;
+
   for (;;) {
     const segmentEnd = deadline.segmentEnd;
+
     try {
       const reply = await rpc.wait({
         ...target,
@@ -114,19 +147,34 @@ export async function waitForTerminalEnd(
         tail: options.tail,
         attrs: options.attrs,
       });
-      if (reply.reason === "ended") return reply;
-      if (deadline.expired) return { reason: "timeout", snapshot: reply.snapshot };
+
+      if (reply.reason === "ended") {
+        return reply;
+      }
+
+      if (deadline.expired) {
+        return { reason: "timeout", snapshot: reply.snapshot };
+      }
+
       cursor = reply.snapshot.position;
     } catch (error) {
       if (
         !(error instanceof AppError || error instanceof ApiError) ||
         error.code !== "recording_unavailable"
-      )
+      ) {
         throw error;
+      }
+
       cursor = undefined;
-      if (deadline.expired) throw error;
+      if (deadline.expired) {
+        throw error;
+      }
+
       const remaining = segmentEnd - Date.now();
-      if (remaining > 0) await new Promise<void>((resolve) => setTimeout(resolve, remaining));
+
+      if (remaining > 0) {
+        await new Promise<void>((resolve) => setTimeout(resolve, remaining));
+      }
     }
   }
 }
@@ -138,44 +186,56 @@ export async function observeTerminalCommand(
   context: { entry: Transport; continuation?: string } = { entry: "remote" },
 ): Promise<void> {
   const { entry, continuation } = context;
-  if (plan.command === "terminal snapshot")
+
+  if (plan.command === "terminal snapshot") {
     return writeScreenResult(await rpc.snapshot({ ...target, ...plan.params }), {
       json: plan.json,
       attrs: plan.params.attrs,
     });
+  }
+
   if (plan.command === "terminal send") {
     const reply = await rpc.send({ ...target, ...plan.params });
+
     return writeResult(
       reply,
       `Input handled.\nbefore=${reply.before.epoch}:${reply.before.seq}\ninput=${reply.input.epoch}:${reply.input.inputSeq}`,
       { json: plan.json },
     );
   }
+
   const params = plan.params;
+
   if (params.mode === "exit") {
     const reply = await waitForTerminalEnd(target, rpc, params);
+
     return writeScreenResult(reply, {
       json: plan.json,
       attrs: params.attrs,
       verification: reply.reason === "timeout" ? continuation : undefined,
     });
   }
+
   if (params.mode === "state") {
     const { timeoutMs, after, ...observation } = params;
+
     const reply = await waitForProgramState(
       (cursor, segmentMs) =>
         rpc.wait({ ...target, ...observation, after: cursor, timeoutMs: segmentMs }),
       after,
       timeoutMs,
     );
+
     return writeScreenResult(reply, {
       json: plan.json,
       attrs: params.attrs,
       verification: reply.reason === "timeout" ? continuation : undefined,
     });
   }
+
   if (params.mode === "contains") {
     const { tail, attrs, contains, timeoutMs } = params;
+
     const reply = await waitForText(
       () =>
         rpc
@@ -190,9 +250,14 @@ export async function observeTerminalCommand(
             ),
           )
           .then((reply) => {
-            if (reply.reason === "ended") return reply;
+            if (reply.reason === "ended") {
+              return reply;
+            }
+
             const screen: TerminalScreen & { reason?: string } = { ...reply };
+
             delete screen.reason;
+
             return screen;
           }),
       (after, segmentMs) =>
@@ -200,13 +265,16 @@ export async function observeTerminalCommand(
       contains,
       timeoutMs,
     );
+
     return writeScreenResult(reply, {
       json: plan.json,
       attrs,
       verification: reply.reason === "timeout" ? continuation : undefined,
     });
   }
+
   const reply = await rpc.wait({ ...target, ...params });
+
   return writeScreenResult(reply, {
     json: plan.json,
     attrs: params.attrs,

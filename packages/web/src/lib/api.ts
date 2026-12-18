@@ -31,20 +31,29 @@ export function errorMessage(
   const code = error instanceof ApiError ? error.code : undefined;
   const outcome = error instanceof ApiError ? error.outcome : undefined;
   let summary = "";
+
   if (outcome !== "unknown") {
-    if (context === "login" && code === "unauthenticated")
+    if (context === "login" && code === "unauthenticated") {
       summary = i18n.t(($) => $.auth.invalidCredentials);
-    else if (code && Object.hasOwn(en.errors, code))
+    } else if (code && Object.hasOwn(en.errors, code)) {
       summary = i18n.t(($) => $.errors[code as keyof typeof en.errors]);
-    else summary = i18n.t(($) => $.errors.requestFailed);
+    } else {
+      summary = i18n.t(($) => $.errors.requestFailed);
+    }
   }
+
   const outcomeMessage =
     outcome === "unknown" || outcome === "partial" ? i18n.t(($) => $.errors[outcome]) : "";
+
   let diagnosticMessage = "";
+
   if (diagnostic || !(error instanceof ApiError)) {
     diagnosticMessage = message;
-    if (code) diagnosticMessage = `[${code}] ${message}`;
+    if (code) {
+      diagnosticMessage = `[${code}] ${message}`;
+    }
   }
+
   return [outcomeMessage, summary, diagnosticMessage].filter(Boolean).join(" ");
 }
 

@@ -17,12 +17,16 @@ export class PrivatePipe {
   private closing?: Promise<void>;
   constructor(name: string, accept: (socket: Socket) => void, failed: (error: unknown) => void) {
     const native = windowsNative();
+
     this.handle = native.pipeStart(name);
+
     this.timer = setInterval(() => {
       try {
         const fd = native.pipePoll(this.handle);
+
         if (fd !== undefined) {
           const connection = socket(fd);
+
           try {
             accept(connection);
           } catch (error) {
@@ -32,6 +36,7 @@ export class PrivatePipe {
         }
       } catch (error) {
         clearInterval(this.timer);
+
         void this.close().then(
           () => failed(error),
           (cleanupError: unknown) =>
@@ -40,10 +45,13 @@ export class PrivatePipe {
       }
     }, 10);
   }
+
   close() {
     return (this.closing ??= (async () => {
       clearInterval(this.timer);
-      while (!windowsNative().pipeStop(this.handle)) await delay(10);
+      while (!windowsNative().pipeStop(this.handle)) {
+        await delay(10);
+      }
     })());
   }
 }
@@ -52,7 +60,11 @@ export async function connectPrivatePipe(name: string, signal: AbortSignal) {
   while (true) {
     signal.throwIfAborted();
     const fd = windowsNative().pipeConnect(name);
-    if (fd !== undefined) return socket(fd);
+
+    if (fd !== undefined) {
+      return socket(fd);
+    }
+
     await delay(10, undefined, { signal });
   }
 }

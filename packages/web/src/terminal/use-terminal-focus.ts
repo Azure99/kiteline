@@ -8,59 +8,88 @@ export function useTerminalFocus(context: string | undefined, workspaceScope: st
   const [error, setError] = useState<"fullscreenFailed" | "fullscreenExitFailed">();
   const pending = useRef(false);
   const previousWorkspaceScope = useRef(workspaceScope);
+
   const exitPreviousContext = useEffectEvent(() => {
-    if (target !== undefined || previousWorkspaceScope.current !== workspaceScope) exit();
+    if (target !== undefined || previousWorkspaceScope.current !== workspaceScope) {
+      exit();
+    }
+
     previousWorkspaceScope.current = workspaceScope;
   });
+
   useLayoutEffect(() => {
     exitPreviousContext();
   }, [context, workspaceScope]);
+
   useEffect(() => {
     const viewport = document.querySelector<HTMLMetaElement>('meta[name="viewport"]')!;
     const original = viewport.content;
+
     const changed = () => {
       const entered = document.fullscreenElement === document.documentElement;
+
       setFullscreen(entered);
-      if (!entered) setTarget(undefined);
+      if (!entered) {
+        setTarget(undefined);
+      }
+
       viewport.content =
         entered && document.documentElement.hasAttribute("data-terminal-active")
           ? `${original}, viewport-fit=auto`
           : original;
     };
+
     document.addEventListener("fullscreenchange", changed);
+
     return () => {
       document.removeEventListener("fullscreenchange", changed);
       viewport.content = original;
     };
   }, []);
+
   const active = context !== undefined && target === context;
+
   const canFullscreen =
     document.fullscreenEnabled === true &&
     typeof document.documentElement.requestFullscreen === "function";
+
   const next: "enterFocus" | "enterFullscreen" | "exitFocus" =
     fullscreen || (active && !canFullscreen)
       ? "exitFocus"
       : active
         ? "enterFullscreen"
         : "enterFocus";
+
   async function toggleFullscreen() {
-    if (pending.current) return;
+    if (pending.current) {
+      return;
+    }
+
     pending.current = true;
     setError(undefined);
     const exiting = document.fullscreenElement === document.documentElement;
+
     try {
-      if (exiting) await document.exitFullscreen();
-      else {
-        if (mobile) setTarget(context);
+      if (exiting) {
+        await document.exitFullscreen();
+      } else {
+        if (mobile) {
+          setTarget(context);
+        }
+
         await document.documentElement.requestFullscreen();
       }
     } catch {
-      if (!exiting && mobile) setTarget(undefined);
+      if (!exiting && mobile) {
+        setTarget(undefined);
+      }
+
       setError(exiting ? "fullscreenExitFailed" : "fullscreenFailed");
     } finally {
       pending.current = false;
     }
   }
+
   function exit() {
     if (document.fullscreenElement === document.documentElement) {
       void toggleFullscreen();
@@ -69,6 +98,7 @@ export function useTerminalFocus(context: string | undefined, workspaceScope: st
       setError(undefined);
     }
   }
+
   function toggle() {
     if (next === "exitFocus") {
       exit();
@@ -79,6 +109,7 @@ export function useTerminalFocus(context: string | undefined, workspaceScope: st
       setError(undefined);
     }
   }
+
   return {
     active,
     fullscreen,

@@ -50,15 +50,21 @@ export function explorerPaths(
   mobile: boolean,
 ): string[] {
   const paths = [path];
-  if (mobile) return paths;
+
+  if (mobile) {
+    return paths;
+  }
+
   for (const entry of pages[path]?.listing?.entries.items ?? []) {
     if (
       entry.path &&
       (entry.kind === "directory" || entry.kind === "symlink") &&
       expanded.has(entry.path)
-    )
+    ) {
       paths.push(...explorerPaths(entry.path, pages, expanded, mobile));
+    }
   }
+
   return paths;
 }
 
@@ -99,8 +105,10 @@ export function FileExplorer({
   const page = pages[path];
   const logicalPath = rootPath && (path === "." ? rootPath : deviceAbsolutePath(rootPath, path));
   const resolvedPath = page?.listing?.resolvedPath;
+
   const normalizeSeparators = (value: string): string =>
     value.replace(/\\/g, "/").replace(/\/$/, "");
+
   const enteredSymlink =
     throughSymlink ||
     !!(
@@ -108,8 +116,10 @@ export function FileExplorer({
       resolvedPath &&
       normalizeSeparators(logicalPath) !== normalizeSeparators(resolvedPath)
     );
+
   const busy = page?.busy ?? active;
   const rowStyle = useMemo(() => ({ paddingLeft: 8 + depth * 14 }), [depth]);
+
   function menuItems(entry: Entry) {
     return (
       <>
@@ -172,12 +182,14 @@ export function FileExplorer({
       </>
     );
   }
+
   return (
     <div aria-busy={busy}>
       {page?.listing?.entries.items.map((entry, index) => {
         const folder = entry.kind === "directory";
         const Icon = folder ? Folder : entry.kind === "symlink" ? Link : File;
         const open = !!entry.path && expanded.has(entry.path);
+
         return (
           <div key={entry.path ?? `invalid-${index}`}>
             <div
@@ -215,8 +227,10 @@ export function FileExplorer({
                           event.metaKey ||
                           event.shiftKey ||
                           folder
-                        )
+                        ) {
                           return;
+                        }
+
                         event.preventDefault();
                         actions.openFile(entry, true);
                       }}
@@ -331,6 +345,7 @@ export function FileExplorer({
       <Menu handle={menuHandle}>
         {({ payload }) => {
           const entry = page?.listing?.entries.items.find((item) => item.path === payload);
+
           return (
             <MenuContent>
               {entry?.path ? (
@@ -382,5 +397,6 @@ function CloseMissingMenu({ handle }: { handle: ReturnType<typeof createMenuHand
   useEffect(() => {
     handle.close();
   }, [handle]);
+
   return null;
 }

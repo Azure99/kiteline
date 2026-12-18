@@ -7,6 +7,7 @@ import { useCopyFeedback } from "../lib/use-copy-feedback";
 export function CliCommand({ command, label }: { command: string; label: string }) {
   const { t } = useTranslation();
   const { copied, copy, error } = useCopyFeedback();
+
   return (
     <div className="space-y-2">
       <pre
@@ -26,6 +27,7 @@ export function CliCommand({ command, label }: { command: string; label: string 
 
 export function CliLogin({ command }: { command: string }) {
   const { t } = useTranslation();
+
   return (
     <div className="space-y-2">
       <p>{t(($) => $.cliSetup.loginHint)}</p>

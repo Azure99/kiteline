@@ -10,11 +10,14 @@ afterEach(() => vi.unstubAllGlobals());
 test("cancelling a branch switch sends no request; confirming sends one", async () => {
   const requests: RpcRequest[] = [];
   const translation = createInstance();
+
   await translation.init({ resources, lng: "en", interpolation: { escapeValue: false } });
   const confirmation = "A program is running in Shell 9.\n\nSwitch to feature anyway?";
   const confirm = vi.fn(() => false);
   const browserWindow = Object.assign(new EventTarget(), { confirm });
+
   vi.stubGlobal("window", browserWindow);
+
   await serveRpc(
     (request, response) => {
       requests.push(request);
@@ -28,13 +31,16 @@ test("cancelling a branch switch sends no request; confirming sends one", async 
         t: translation.t,
         programWarning: "A program is running in Shell 9.",
       };
+
       await switchBranch(options);
       expect(confirm).toHaveBeenCalledExactlyOnceWith(confirmation);
       expect(requests).toEqual([]);
       confirm.mockReturnValue(true);
       const completion = await switchBranch(options);
+
       expect(completion?.outcome).toBe("succeeded");
       expect(confirm).toHaveBeenCalledTimes(2);
+
       expect(requests).toMatchObject([
         {
           method: "git.branch.switch",
@@ -46,8 +52,10 @@ test("cancelling a branch switch sends no request; confirming sends one", async 
           },
         },
       ]);
+
       confirm.mockClear();
       const withoutWarning = await switchBranch({ ...options, programWarning: undefined });
+
       expect(withoutWarning?.outcome).toBe("succeeded");
       expect(confirm).not.toHaveBeenCalled();
       expect(requests).toHaveLength(2);

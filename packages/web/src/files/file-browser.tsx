@@ -134,55 +134,80 @@ export function FileBrowser({
   const previousFolder = useRef(folder);
   const enabled = deviceState.operable;
   const directoryActive = directoryVisible && enabled;
+
   const onListed = useCallback((listing: FileListing) => {
     setSelected((current) => reconcileFileSelection(current, listing));
   }, []);
+
   const onResolved = useCallback(
     (requested: string, actual: string) => {
       const current = currentRoute();
       const target = { deviceId: device.id, workspaceId: workspace.id };
+
       if (
         current.tool !== "files" ||
         !isWorkspaceRoute(current, target) ||
         current.query.folder !== requested
-      )
+      ) {
         return;
+      }
+
       setExpanded((old) => new Set([...old].map((path) => movedPath(path, requested, actual))));
       updateWorkspaceQuery(target, { folder: actual }, { replace: true });
     },
     [device.id, workspace.id],
   );
+
   const { pages, load, forget, source } = useFileBrowser(
     device.id,
     workspace.id,
     onListed,
     onResolved,
   );
+
   const explorerPath = rootTree ? "." : folder;
+
   const shownPaths = useMemo(
     () => explorerPaths(explorerPath, pages, expanded, mobile),
     [explorerPath, pages, expanded, mobile],
   );
+
   useLayoutEffect(
     () => source.setActive(directoryActive, shownPaths),
     [source, directoryActive, shownPaths],
   );
+
   const directoryUnavailable = deviceState.status !== "online" && !pages[explorerPath]?.listing;
+
   useEffect(() => {
     const previous = previousFolder.current;
-    if (previous === folder) return;
+
+    if (previous === folder) {
+      return;
+    }
+
     const returning = mobile && parentPath(previous) === folder;
     const page = pages[folder];
-    if (returning && (!page || page.busy)) return;
+
+    if (returning && (!page || page.busy)) {
+      return;
+    }
+
     previousFolder.current = folder;
-    if (!returning) return;
+    if (!returning) {
+      return;
+    }
+
     // The parent URL cannot identify the child just left; use its existing full path once.
     const row = Array.from(
       list.current?.querySelectorAll<HTMLElement>("[data-entry-path]") ?? [],
     ).find((element) => element.dataset.entryPath === previous);
+
     row?.scrollIntoView({ block: "center" });
   }, [folder, mobile, pages]);
+
   useWorkspaceChanges(device.id, workspace.id, directoryActive, source);
+
   const { error: revealError } = useRead({
     enabled: directoryActive && !!reveal && device.environment?.os === "macos",
     resource: deviceFilesResource(device.id),
@@ -192,18 +217,24 @@ export function FileBrowser({
         ? rpc(device.id, "files.inspect", { workspaceId: workspace.id, path: reveal }, signal)
         : Promise.resolve(undefined),
     receive: (result) => {
-      if (!result) return;
+      if (!result) {
+        return;
+      }
+
       const { entry } = result;
       const target = { deviceId: device.id, workspaceId: workspace.id };
       const current = currentRoute();
+
       if (
         !entry.path ||
         entry.path === reveal ||
         !isWorkspaceRoute(current, target) ||
         current.tool !== "files" ||
         current.query.reveal !== reveal
-      )
+      ) {
         return;
+      }
+
       updateWorkspaceQuery(
         target,
         { reveal: entry.path, folder: parentPath(entry.path) },
@@ -211,54 +242,86 @@ export function FileBrowser({
       );
     },
   });
+
   useEffect(() => {
     const written = (event: WindowEventMap["kiteline:file-written"]) => {
       const target = event.detail;
+
       if (
         target.deviceId === device.id &&
         target.workspaceId === workspace.id &&
         shownPaths.includes(parentPath(target.path))
-      )
+      ) {
         source.queueRefresh();
+      }
     };
+
     window.addEventListener("kiteline:file-written", written);
+
     return () => {
       window.removeEventListener("kiteline:file-written", written);
     };
   }, [device.id, workspace.id, source, shownPaths]);
+
   const target = { deviceId: device.id, workspaceId: workspace.id };
+
   function updateQuery(query: WorkspaceQuery, options: NavigationOptions = {}) {
     updateWorkspaceQuery(target, query, { ...fileNavigationView(memory), ...options });
   }
+
   function enter(path: string): void {
-    if (mobile) setSelected(new Map());
+    if (mobile) {
+      setSelected(new Map());
+    }
+
     updateQuery({
       folder: path,
     });
+
     const next = new Set(expanded);
-    if (next.has(path) && !mobile && path !== ".") next.delete(path);
-    else next.add(path);
+
+    if (next.has(path) && !mobile && path !== ".") {
+      next.delete(path);
+    } else {
+      next.add(path);
+    }
+
     setExpanded(next);
     const nextRoot = rootTree ? "." : path;
-    if (explorerPaths(nextRoot, pages, next, mobile).includes(path)) void load(path, "refresh");
+
+    if (explorerPaths(nextRoot, pages, next, mobile).includes(path)) {
+      void load(path, "refresh");
+    }
   }
+
   function chooseUpload(path: string) {
     uploadFolder.current = path;
     fileInput.current?.click();
   }
+
   function open(entry: Entry, focusContent = false) {
     setNotice(undefined);
     onOpenFile({ kind: "file", path: entry.path!, focusContent });
   }
+
   function download(path: string) {
     downloadFile({ deviceId: device.id, workspaceId: workspace.id, path });
   }
+
   function moveViewPaths(moves: { from: string; to: string }[]): void {
-    if (!moves.length) return;
+    if (!moves.length) {
+      return;
+    }
+
     const nextPath = (path: string) =>
       moves.reduce((next, move) => movedPath(next, move.from, move.to), path);
-    for (const { from } of moves) forget(from);
+
+    for (const { from } of moves) {
+      forget(from);
+    }
+
     const query = currentRoute().query;
+
     updateQuery(
       {
         folder: nextPath(query.folder ?? "."),
@@ -267,35 +330,58 @@ export function FileBrowser({
       },
       { replace: true },
     );
+
     const next = new Set([...expanded].map(nextPath));
+
     setExpanded(next);
   }
+
   const operated = useEffectEvent((event: WindowEventMap["kiteline:files-operated"]) => {
     const { deviceId, workspaceId, kind, items } = event.detail;
     const route = currentRoute();
-    if (deviceId !== device.id || workspaceId !== workspace.id || !isWorkspaceRoute(route, target))
+
+    if (
+      deviceId !== device.id ||
+      workspaceId !== workspace.id ||
+      !isWorkspaceRoute(route, target)
+    ) {
       return;
+    }
+
     const completed = items.filter((item) => item.outcome === "succeeded");
-    if (kind === "move")
+
+    if (kind === "move") {
       moveViewPaths(completed.map((item) => ({ from: item.path, to: item.targetPath! })));
+    }
+
     if (kind === "delete") {
       let folder = route.query.folder ?? ".";
+
       for (const item of completed) {
         forget(item.path);
-        if (isWithin(folder, item.path)) folder = parentPath(item.path);
+        if (isWithin(folder, item.path)) {
+          folder = parentPath(item.path);
+        }
       }
+
       updateQuery({ folder }, { replace: true });
     }
+
     setSelected(new Map());
   });
+
   useEffect(() => {
     window.addEventListener("kiteline:files-operated", operated);
+
     return () => window.removeEventListener("kiteline:files-operated", operated);
   }, []);
+
   const selectedEntries = [...selected.values()];
+
   const downloadable = selectedEntries.filter(
     (entry) => entry.kind === "file" || entry.kind === "symlink",
   );
+
   function selectedAction(kind: FileAction["kind"]) {
     const chosen = selectedEntries.filter(
       (entry) =>
@@ -306,19 +392,30 @@ export function FileBrowser({
             isWithin(entry.path!, other.path!),
         ),
     );
-    if (chosen.length) onOperation({ kind, entries: chosen }, folder);
+
+    if (chosen.length) {
+      onOperation({ kind, entries: chosen }, folder);
+    }
   }
+
   const savingWithin = (path: string) => store.savingWithin(device.id, workspace.id, path);
+
   const explorerActions: FileExplorerActions = {
     savingWithin,
     openFolder: enter,
     openFile: open,
     select(entry) {
       const path = entry.path!;
+
       setSelected((old) => {
         const next = new Map(old);
-        if (next.has(path)) next.delete(path);
-        else next.set(path, entry);
+
+        if (next.has(path)) {
+          next.delete(path);
+        } else {
+          next.set(path, entry);
+        }
+
         return next;
       });
     },
@@ -330,24 +427,40 @@ export function FileBrowser({
     loadMore: (path) => void load(path, "append"),
     details: setDetails,
   };
+
   return (
     <div
       className={contentVisible ? "flex min-h-0 flex-1 flex-col" : "hidden"}
       onDragOverCapture={(event) => {
-        if (!hasFiles(event.dataTransfer)) return;
+        if (!hasFiles(event.dataTransfer)) {
+          return;
+        }
+
         event.preventDefault();
         event.stopPropagation();
         event.dataTransfer.dropEffect = enabled ? "copy" : "none";
       }}
       onDropCapture={(event) => {
-        if (!hasFiles(event.dataTransfer)) return;
+        if (!hasFiles(event.dataTransfer)) {
+          return;
+        }
+
         event.preventDefault();
         event.stopPropagation();
-        if (!enabled) return;
+        if (!enabled) {
+          return;
+        }
+
         const dropped = droppedFiles(event.dataTransfer);
-        if (dropped.kind === "text") return;
+
+        if (dropped.kind === "text") {
+          return;
+        }
+
         setDirectoryDrop(dropped.kind === "directory");
-        if (dropped.kind === "files" && dropped.files.length) onUpload(dropped.files, folder);
+        if (dropped.kind === "files" && dropped.files.length) {
+          onUpload(dropped.files, folder);
+        }
       }}
     >
       <ToolSidebar visible={searching}>
@@ -370,6 +483,7 @@ export function FileBrowser({
           onOpen={(request) => {
             const { entry, focusContent } = request;
             const { match } = entry;
+
             if (request.kind === "lookup") {
               onOpenFile({
                 kind: "lookup",
@@ -436,6 +550,7 @@ export function FileBrowser({
             disabled={!enabled}
             onClick={() => {
               onOpenContent();
+
               showDraft(
                 store.open({
                   ...target,
@@ -457,7 +572,11 @@ export function FileBrowser({
             aria-label={t(($) => $.files.uploadPicker)}
             onChange={(event) => {
               const files = Array.from(event.target.files ?? []);
-              if (files.length) onUpload(files, uploadFolder.current);
+
+              if (files.length) {
+                onUpload(files, uploadFolder.current);
+              }
+
               event.target.value = "";
             }}
           />
@@ -477,14 +596,20 @@ export function FileBrowser({
                       // Base UI refocuses a function target even after focus left the menu,
                       // so return false then to keep the user's new focus.
                       const region = searchRegion.current;
-                      if (!region) return false;
+
+                      if (!region) {
+                        return false;
+                      }
+
                       const activeElement = region.ownerDocument.activeElement;
+
                       if (
                         activeElement !== region.ownerDocument.body &&
                         !moreMenu.current?.contains(activeElement)
                       ) {
                         return false;
                       }
+
                       return region;
                     }
                   : undefined
@@ -546,7 +671,10 @@ export function FileBrowser({
                 // Blink drops excess downloads in its per-frame burst window. Await each gap
                 // so delayed timers cannot release the whole batch together.
                 for (const [index, entry] of downloadable.entries()) {
-                  if (index) await new Promise((resolve) => setTimeout(resolve, downloadSpacingMs));
+                  if (index) {
+                    await new Promise((resolve) => setTimeout(resolve, downloadSpacingMs));
+                  }
+
                   download(entry.path!);
                 }
               }}
@@ -643,6 +771,7 @@ export function FileBrowser({
             if (result.from) {
               moveViewPaths([{ from: result.from, to: result.to }]);
             }
+
             setSelected(new Map());
           }}
         />

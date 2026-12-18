@@ -5,10 +5,12 @@ export function useCopyFeedback() {
   const [copied, setCopied] = useState("");
   const [error, setError] = useState<{ id: string; error: unknown }>();
   const [pending, setPending] = useState(false);
+
   const reset = useCallback(() => {
     setCopied("");
     setError(undefined);
   }, []);
+
   const copy = useCallback(
     async (text: string, id = text) => {
       reset();
@@ -25,5 +27,6 @@ export function useCopyFeedback() {
     },
     [reset],
   );
+
   return { copied, error, pending, copy, reset };
 }

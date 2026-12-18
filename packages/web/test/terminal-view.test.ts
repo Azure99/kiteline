@@ -15,6 +15,7 @@ import {
 afterEach(() => vi.unstubAllGlobals());
 
 const target = { deviceId: "d", workspaceId: "w" };
+
 const path = (session = "x", tool: "terminal" | "files" = "terminal") =>
   workspacePath("d", "w", tool, { session, file: "a.txt" });
 
@@ -22,10 +23,13 @@ function browser() {
   const window = Object.assign(new EventTarget(), {
     location: new URL(path(), "https://kiteline.test"),
   });
+
   const document = Object.assign(new EventTarget(), { hidden: false, wasDiscarded: false });
+
   vi.stubGlobal("window", window);
   vi.stubGlobal("document", document);
   vi.stubGlobal("PopStateEvent", Event);
+
   vi.stubGlobal("history", {
     pushState: (_state: unknown, _title: string, next: string) => {
       window.location = new URL(next, window.location);
@@ -34,9 +38,11 @@ function browser() {
       window.location = new URL(next, window.location);
     },
   });
+
   let request: TerminalViewRequest | undefined;
   const activations = new TerminalActivations();
   const stop = watchTerminalViews((change) => (request = change(request)), activations);
+
   return {
     window,
     document,
@@ -57,6 +63,7 @@ function browser() {
 
 test("navigation with every intent and history traversal never creates a terminal view", () => {
   const page = browser();
+
   updateWorkspaceQuery(target, { file: undefined }, { replace: true, intent: "open" });
   expect(page.request).toBeUndefined();
   navigate(path("y"));
@@ -74,6 +81,7 @@ test("navigation with every intent and history traversal never creates a termina
 test("navigation preserves matching request identity and discards each mismatched target", () => {
   const page = browser();
   const pending: TerminalViewRequest = { ...target, sessionId: "x", tool: "terminal" };
+
   page.request = pending;
   updateWorkspaceQuery(target, { file: undefined });
   expect(page.request).toBe(pending);
@@ -87,7 +95,9 @@ test("navigation preserves matching request identity and discards each mismatche
     navigate(next);
     expect(page.request).toBeUndefined();
   }
+
   const workspaceRequest = { ...target, tool: "terminal" as const };
+
   page.request = workspaceRequest;
   navigate(path("y"));
   expect(page.request).toBe(workspaceRequest);
@@ -98,6 +108,7 @@ test("hiding drops pending requests and activation marks, but later hidden reque
   const page = browser();
   const terminal = { ...target, sessionId: "x" };
   const pending = { ...terminal, tool: "terminal" as const };
+
   page.activations.claim(terminal, "a", false);
   page.request = pending;
   page.document.hidden = true;
@@ -117,11 +128,14 @@ test("hiding drops pending requests and activation marks, but later hidden reque
 
 test("initial viewing requires a confirmed new, visible navigation to a terminal", () => {
   const page = browser();
+
   const load = (type?: string, wasDiscarded = false, hidden = false) => {
     vi.stubGlobal("performance", { getEntriesByType: () => (type ? [{ type }] : []) });
     Object.assign(page.document, { wasDiscarded, hidden });
+
     return initialTerminalView();
   };
+
   expect(load("navigate")).toEqual({ ...target, sessionId: "x", tool: "terminal" });
   expect(load()).toBeUndefined();
   expect(load("reload")).toBeUndefined();

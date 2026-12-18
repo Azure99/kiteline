@@ -69,27 +69,40 @@ export function DirectoryDialog({
   const cleanup = useRef(new Set<Promise<void>>());
   const { busy: reading, error: readError, handle } = useRead(directoryOptions(path));
   const busy = reading || writing || !environmentAvailable;
+
   // Match the reader's layout cleanup before any late write result can resume.
   useLayoutEffect(() => {
     mounted.current = true;
+
     return () => {
       mounted.current = false;
     };
   }, [deviceId]);
+
   useEffect(() => {
-    if (path !== undefined || homePath === undefined) return;
+    if (path !== undefined || homePath === undefined) {
+      return;
+    }
+
     setPath(homePath);
     setInput(homePath);
   }, [path, homePath]);
+
   function releaseOwnedCursor(): void {
     const cursor = ownedCursor.current;
+
     ownedCursor.current = undefined;
-    if (!cursor) return;
+    if (!cursor) {
+      return;
+    }
+
     const pending = releaseCursor(deviceId, "directory", cursor);
     const waiting = cleanup.current;
+
     waiting.add(pending);
     void pending.then(() => waiting.delete(pending));
   }
+
   function directoryOptions(absolutePath: string | undefined): ReadOptions<DirectoryPage> {
     return {
       enabled: environmentAvailable && absolutePath !== undefined && displayState.operable,
@@ -97,12 +110,19 @@ export function DirectoryDialog({
       dependencies: [deviceId, absolutePath, lastSeenAt, JSON.stringify(environment)],
       cancelled: releaseOwnedCursor,
       read: async ({ signal, recovered, commit }) => {
-        if (absolutePath === undefined) throw new Error("A directory path is required");
-        if (recovered) cleanup.current = new Set();
+        if (absolutePath === undefined) {
+          throw new Error("A directory path is required");
+        }
+
+        if (recovered) {
+          cleanup.current = new Set();
+        }
+
         const previous = current.current;
         let target = requestedPage.current ?? previous?.index ?? 0;
         let cursor: string | undefined;
         let index = 0;
+
         if (
           !recovered &&
           previous?.listing.path === absolutePath &&
@@ -110,13 +130,20 @@ export function DirectoryDialog({
           ownedCursor.current === previous.listing.entries.nextCursor
         ) {
           cursor = ownedCursor.current;
-          if (cursor) index = target;
+          if (cursor) {
+            index = target;
+          }
         }
-        if (!cursor) releaseOwnedCursor();
+
+        if (!cursor) {
+          releaseOwnedCursor();
+        }
+
         await Promise.all(cleanup.current);
         signal.throwIfAborted();
         while (true) {
           let result: DirectoryListing;
+
           try {
             const request = cursorRpc(
               deviceId,
@@ -124,22 +151,34 @@ export function DirectoryDialog({
               { absolutePath, cursor },
               signal,
             );
+
             const settled = request.then(
               () => undefined,
               () => undefined,
             );
+
             const waiting = cleanup.current;
+
             waiting.add(settled);
             void settled.then(() => waiting.delete(settled));
             result = await request;
           } catch (error) {
-            if (signal.aborted) throw error;
-            const failure = classifyReadFailure(error);
-            // Rejection before forwarding keeps this page, including a duplicate request ID.
-            if (failure.cursor === "not-forwarded" || failure.cursor === "request-id-conflict")
+            if (signal.aborted) {
               throw error;
+            }
+
+            const failure = classifyReadFailure(error);
+
+            // Rejection before forwarding keeps this page, including a duplicate request ID.
+            if (failure.cursor === "not-forwarded" || failure.cursor === "request-id-conflict") {
+              throw error;
+            }
+
             releaseOwnedCursor();
-            if (!cursor || failure.cursor !== "expired") throw error;
+            if (!cursor || failure.cursor !== "expired") {
+              throw error;
+            }
+
             requestedPage.current = 0;
             target = 0;
             cursor = undefined;
@@ -148,6 +187,7 @@ export function DirectoryDialog({
             signal.throwIfAborted();
             continue;
           }
+
           if (
             !commit(() => {
               ownedCursor.current = result.entries.nextCursor;
@@ -156,11 +196,13 @@ export function DirectoryDialog({
             await releaseCursor(deviceId, "directory", result.entries.nextCursor);
             signal.throwIfAborted();
           }
+
           if (index < target && result.entries.nextCursor) {
             cursor = result.entries.nextCursor;
             index++;
             continue;
           }
+
           return { listing: result, index };
         }
       },
@@ -172,6 +214,7 @@ export function DirectoryDialog({
       },
     };
   }
+
   function selectPath(value: string): void {
     setActionError(undefined);
     setInput(value);
@@ -180,44 +223,63 @@ export function DirectoryDialog({
     requestedPage.current = undefined;
     setPath(value);
   }
+
   function go(value: string): void {
     selectPath(value);
-    if (value === path) void handle.refresh();
+    if (value === path) {
+      void handle.refresh();
+    }
   }
+
   function editName(value: string | undefined): void {
     setNewName(value);
     setActionError((current) => (current?.kind === "add" ? current : undefined));
   }
+
   async function add(): Promise<void> {
-    if (busy || readError || !inputMatchesListing) return;
+    if (busy || readError || !inputMatchesListing) {
+      return;
+    }
+
     setWriting(true);
     setActionError(undefined);
     try {
       const workspace = await rpc(deviceId, "workspaces.add", {
         absolutePath: listing.path,
       });
-      if (mounted.current) onAdded(workspace);
+
+      if (mounted.current) {
+        onAdded(workspace);
+      }
     } catch (error) {
       setActionError({ kind: "add", cause: error });
     } finally {
       setWriting(false);
     }
   }
+
   async function mkdir(): Promise<void> {
-    if (!listing) return;
+    if (!listing) {
+      return;
+    }
+
     try {
       checkEntryName(newName, environment?.os);
     } catch {
       setActionError({ kind: "invalid-name" });
+
       return;
     }
+
     const finish = handle.beginWrite();
+
     setWriting(true);
     setActionError(undefined);
     try {
       const result = await rpc(deviceId, "directories.mkdir", {
         absolutePath: `${listing.path.replace(/\/$/, "")}/${newName}`,
       });
+
       if (mounted.current) {
         handle.stop();
         setNewName(undefined);
@@ -230,11 +292,14 @@ export function DirectoryDialog({
       void finish();
     }
   }
+
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !writing) onClose();
+        if (!open && !writing) {
+          onClose();
+        }
       }}
     >
       <DialogContent>
@@ -400,7 +465,11 @@ export function DirectoryDialog({
               disabled={busy}
               onClick={() => {
                 const page = current.current;
-                if (!page?.listing.entries.nextCursor) return;
+
+                if (!page?.listing.entries.nextCursor) {
+                  return;
+                }
+
                 requestedPage.current = page.index + 1;
                 void handle.refresh();
               }}

@@ -40,6 +40,7 @@ export function CommitBox({
   const message = useGitMessage(actions, target);
   const [open, setOpen] = useState(false);
   let blockedReason: string | undefined;
+
   if (offline) {
     blockedReason = t(($) => $.common[displayState(target.deviceId).text]);
   } else if (writing) {
@@ -53,22 +54,30 @@ export function CommitBox({
   } else if (!status.stagedCount) {
     blockedReason = t(($) => $.git.commitNoStaged);
   }
+
   const reason = blockedReason ?? (!message.trim() ? t(($) => $.git.commitNoMessage) : undefined);
+
   const submit = () => {
-    if (!status || reason !== undefined) return;
+    if (!status || reason !== undefined) {
+      return;
+    }
+
     void actions.run(target, "git.commit", {
       message,
       // Status includes an index token whenever conflicts do not block committing.
       indexToken: status.indexToken!,
     });
+
     setOpen(false);
   };
+
   const button = (
     <Button disabled={reason !== undefined} focusableWhenDisabled onClick={submit}>
       <Check />
       {t(($) => $.git.commit)}
     </Button>
   );
+
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <div className="shrink-0 border-t border-border p-1.5">

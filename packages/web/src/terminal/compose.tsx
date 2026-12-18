@@ -43,6 +43,7 @@ export function useComposeDraft(
   const host = useContext(Host)!;
   const draft = host.drafts.get({ deviceId, workspaceId, sessionId });
   const state = useSyncExternalStore(draft.subscribe, draft.snapshot);
+
   return { draft, ...state, uploads: host.uploads };
 }
 
@@ -77,28 +78,46 @@ export function ComposePanel({
   const { draft, text, sending, error } = useComposeDraft(deviceId, workspaceId, sessionId);
   const panel = useRef<HTMLDivElement>(null);
   const picker = useRef<HTMLInputElement>(null);
+
   useLayoutEffect(() => {
     const element = editor.current;
-    if (!element || mobile) return;
+
+    if (!element || mobile) {
+      return;
+    }
+
     // The panel grows over the terminal without changing its grid size.
     element.style.height = "auto";
     const limit = (panel.current?.parentElement?.clientHeight ?? 600) * 0.5;
+
     element.style.height = `${Math.min(element.scrollHeight + 2, limit)}px`;
   }, [text, mobile, editor]);
 
   useLayoutEffect(() => {
     const element = editor.current;
-    if (!element || element.value !== draft.snapshot().text) return;
+
+    if (!element || element.value !== draft.snapshot().text) {
+      return;
+    }
+
     const [start, end] = draft.selection;
-    if (element.selectionStart !== start || element.selectionEnd !== end)
+
+    if (element.selectionStart !== start || element.selectionEnd !== end) {
       element.setSelectionRange(start, end);
+    }
   }, [draft, editor, text]);
 
   async function send(enter: boolean) {
-    if (!onSend) return;
+    if (!onSend) {
+      return;
+    }
+
     const delivered = await onSend(enter);
+
     // Keep later edits open; a closed panel must not close a later instance either.
-    if (delivered && panel.current && !draft.snapshot().text) onClose();
+    if (delivered && panel.current && !draft.snapshot().text) {
+      onClose();
+    }
   }
 
   return (
@@ -109,7 +128,10 @@ export function ComposePanel({
         mobile ? "inset-0" : "inset-x-2 bottom-2 mx-auto max-w-[960px] rounded-md border shadow-lg",
       )}
       onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing) return;
+        if (event.nativeEvent.isComposing) {
+          return;
+        }
+
         if (event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();

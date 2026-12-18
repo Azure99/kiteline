@@ -30,16 +30,24 @@ interface Target {
   strip: boolean;
   redirect?: string;
 }
+
 type Downstream =
   | { kind: "http"; destination: ServerResponse }
   | { kind: "upgrade"; destination: Duplex; browserHead: Buffer };
+
 export const isProxyPath = (path: string) => /^\/(?:proxy|absproxy)(?:[/?]|$)/.test(path);
+
 function proxyTarget(raw: string): Target {
   const match = /^(\/(proxy|absproxy)\/([^/?]+)\/(\d{1,5}))((?:[/?].*)?)$/.exec(raw);
-  if (!match) throw new AppError("invalid_argument", "Invalid device port path");
+
+  if (!match) {
+    throw new AppError("invalid_argument", "Invalid device port path");
+  }
+
   const [, prefix, kind, encodedDevice, port, suffix = ""] = match;
   const deviceId = decodePath(encodedDevice!, "Invalid device ID");
   const targetPort = integer(Number(port), "port", 1, 65535);
+
   return {
     deviceId,
     port: targetPort,
@@ -49,6 +57,7 @@ function proxyTarget(raw: string): Target {
     ...(!suffix.startsWith("/") ? { redirect: `${prefix}/${suffix}` } : {}),
   };
 }
+
 function navigation(request: IncomingMessage) {
   return (
     request.method === "GET" &&
@@ -56,17 +65,20 @@ function navigation(request: IncomingMessage) {
       request.headers["sec-fetch-dest"] === "document")
   );
 }
+
 function escape(text: string) {
   return text.replace(
     /[&<>"']/g,
     (value) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[value]!,
   );
 }
+
 function write(stream: Duplex, bytes: string | Buffer) {
   return new Promise<void>((resolve, reject) =>
     stream.write(bytes, (error) => (error ? reject(error) : resolve())),
   );
 }
+
 function failure(
   request: IncomingMessage,
   downstream: Downstream | { kind: "connect"; destination: Duplex },
@@ -75,10 +87,17 @@ function failure(
   deviceName?: string,
 ) {
   const { destination } = downstream;
-  if (destination.destroyed) return;
-  if (downstream.kind === "http" && downstream.destination.headersSent)
+
+  if (destination.destroyed) {
+    return;
+  }
+
+  if (downstream.kind === "http" && downstream.destination.headersSent) {
     return destination.destroy();
+  }
+
   const detail = asError(error);
+
   const statuses: Partial<Record<ErrorCode, number>> = {
     unauthenticated: 401,
     forbidden: 403,
@@ -90,7 +109,9 @@ function failure(
     busy: 429,
     timeout: 504,
   };
+
   const status = Object.hasOwn(statuses, detail.code) ? statuses[detail.code as ErrorCode]! : 502;
+
   if (status === 401 && navigation(request) && downstream.kind === "http") {
     downstream.destination
       .writeHead(302, {
@@ -99,13 +120,18 @@ function failure(
         connection: "close",
       })
       .end();
+
     return;
   }
+
   const title = target ? `Device port ${target.port}` : "Device HTTP access";
+
   const message =
     detail.message +
     (status === 502 ? "; check the port, listening address, and container network." : "");
+
   const html = navigation(request);
+
   const content = html
     ? `<!doctype html>
 <html lang="en">
@@ -126,18 +152,22 @@ a,button{display:inline-flex;align-items:center;min-height:44px;padding:0 12px;b
 <button type="button" onclick="location.reload()">Reopen</button>
 </html>`
     : message + "\n";
+
   const headers = {
     "content-type": html ? "text/html; charset=utf-8" : "text/plain; charset=utf-8",
     "content-length": Buffer.byteLength(content),
     "cache-control": "no-store",
     connection: "close",
   };
-  if (downstream.kind === "http") downstream.destination.writeHead(status, headers).end(content);
-  else
+
+  if (downstream.kind === "http") {
+    downstream.destination.writeHead(status, headers).end(content);
+  } else {
     endRawResponse(
       downstream.destination,
       rawHead(status, STATUS_CODES[status]!, headers) + content,
     );
+  }
 }
 
 export class HttpProxy {
@@ -146,12 +176,15 @@ export class HttpProxy {
     private store: Store,
     private channels: Channels,
   ) {}
+
   serve(request: IncomingMessage, response: ServerResponse) {
     return this.handle(request, { kind: "http", destination: response });
   }
+
   upgrade(request: IncomingMessage, socket: Duplex, browserHead: Buffer) {
     return this.handle(request, { kind: "upgrade", destination: socket, browserHead });
   }
+
   rejectConnect(request: IncomingMessage, socket: Duplex) {
     failure(
       request,
@@ -159,23 +192,31 @@ export class HttpProxy {
       new AppError("unsupported", "CONNECT is not supported"),
     );
   }
+
   private async handle(request: IncomingMessage, downstream: Downstream) {
     let target: Target | undefined;
     let deviceName: string | undefined;
+
     try {
       target = proxyTarget(request.url ?? "");
       const entryOrigin = requestOrigin(request, this.config.trustProxyProto);
       const login = requireLogin(this.store, request, entryOrigin);
+
       requireDevice(login, target.deviceId);
-      if (downstream.kind === "upgrade" || !["GET", "HEAD"].includes(request.method ?? "GET"))
+      if (downstream.kind === "upgrade" || !["GET", "HEAD"].includes(request.method ?? "GET")) {
         requireOrigin(request, entryOrigin);
+      }
+
       deviceName = this.store.deviceName(target.deviceId);
-      if (deviceName === undefined) throw new AppError("not_found", "Device not found");
+      if (deviceName === undefined) {
+        throw new AppError("not_found", "Device not found");
+      }
+
       if (target.redirect) {
         if (downstream.kind === "http") {
           closeIfBodyUnread(downstream.destination);
           downstream.destination.writeHead(308, { location: target.redirect }).end();
-        } else
+        } else {
           endRawResponse(
             downstream.destination,
             rawHead(308, "Permanent Redirect", {
@@ -184,15 +225,21 @@ export class HttpProxy {
               connection: "close",
             }),
           );
+        }
+
         return;
       }
-      if (downstream.kind === "upgrade" && request.headers.upgrade?.toLowerCase() !== "websocket")
+
+      if (downstream.kind === "upgrade" && request.headers.upgrade?.toLowerCase() !== "websocket") {
         throw new AppError("unsupported", "Only WebSocket upgrades are supported");
+      }
+
       await this.forward(request, downstream, target, deviceName, login, entryOrigin);
     } catch (error) {
       failure(request, downstream, error, target, deviceName);
     }
   }
+
   private async forward(
     request: IncomingMessage,
     downstream: Downstream,
@@ -208,17 +255,25 @@ export class HttpProxy {
     let resourcesEnded = false;
     let rawHeadStarted = false;
     let channelId: string | undefined = undefined;
+
     const finish = (error?: unknown) => {
-      if (resourcesEnded) return;
+      if (resourcesEnded) {
+        return;
+      }
+
       resourcesEnded = true;
       request.unpipe();
       upstreamRequest?.destroy();
       upstreamSocket?.destroy();
       if (channelId) {
-        if (error) this.channels.cancel(channelId, error);
-        else this.channels.finishHttp(channelId);
+        if (error) {
+          this.channels.cancel(channelId, error);
+        } else {
+          this.channels.finishHttp(channelId);
+        }
       }
     };
+
     const fail = (error: unknown) => {
       // A response already complete by Content-Length or chunked framing stays a success.
       if (
@@ -226,33 +281,55 @@ export class HttpProxy {
         (!upstreamSocket &&
           upstreamResponse?.complete &&
           (downstream.kind === "http" ? downstream.destination.headersSent : rawHeadStarted))
-      )
+      ) {
         return;
-      if (rawHeadStarted) destination.destroy();
-      else failure(request, downstream, error, target, deviceName);
+      }
+
+      if (rawHeadStarted) {
+        destination.destroy();
+      } else {
+        failure(request, downstream, error, target, deviceName);
+      }
+
       finish(error);
     };
+
     destination.on("error", fail);
+
     destination.on("close", () => {
-      if (downstream.kind === "http" && downstream.destination.writableFinished) finish();
-      else finish(new AppError("cancelled", "HTTP connection closed"));
+      if (downstream.kind === "http" && downstream.destination.writableFinished) {
+        finish();
+      } else {
+        finish(new AppError("cancelled", "HTTP connection closed"));
+      }
     });
+
     destination.on("finish", () => {
       finish();
-      if (downstream.kind === "upgrade") downstream.destination.destroy();
+      if (downstream.kind === "upgrade") {
+        downstream.destination.destroy();
+      }
     });
+
     request.on("aborted", () => fail(new AppError("cancelled", "Request cancelled")));
     request.on("error", fail);
     const pending = this.channels.createHttp(target.deviceId, login, target.port, fail);
+
     channelId = pending.id;
     let tunnel: Duplex;
+
     try {
       tunnel = await pending.ready;
     } catch (error) {
       fail(error);
+
       return;
     }
-    if (resourcesEnded) return tunnel.destroy();
+
+    if (resourcesEnded) {
+      return tunnel.destroy();
+    }
+
     upstreamRequest = httpRequest({
       createConnection: () => tunnel,
       hostname: "localhost",
@@ -266,20 +343,29 @@ export class HttpProxy {
         login.kind === "cli",
       ),
     });
+
     upstreamRequest.on("error", fail);
+
     upstreamRequest.on("response", (result) => {
       try {
-        if (result.statusCode! < 100)
+        if (result.statusCode! < 100) {
           throw new AppError("io_error", "Local service returned an invalid HTTP status");
+        }
+
         upstreamResponse = result;
         result.on("error", fail);
+
         result.on("close", () => {
-          if (!result.complete)
+          if (!result.complete) {
             fail(new AppError("io_error", "Local response ended before completion"));
+          }
         });
+
         const headers = responseHeaders(result.headers, target.prefix, target.strip);
+
         if (downstream.kind === "http") {
           const response = downstream.destination;
+
           closeIfBodyUnread(response);
           response.writeHead(result.statusCode!, result.statusMessage, headers);
           response.flushHeaders();
@@ -287,6 +373,7 @@ export class HttpProxy {
         } else {
           headers.connection = "close";
           rawHeadStarted = true;
+
           void write(
             downstream.destination,
             rawHead(result.statusCode!, result.statusMessage ?? "", headers),
@@ -298,18 +385,23 @@ export class HttpProxy {
         fail(error);
       }
     });
+
     upstreamRequest.on("upgrade", (result, socket, upstreamHead) => {
       if (downstream.kind !== "upgrade" || result.headers.upgrade?.toLowerCase() !== "websocket") {
         socket.destroy();
+
         return fail(new AppError("io_error", "Invalid upstream upgrade response"));
       }
+
       upstreamSocket = socket;
       const browser = downstream.destination;
+
       socket.pause();
       browser.pause();
       socket.on("error", fail);
       socket.on("close", () => finish());
       rawHeadStarted = true;
+
       void (async () => {
         await write(
           browser,
@@ -319,14 +411,26 @@ export class HttpProxy {
             responseHeaders(result.headers, target.prefix, target.strip, true),
           ),
         );
-        if (upstreamHead.length) await write(browser, upstreamHead);
-        if (downstream.browserHead.length) await write(socket, downstream.browserHead);
-        if (resourcesEnded) return;
+
+        if (upstreamHead.length) {
+          await write(browser, upstreamHead);
+        }
+
+        if (downstream.browserHead.length) {
+          await write(socket, downstream.browserHead);
+        }
+
+        if (resourcesEnded) {
+          return;
+        }
+
         browser.pipe(socket).pipe(browser);
       })().catch(fail);
     });
-    if (downstream.kind === "upgrade") upstreamRequest.end();
-    else {
+
+    if (downstream.kind === "upgrade") {
+      upstreamRequest.end();
+    } else {
       upstreamRequest.flushHeaders();
       request.pipe(upstreamRequest);
     }

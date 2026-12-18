@@ -6,6 +6,7 @@ export function codeLineReference(draft: Draft) {
   const range = state.selection.main;
   const start = state.doc.lineAt(range.from);
   const end = range.empty ? start : state.doc.lineAt(range.to - 1);
+
   return [
     `Device: ${JSON.stringify(draft.deviceName)}`,
     `Workspace: ${JSON.stringify(draft.workspaceName)}`,

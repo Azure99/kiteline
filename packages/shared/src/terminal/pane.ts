@@ -8,21 +8,29 @@ import type { PaneLaunch } from "./windows.js";
 async function main() {
   const launch = JSON.parse(await readFile(process.argv[2]!, "utf8")) as PaneLaunch;
   const pane = process.env.TMUX_PANE;
-  if (!pane) throw new Error("Terminal pane identity is missing");
+
+  if (!pane) {
+    throw new Error("Terminal pane identity is missing");
+  }
+
   process.on("SIGINT", () => {});
   process.on("SIGBREAK", () => {});
+
   const environment = {
     ...launch.environment,
     TERM: process.env.TERM,
     TMUX: process.env.TMUX,
     TMUX_PANE: pane,
   };
+
   const child = spawn(launch.shell, launch.args, { stdio: "inherit", env: environment });
   let failed = false;
+
   child.on("error", (error) => {
     failed = true;
     console.error(error.message);
   });
+
   child.on("close", (code, signal) => {
     if (
       failed ||
@@ -33,10 +41,13 @@ async function main() {
       code > 0xffffffff
     ) {
       process.exitCode = 1;
+
       return;
     }
+
     try {
       const status = Buffer.allocUnsafe(4);
+
       status.writeUInt32LE(code);
       writeFileSync(sessionFiles(dirname(process.argv[2]!)).paneExit, status, { mode: 0o600 });
     } catch (error) {
@@ -45,6 +56,7 @@ async function main() {
     }
   });
 }
+
 void main().catch((error: unknown) => {
   console.error(error);
   process.exitCode = 1;

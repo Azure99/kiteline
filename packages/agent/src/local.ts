@@ -23,13 +23,18 @@ import { checkRunDir } from "./terminal/paths.js";
 import { agentLimits } from "./limits.js";
 
 async function localEndpoint(runDir: string) {
-  if (process.platform !== "win32") return join(runDir, "agent.sock");
+  if (process.platform !== "win32") {
+    return join(runDir, "agent.sock");
+  }
+
   const identity = windowsNative().identity();
+
   const name = createHash("sha256")
     .update(identity.sid)
     .update("\0")
     .update(await realpath(runDir))
     .digest("hex");
+
   return `\\\\.\\pipe\\kiteline-${name}`;
 }
 
@@ -47,40 +52,55 @@ export class LocalServer {
       signal: AbortSignal,
     ) => Promise<unknown>,
   ) {}
+
   async start() {
     checkRunDir(this.config.runDir);
     this.socketPath = await localEndpoint(this.config.runDir);
     if (process.platform !== "win32") {
       await rm(this.socketPath, { force: true });
     }
+
     const server = createServer(async (request, response) => {
       const controller = new AbortController();
+
       const timeout = setTimeout(
         () => controller.abort(new AppError("timeout", "Local operation timed out")),
         this.config.limits.rpcTimeout,
       );
+
       response.on("close", () => {
-        if (!response.writableEnded)
+        if (!response.writableEnded) {
           controller.abort(new AppError("cancelled", "Local request disconnected"));
+        }
       });
+
       try {
-        if (request.method !== "POST" || request.url !== "/rpc")
+        if (request.method !== "POST" || request.url !== "/rpc") {
           throw new AppError("not_found", "Unknown local endpoint");
+        }
+
         const chunks: Buffer[] = [];
         let bytes = 0;
+
         for await (const part of request) {
           const chunk = Buffer.from(part as Uint8Array);
+
           bytes += chunk.length;
-          if (bytes > limits.controlMessageBytes)
+          if (bytes > limits.controlMessageBytes) {
             throw new AppError("limit_exceeded", "Local request is too large");
+          }
+
           chunks.push(chunk);
         }
+
         const body = record(JSON.parse(Buffer.concat(chunks).toString()));
+
         const result = await this.dispatch(
           string(body.method),
           record(body.params),
           controller.signal,
         );
+
         response.setHeader("content-type", "application/json");
         response.end(JSON.stringify({ id: "local", outcome: "succeeded", result }));
       } catch (error) {
@@ -90,9 +110,11 @@ export class LocalServer {
         clearTimeout(timeout);
       }
     });
+
     this.server = server;
     if (process.platform === "win32") {
       server.setTimeout(this.config.limits.rpcTimeout);
+
       this.pipe = new PrivatePipe(
         this.socketPath,
         (socket) => {
@@ -105,20 +127,29 @@ export class LocalServer {
           void this.close().catch((error: unknown) => console.error(error));
         },
       );
+
       return;
     }
+
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
       server.listen(this.socketPath, resolve);
     });
+
     await chmod(this.socketPath, 0o600);
   }
+
   close() {
     return (this.closing ??= this.finishClose());
   }
+
   private async finishClose() {
     const server = this.server;
-    if (!server) return;
+
+    if (!server) {
+      return;
+    }
+
     if (process.platform === "win32") {
       try {
         await this.pipe?.close();
@@ -127,13 +158,16 @@ export class LocalServer {
         await Promise.all(
           [...this.connections].map(async (socket) => {
             const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
+
             socket.destroy();
             await closed;
           }),
         );
       }
+
       return;
     }
+
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(this.socketPath!, { force: true });
@@ -149,30 +183,45 @@ export async function localRequest<T>(
   const rpcTimeout = AbortSignal.timeout(config.limits.rpcTimeout + agentLimits.localClientGraceMs);
   const signal = requestSignal ? AbortSignal.any([rpcTimeout, requestSignal]) : rpcTimeout;
   let endpoint: string;
+
   try {
     endpoint = await localEndpoint(config.runDir);
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT")
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
       throw localConnectionFailure(error, method);
+    }
+
     throw error;
   }
+
   const socket =
     process.platform === "win32"
       ? await connectPrivatePipe(endpoint, signal).catch((error: unknown) => {
-          if (signal.aborted) throw error;
+          if (signal.aborted) {
+            throw error;
+          }
+
           throw localConnectionFailure(error, method);
         })
       : undefined;
+
   return new Promise<T>((resolve, reject) => {
     let sent = false;
+
     const fail = (error: unknown) => {
       const detail = asError(error);
+
       reject(sent && writesUnknown(method) ? OperationError.from(detail, "unknown") : error);
     };
+
     const disconnected = (error: Error): void => {
-      if (signal.aborted) fail(error);
-      else reject(localConnectionFailure(error, method, { sent }));
+      if (signal.aborted) {
+        fail(error);
+      } else {
+        reject(localConnectionFailure(error, method, { sent }));
+      }
     };
+
     const client = request(
       {
         socketPath: endpoint,
@@ -185,35 +234,47 @@ export async function localRequest<T>(
       (response) => {
         const chunks: Buffer[] = [];
         let bytes = 0;
+
         response.on("data", (chunk: Buffer) => {
           bytes += chunk.length;
           if (bytes > limits.controlMessageBytes) {
             fail(new Error("Local result is too large"));
             response.destroy();
-          } else chunks.push(chunk);
+          } else {
+            chunks.push(chunk);
+          }
         });
+
         response.on("error", disconnected);
+
         response.on("end", () => {
           try {
             const reply = JSON.parse(Buffer.concat(chunks).toString()) as Reply<T>;
+
             if (reply.outcome === "succeeded") {
-              if (!Object.hasOwn(reply, "result"))
+              if (!Object.hasOwn(reply, "result")) {
                 throw new OperationError(
                   "io_error",
                   "The RPC reply is incomplete",
                   writesUnknown(method) ? "unknown" : "failed",
                 );
+              }
+
               resolve(reply.result);
-            } else reject(OperationError.from(reply.error, reply.outcome, reply.result));
+            } else {
+              reject(OperationError.from(reply.error, reply.outcome, reply.result));
+            }
           } catch (error) {
             fail(error);
           }
         });
       },
     );
+
     client.on("finish", () => {
       sent = true;
     });
+
     client.on("error", disconnected);
     client.end(JSON.stringify({ method, params }));
   });
@@ -233,7 +294,9 @@ function localConnectionFailure(
     "Local agent connection is unavailable. Start the agent.",
     sent && writesUnknown(method) ? "unknown" : undefined,
   );
+
   failure.category = "connection";
   failure.cause = error;
+
   return failure;
 }

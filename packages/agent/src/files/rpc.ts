@@ -34,8 +34,10 @@ export async function fileRpc(
         (params.mode !== "name" && params.mode !== "content") ||
         typeof params.includeIgnored !== "boolean" ||
         (params.wholeWord !== undefined && typeof params.wholeWord !== "boolean")
-      )
+      ) {
         throw new AppError("invalid_argument", "Invalid search parameters");
+      }
+
       return (await searchFiles(
         context.metadata.workspace(string(params.workspaceId)).path,
         params.mode,
@@ -45,6 +47,7 @@ export async function fileRpc(
         params.wholeWord === true,
       )) satisfies RpcResult<typeof method>;
     }
+
     case "files.copy":
       return (await context.operations.run(
         "copy",
@@ -99,6 +102,7 @@ export async function fileRpc(
       )) satisfies RpcResult<typeof method>;
     default: {
       const unhandled: never = method;
+
       throw new AppError("unsupported", `Unsupported operation: ${unhandled}`);
     }
   }

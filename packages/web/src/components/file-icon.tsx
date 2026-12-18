@@ -113,6 +113,7 @@ export const FileIcon = memo(function FileIcon({
   const name = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
   const dot = name.lastIndexOf(".");
   const icon = filenames.get(name) ?? (dot < 0 ? undefined : extensions.get(name.slice(dot + 1)));
+
   return icon ? (
     <img src={icon} alt="" width={size} height={size} className={cn("shrink-0", className)} />
   ) : (

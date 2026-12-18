@@ -92,6 +92,7 @@ function SessionMenuItems({
   const group = groupFor(layout, id);
   const ids = group ? members(group) : [];
   const index = ids.indexOf(id);
+
   return (
     <>
       <div className="max-w-64 truncate px-2 py-1 text-xs text-muted-foreground" title={targetName}>

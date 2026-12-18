@@ -37,11 +37,14 @@ export function UploadDialog({
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<unknown>();
   const [conflict, setConflict] = useState<{ row: UploadRow; inspection: FileInspection }>();
+
   const editable = (row: UploadRow): boolean =>
     row.status === "pending" || row.status === "failed" || row.status === "cancelled";
+
   const update = (rowId: number, values: Partial<UploadRow>): void => {
     uploads.updateRow(id, rowId, values);
   };
+
   async function inspect(row: UploadRow) {
     setChecking(true);
     setError(undefined);
@@ -51,6 +54,7 @@ export function UploadDialog({
         path: row.path,
         suggestCopyName: true,
       });
+
       setConflict({ row, inspection });
     } catch (reason) {
       setError(reason);
@@ -58,12 +62,15 @@ export function UploadDialog({
       setChecking(false);
     }
   }
+
   return (
     <>
       <Dialog
         open={open}
         onOpenChange={(open) => {
-          if (!open) uploads.hide(id);
+          if (!open) {
+            uploads.hide(id);
+          }
         }}
       >
         <DialogContent
@@ -73,22 +80,34 @@ export function UploadDialog({
             batch.prompt
               ? () => {
                   const previous = document.activeElement;
+
                   returnFocus.current = previous instanceof HTMLElement ? previous : document.body;
+
                   return popup.current;
                 }
               : undefined
           }
           finalFocus={() => {
             const previous = returnFocus.current;
+
             returnFocus.current = undefined;
-            if (!previous) return true;
+            if (!previous) {
+              return true;
+            }
+
             if (previous.isConnected && previous !== document.body) {
               previous.focus({ preventScroll: true });
+
               return false;
             }
+
             // The default fallback can select a control focused before the page body.
             const active = document.activeElement;
-            if (active instanceof HTMLElement && popup.current?.contains(active)) active.blur();
+
+            if (active instanceof HTMLElement && popup.current?.contains(active)) {
+              active.blur();
+            }
+
             return false;
           }}
           closeLabel={attachment ? t(($) => $.common.collapse) : undefined}

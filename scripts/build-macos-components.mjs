@@ -22,6 +22,7 @@ import {
 const root = resolve(import.meta.dirname, "..");
 const release = json(join(root, "release/inputs.json"));
 const recipe = json(join(root, "release/agent-macos.json"));
+
 const sourceFiles = [
   "release/inputs.json",
   "release/agent-macos.json",
@@ -35,8 +36,10 @@ const sourceFiles = [
   ...tmuxPatchFiles(root),
   "native/tmux/tmux.terminfo",
 ];
+
 function downloads(architecture) {
   const target = `macos-${architecture}`;
+
   return {
     "node.tar.xz": nodeInput(release.node, target).download,
     "tmux.tar.gz": release.tmux,
@@ -45,12 +48,14 @@ function downloads(architecture) {
     "rg.tar.gz": ripgrepInput(release.ripgrep, target).download,
   };
 }
+
 const binaries = [
   "runtime/bin/node",
   ...["tmux", "rg", "flock", "rename-noreplace", "entry-name", "pty-bridge"].map(
     (name) => `native/bin/${name}`,
   ),
 ];
+
 // macOS hashes only the shared inputs it consumes; Windows hashes the complete input file.
 function inputs(architecture) {
   return {
@@ -63,6 +68,7 @@ function inputs(architecture) {
     ),
   };
 }
+
 function prepareMacosInputs(directory, architecture) {
   prepareInputs(directory, root, sourceFiles, inputs(architecture));
 }
@@ -70,23 +76,34 @@ function prepareMacosInputs(directory, architecture) {
 function macho(file, architecture) {
   if (
     capture("/usr/bin/lipo", ["-archs", file]) !== (architecture === "amd64" ? "x86_64" : "arm64")
-  )
+  ) {
     throw new Error(`Unexpected Mach-O architecture: ${file}`);
+  }
+
   const commands = capture("/usr/bin/otool", ["-l", file]);
+
   const minimum =
     commands.match(/cmd LC_BUILD_VERSION\s+cmdsize \d+\s+platform 1\s+minos ([\d.]+)/)?.[1] ??
     commands.match(/cmd LC_VERSION_MIN_MACOSX\s+cmdsize \d+\s+version ([\d.]+)/)?.[1];
+
   const [major, minor] = (minimum ?? "").split(".").map(Number);
   const [targetMajor, targetMinor] = recipe.deploymentTarget.split(".").map(Number);
-  if (!minimum || major > targetMajor || (major === targetMajor && minor > targetMinor))
+
+  if (!minimum || major > targetMajor || (major === targetMajor && minor > targetMinor)) {
     throw new Error(`Mach-O does not target macOS ${recipe.deploymentTarget}: ${file}`);
+  }
+
   const libraries = capture("/usr/bin/otool", ["-L", file])
     .split("\n")
     .slice(1)
     .map((line) => line.trim().split(" (compatibility version ")[0]);
-  for (const library of libraries)
-    if (!/^\/(usr\/lib|System\/Library)\//.test(library))
+
+  for (const library of libraries) {
+    if (!/^\/(usr\/lib|System\/Library)\//.test(library)) {
       throw new Error(`Unbundled Mach-O dependency: ${file} -> ${library}`);
+    }
+  }
+
   return { minimum, libraries };
 }
 
@@ -94,11 +111,15 @@ function buildMacosComponents(directory, destination, architecture) {
   const expected = inputs(architecture);
   const node = nodeInput(release.node, `macos-${architecture}`);
   const nodeArchitecture = node.architecture;
-  if (process.platform !== "darwin" || process.arch !== nodeArchitecture)
+
+  if (process.platform !== "darwin" || process.arch !== nodeArchitecture) {
     throw new Error(
       `The macOS ${architecture} component builder requires a Darwin ${nodeArchitecture} build host`,
     );
+  }
+
   verifyPreparedInputs(directory, expected, "macOS");
+
   const receipt = run(
     "/usr/sbin/pkgutil",
     ["--pkg-info-plist", "com.apple.pkg.CLTools_Executables"],
@@ -107,6 +128,7 @@ function buildMacosComponents(directory, destination, architecture) {
       stdio: ["ignore", "pipe", "inherit"],
     },
   );
+
   const clt = JSON.parse(
     run("/usr/bin/plutil", ["-convert", "json", "-o", "-", "-"], {
       input: receipt,
@@ -114,13 +136,16 @@ function buildMacosComponents(directory, destination, architecture) {
       stdio: ["pipe", "pipe", "inherit"],
     }),
   )["pkg-version"];
+
   const toolchain = {
     clt,
     clang: capture("/usr/bin/clang", ["--version"]).split("\n")[0],
     sdk: capture("/usr/bin/xcrun", ["--show-sdk-version"]),
   };
+
   mkdirSync(destination);
   const temporary = mkdtempSync("/var/tmp/kiteline-macos-build-");
+
   try {
     run(
       "/bin/bash",
@@ -129,20 +154,28 @@ function buildMacosComponents(directory, destination, architecture) {
         env: { ...process.env, MACOSX_DEPLOYMENT_TARGET: recipe.deploymentTarget },
       },
     );
+
     run("/usr/bin/tar", ["-xf", join(directory, "node.tar.xz"), "-C", temporary]);
     const nodeDirectory = join(temporary, node.archiveRoot);
+
     copy(join(nodeDirectory, "bin/node"), join(destination, "runtime/bin/node"));
     copy(join(nodeDirectory, "LICENSE"), join(destination, "runtime/LICENSE"));
     run("/usr/bin/tar", ["-xf", join(directory, "rg.tar.gz"), "-C", temporary]);
     const rg = join(temporary, ripgrepInput(release.ripgrep, `macos-${architecture}`).archiveRoot);
+
     copy(join(rg, "rg"), join(destination, "native/bin/rg"));
-    for (const file of ripgrepLicenseFiles)
+    for (const file of ripgrepLicenseFiles) {
       copy(join(rg, file), join(destination, "native/licenses/ripgrep", file));
+    }
+
     const linkage = Object.fromEntries(
       binaries.map((file) => [file, macho(join(destination, file), architecture)]),
     );
-    if (capture(join(destination, "native/bin/tmux"), ["-V"]) !== `tmux ${release.tmux.version}`)
+
+    if (capture(join(destination, "native/bin/tmux"), ["-V"]) !== `tmux ${release.tmux.version}`) {
       throw new Error("macOS tmux version mismatch");
+    }
+
     writeJson(join(destination, "native/identity.json"), {
       linkage: "macos-system",
       architecture: nodeArchitecture,
@@ -166,27 +199,38 @@ export function verifyMacosComponents(directory, architecture) {
   const native = join(directory, "native");
   const identity = json(join(native, "identity.json"));
   const expected = inputs(architecture);
+
   if (
     identity.architecture !== nodeInput(release.node, `macos-${architecture}`).architecture ||
     hash(identity.inputs) !== hash(expected)
-  )
+  ) {
     throw new Error("macOS components do not match this source; rebuild them");
+  }
+
   verifyComponentFiles(
     directory,
     identity,
     [...binaries, "runtime/LICENSE", "native/share/terminfo/74/tmux-256color"],
     "macOS",
   );
+
   return identity;
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [mode, architecture, input, output, extra] = process.argv.slice(2);
-  if (!input || extra || (mode === "build" ? !output : output))
+
+  if (!input || extra || (mode === "build" ? !output : output)) {
     throw new Error(
       "Usage: node scripts/build-macos-components.mjs prepare amd64|arm64 INPUTS | build amd64|arm64 INPUTS OUTPUT",
     );
-  if (mode === "prepare") prepareMacosInputs(resolve(input), architecture);
-  else if (mode === "build") buildMacosComponents(resolve(input), resolve(output), architecture);
-  else throw new Error(`Unknown macOS component build: ${mode}`);
+  }
+
+  if (mode === "prepare") {
+    prepareMacosInputs(resolve(input), architecture);
+  } else if (mode === "build") {
+    buildMacosComponents(resolve(input), resolve(output), architecture);
+  } else {
+    throw new Error(`Unknown macOS component build: ${mode}`);
+  }
 }

@@ -9,20 +9,27 @@ import type { CliSessionAvailability } from "../src/cli/remote-attach";
 
 const connection = vi.hoisted(() => {
   const state: Pick<BrowserConnectionSnapshot, "status"> = { status: "connected" };
+
   return state;
 });
+
 const observation = vi.hoisted(() => {
   const value: { availability?: CliSessionAvailability } = {};
+
   return value;
 });
+
 vi.mock("../src/devices/use-device-connection-status", async () => {
   const { deviceDisplayState } = await import("../src/devices/device-display-state");
+
   return {
     useDeviceDisplayStates: () => (device: Device) => deviceDisplayState(device, connection.status),
   };
 });
+
 vi.mock("../src/components/ui/dialog", () => {
   const content = ({ children }: { children: ReactNode }): ReactNode => children;
+
   return {
     Dialog: content,
     DialogContent: content,
@@ -30,18 +37,22 @@ vi.mock("../src/components/ui/dialog", () => {
     DialogTitle: content,
   };
 });
+
 vi.mock("../src/lib/use-read", () => ({
   useRead: (options: { receive(value: CliSessionAvailability): void }) => {
     const [received, setReceived] = useState(false);
+
     if (!received && observation.availability) {
       setReceived(true);
       options.receive(observation.availability);
     }
+
     return { busy: false, handle: { queueRefresh() {} } };
   },
 }));
 
 const device: Device = { id: "target-device", name: "Device", status: "online", lastSeenAt: null };
+
 const target: CliAttachTarget = {
   deviceId: device.id,
   workspace: { id: "target-workspace", name: "Workspace", path: "/workspace" },
@@ -60,6 +71,7 @@ const target: CliAttachTarget = {
 beforeEach(() => {
   vi.stubGlobal("location", { origin: "http://localhost" });
 });
+
 afterEach(async () => {
   connection.status = "connected";
   observation.availability = undefined;
@@ -80,6 +92,7 @@ test.each([
     await setLanguagePreference("en");
     observation.availability = availability;
     const markup = dialog([device]);
+
     expect(markup).toContain(message);
     expect(markup).not.toContain("terminal attach");
     expect(markup).not.toContain("the session keeps running");
@@ -94,6 +107,7 @@ test("a running session retains its attach command and detach instructions", asy
   await setLanguagePreference("en");
   observation.availability = { status: "running" };
   const markup = dialog([device]);
+
   expect(markup).toContain("terminal attach");
   expect(markup).toContain("the session keeps running");
 });
@@ -108,6 +122,7 @@ test.each([
     expect(dialog([device])).toContain(`Device · ${online}`);
     const current: Device = { ...device, name: "Renamed device", status: "offline" };
     const disconnected = dialog([current]);
+
     expect(disconnected).toContain(`Renamed device · ${offline}`);
     expect(disconnected).not.toContain(`Device · ${online}`);
     expect(dialog([{ ...current, status: "online" }])).toContain(`Renamed device · ${online}`);
@@ -118,11 +133,13 @@ test("the CLI dialog applies connection and version status to the current device
   await setLanguagePreference("en");
   connection.status = "disconnected";
   expect(dialog([device])).toContain("Device · Status unknown");
+
   const incompatible: Device = {
     ...device,
     status: "offline",
     release: { agentVersion: "old", serverVersion: "new", observedAt: "2026-12-09T00:00:00Z" },
   };
+
   expect(dialog([incompatible])).toContain("Device · Version mismatch");
   connection.status = "connected";
   expect(dialog([incompatible])).toContain("Device · Version mismatch");
@@ -137,6 +154,7 @@ test.each([
   async (language, missing, title, setup) => {
     await setLanguagePreference(language);
     const markup = dialog([{ ...device, id: "other-device", name: "Other device" }]);
+
     expect(markup).toContain(missing);
     expect(markup).toContain(title);
     expect(markup).toContain(setup);

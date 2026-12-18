@@ -29,23 +29,27 @@ const transport = vi.hoisted(
     exitBeforeTermination?: { socket: string; command: string; fail: boolean };
   } => ({}),
 );
+
 const terminationFailure = [
   "-e",
   'process.stderr.write("Controlled terminal termination transport failure\\n"); process.exit(23)',
 ];
+
 vi.mock("node:child_process", async (original) => {
   const actual = await original<typeof import("node:child_process")>();
+
   return {
     ...actual,
     spawn: (...args: Parameters<typeof actual.spawn>) => {
       const command = args[1];
       const exit = transport.exitBeforeTermination;
+
       if (
         exit &&
         Array.isArray(command) &&
         command.includes(exit.socket) &&
         command.includes("kill-server")
-      )
+      ) {
         return actual.spawn(
           process.execPath,
           [
@@ -54,35 +58,46 @@ vi.mock("node:child_process", async (original) => {
           ],
           args[2],
         );
+      }
+
       if (
         transport.failedSocket &&
         Array.isArray(command) &&
         command.includes(transport.failedSocket) &&
         command.includes("kill-server")
-      )
+      ) {
         return actual.spawn(process.execPath, terminationFailure, args[2]);
+      }
+
       const child = actual.spawn(...args);
+
       if (Array.isArray(command) && command[0]?.endsWith("/terminal-recorder/dist/main.js")) {
-        if (!child.stdin || !child.stdout || !transport.pipes)
+        if (!child.stdin || !child.stdout || !transport.pipes) {
           throw new Error("Expected the recorder process pipes");
+        }
+
         Object.defineProperty(child, "stdin", { value: transport.pipes.wrapInput(child.stdin) });
         Object.defineProperty(child, "stdout", { value: transport.pipes.wrapOutput(child.stdout) });
       }
+
       return child;
     },
   };
 });
+
 vi.mock("@kiteline/shared/windows/job", async (original) => {
   const actual = await original<typeof import("@kiteline/shared/windows/job")>();
+
   return {
     ...actual,
     spawnJob: async (...args: Parameters<typeof actual.spawnJob>) => {
       const exit = transport.exitBeforeTermination;
+
       if (
         exit &&
         args[1].includes(exit.socket.replaceAll("\\", "/")) &&
         args[1].includes("kill-server")
-      )
+      ) {
         return actual.spawnJob(
           process.execPath,
           [
@@ -91,29 +106,39 @@ vi.mock("@kiteline/shared/windows/job", async (original) => {
           ],
           args[2],
         );
+      }
+
       if (
         transport.failedSocket &&
         args[1].includes(transport.failedSocket.replaceAll("\\", "/")) &&
         args[1].includes("kill-server")
-      )
+      ) {
         return actual.spawnJob(process.execPath, terminationFailure, args[2]);
+      }
+
       const job = await actual.spawnJob(...args);
+
       if (args[1][0]?.replaceAll("\\", "/").endsWith("/terminal-recorder/dist/main.js")) {
-        if (!job.stdin || !job.stdout || !transport.pipes)
+        if (!job.stdin || !job.stdout || !transport.pipes) {
           throw new Error("Expected the recorder Job pipes");
+        }
+
         Object.defineProperty(job, "stdin", { value: transport.pipes.wrapInput(job.stdin) });
         Object.defineProperty(job, "stdout", { value: transport.pipes.wrapOutput(job.stdout) });
       }
+
       return job;
     },
   };
 });
 
 const polling = { timeout: 10000, interval: 20 };
+
 interface Target {
   workspaceId: string;
   sessionId: string;
 }
+
 interface Fixture {
   agent: Agent;
   workspaceId: string;
@@ -121,30 +146,39 @@ interface Fixture {
   signal: AbortSignal;
   pipes: RecorderPipes;
 }
+
 function packetEvent(): {
   received: Promise<RecorderPacket>;
   receive(packet: RecorderPacket): void;
 } {
   let receive!: (packet: RecorderPacket) => void;
   const received = new Promise<RecorderPacket>((resolve) => (receive = resolve));
+
   return { received, receive };
 }
+
 function gate(): { waiting: Promise<void>; release(): void } {
   let release!: () => void;
   const waiting = new Promise<void>((resolve) => (release = resolve));
+
   return { waiting, release };
 }
+
 async function fixture(): Promise<Fixture> {
   const directory = await terminalDirectory();
   const runDir = join(directory, "run");
+
   await mkdir(runDir);
   const pipes = new RecorderPipes();
+
   transport.pipes = pipes;
+
   const agent = new Agent(testConfig(directory, { runDir, shell: terminalShell }), {
     deviceId: "ended-test",
     deviceToken: "local",
     server: "https://localhost",
   });
+
   onTestFinished(async () => {
     transport.failedSocket = undefined;
     transport.exitBeforeTermination = undefined;
@@ -156,7 +190,9 @@ async function fixture(): Promise<Fixture> {
       await removeTerminalDirectory(directory);
     }
   });
+
   const workspace = await agent.metadata.add(directory);
+
   return {
     agent,
     workspaceId: workspace.id,
@@ -165,6 +201,7 @@ async function fixture(): Promise<Fixture> {
     pipes,
   };
 }
+
 function endingCommand(code: number, status = ""): string {
   return finishingNodeCommand(
     `
@@ -181,16 +218,20 @@ function endingCommand(code: number, status = ""): string {
     [String(code), Buffer.from(status).toString("base64")],
   );
 }
+
 async function createEnding(context: Fixture, status = ""): Promise<Target> {
   const session = await context.agent.sessions.create(
     { workspaceId: context.workspaceId, command: endingCommand(7, status) },
     context.signal,
   );
+
   await expect
     .poll(() => readFile(join(context.directory, "ready"), "utf8"), polling)
     .toBe("ready");
+
   return { workspaceId: context.workspaceId, sessionId: session.id };
 }
+
 function holdEnd(
   pipes: RecorderPipes,
   sessionId: string,
@@ -203,14 +244,19 @@ function holdEnd(
   const ended = packetEvent();
   const queued: RecorderPacket[] = [];
   let holding = false;
+
   pipes.output = (packet): void => {
-    if (holding) queued.push(packet);
-    else if (packet.type === "ended" && packet.sessionId === sessionId) {
+    if (holding) {
+      queued.push(packet);
+    } else if (packet.type === "ended" && packet.sessionId === sessionId) {
       holding = true;
       queued.push(packet);
       ended.receive(packet);
-    } else packet.forward();
+    } else {
+      packet.forward();
+    }
   };
+
   return {
     received: ended.received,
     queued,
@@ -220,41 +266,61 @@ function holdEnd(
     release: (): void => {
       pipes.output = undefined;
       holding = false;
-      for (const packet of queued.splice(0)) packet.forward();
+      for (const packet of queued.splice(0)) {
+        packet.forward();
+      }
     },
   };
 }
+
 function holdReply(pipes: RecorderPipes, requestType: string): Promise<RecorderPacket> {
   const reply = packetEvent();
+
   pipes.output = (packet): void => {
-    if (packet.type === "reply" && packet.requestType === requestType) reply.receive(packet);
-    else packet.forward();
+    if (packet.type === "reply" && packet.requestType === requestType) {
+      reply.receive(packet);
+    } else {
+      packet.forward();
+    }
   };
+
   return reply.received;
 }
+
 function observeEndRequest(pipes: RecorderPipes, sessionId: string): Promise<RecorderPacket> {
   const requested = packetEvent();
+
   pipes.input = (packet): void => {
     if (packet.type === "end" && packet.sessionId === sessionId) {
       requested.receive(packet);
     }
+
     packet.forward();
   };
+
   return requested.received;
 }
+
 function failedReply(
   packet: RecorderPacket,
   code: string,
   message: string,
 ): Record<string, unknown> {
   const reply = record(packet.value.reply);
+
   return { type: "reply", reply: { id: reply.id, outcome: "failed", error: { code, message } } };
 }
+
 function recorderPid(agent: Agent): number {
   const pid = agent.sessions.recorder.pid;
-  if (pid === undefined) throw new Error("Expected the live recorder process");
+
+  if (pid === undefined) {
+    throw new Error("Expected the live recorder process");
+  }
+
   return pid;
 }
+
 async function unavailable(context: Fixture, target: Target): Promise<void> {
   await expect
     .poll(
@@ -268,19 +334,28 @@ async function unavailable(context: Fixture, target: Target): Promise<void> {
 
 async function fillRecorderBacklog(context: Fixture, target: Target): Promise<() => Promise<void>> {
   const resume = context.pipes.pauseInput();
+
   context.pipes.input = (packet): void => {
-    if (packet.type === "redraw") packet.discard();
-    else packet.forward();
+    if (packet.type === "redraw") {
+      packet.discard();
+    } else {
+      packet.forward();
+    }
   };
+
   try {
-    for (;;)
+    for (;;) {
       context.agent.sessions.recorder.send({
         type: "redraw",
         id: "fill-backlog",
         sessionId: target.sessionId,
       });
+    }
   } catch (error) {
-    if (error instanceof AppError && error.code === "limit_exceeded") return resume;
+    if (error instanceof AppError && error.code === "limit_exceeded") {
+      return resume;
+    }
+
     await resume();
     throw error;
   }
@@ -293,54 +368,68 @@ test("pending and late observations share the natural result before directory cl
   const directoryGate = gate();
   const removing = gate();
   const actualRemove = filesystem.rm;
+
   // Directory removal is the I/O boundary whose independence from result delivery is under test.
   const removeSpy = vi.spyOn(filesystem, "rm").mockImplementation(async (...args) => {
     if (args[0] === join(directory, "run", target.sessionId)) {
       removing.release();
       await directoryGate.waiting;
     }
+
     return actualRemove(...args);
   });
+
   const snapshotReply = holdReply(pipes, "snapshot");
   const inflight = agent.sessions.snapshot({ ...target, attrs: true });
   const heldSnapshot = await snapshotReply;
+
   pipes.output = undefined;
+
   const waiting = agent.sessions.wait({
     ...target,
     mode: "state",
     states: ["idle"],
     timeoutMs: 10000,
   });
+
   try {
     await writeFile(join(directory, "go"), "go");
     await removing.waiting;
     const pending = await waiting;
+
     expect(pending).toMatchObject({ reason: "ended", exitCode: 7, explicit: false });
     const during = await agent.sessions.snapshot({ ...target, attrs: true, tail: 10 });
+
     expect(during).toMatchObject({
       snapshot: {
         screenOmitted: 0,
         position: { epoch: expect.any(String), seq: expect.any(Number) },
       },
     });
+
     expect(JSON.stringify(during)).toContain("LAST-中文");
     expect(JSON.stringify(during)).toContain('"palette":1');
     expect(during).not.toHaveProperty("snapshot.tail");
     heldSnapshot.forward();
     expect(await inflight).toEqual(during);
     expect(await agent.sessions.wait({ ...target, tail: 0 })).toEqual(pending);
+
     await expect(
       Promise.resolve().then(() => agent.sessions.snapshot({ ...target, tail: -1 })),
     ).rejects.toMatchObject({ code: "invalid_argument" });
+
     await expect(
       Promise.resolve().then(() => agent.sessions.snapshot({ ...target, workspaceId: "wrong" })),
     ).rejects.toMatchObject({ code: "not_found" });
+
     await expect(agent.sessions.end(target)).rejects.toMatchObject({ code: "not_found" });
+
     await expect(
       Promise.resolve().then(() =>
         agent.sessions.send({ ...target, input: { type: "text", text: "x" } }),
       ),
     ).rejects.toMatchObject({ code: "not_found" });
+
     expect(() => agent.sessions.recover(target)).toThrowError(
       expect.objectContaining({ code: "not_found" }),
     );
@@ -354,30 +443,42 @@ test("an end event received before its acknowledgement settles reads without wai
   const context = await fixture();
   const target = await createEnding(context);
   const held = holdEnd(context.pipes, target.sessionId);
+
   await writeFile(join(context.directory, "go"), "go");
   const packet = await held.received;
   const endRequested = packetEvent();
+
   context.pipes.input = (request): void => {
-    if (request.type === "end") endRequested.receive(request);
+    if (request.type === "end") {
+      endRequested.receive(request);
+    }
+
     request.forward();
   };
+
   let completed = false;
+
   const ending = context.agent.sessions.end(target).then(() => {
     completed = true;
   });
+
   await endRequested.received;
   await expect.poll(() => held.queued.length, polling).toBeGreaterThan(1);
   const snapshot = context.agent.sessions.snapshot({ ...target, attrs: true });
   const waiting = context.agent.sessions.wait({ ...target, attrs: true });
+
   held.deliverEnd();
   expect(await snapshot).toEqual(packet.value.result);
   expect(await waiting).toEqual(packet.value.result);
   expect(completed).toBe(false);
+
   expect(context.agent.sessions.list().sessions.map((session) => session.id)).toContain(
     target.sessionId,
   );
+
   held.release();
   await ending;
+
   expect(await context.agent.sessions.wait({ ...target, attrs: true })).toEqual(
     packet.value.result,
   );
@@ -390,12 +491,15 @@ test("a failed in-flight read receives the real end before its cleanup acknowled
   const observing = context.agent.sessions.snapshot({ ...target, attrs: true });
   const snapshot = await snapshotReply;
   const held = holdEnd(context.pipes, target.sessionId);
+
   await writeFile(join(context.directory, "go"), "go");
   const ended = await held.received;
   let completed = false;
+
   const ending = context.agent.sessions.end(target).then(() => {
     completed = true;
   });
+
   await expect.poll(() => held.queued.length, polling).toBeGreaterThan(1);
   snapshot.forward(failedReply(snapshot, "recording_unavailable", "Read lost its recording"));
   await new Promise<void>(setImmediate);
@@ -412,12 +516,15 @@ test.each(["snapshot cancellation", "wait cancellation", "wait timeout"] as cons
     const context = await fixture();
     const target = await createEnding(context);
     const held = holdEnd(context.pipes, target.sessionId);
+
     await writeFile(join(context.directory, "go"), "go");
     const ended = await held.received;
     const ending = context.agent.sessions.end(target);
+
     await expect.poll(() => held.queued.length, polling).toBeGreaterThan(1);
     const controller = new AbortController();
     const cancelled = new AppError("cancelled", "Caller cancelled its observation");
+
     const observing =
       boundary === "snapshot cancellation"
         ? context.agent.sessions.snapshot({ ...target }, controller.signal)
@@ -425,24 +532,31 @@ test.each(["snapshot cancellation", "wait cancellation", "wait timeout"] as cons
             { ...target, timeoutMs: boundary === "wait timeout" ? 50 : 10000 },
             controller.signal,
           );
-    if (boundary === "wait timeout")
+
+    if (boundary === "wait timeout") {
       await expect(observing).rejects.toMatchObject({ code: "recording_unavailable" });
-    else {
+    } else {
       const rejected = expect(observing).rejects.toBe(cancelled);
+
       controller.abort(cancelled);
       await rejected;
     }
+
     const snapshot = context.agent.sessions.snapshot({ ...target, attrs: true });
     const waiting = context.agent.sessions.wait({ ...target, attrs: true });
+
     held.deliverEnd();
     expect(await snapshot).toEqual(ended.value.result);
     expect(await waiting).toEqual(ended.value.result);
+
     expect(
       await context.agent.sessions.snapshot({ ...target, attrs: true }, controller.signal),
     ).toEqual(ended.value.result);
+
     expect(
       await context.agent.sessions.wait({ ...target, attrs: true }, controller.signal),
     ).toEqual(ended.value.result);
+
     held.release();
     await ending;
   },
@@ -452,7 +566,11 @@ test("a healthy recorder wait returns its timeout screen at the original deadlin
   const context = await fixture();
   const target = await createEnding(context);
   const before = await context.agent.sessions.snapshot({ ...target });
-  if (before.reason !== "full") throw new Error("Expected the running terminal screen");
+
+  if (before.reason !== "full") {
+    throw new Error("Expected the running terminal screen");
+  }
+
   expect(
     await context.agent.sessions.wait({
       ...target,
@@ -472,34 +590,53 @@ test.each(["deadline", "cancellation"] as const)(
     const controller = new AbortController();
     const cancelled = new AppError("cancelled", "Caller cancelled an inflight read");
     const waitRequested = packetEvent();
+
     context.pipes.input = (packet): void => {
-      if (packet.type === "wait") waitRequested.receive(packet);
+      if (packet.type === "wait") {
+        waitRequested.receive(packet);
+      }
+
       packet.forward();
     };
+
     const observing = context.agent.sessions.wait(
       { ...target, mode: "state", states: ["idle"], timeoutMs: 1000 },
       controller.signal,
     );
+
     const failed = observing.catch((error: unknown) => error);
+
     await waitRequested.received;
     const held = holdEnd(context.pipes, target.sessionId);
+
     await writeFile(join(context.directory, "go"), "go");
     const ended = await held.received;
     const endRequested = observeEndRequest(context.pipes, target.sessionId);
     const ending = context.agent.sessions.end(target);
+
     await endRequested;
-    if (boundary === "cancellation") controller.abort(cancelled);
-    else await expect.poll(() => held.queued.length, polling).toBeGreaterThan(1);
-    if (boundary === "deadline")
+    if (boundary === "cancellation") {
+      controller.abort(cancelled);
+    } else {
+      await expect.poll(() => held.queued.length, polling).toBeGreaterThan(1);
+    }
+
+    if (boundary === "deadline") {
       expect(await failed).toMatchObject({ code: "recording_unavailable" });
-    else expect(await failed).toBe(cancelled);
+    } else {
+      expect(await failed).toBe(cancelled);
+    }
+
     expect(context.agent.sessions.list().sessions.map((session) => session.id)).toContain(
       target.sessionId,
     );
+
     held.deliverEnd();
+
     expect(await context.agent.sessions.snapshot({ ...target, attrs: true })).toEqual(
       ended.value.result,
     );
+
     held.release();
     await ending;
   },
@@ -512,32 +649,40 @@ test.each(["exit", "contains"] as const)(
     const { agent, workspaceId, directory, pipes } = context;
     const target = await createEnding(context);
     const held = holdEnd(pipes, target.sessionId);
+
     await writeFile(join(directory, "go"), "go");
     const ended = await held.received;
     let completed = false;
+
     const ending = agent.sessions.end(target).then(() => {
       completed = true;
     });
+
     await expect.poll(() => held.queued.length, polling).toBeGreaterThan(1);
+
     const local = new LocalServer(agent.config, (method, params, signal) =>
       agent.dispatch(method, params, signal),
     );
+
     await local.start();
     try {
       const main = resolve("packages/agent/dist/main.js");
       const bin = join(directory, "bin");
+
       await mkdir(bin);
-      if (process.platform === "win32")
+      if (process.platform === "win32") {
         await writeFile(
           join(bin, "kiteline-agent.ps1"),
           `& ${powershellQuote(process.execPath)} ${powershellQuote(main)} @args\nexit $LASTEXITCODE\n`,
         );
-      else
+      } else {
         await writeFile(
           join(bin, "kiteline-agent"),
           `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(main)} "$@"\n`,
           { mode: 0o755 },
         );
+      }
+
       const env = {
         ...process.env,
         PATH: `${bin}${delimiter}${process.env.PATH}`,
@@ -546,7 +691,9 @@ test.each(["exit", "contains"] as const)(
         KITELINE_WORKSPACE_ID: undefined,
         KITELINE_SESSION_ID: undefined,
       };
+
       const execute = promisify(execFile);
+
       const args = [
         main,
         "terminal",
@@ -563,28 +710,48 @@ test.each(["exit", "contains"] as const)(
         "--json",
         ...(mode === "contains" ? ["--contains", "LAST-中文"] : []),
       ];
+
       const failed = await execute(process.execPath, args, { env, timeout: 10000 }).catch(
         (error: unknown) => {
-          if (!(error instanceof Error) || !("stdout" in error) || typeof error.stdout !== "string")
+          if (
+            !(error instanceof Error) ||
+            !("stdout" in error) ||
+            typeof error.stdout !== "string"
+          ) {
             throw error;
+          }
+
           return error;
         },
       );
+
       expect(failed).toMatchObject({ code: 1 });
-      if (typeof failed.stdout !== "string") throw new Error("Expected CLI failure output");
+      if (typeof failed.stdout !== "string") {
+        throw new Error("Expected CLI failure output");
+      }
+
       const failure = record(JSON.parse(failed.stdout));
+
       expect(failure).toMatchObject({
         outcome: "failed",
         error: { code: mode === "exit" ? "recording_unavailable" : "cancelled" },
       });
+
       expect(completed).toBe(false);
       held.deliverEnd();
       let continued: { stdout: string };
+
       if (mode === "exit") {
         const continuation = failure.verification;
-        if (typeof continuation !== "string") throw new Error("Expected a verification command");
-        for (const option of ["--timeout-ms 1000", "--tail 2", "--attrs", "--json"])
+
+        if (typeof continuation !== "string") {
+          throw new Error("Expected a verification command");
+        }
+
+        for (const option of ["--timeout-ms 1000", "--tail 2", "--attrs", "--json"]) {
           expect(continuation).toContain(option);
+        }
+
         continued =
           process.platform === "win32"
             ? await execute(
@@ -595,6 +762,7 @@ test.each(["exit", "contains"] as const)(
             : await execute("/bin/sh", ["-c", continuation], { env, timeout: 10000 });
       } else {
         expect(failure).not.toHaveProperty("verification");
+
         continued = await execute(
           process.execPath,
           [
@@ -611,10 +779,12 @@ test.each(["exit", "contains"] as const)(
           { env, timeout: 10000 },
         );
       }
+
       expect(JSON.parse(continued.stdout)).toMatchObject({
         outcome: "succeeded",
         result: ended.value.result,
       });
+
       expect(completed).toBe(false);
       held.release();
       await ending;
@@ -629,19 +799,28 @@ test.each(["exit", "contains"] as const)(
 test("a confirmed short creation keeps its ID when ended precedes the create callback", async () => {
   const context = await fixture();
   const createReply = holdReply(context.pipes, "create");
+
   const creating = context.agent.sessions.create(
     { workspaceId: context.workspaceId, command: "echo FAST; exit 7" },
     context.signal,
   );
+
   const reply = await createReply;
   const sessionId = reply.sessionId;
-  if (!sessionId) throw new Error("Expected the created session identity");
+
+  if (!sessionId) {
+    throw new Error("Expected the created session identity");
+  }
+
   const target = { workspaceId: context.workspaceId, sessionId };
+
   await expect
     .poll(() => context.agent.sessions.snapshot(target), polling)
     .toMatchObject({ reason: "ended", exitCode: 7 });
+
   reply.forward();
   const session = await creating;
+
   expect(session.id).toBe(sessionId);
   expect(session.id).toMatch(/^[a-f0-9]+$/);
   expect(JSON.stringify(await context.agent.sessions.snapshot(target))).toContain("FAST");
@@ -651,21 +830,26 @@ test("a real matched state remains visible when its reply is delivered after nat
   const context = await fixture();
   const target = await createEnding(context, "\x1b]7501;state=done:msg=TUFUQ0hFRCBSRUNFSVBU\x07");
   const matchedReply = holdReply(context.pipes, "wait");
+
   const waiting = context.agent.sessions.wait({
     ...target,
     mode: "state",
     states: ["done"],
     timeoutMs: 10000,
   });
+
   await writeFile(join(context.directory, "go"), "go");
   const reply = await matchedReply;
   const result = record(record(reply.value.reply).result);
+
   expect(result).toMatchObject({
     reason: "matched",
     record: { state: "done", msg: "MATCHED RECEIPT" },
   });
+
   await expect.poll(() => context.agent.sessions.list().sessions, polling).toEqual([]);
   const ended = await context.agent.sessions.snapshot({ ...target });
+
   expect(ended).toMatchObject({ reason: "ended", exitCode: 7 });
   reply.forward();
   expect(await waiting).toEqual(result);
@@ -677,15 +861,19 @@ test("an ended indication without a complete result reports recording unavailabl
   const target = await createEnding(context);
   const waitingReply = holdReply(context.pipes, "wait");
   const waiting = context.agent.sessions.wait({ ...target, timeoutMs: 50 });
+
   const rejected = expect(waiting).rejects.toMatchObject({
     code: "recording_unavailable",
     message: "Terminal end result is unavailable",
   });
+
   const reply = await waitingReply;
+
   reply.forward({
     type: "reply",
     reply: { id: record(reply.value.reply).id, outcome: "succeeded", result: { reason: "ended" } },
   });
+
   await rejected;
 });
 
@@ -693,36 +881,48 @@ test.each(["removed", "failed"] as const)(
   "the confirmed result is readable before directory cleanup is %s",
   async (outcome) => {
     const context = await fixture();
+
     const session = await context.agent.sessions.create(
       { workspaceId: context.workspaceId },
       context.signal,
     );
+
     const target = { workspaceId: context.workspaceId, sessionId: session.id };
+
     process.kill(recorderPid(context.agent), "SIGKILL");
     await unavailable(context, target);
     const directoryGate = gate();
     const removing = gate();
     const failure = new Error("Directory cleanup failed");
     const actualRemove = filesystem.rm;
+
     const removeSpy = vi.spyOn(filesystem, "rm").mockImplementation(async (...args) => {
       if (args[0] === join(context.directory, "run", session.id)) {
         removing.release();
         await directoryGate.waiting;
-        if (outcome === "failed") throw failure;
+        if (outcome === "failed") {
+          throw failure;
+        }
       }
+
       return actualRemove(...args);
     });
+
     let completed = false;
+
     const ending = context.agent.sessions.end(target).finally(() => {
       completed = true;
     });
+
     const ended =
       outcome === "failed"
         ? expect(ending).rejects.toBe(failure)
         : expect(ending).resolves.toEqual({ ended: true });
+
     try {
       await removing.waiting;
       const result = await context.agent.sessions.snapshot(target);
+
       expect(result).toMatchObject({ reason: "ended", explicit: true, exitCode: null });
       expect(await context.agent.sessions.wait(target)).toEqual(result);
       expect(completed).toBe(false);
@@ -740,39 +940,56 @@ test.skipIf(process.platform === "win32").each(["read error", "caller cancellati
   "failed termination without a result preserves the %s and allows a later end",
   async (boundary) => {
     const context = await fixture();
+
     const session = await context.agent.sessions.create(
       { workspaceId: context.workspaceId },
       context.signal,
     );
+
     const target = { workspaceId: context.workspaceId, sessionId: session.id };
     const socket = join(context.directory, "run", session.id, "tmux.sock");
     const snapshotHeld = packetEvent();
     const endHeld = packetEvent();
+
     context.pipes.input = (packet): void => {
-      if (packet.type === "snapshot") snapshotHeld.receive(packet);
-      else if (packet.type === "end") endHeld.receive(packet);
-      else packet.forward();
+      if (packet.type === "snapshot") {
+        snapshotHeld.receive(packet);
+      } else if (packet.type === "end") {
+        endHeld.receive(packet);
+      } else {
+        packet.forward();
+      }
     };
+
     const controller = new AbortController();
     const cancellation = new AppError("cancelled", "Caller cancelled before termination failed");
     const observing = context.agent.sessions.snapshot(target, controller.signal);
     const observed = observing.catch((error: unknown) => error);
+
     await snapshotHeld.received;
     const ending = context.agent.sessions.end(target);
     const failedEnd = expect(ending).rejects.toMatchObject({ code: "command_failed" });
+
     await endHeld.received;
     transport.failedSocket = socket;
-    if (boundary === "caller cancellation") controller.abort(cancellation);
+    if (boundary === "caller cancellation") {
+      controller.abort(cancellation);
+    }
+
     process.kill(recorderPid(context.agent), "SIGKILL");
     await failedEnd;
-    if (boundary === "read error")
+    if (boundary === "read error") {
       expect(await observed).toMatchObject({ code: "recording_unavailable" });
-    else expect(await observed).toBe(cancellation);
+    } else {
+      expect(await observed).toBe(cancellation);
+    }
+
     expect((await tmux(socket, ["list-panes", "-F", "#{pane_dead}"])).trim()).toBe("0");
     expect(context.agent.sessions.list().sessions.map((item) => item.id)).toContain(session.id);
     transport.failedSocket = undefined;
     context.pipes.release();
     await context.agent.sessions.end(target);
+
     expect(await context.agent.sessions.snapshot(target)).toMatchObject({
       reason: "ended",
       explicit: true,
@@ -782,49 +999,67 @@ test.skipIf(process.platform === "win32").each(["read error", "caller cancellati
 
 test("explicit end returns its final screen to pending observations without a recording fault", async () => {
   const context = await fixture();
+
   const session = await context.agent.sessions.create(
     { workspaceId: context.workspaceId },
     context.signal,
   );
+
   const target = { workspaceId: context.workspaceId, sessionId: session.id };
+
   const waits = Array.from({ length: 3 }, () =>
     context.agent.sessions.wait({ ...target, mode: "state", states: ["idle"], timeoutMs: 10000 }),
   );
+
   await context.agent.sessions.end(target);
   const result = await context.agent.sessions.snapshot(target);
+
   expect(result).toMatchObject({
     reason: "ended",
     explicit: true,
     exitCode: null,
     snapshot: { rows: 24 },
   });
+
   expect(result).not.toHaveProperty("snapshotError");
-  for (const wait of waits) expect(await wait).toEqual(result);
+  for (const wait of waits) {
+    expect(await wait).toEqual(result);
+  }
 });
 
 test("recorder death leaves a live session unavailable until recovered or explicitly ended", async () => {
   const context = await fixture();
+
   const session = await context.agent.sessions.create(
     { workspaceId: context.workspaceId },
     context.signal,
   );
+
   const target = { workspaceId: context.workspaceId, sessionId: session.id };
   const originalPid = recorderPid(context.agent);
+
   process.kill(originalPid, "SIGKILL");
   await unavailable(context, target);
+
   await expect(
     Promise.resolve().then(() => context.agent.sessions.snapshot(target)),
   ).rejects.toMatchObject({ code: "recording_unavailable" });
+
   context.agent.sessions.recover(target);
+
   await expect
     .poll(() => context.agent.sessions.list().sessions[0]?.webStatus, polling)
     .toBe("available");
+
   expect(recorderPid(context.agent)).not.toBe(originalPid);
+
   expect(await context.agent.sessions.snapshot(target)).toMatchObject({
     reason: "full",
     historyGap: true,
   });
+
   await context.agent.sessions.end(target);
+
   expect(await context.agent.sessions.snapshot(target)).toMatchObject({
     reason: "ended",
     explicit: true,
@@ -840,17 +1075,23 @@ test.each([
   "%s detects a %s pane after recorder loss",
   async (path, state) => {
     const context = await fixture();
+
     const session = await context.agent.sessions.create(
       { workspaceId: context.workspaceId },
       context.signal,
     );
+
     const target = { workspaceId: context.workspaceId, sessionId: session.id };
+
     process.kill(recorderPid(context.agent), "SIGKILL");
     await unavailable(context, target);
     const socket = join(context.directory, "run", session.id, "tmux.sock");
-    if (state === "missing") await tmux(socket, ["kill-server"]);
-    else {
+
+    if (state === "missing") {
+      await tmux(socket, ["kill-server"]);
+    } else {
       await tmux(socket, ["send-keys", "-t", "kiteline", "exit 23", "Enter"]);
+
       await expect
         .poll(
           async () => (await tmux(socket, ["display-message", "-p", "#{pane_dead}"])).trim(),
@@ -858,8 +1099,13 @@ test.each([
         )
         .toBe("1");
     }
-    if (path === "recover") context.agent.sessions.recover(target);
+
+    if (path === "recover") {
+      context.agent.sessions.recover(target);
+    }
+
     await expect.poll(() => context.agent.sessions.list().sessions, polling).toEqual([]);
+
     expect(await context.agent.sessions.wait(target)).toMatchObject({
       reason: "ended",
       explicit: false,
@@ -871,12 +1117,14 @@ test.each([
 
 test("command and shortcut are mutually exclusive before creating a session", async () => {
   const context = await fixture();
+
   await expect(
     context.agent.sessions.create(
       { workspaceId: context.workspaceId, command: "echo test", shortcutId: "missing" },
       context.signal,
     ),
   ).rejects.toBeInstanceOf(AppError);
+
   expect(context.agent.sessions.list().sessions).toEqual([]);
 });
 
@@ -885,24 +1133,36 @@ test("only the latest 64 sessions remain observable in removal order", async () 
   const targetsByDirectory = new Map<string, Target>();
   const removed: Target[] = [];
   const actualRemove = filesystem.rm;
+
   const removeSpy = vi.spyOn(filesystem, "rm").mockImplementation(async (...args) => {
     const target = targetsByDirectory.get(String(args[0]));
-    if (target) removed.push(target);
+
+    if (target) {
+      removed.push(target);
+    }
+
     return actualRemove(...args);
   });
+
   const create = async (): Promise<Target> => {
     const session = await context.agent.sessions.create(
       { workspaceId: context.workspaceId },
       context.signal,
     );
+
     const target = { workspaceId: context.workspaceId, sessionId: session.id };
+
     targetsByDirectory.set(join(context.directory, "run", session.id), target);
+
     return target;
   };
+
   try {
     const createdFirst = await create();
+
     for (let batch = 0; batch < 8; batch++) {
       const targets = await Promise.all(Array.from({ length: 8 }, () => create()));
+
       await Promise.all(
         targets.map(async (target) => {
           try {
@@ -916,6 +1176,7 @@ test("only the latest 64 sessions remain observable in removal order", async () 
         }),
       );
     }
+
     expect(removed).toHaveLength(64);
     try {
       await context.agent.sessions.end(createdFirst);
@@ -924,17 +1185,24 @@ test("only the latest 64 sessions remain observable in removal order", async () 
         cause: error,
       });
     }
+
     expect(removed.at(-1)).toEqual(createdFirst);
     const [oldest, ...retained] = removed;
-    if (!oldest) throw new Error("Expected the first removed session");
+
+    if (!oldest) {
+      throw new Error("Expected the first removed session");
+    }
+
     await expect(
       Promise.resolve().then(() => context.agent.sessions.wait({ ...oldest })),
     ).rejects.toMatchObject({ code: "not_found" });
-    for (const target of retained)
+
+    for (const target of retained) {
       expect(await context.agent.sessions.wait({ ...target })).toMatchObject({
         reason: "ended",
         explicit: true,
       });
+    }
   } finally {
     removeSpy.mockRestore();
   }
@@ -942,27 +1210,33 @@ test("only the latest 64 sessions remain observable in removal order", async () 
 
 test("normal close settles every session and a new agent has no retained results", async () => {
   const context = await fixture();
+
   const sessions: Session[] = await Promise.all(
     Array.from({ length: 3 }, () =>
       context.agent.sessions.create({ workspaceId: context.workspaceId }, context.signal),
     ),
   );
+
   await context.agent.close();
   expect(context.agent.sessions.list().sessions).toEqual([]);
   for (const session of sessions) {
     const target = { workspaceId: context.workspaceId, sessionId: session.id };
+
     expect(await context.agent.sessions.snapshot(target)).toMatchObject({
       reason: "ended",
       explicit: true,
     });
+
     await expect(
       tmux(join(context.directory, "run", session.id, "tmux.sock"), ["list-panes"]),
     ).rejects.toThrow();
   }
+
   const restarted = new Agent(
     testConfig(context.directory, { runDir: join(context.directory, "run"), shell: terminalShell }),
     { deviceId: "ended-restart", deviceToken: "local", server: "https://localhost" },
   );
+
   try {
     await expect(
       Promise.resolve().then(() =>
@@ -980,11 +1254,14 @@ test("normal close settles every session and a new agent has no retained results
 test("periodic cleanup preserves a delayed final screen after recovery confirmation is lost", async () => {
   const context = await fixture();
   const confirmation = holdReply(context.pipes, "create");
+
   const creating = context.agent.sessions.create(
     { workspaceId: context.workspaceId, command: endingCommand(7) },
     context.signal,
   );
+
   const reply = await confirmation;
+
   reply.forward({
     type: "reply",
     reply: {
@@ -993,13 +1270,18 @@ test("periodic cleanup preserves a delayed final screen after recovery confirmat
       error: { code: "timeout", message: "Creation confirmation was lost" },
     },
   });
+
   const session = await creating;
+
   expect(session).toMatchObject({ state: "running", webStatus: "unavailable" });
   const target = { workspaceId: context.workspaceId, sessionId: session.id };
   const recoveryConfirmation = holdReply(context.pipes, "recover");
+
   context.agent.sessions.recover(target);
   const recoveryReply = await recoveryConfirmation;
+
   expect(recoveryReply.value).toMatchObject({ type: "reply", reply: { outcome: "succeeded" } });
+
   recoveryReply.forward({
     type: "reply",
     reply: {
@@ -1008,17 +1290,22 @@ test("periodic cleanup preserves a delayed final screen after recovery confirmat
       error: { code: "timeout", message: "Recovery confirmation was lost" },
     },
   });
+
   await unavailable(context, target);
   const held = holdEnd(context.pipes, session.id);
   const cleanupRequested = observeEndRequest(context.pipes, session.id);
+
   await writeFile(join(context.directory, "go"), "go");
   const ended = await held.received;
+
   await cleanupRequested;
   const observing = context.agent.sessions.snapshot({ ...target, attrs: true });
+
   held.deliverEnd();
   expect(await observing).toEqual(ended.value.result);
   held.release();
   await expect.poll(() => context.agent.sessions.list().sessions, polling).toEqual([]);
+
   expect(await context.agent.sessions.snapshot({ ...target, attrs: true })).toEqual(
     ended.value.result,
   );
@@ -1030,21 +1317,30 @@ test.skipIf(process.platform === "win32")(
   async () => {
     const context = await fixture();
     const confirmation = holdReply(context.pipes, "create");
+
     const creating = context.agent.sessions.create(
       { workspaceId: context.workspaceId, command: endingCommand(7) },
       context.signal,
     );
+
     const rejected = expect(creating).rejects.toMatchObject({
       code: "timeout",
       outcome: "unknown",
     });
+
     const reply = await confirmation;
-    if (!reply.sessionId) throw new Error("Expected the creation identity");
+
+    if (!reply.sessionId) {
+      throw new Error("Expected the creation identity");
+    }
+
     const target = { workspaceId: context.workspaceId, sessionId: reply.sessionId };
     const held = holdEnd(context.pipes, target.sessionId);
     const removalRequested = observeEndRequest(context.pipes, target.sessionId);
+
     await writeFile(join(context.directory, "go"), "go");
     const ended = await held.received;
+
     reply.forward({
       type: "reply",
       reply: {
@@ -1053,11 +1349,14 @@ test.skipIf(process.platform === "win32")(
         error: { code: "timeout", message: "Creation confirmation was lost" },
       },
     });
+
     await removalRequested;
     held.deliverEnd();
+
     expect(await context.agent.sessions.snapshot({ ...target, attrs: true })).toEqual(
       ended.value.result,
     );
+
     held.release();
     await rejected;
     expect(context.agent.sessions.list().sessions).toEqual([]);
@@ -1070,17 +1369,22 @@ test.skipIf(process.platform === "win32")(
     const context = await fixture();
     const target = await createEnding(context);
     const held = holdEnd(context.pipes, target.sessionId);
+
     await writeFile(join(context.directory, "go"), "go");
     const ended = await held.received;
     const pid = recorderPid(context.agent);
+
     process.kill(pid, "SIGKILL");
     await expect.poll(() => context.agent.sessions.recorder.available, polling).toBe(false);
     let completed = false;
+
     const ending = context.agent.sessions.end(target).then(() => {
       completed = true;
     });
+
     await new Promise<void>((resolve) => setImmediate(resolve));
     const observing = context.agent.sessions.snapshot({ ...target, attrs: true });
+
     held.deliverEnd();
     expect(await observing).toEqual(ended.value.result);
     expect(completed).toBe(false);
@@ -1095,28 +1399,38 @@ test.skipIf(process.platform === "win32")(
   "an unacknowledged end keeps its registration until the real recorder result arrives",
   async () => {
     const context = await fixture();
+
     const session = await context.agent.sessions.create(
       { workspaceId: context.workspaceId },
       context.signal,
     );
+
     const target = { workspaceId: context.workspaceId, sessionId: session.id };
     const endRequested = packetEvent();
+
     context.pipes.input = (packet): void => {
-      if (packet.type === "end") endRequested.receive(packet);
-      else packet.forward();
+      if (packet.type === "end") {
+        endRequested.receive(packet);
+      } else {
+        packet.forward();
+      }
     };
+
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const ending = context.agent.sessions.end(target);
     const timeout = expect(ending).rejects.toMatchObject({ code: "timeout", outcome: "unknown" });
     let held: RecorderPacket;
+
     try {
       held = await endRequested.received;
       await vi.advanceTimersByTimeAsync(limits.interactionTimeout);
     } finally {
       vi.useRealTimers();
     }
+
     await timeout;
     expect(context.agent.sessions.list().sessions.map((item) => item.id)).toContain(session.id);
+
     expect(
       (
         await tmux(join(context.directory, "run", session.id, "tmux.sock"), [
@@ -1126,8 +1440,10 @@ test.skipIf(process.platform === "win32")(
         ])
       ).trim(),
     ).toBe("0");
+
     held.forward();
     await expect.poll(() => context.agent.sessions.list().sessions, polling).toEqual([]);
+
     expect(await context.agent.sessions.snapshot(target)).toMatchObject({
       reason: "ended",
       explicit: true,
@@ -1140,20 +1456,26 @@ test("end timeout termination retains the original FIFO request for its real fin
   const context = await fixture();
   const target = await createEnding(context);
   const held = holdEnd(context.pipes, target.sessionId);
+
   await writeFile(join(context.directory, "go"), "go");
   const ended = await held.received;
   let endRequests = 0;
   const endRequested = packetEvent();
+
   context.pipes.input = (packet): void => {
     if (packet.type === "end") {
       endRequests++;
       endRequested.receive(packet);
     }
+
     packet.forward();
   };
+
   const terminated = gate();
   let completed = false;
+
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
   const ending = context.agent.sessions.recorder
     .endSession(target.sessionId, {
       terminateProgram: async (): Promise<void> => {
@@ -1164,22 +1486,27 @@ test("end timeout termination retains the original FIFO request for its real fin
     .then(() => {
       completed = true;
     });
+
   try {
     await endRequested.received;
     await vi.advanceTimersByTimeAsync(limits.interactionTimeout);
   } finally {
     vi.useRealTimers();
   }
+
   await terminated.waiting;
   expect(completed).toBe(false);
   expect(endRequests).toBe(1);
   held.deliverEnd();
+
   expect(await context.agent.sessions.snapshot({ ...target, attrs: true })).toEqual(
     ended.value.result,
   );
+
   held.release();
   await ending;
   expect(endRequests).toBe(1);
+
   expect(await context.agent.sessions.snapshot({ ...target, attrs: true })).toEqual(
     ended.value.result,
   );
@@ -1187,16 +1514,20 @@ test("end timeout termination retains the original FIFO request for its real fin
 
 test("a failed end confirmation cannot replace a real result already received", async () => {
   const context = await fixture();
+
   const session = await context.agent.sessions.create(
     { workspaceId: context.workspaceId },
     context.signal,
   );
+
   const target = { workspaceId: context.workspaceId, sessionId: session.id };
   const endReply = holdReply(context.pipes, "end");
   const ending = context.agent.sessions.end(target);
   const reply = await endReply;
   const result = await context.agent.sessions.snapshot(target);
+
   expect(result).toMatchObject({ reason: "ended", explicit: true });
+
   reply.forward({
     type: "reply",
     reply: {
@@ -1205,26 +1536,33 @@ test("a failed end confirmation cannot replace a real result already received", 
       error: { code: "timeout", message: "End confirmation was lost" },
     },
   });
+
   await ending;
   expect(await context.agent.sessions.wait(target)).toEqual(result);
 });
 
 test("recovery in flight is retired by normal agent shutdown without replacing its end result", async () => {
   const context = await fixture();
+
   const session = await context.agent.sessions.create(
     { workspaceId: context.workspaceId },
     context.signal,
   );
+
   const target = { workspaceId: context.workspaceId, sessionId: session.id };
+
   process.kill(recorderPid(context.agent), "SIGKILL");
   await unavailable(context, target);
   const recoveredReply = holdReply(context.pipes, "recover");
+
   context.agent.sessions.recover(target);
   const reply = await recoveredReply;
   const closing = context.agent.close();
+
   reply.forward();
   await closing;
   expect(context.agent.sessions.list().sessions).toEqual([]);
+
   expect(await context.agent.sessions.snapshot(target)).toMatchObject({
     reason: "ended",
     explicit: true,
@@ -1235,10 +1573,12 @@ test("an end rejected by the real IPC backlog preserves the live program and its
   const context = await fixture();
   const target = await createEnding(context);
   const resume = await fillRecorderBacklog(context, target);
+
   try {
     await expect(context.agent.sessions.end(target)).rejects.toMatchObject({
       code: "limit_exceeded",
     });
+
     expect(
       (
         await tmux(join(context.directory, "run", target.sessionId, "tmux.sock"), [
@@ -1251,9 +1591,11 @@ test("an end rejected by the real IPC backlog preserves the live program and its
   } finally {
     await resume();
   }
+
   await writeFile(join(context.directory, "go"), "go");
   await expect.poll(() => context.agent.sessions.list().sessions, polling).toEqual([]);
   const result = await context.agent.sessions.snapshot({ ...target, attrs: true });
+
   expect(result).toMatchObject({ reason: "ended", exitCode: 7, explicit: false });
   expect(JSON.stringify(result)).toContain("LAST-中文");
 });
@@ -1262,18 +1604,23 @@ test.each(["succeeded", "failed"] as const)(
   "ending without a recorder preserves the natural exit when termination %s",
   async (outcome) => {
     const context = await fixture();
+
     const session = await context.agent.sessions.create(
       { workspaceId: context.workspaceId },
       context.signal,
     );
+
     const target = { workspaceId: context.workspaceId, sessionId: session.id };
     const socket = join(context.directory, "run", session.id, "tmux.sock");
+
     const serverPid =
       process.platform === "win32"
         ? undefined
         : Number((await tmux(socket, ["display-message", "-p", "#{pid}"])).trim());
+
     process.kill(recorderPid(context.agent), "SIGKILL");
     await unavailable(context, target);
+
     transport.exitBeforeTermination = {
       socket,
       command: finishingNodeCommand(
@@ -1281,13 +1628,16 @@ test.each(["succeeded", "failed"] as const)(
       ),
       fail: outcome === "failed",
     };
+
     try {
       await context.agent.sessions.end(target);
+
       expect(await context.agent.sessions.snapshot(target)).toMatchObject({
         reason: "ended",
         exitCode: 7,
         explicit: false,
       });
+
       expect(context.agent.sessions.list().sessions).toEqual([]);
       if (outcome === "failed" && serverPid !== undefined) {
         // Existing Linux cleanup removes the socket directory while this dead-pane server survives.
@@ -1295,7 +1645,9 @@ test.each(["succeeded", "failed"] as const)(
       }
     } finally {
       transport.exitBeforeTermination = undefined;
-      if (outcome === "failed" && serverPid !== undefined) process.kill(serverPid, "SIGTERM");
+      if (outcome === "failed" && serverPid !== undefined) {
+        process.kill(serverPid, "SIGTERM");
+      }
     }
   },
 );
@@ -1305,43 +1657,58 @@ test.skipIf(process.platform !== "win32")(
   async () => {
     const context = await fixture();
     const target = await createEnding(context);
+
     process.kill(recorderPid(context.agent), "SIGKILL");
     await unavailable(context, target);
     context.agent.sessions.recover(target);
+
     await expect
       .poll(() => context.agent.sessions.list().sessions[0]?.webStatus, polling)
       .toBe("available");
+
     const held = holdEnd(context.pipes, target.sessionId);
+
     await writeFile(join(context.directory, "go"), "go");
     const ended = await held.received;
     const endRequested = observeEndRequest(context.pipes, target.sessionId);
     let completed = false;
+
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
     const ending = context.agent.sessions.end(target).then(() => {
       completed = true;
     });
+
     try {
       await endRequested;
       await vi.advanceTimersByTimeAsync(limits.interactionTimeout);
     } finally {
       vi.useRealTimers();
     }
+
     const socket = join(context.directory, "run", target.sessionId, "tmux.sock");
+
     await expect
       .poll(async () => {
         try {
           await tmux(socket, ["list-panes"]);
+
           return false;
         } catch (error) {
-          if (tmuxServerMissing(error)) return true;
+          if (tmuxServerMissing(error)) {
+            return true;
+          }
+
           throw error;
         }
       }, polling)
       .toBe(true);
+
     expect(completed).toBe(false);
     const snapshot = context.agent.sessions.snapshot({ ...target, attrs: true });
     const waiting = context.agent.sessions.wait({ ...target, attrs: true });
     const closing = context.agent.close();
+
     held.deliverEnd();
     expect(await snapshot).toEqual(ended.value.result);
     expect(await waiting).toEqual(ended.value.result);
@@ -1349,6 +1716,7 @@ test.skipIf(process.platform !== "win32")(
     held.release();
     await ending;
     await closing;
+
     expect(await context.agent.sessions.snapshot({ ...target, attrs: true })).toEqual(
       ended.value.result,
     );
@@ -1361,50 +1729,69 @@ test.skipIf(process.platform !== "win32")(
   "Windows timeout terminates a real live program and shutdown settles the pending end",
   async () => {
     const context = await fixture();
+
     const command = finishingNodeCommand(`
     require("node:fs").writeFileSync("program-pid", String(process.pid));
     process.stdout.write("RUNNING-中文");
     setInterval(() => {}, 60000);
   `);
+
     const session = await context.agent.sessions.create(
       { workspaceId: context.workspaceId, command },
       context.signal,
     );
+
     const target = { workspaceId: context.workspaceId, sessionId: session.id };
+
     await expect
       .poll(() => readFile(join(context.directory, "program-pid"), "utf8"), polling)
       .toMatch(/^\d+$/);
+
     const pid = Number(await readFile(join(context.directory, "program-pid"), "utf8"));
     const endHeld = packetEvent();
+
     context.pipes.input = (packet): void => {
-      if (packet.type === "end") endHeld.receive(packet);
-      else packet.forward();
+      if (packet.type === "end") {
+        endHeld.receive(packet);
+      } else {
+        packet.forward();
+      }
     };
+
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const ending = context.agent.sessions.end(target);
+
     try {
       await endHeld.received;
       await vi.advanceTimersByTimeAsync(limits.interactionTimeout);
     } finally {
       vi.useRealTimers();
     }
+
     await expect
       .poll(() => {
         try {
           process.kill(pid, 0);
+
           return false;
         } catch (error) {
-          if (error instanceof Error && "code" in error && error.code === "ESRCH") return true;
+          if (error instanceof Error && "code" in error && error.code === "ESRCH") {
+            return true;
+          }
+
           throw error;
         }
       }, polling)
       .toBe(true);
+
     await expect(context.agent.sessions.wait({ ...target, timeoutMs: 50 })).rejects.toMatchObject({
       code: "recording_unavailable",
     });
+
     await context.agent.close();
     await ending;
     expect(context.agent.sessions.list().sessions).toEqual([]);
+
     expect(await context.agent.sessions.wait(target)).toMatchObject({
       reason: "ended",
       explicit: true,
@@ -1418,21 +1805,27 @@ test("a failed end restores healthy receipt delivery beyond the original wait de
   const observationTimeoutMs = 1000;
   const firstReply = holdReply(context.pipes, "wait");
   let settled = false;
+
   const reading = context.agent.sessions
     .wait({ ...target, mode: "quiet", quietMs: 1, timeoutMs: observationTimeoutMs })
     .then(
       (reply) => {
         settled = true;
+
         return { reply };
       },
       (error: unknown) => {
         settled = true;
+
         return { error };
       },
     );
+
   const held = await firstReply;
+
   context.pipes.output = undefined;
   const resume = await fillRecorderBacklog(context, target);
+
   try {
     await expect(context.agent.sessions.end(target)).rejects.toMatchObject({
       code: "limit_exceeded",
@@ -1440,6 +1833,7 @@ test("a failed end restores healthy receipt delivery beyond the original wait de
   } finally {
     await resume();
   }
+
   // This later recorder timeout proves the first request's deadline passed while its reply was held.
   expect(
     await context.agent.sessions.wait({
@@ -1449,6 +1843,7 @@ test("a failed end restores healthy receipt delivery beyond the original wait de
       timeoutMs: observationTimeoutMs,
     }),
   ).toMatchObject({ reason: "timeout" });
+
   expect(settled).toBe(false);
   held.forward();
   expect(await reading).toMatchObject({ reply: { reason: "quiet" } });

@@ -26,13 +26,17 @@ export function useRead<T>(
   refresh(): Promise<void>;
 } {
   const latest = useRef(options);
+
   latest.current = options;
+
   const handle = useMemo(
     () => registration.register({ ...latest.current, enabled: false }),
     [registration],
   );
+
   useLayoutEffect(() => registration.update(handle, options));
   useLayoutEffect(() => () => registration.dispose(handle), [handle, registration]);
   const state = useSyncExternalStore(handle.subscribe, handle.snapshot);
+
   return { ...state, handle, refresh: handle.refresh };
 }

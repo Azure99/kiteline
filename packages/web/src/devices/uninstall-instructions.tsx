@@ -23,11 +23,13 @@ export function UninstallInstructions({
   const [purge, setPurge] = useState(false);
   const supportsPurge = release?.agentVersion === appVersion;
   const { copied, error, copy, pending } = useCopyFeedback();
+
   const command =
     platform &&
     (platform === "windows"
       ? "powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'kiteline-agent/kiteline-agent.ps1') uninstall"
       : "sudo /usr/local/bin/kiteline-agent uninstall") + (purge ? " --purge" : "");
+
   return (
     <div className="space-y-3 text-sm">
       <h2 className="font-medium">{t(($) => $.devices.uninstallAgent)}</h2>

@@ -49,6 +49,7 @@ export function currentDiscoveryConnection(
   connection: BrowserConnectionSnapshot,
 ): DiscoveryConnection {
   const device = connection.devices?.find((entry) => entry.id === deviceId);
+
   return {
     generation: connection.connectionGeneration ?? 0,
     deviceLastSeenAt: device?.lastSeenAt ?? null,
@@ -111,7 +112,10 @@ export class WorkspaceGitState implements RepoReadPrerequisite {
 
   private subscribeDiscovery(): void {
     this.stopDiscovery ??= this.discovery.subscribe(() => {
-      if (!this.discovery.snapshot().valid) this.confirmed.clear();
+      if (!this.discovery.snapshot().valid) {
+        this.confirmed.clear();
+      }
+
       this.synchronizeDependencies();
       this.notify();
     });
@@ -125,13 +129,18 @@ export class WorkspaceGitState implements RepoReadPrerequisite {
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
+
     return () => this.listeners.delete(listener);
   };
+
   snapshot = (): number => this.version;
   private notify(): void {
     this.version++;
-    for (const listener of this.listeners) listener();
+    for (const listener of this.listeners) {
+      listener();
+    }
   }
+
   found = (repoId: string): boolean =>
     this.discovery.snapshot().valid && this.confirmed.has(repoId);
 
@@ -152,10 +161,14 @@ export class WorkspaceGitState implements RepoReadPrerequisite {
       initialResult: initialResult ? { value: initialResult } : undefined,
       read: async (io) => {
         await this.readDiscovery(io);
+
         return undefined;
       },
       receive: (result) => {
-        if (!result) return;
+        if (!result) {
+          return;
+        }
+
         this.scan = result;
         this.observed = result.repos;
         this.confirmed = new Map(result.repos.map((repo) => [repo.id, repo]));
@@ -163,68 +176,113 @@ export class WorkspaceGitState implements RepoReadPrerequisite {
       },
       cancelled: () => this.releaseDiscoveryCursor(),
       foreground: () => {
-        if (this.visibility?.git || this.visibility?.diff) this.discovery.queueRefresh();
+        if (this.visibility?.git || this.visibility?.diff) {
+          this.discovery.queueRefresh();
+        }
       },
     };
   }
 
   private discoveryConnection(): DiscoveryConnection | undefined {
     const connection = this.context.retention?.connection();
-    if (!connection?.deviceOnline) return undefined;
-    if (connection.eventsStatus === "disconnected" && connection.generation > 0) return undefined;
+
+    if (!connection?.deviceOnline) {
+      return undefined;
+    }
+
+    if (connection.eventsStatus === "disconnected" && connection.generation > 0) {
+      return undefined;
+    }
+
     return connection;
   }
 
   private retainedDiscovery(): RepoDiscovery | undefined {
     const retained = this.context.retention?.memory.discovery;
     const connection = this.discoveryConnection();
-    if (!retained || !connection) return undefined;
-    if (retained.connection.generation !== connection.generation) return undefined;
-    if (retained.connection.deviceLastSeenAt !== connection.deviceLastSeenAt) return undefined;
+
+    if (!retained || !connection) {
+      return undefined;
+    }
+
+    if (retained.connection.generation !== connection.generation) {
+      return undefined;
+    }
+
+    if (retained.connection.deviceLastSeenAt !== connection.deviceLastSeenAt) {
+      return undefined;
+    }
+
     return retained.result;
   }
+
   updateView(visibility: WorkspaceGitVisibility): void {
     this.subscribeDiscovery();
     const previous = this.visibility;
+
     this.visibility = visibility;
     const { online, files, git, diff = false, repoId } = visibility;
     const discoveryVisible = git || diff;
     const previouslyDiscoveredVisible = previous?.git === true || previous?.diff === true;
     const openedGit = discoveryVisible && !previouslyDiscoveredVisible;
+
     if (!online || !discoveryVisible) {
       clearInterval(this.discoveryTimer);
       this.discoveryTimer = undefined;
     } else {
       this.discoveryTimer ??= setInterval(this.discovery.queueRefresh, defaultRefreshInterval);
     }
+
     const initialResult = !discoveryVisible ? this.retainedDiscovery() : undefined;
+
     this.discovery.update(
       this.options({ enabled: online, visible: files || discoveryVisible, initialResult }),
     );
+
     // Enabling discovery starts its first request; opening Git only adds a missing request.
-    if (online && openedGit && !this.discovery.snapshot().busy) this.discovery.queueRefresh();
+    if (online && openedGit && !this.discovery.snapshot().busy) {
+      this.discovery.queueRefresh();
+    }
 
     const openedPanel = (files && !previous?.files) || (git && !previous?.git);
     const state = repoId ? this.status(repoId) : undefined;
     const changedRepository = this.selectedStatus !== state;
-    if (changedRepository) this.selectedStatus?.updateEnabled({ enabled: false });
+
+    if (changedRepository) {
+      this.selectedStatus?.updateEnabled({ enabled: false });
+    }
+
     this.selectedStatus = state;
     state?.updateEnabled({ enabled: online && (files || discoveryVisible) });
-    if (openedPanel && !changedRepository) state?.refreshForPanelOpen();
+    if (openedPanel && !changedRepository) {
+      state?.refreshForPanelOpen();
+    }
   }
+
   private releaseDiscoveryCursor(): void {
     const cursor = this.cursor;
+
     this.cursor = undefined;
-    if (!cursor) return;
+    if (!cursor) {
+      return;
+    }
+
     this.cleanup = releaseCursor(this.deviceId, "repo", cursor);
   }
+
   private async readDiscovery(io: ReadIO): Promise<void> {
     const connection = this.discoveryConnection();
-    if (io.recovered || !this.discovery.snapshot().valid) this.initialScan = true;
-    else await this.cleanup;
+
+    if (io.recovered || !this.discovery.snapshot().valid) {
+      this.initialScan = true;
+    } else {
+      await this.cleanup;
+    }
+
     while (!io.signal.aborted) {
       const cursor = this.cursor;
       let found: RepoDiscovery;
+
       try {
         found = await cursorRpc(
           this.deviceId,
@@ -233,34 +291,57 @@ export class WorkspaceGitState implements RepoReadPrerequisite {
           io.signal,
         );
       } catch (error) {
-        if (io.signal.aborted) throw error;
+        if (io.signal.aborted) {
+          throw error;
+        }
+
         this.releaseDiscoveryCursor();
-        if (cursor && error instanceof ApiError && error.code === "conflict") continue;
+        if (cursor && error instanceof ApiError && error.code === "conflict") {
+          continue;
+        }
+
         throw error;
       }
+
       const previousScan = cursor ? this.scan : undefined;
       const accumulated = new Map((previousScan?.repos ?? []).map((repo) => [repo.id, repo]));
-      for (const repo of found.repos) accumulated.set(repo.id, repo);
+
+      for (const repo of found.repos) {
+        accumulated.set(repo.id, repo);
+      }
+
       const accepted = io.commit(() => {
         this.cursor = found.scanCursor;
+
         this.scan = {
           ...found,
           repos: [...accumulated.values()],
           issues: [...(previousScan?.issues ?? []), ...found.issues],
         };
-        if (found.complete) this.confirmed.clear();
-        for (const repo of found.complete ? accumulated.values() : found.repos)
+
+        if (found.complete) {
+          this.confirmed.clear();
+        }
+
+        for (const repo of found.complete ? accumulated.values() : found.repos) {
           this.confirmed.set(repo.id, repo);
+        }
+
         const observed = new Map(
           (found.complete ? [] : this.observed).map((repo) => [repo.id, repo]),
         );
-        for (const repo of this.confirmed.values()) observed.set(repo.id, repo);
+
+        for (const repo of this.confirmed.values()) {
+          observed.set(repo.id, repo);
+        }
+
         this.observed = [...observed.values()].sort((left, right) =>
           left.path.localeCompare(right.path),
         );
+
         if (found.complete) {
           this.initialScan = false;
-          if (connection && this.context.retention)
+          if (connection && this.context.retention) {
             this.context.retention.memory.discovery = {
               connection,
               result: {
@@ -269,26 +350,41 @@ export class WorkspaceGitState implements RepoReadPrerequisite {
                 complete: true,
               },
             };
+          }
         }
       });
+
       if (!accepted) {
         await releaseCursor(this.deviceId, "repo", found.scanCursor);
+
         return;
       }
+
       this.synchronizeDependencies();
       this.notify();
-      if (!found.scanCursor) return;
-      if (!this.initialScan && accumulated.size >= this.observed.length) return;
+      if (!found.scanCursor) {
+        return;
+      }
+
+      if (!this.initialScan && accumulated.size >= this.observed.length) {
+        return;
+      }
     }
   }
+
   register<T>(repoId: string, options: ReadOptions<T>): ReadHandle {
     const handle = this.controller.register({
       ...options,
       enabled: options.enabled && this.found(repoId),
     });
-    if (options.enabled) this.rememberDependency(handle, repoId, options);
+
+    if (options.enabled) {
+      this.rememberDependency(handle, repoId, options);
+    }
+
     return handle;
   }
+
   private rememberDependency<T>(handle: ReadHandle, repoId: string, options: ReadOptions<T>): void {
     this.dependencies.set(handle, {
       repoId,
@@ -296,16 +392,20 @@ export class WorkspaceGitState implements RepoReadPrerequisite {
         handle.update({ ...options, enabled: options.enabled && confirmed }),
     });
   }
+
   update<T>(handle: ReadHandle, repoId: string, options: ReadOptions<T>): void {
     this.rememberDependency(handle, repoId, options);
     handle.update({ ...options, enabled: options.enabled && this.found(repoId) });
   }
+
   forget(handle: { detach(): void }): void {
     this.dependencies.delete(handle);
     handle.detach();
   }
+
   status(repoId: string): GitStatusState {
     let state = this.statuses.get(repoId);
+
     if (!state) {
       state = new GitStatusState(
         this.deviceId,
@@ -314,13 +414,17 @@ export class WorkspaceGitState implements RepoReadPrerequisite {
         this.context.resourceFor(repoId),
         this,
       );
+
       this.statuses.set(repoId, state);
     }
+
     return state;
   }
+
   view(): WorkspaceGitView {
     const state = this.discovery.snapshot();
     const repos = this.observed.map((repo) => ({ ...repo, discovered: this.found(repo.id) }));
+
     return {
       repos,
       scan: this.scan,
@@ -333,14 +437,20 @@ export class WorkspaceGitState implements RepoReadPrerequisite {
       read: this,
     };
   }
+
   dispose(): void {
     this.stopDiscovery?.();
     this.stopDiscovery = undefined;
     this.discovery.detach();
     clearInterval(this.discoveryTimer);
     this.discoveryTimer = undefined;
-    for (const status of this.statuses.values()) status.dispose();
-    for (const handle of this.dependencies.keys()) handle.detach();
+    for (const status of this.statuses.values()) {
+      status.dispose();
+    }
+
+    for (const handle of this.dependencies.keys()) {
+      handle.detach();
+    }
   }
 }
 
@@ -357,6 +467,7 @@ export function useRepoRead<T>(
     }),
     [repoId, discovery],
   );
+
   return useRead(options, registration);
 }
 
@@ -381,11 +492,14 @@ export function useRepos(
           : undefined,
       }),
   );
+
   useSyncExternalStore(state.subscribe, state.snapshot);
   const view = state.view();
   const repoId = selectedRepoId ?? view.defaultRepoId;
   const status = repoId ? state.status(repoId) : undefined;
+
   useSyncExternalStore(status?.subscribe ?? subscribeNothing, status?.snapshot ?? emptySnapshot);
+
   useLayoutEffect(() => {
     state.updateView({
       online,
@@ -395,13 +509,16 @@ export function useRepos(
       repoId,
     });
   });
+
   useLayoutEffect(() => () => state.dispose(), [state]);
+
   return { ...view, markerStatus: status?.markers() };
 }
 
 function subscribeNothing(): () => void {
   return () => {};
 }
+
 function emptySnapshot(): number {
   return 0;
 }

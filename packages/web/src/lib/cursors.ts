@@ -9,7 +9,9 @@ export async function releaseCursor(
   kind: "directory" | "repo",
   id?: string,
 ): Promise<void> {
-  if (id) await rpc(deviceId, "cursors.release", { kind, id }).catch(() => {});
+  if (id) {
+    await rpc(deviceId, "cursors.release", { kind, id }).catch(() => {});
+  }
 }
 
 export async function cursorRpc<A extends CursorArguments>(
@@ -17,26 +19,39 @@ export async function cursorRpc<A extends CursorArguments>(
   ...args: A
 ): Promise<RpcResult<A[0]>> {
   const signal = args[2];
-  if (signal?.aborted) throw new DOMException("The operation was aborted", "AbortError");
+
+  if (signal?.aborted) {
+    throw new DOMException("The operation was aborted", "AbortError");
+  }
+
   const id = newId();
+
   const cancel = () => {
     void cancelRequest(deviceId, id).catch(() => {});
   };
+
   signal?.addEventListener("abort", cancel, { once: true });
   try {
     // The controller stops waiting on cancellation; this receipt still owns its late cursor.
     args[2] = undefined;
     const reply = await rpcReply(deviceId, id, args);
-    if (reply.outcome !== "succeeded") throw apiError(reply.error, reply.outcome, reply.result);
+
+    if (reply.outcome !== "succeeded") {
+      throw apiError(reply.error, reply.outcome, reply.result);
+    }
+
     if (signal?.aborted) {
       const result = reply.result;
+
       await releaseCursor(
         deviceId,
         args[0] === "repos.discover" ? "repo" : "directory",
         "entries" in result ? result.entries.nextCursor : result.scanCursor,
       );
+
       throw new DOMException("The operation was aborted", "AbortError");
     }
+
     return reply.result;
   } finally {
     signal?.removeEventListener("abort", cancel);

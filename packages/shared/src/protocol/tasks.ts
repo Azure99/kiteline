@@ -27,6 +27,7 @@ type TaskValues = {
     | "agent_stop"
     | "unconfirmed";
 };
+
 type TaskValue<K extends keyof TaskValues> = TaskValues[K];
 
 export type TaskSchedule = { kind: "cron"; expression: string } | { kind: "once"; at: string };
@@ -134,6 +135,7 @@ export function taskRunSummary(run: TaskRunSummary): TaskRunSummary {
     signal,
     reasonCode,
   } = run;
+
   return {
     id,
     taskId,
@@ -151,6 +153,7 @@ export function taskRunSummary(run: TaskRunSummary): TaskRunSummary {
 
 export function taskSummary(task: ScheduledTaskSummary): ScheduledTaskSummary {
   const { id, name, state, reviewRunId, nextRunAt, onceStatus, currentRun, latestRun } = task;
+
   return {
     id,
     name,

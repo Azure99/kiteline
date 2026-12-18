@@ -13,11 +13,13 @@ function touch(
   changed = point(),
 ) {
   const event = new Event(type, { cancelable: true });
+
   Object.defineProperties(event, {
     touches: { value: touches },
     changedTouches: { value: [changed] },
     timeStamp: { value: time },
   });
+
   document.dispatchEvent(event);
 }
 
@@ -27,12 +29,14 @@ function createGestures() {
   const state = { inBody: true, selecting: false };
   const onTap = vi.fn();
   const screen = { contains: () => state.inBody };
+
   const adapter = adaptTouchGestures(
     container as HTMLElement,
     screen as unknown as HTMLElement,
     () => state.selecting,
     onTap,
   );
+
   return { document, container, state, onTap, adapter };
 }
 
@@ -62,6 +66,7 @@ test("an xterm scrolling gesture cancels the body tap", () => {
 
   touch(document, "touchstart", 0, [point()]);
   const gesture = new Event("-xterm-gesturechange", { cancelable: true });
+
   container.dispatchEvent(gesture);
   touch(document, "touchend", 100, []);
 
@@ -90,12 +95,14 @@ test("a cancelled touch does not request input on a later touchend", () => {
 
 test("a tap that starts during selection stays blocked after selection ends", () => {
   const { document, container, state, onTap } = createGestures();
+
   state.selecting = true;
 
   touch(document, "touchstart", 0, [point()]);
   state.selecting = false;
   touch(document, "touchend", 100, []);
   const gesture = new Event("-xterm-gesturecontextmenu", { cancelable: true });
+
   container.dispatchEvent(gesture);
 
   expect(gesture.defaultPrevented).toBe(true);
@@ -127,6 +134,7 @@ test("a second finger outside the body invalidates the original body tap", () =>
 
 test("a tap outside the body does not request input", () => {
   const { document, state, onTap } = createGestures();
+
   state.inBody = false;
 
   touch(document, "touchstart", 0, [point()]);
@@ -149,6 +157,7 @@ test("xterm's tap is prevented while a later body tap still requests input", () 
 
 test("dispose stops body taps from requesting input", () => {
   const { document, onTap, adapter } = createGestures();
+
   adapter.dispose();
 
   touch(document, "touchstart", 0, [point()]);

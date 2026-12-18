@@ -61,8 +61,14 @@ export function diffRequestParams({
   repoId: string;
   target: DiffTarget;
 }): RpcParams<"git.diff"> {
-  if (target.side !== "compare") return { workspaceId, repoId, ...target };
-  if (target.untracked) return { workspaceId, repoId, side: "worktree", path: target.path };
+  if (target.side !== "compare") {
+    return { workspaceId, repoId, ...target };
+  }
+
+  if (target.untracked) {
+    return { workspaceId, repoId, side: "worktree", path: target.path };
+  }
+
   return { workspaceId, repoId, side: "compare", baseRef: target.baseRef, path: target.path };
 }
 
@@ -78,6 +84,7 @@ function comparisonUnavailable(error: unknown) {
     (error.details as { reason?: string } | undefined)?.reason === "change_unavailable"
   );
 }
+
 export function DiffView({
   deviceId,
   workspaceId,
@@ -127,6 +134,7 @@ export function DiffView({
   const scroll = useRef<HTMLDivElement>(null);
   const pendingScroll = useRef(initialScroll);
   const pendingFocus = useRef(initialComment ? undefined : initialLineSelection);
+
   const comments = useDiffComments({
     deviceId,
     workspaceId,
@@ -137,27 +145,41 @@ export function DiffView({
     onCommentChange,
     ...compose,
   });
+
   const restoreScroll = useCallback((patch: string) => {
-    if (!scroll.current) return;
+    if (!scroll.current) {
+      return;
+    }
+
     if (pendingScroll.current) {
       scroll.current.scrollTop = pendingScroll.current.top;
       scroll.current.scrollLeft = pendingScroll.current.left;
     }
+
     pendingScroll.current = undefined;
-    if (pendingFocus.current?.patch === patch) scroll.current.focus({ preventScroll: true });
+    if (pendingFocus.current?.patch === patch) {
+      scroll.current.focus({ preventScroll: true });
+    }
+
     pendingFocus.current = undefined;
   }, []);
 
   const [value, setValue] = useState<GitDiff>();
   const [lineSelection, setLineSelection] = useState(initialLineSelection);
   const selectedLine = lineSelection?.patch === value?.patch ? lineSelection?.line : undefined;
+
   function chooseLine(line: number, focusContent?: boolean) {
-    if (!value) return;
+    if (!value) {
+      return;
+    }
+
     const selection = { patch: value.patch, line };
+
     setLineSelection(selection);
     onLineSelection(selection);
     onOpenLine?.(line, focusContent);
   }
+
   const { error, busy, handle } = useRepoRead(repoId, discovery, {
     enabled: active,
     dependencies: [deviceId, workspaceId, repoId, target],
@@ -171,7 +193,10 @@ export function DiffView({
           signal,
         );
       } catch (error) {
-        if (comparisonUnavailable(error)) commit(() => setValue(undefined));
+        if (comparisonUnavailable(error)) {
+          commit(() => setValue(undefined));
+        }
+
         throw error;
       }
     },
@@ -185,20 +210,27 @@ export function DiffView({
       );
     },
   });
+
   useLayoutEffect(() => {
     onReader?.(handle);
+
     return () => onReader?.(undefined);
   }, [handle, onReader]);
+
   useWorkspaceChanges(deviceId, workspaceId, active && target.side !== "commit", handle);
   const unavailable = comparisonUnavailable(error);
   const historyFeedback = target.side === "commit";
+
   return (
     <section
       className="flex min-h-0 min-w-0 flex-1 flex-col"
       aria-label={t(($) => $.git.diffRegion)}
       aria-busy={busy}
       onKeyDown={(event) => {
-        if (event.key !== "Escape") return;
+        if (event.key !== "Escape") {
+          return;
+        }
+
         comments.clearSelection({ returnFocus: true });
       }}
     >
@@ -223,7 +255,10 @@ export function DiffView({
           tabIndex={-1}
           className="scroll-area min-h-0 min-w-0 flex-1 overflow-auto"
           onScroll={(event) => {
-            if (pendingScroll.current) return;
+            if (pendingScroll.current) {
+              return;
+            }
+
             onScrollPosition({
               top: event.currentTarget.scrollTop,
               left: event.currentTarget.scrollLeft,
@@ -288,6 +323,7 @@ export function DiffView({
     </section>
   );
 }
+
 function Patch({
   value,
   viewType,
@@ -309,12 +345,21 @@ function Patch({
   const statusLabel = useGitStatusLabel();
 
   const parsed = useMemo(() => {
-    if (value.truncated) return { reason: "diffTruncated" as const };
-    if (value.patch.split("\n").length > diffRenderLines)
+    if (value.truncated) {
+      return { reason: "diffTruncated" as const };
+    }
+
+    if (value.patch.split("\n").length > diffRenderLines) {
       return { reason: "diffLineLimit" as const };
+    }
+
     try {
       const files = parseDiff(value.patch);
-      if (!files.length && value.patch.trim()) return { reason: "diffUnstructured" as const };
+
+      if (!files.length && value.patch.trim()) {
+        return { reason: "diffUnstructured" as const };
+      }
+
       if (
         !files.some((file) => file.hunks.length) &&
         value.patch
@@ -326,72 +371,102 @@ function Patch({
                 line,
               ),
           )
-      )
+      ) {
         return { reason: "diffUnparsed" as const };
+      }
+
       return { files };
     } catch {
       return { reason: "diffParseFailed" as const };
     }
   }, [value.patch, value.truncated]);
+
   const files = parsed.files;
   const resourceRetry = useResourceRetry();
+
   const [inline, setInline] = useState<
     { files: FileData[] } & (
       | { result: InlineHunk[][]; error?: never }
       | { result?: never; error: unknown }
     )
   >();
+
   const matching = inline?.files === files ? inline : undefined;
   const needsInline = files?.some((file) => file.hunks.length);
+
   // Inline alignment changes row heights, so restore saved scroll after that layout settles.
   useLayoutEffect(() => {
-    if (!needsInline || matching) onReady(value.patch);
+    if (!needsInline || matching) {
+      onReady(value.patch);
+    }
   }, [needsInline, matching, onReady, value.patch]);
+
   useEffect(() => {
-    if (!files?.some((file) => file.hunks.length)) return;
+    if (!files?.some((file) => file.hunks.length)) {
+      return;
+    }
+
     let worker: Worker | undefined;
+
     const dispose = () => {
-      if (!worker) return;
+      if (!worker) {
+        return;
+      }
+
       worker.onmessage = null;
       worker.onerror = null;
       worker.terminate();
     };
+
     try {
       worker = new Worker(new URL("./inline-diff.worker.ts", import.meta.url), { type: "module" });
+
       worker.onmessage = ({ data }: MessageEvent<InlineHunk[][]>) => {
         setInline({ files, result: data });
         dispose();
       };
+
       worker.onerror = (event) => {
         event.preventDefault();
         setInline({ files, error: event.error ?? new Error(event.message) });
         dispose();
       };
+
       worker.postMessage(files);
     } catch (error) {
       setInline({ files, error });
       dispose();
     }
+
     return dispose;
   }, [files, resourceRetry]);
+
   const fallback = useMemo(() => {
-    if (!parsed.reason) return;
+    if (!parsed.reason) {
+      return;
+    }
+
     const bytes = new TextEncoder().encode(value.patch);
     const truncated = bytes.length > diffRawBytes;
+
     return {
       text: new TextDecoder().decode(bytes.subarray(0, diffRawBytes), { stream: truncated }),
       truncated,
     };
   }, [parsed.reason, value.patch]);
+
   const summary = value.summary;
   const referencePaths = { oldPath: summary.oldPath ?? summary.path, newPath: summary.path };
+
   const mappedFiles = files?.map((file) => ({
     file,
     rows: diffCommentRows(file, referencePaths, viewType),
   }));
+
   const widgetExists = mappedFiles?.some(({ rows }) =>
     findDiffCommentRow(rows, comments.widget?.line),
   );
+
   return (
     <>
       {!parsed.reason && needsInline && (
@@ -459,6 +534,7 @@ function Patch({
     </>
   );
 }
+
 function DiffBlock({
   file,
   viewType,
@@ -485,20 +561,31 @@ function DiffBlock({
   const { t } = useTranslation();
   const resourceRetry = useResourceRetry();
   const block = useRef<HTMLDivElement>(null);
+
   const pointer = useRef<{ id: number; x: number; y: number; dragged: boolean; started: number }>(
     undefined,
   );
+
   const selectedCommentRow = findDiffCommentRow(commentRows, comments.selected);
   const selectedCommentChange = selectedCommentRow?.line.change;
+
   useLayoutEffect(() => {
     const selected = comments.selected;
-    if (!selected) return;
-    if (selected.path !== referencePaths.newPath && selected.path !== referencePaths.oldPath)
+
+    if (!selected) {
       return;
+    }
+
+    if (selected.path !== referencePaths.newPath && selected.path !== referencePaths.oldPath) {
+      return;
+    }
+
     comments.updateAnchor(diffCommentCell(block.current, selectedCommentRow));
   });
+
   const widget = comments.widget;
   const widgetChange = findDiffCommentRow(commentRows, widget?.line)?.line.change;
+
   const [support, setSupport] = useState<{
     oldPath: string;
     newPath: string;
@@ -506,41 +593,56 @@ function DiffBlock({
     new?: LanguageSupport;
     error?: unknown;
   }>();
+
   const { oldPath, newPath } = file;
   const oldLanguage = codeLanguage(oldPath);
   const newLanguage = codeLanguage(newPath);
+
   useEffect(() => {
     let active = true;
+
     void Promise.all([oldLanguage?.load(), newLanguage?.load()]).then(
       ([old, next]) => {
-        if (active) setSupport({ oldPath, newPath, old, new: next });
+        if (active) {
+          setSupport({ oldPath, newPath, old, new: next });
+        }
       },
       (error) => {
-        if (active) setSupport({ oldPath, newPath, error });
+        if (active) {
+          setSupport({ oldPath, newPath, error });
+        }
       },
     );
+
     return () => {
       active = false;
     };
   }, [oldPath, newPath, oldLanguage, newLanguage, resourceRetry]);
+
   const matching =
     support?.oldPath === file.oldPath && support?.newPath === file.newPath ? support : undefined;
+
   // Reuse loaded support so warm diffs do not rebuild a plain-text table before highlighting.
   const languagesLoaded =
     (!oldLanguage || oldLanguage.support !== undefined) &&
     (!newLanguage || newLanguage.support !== undefined);
+
   const oldSupport = matching ? matching.old : languagesLoaded ? oldLanguage?.support : undefined;
   const newSupport = matching ? matching.new : languagesLoaded ? newLanguage?.support : undefined;
+
   const tokens = useMemo(
     () => diffTokens(file, oldSupport, newSupport, inline),
     [file, oldSupport, newSupport, inline],
   );
+
   const largestLineNumber = file.hunks.reduce(
     (largest, hunk) =>
       Math.max(largest, hunk.oldStart + hunk.oldLines - 1, hunk.newStart + hunk.newLines - 1),
     1,
   );
+
   const gutterWidth = `${String(largestLineNumber).length + 4}ch`;
+
   const selectedChange =
     selectedLine === undefined
       ? undefined
@@ -552,6 +654,7 @@ function DiffBlock({
               (change.type === "normal" ? change.newLineNumber : change.lineNumber) ===
                 selectedLine,
           );
+
   return (
     <div
       ref={block}
@@ -561,20 +664,44 @@ function DiffBlock({
       style={{ "--kiteline-diff-gutter-width": gutterWidth } as CSSProperties}
       className="outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring max-desk:[&_.diff-gutter]:relative"
       onKeyDown={(event) => {
-        if (event.target !== event.currentTarget) return;
-        if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Enter") return;
+        if (event.target !== event.currentTarget) {
+          return;
+        }
+
+        if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Enter") {
+          return;
+        }
+
         event.preventDefault();
         const current = commentRows.findIndex((row) => row === selectedCommentRow);
         let index = Math.max(0, current);
-        if (event.key === "ArrowDown") index = Math.min(commentRows.length - 1, current + 1);
-        if (event.key === "ArrowUp") index = Math.max(0, current - 1);
+
+        if (event.key === "ArrowDown") {
+          index = Math.min(commentRows.length - 1, current + 1);
+        }
+
+        if (event.key === "ArrowUp") {
+          index = Math.max(0, current - 1);
+        }
+
         const row = commentRows[index];
-        if (!row) return;
+
+        if (!row) {
+          return;
+        }
+
         const element = diffCommentCell(block.current, row);
-        if (!element) return;
+
+        if (!element) {
+          return;
+        }
+
         element.scrollIntoView({ block: "nearest", inline: "nearest" });
-        if (event.key === "Enter") comments.openComment(row.line, element);
-        else comments.chooseLine(row.line, element);
+        if (event.key === "Enter") {
+          comments.openComment(row.line, element);
+        } else {
+          comments.chooseLine(row.line, element);
+        }
       }}
     >
       {!!matching?.error && (
@@ -599,7 +726,10 @@ function DiffBlock({
         }
         codeEvents={{
           onPointerDown: (_args, event) => {
-            if (!event.isPrimary || event.button !== 0) return;
+            if (!event.isPrimary || event.button !== 0) {
+              return;
+            }
+
             pointer.current = {
               id: event.pointerId,
               x: event.clientX,
@@ -610,21 +740,36 @@ function DiffBlock({
           },
           onPointerMove: (_args, event) => {
             const active = pointer.current;
-            if (!active || active.id !== event.pointerId) return;
+
+            if (!active || active.id !== event.pointerId) {
+              return;
+            }
+
             if (
               Math.hypot(event.clientX - active.x, event.clientY - active.y) > diffTapMovementLimit
-            )
+            ) {
               active.dragged = true;
+            }
           },
           onPointerCancel: () => {
             pointer.current = undefined;
           },
           onPointerUp: ({ change, side }, event) => {
             const active = pointer.current;
+
             pointer.current = undefined;
-            if (!active || active.id !== event.pointerId || active.dragged) return;
-            if (event.timeStamp - active.started > diffTapDurationLimit || !change) return;
-            if (window.getSelection()?.isCollapsed === false) return;
+            if (!active || active.id !== event.pointerId || active.dragged) {
+              return;
+            }
+
+            if (event.timeStamp - active.started > diffTapDurationLimit || !change) {
+              return;
+            }
+
+            if (window.getSelection()?.isCollapsed === false) {
+              return;
+            }
+
             comments.chooseLine(
               diffCommentLine(referencePaths, change, side ?? "new"),
               event.currentTarget,
@@ -647,11 +792,17 @@ function DiffBlock({
               </span>
             </span>
           );
-          if (side !== "new" || change.type === "delete" || !onOpenLine) return content;
+
+          if (side !== "new" || change.type === "delete" || !onOpenLine) {
+            return content;
+          }
+
           const line = change.type === "normal" ? change.newLineNumber : change.lineNumber;
+
           const label = openLineLabel
             ? `${t(($) => $.git.worktreeLine, { line })}: ${openLineLabel}`
             : t(($) => $.git.openWorktreeLine, { line });
+
           return (
             <button
               type="button"
@@ -666,8 +817,10 @@ function DiffBlock({
                   event.altKey ||
                   event.metaKey ||
                   event.shiftKey
-                )
+                ) {
                   return;
+                }
+
                 event.preventDefault();
                 onOpenLine(line, true);
               }}

@@ -8,25 +8,33 @@ import { setLanguagePreference } from "../src/i18n";
 
 const reading = vi.hoisted(() => {
   const value: { busy: boolean; comparison?: GitComparison } = { busy: true };
+
   return value;
 });
+
 vi.mock("react", async (importOriginal) => {
   const react = await importOriginal<typeof import("react")>();
+
   return {
     ...react,
     useSyncExternalStore: (_subscribe: unknown, snapshot: () => unknown) => snapshot(),
   };
 });
+
 vi.mock("../src/devices/use-device-connection-status", () => ({
   useDeviceDisplayStates: () => () => ({ status: "online", text: "online" }),
 }));
+
 vi.mock("../src/git/use-repos", () => ({
   useRepoRead: (
     _repoId: string,
     _discovery: unknown,
     options: ReadOptions<{ comparison: GitComparison; pages: number }>,
   ) => {
-    if (reading.comparison) options.receive?.({ comparison: reading.comparison, pages: 1 });
+    if (reading.comparison) {
+      options.receive?.({ comparison: reading.comparison, pages: 1 });
+    }
+
     return { busy: reading.busy };
   },
 }));
@@ -74,6 +82,7 @@ test.each([
   "any refresh with an existing comparison keeps its result ($expected)",
   async ({ files, expected }) => {
     await setLanguagePreference("en");
+
     reading.comparison = {
       baseRef: "refs/remotes/origin/main",
       mergeBaseOid: "a".repeat(40),
@@ -81,7 +90,9 @@ test.each([
       files,
       listToken: "comparison-list",
     };
+
     const markup = renderComparison();
+
     expect(markup).toContain(expected);
     expect(markup).not.toContain("Reading");
   },

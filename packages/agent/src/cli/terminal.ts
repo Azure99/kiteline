@@ -18,6 +18,7 @@ import type { AgentConfig } from "../config.js";
 import { localRequest } from "../local.js";
 
 type LocalCommand = Extract<CommandPlan, { route: "metadata" | "workspace" | "terminal" }>;
+
 function workspaceTarget(selection: WorkspaceSelection): { workspaceId: string } {
   try {
     return {
@@ -30,9 +31,11 @@ function workspaceTarget(selection: WorkspaceSelection): { workspaceId: string }
     throw CliInputError.from(error);
   }
 }
+
 function sessionTarget(selection: SessionSelection): { workspaceId: string; sessionId: string } {
   try {
     const workspace = workspaceTarget({ ...selection, kind: "workspace" });
+
     return {
       ...workspace,
       sessionId: string(
@@ -50,11 +53,13 @@ export async function terminalCli(
   plan: LocalCommand,
 ): Promise<void> {
   let config: AgentConfig;
+
   try {
     config = await loadConfig();
   } catch (error) {
     throw CliInputError.from(error);
   }
+
   async function request<T>(
     method: RpcMethod | "metadata.get" | "workspaces.list",
     params: Record<string, unknown> = {},
@@ -62,6 +67,7 @@ export async function terminalCli(
   ): Promise<T> {
     return localRequest<T>(config, method, params, signal);
   }
+
   if (plan.route === "terminal") {
     return executeTerminalCommand(plan, {
       entry: "local",
@@ -70,37 +76,46 @@ export async function terminalCli(
       request: (_selected, ...[method, params, signal]) => request(method, { ...params }, signal),
     });
   }
+
   const selected: SelectedTarget =
     plan.command === "workspace remove" ? workspaceTarget(plan.target) : {};
+
   try {
     if (
       plan.command === "targets" ||
       plan.command === "workspace list" ||
       plan.command === "shortcuts list"
-    )
+    ) {
       return await executeMetadataCommand(plan, {
         targets: async () => {
           const reply = await request<LocalMetadata>("metadata.get");
+
           return { devices: [{ id: reply.device.id, workspaces: reply.snapshot.workspaces }] };
         },
         workspaces: () => request<{ workspaces: Workspace[] }>("workspaces.list"),
         shortcuts: async () => {
           const reply = await request<LocalMetadata>("metadata.get");
+
           return { shortcuts: reply.snapshot.shortcuts };
         },
       });
+    }
+
     switch (plan.command) {
       case "workspace add": {
         const reply = await request<Workspace>("workspaces.add", {
           absolutePath: resolve(plan.path ?? process.cwd()),
           name: plan.name,
         });
+
         return writeResult(reply, workspaceLines([reply]), plan);
       }
+
       case "workspace remove": {
         const reply = await request<RpcResult<"workspaces.remove">>("workspaces.remove", {
           ...selected,
         });
+
         return writeResult(reply, `Workspace ${selected.workspaceId} removed.`, plan);
       }
     }

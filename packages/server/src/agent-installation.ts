@@ -13,36 +13,47 @@ const connectionTemplate = readFileSync(
   resolve(resourceDirectory, "installer/connect.in.sh"),
   "utf8",
 );
+
 const upgradeTemplate = readFileSync(resolve(resourceDirectory, "installer/upgrade.in.sh"), "utf8");
+
 const windowsTemplate = readFileSync(
   resolve(resourceDirectory, "installer/windows-entry.in.ps1"),
   "utf8",
 );
+
 const agentDownloads = new Map<string, string>(
   agentTargets.flatMap((target) => {
     const { archive } = packageNames("agent", appVersion, target);
+
     return [archive, `${archive}.sha256`].map(
       (filename) => [`/downloads/agent/${appVersion}/${filename}`, filename] as const,
     );
   }),
 );
+
 const windowsLauncher =
   "(Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'kiteline-agent/kiteline-agent.ps1')";
+
 const windowsShell =
   "(Join-Path $PSHOME $(if ($PSVersionTable.PSVersion.Major -eq 5) { 'powershell.exe' } else { 'pwsh.exe' }))";
+
 function powershellCommand(url: string, arguments_: string) {
   return `& ([scriptblock]::Create((irm ${powershellQuote(url)} -ErrorAction Stop))) ${arguments_}`;
 }
+
 function curlCommand(entryOrigin: string) {
   const protocols = entryOrigin.startsWith("https:") ? "=https" : "=http,https";
+
   return `curl -fsSL --proto '${protocols}' --proto-redir '${protocols}'`;
 }
 
 export function installationCommands(entryOrigin: string, code: string) {
   const origin = shellQuote(entryOrigin);
   const bind = `kiteline-agent check && printf '%s\\n' ${shellQuote(code)} | kiteline-agent bind --server ${origin} --if-unbound`;
+
   const install = (platform: "linux" | "macos") =>
     `(kiteline_script=$(${curlCommand(entryOrigin)} ${shellQuote(entryOrigin + "/connect.sh")}) && sh -c "$kiteline_script" -- ${platform} ${shellQuote(code)})`;
+
   return {
     linux: { install: install("linux"), bind },
     macos: { install: install("macos"), bind },
@@ -63,12 +74,14 @@ function connectionScript(entryOrigin: string) {
     __KITELINE_ORIGIN__: shellQuote(entryOrigin),
     __KITELINE_VERSION__: shellQuote(appVersion),
   };
+
   return renderValues(connectionTemplate, values);
 }
 
 export function upgradeCommand(entryOrigin: string) {
   const unix = (platform: "linux" | "macos") =>
     `(kiteline_script=$(${curlCommand(entryOrigin)} ${shellQuote(entryOrigin + "/upgrade.sh")}) && sh -c "$kiteline_script" -- --version ${shellQuote(appVersion)} --platform ${platform})`;
+
   return {
     version: appVersion,
     commands: {
@@ -89,6 +102,7 @@ function windowsScript(entryOrigin: string, mode: "Connect" | "Upgrade") {
     __KITELINE_MODE__: mode,
     __KITELINE_ORIGIN__: powershellQuote(entryOrigin),
   };
+
   return renderValues(windowsTemplate, values);
 }
 
@@ -99,6 +113,7 @@ function upgradeScript(entryOrigin: string) {
     __KITELINE_DOWNLOAD_URL__: shellQuote(entryOrigin + "/downloads/agent/" + appVersion + "/"),
     __KITELINE_CURL__: curlCommand(entryOrigin),
   };
+
   return renderValues(upgradeTemplate, values);
 }
 
@@ -117,13 +132,17 @@ export async function serveAgentInstallation(
     path !== "/upgrade.ps1" &&
     path !== "/install.ps1" &&
     !path.startsWith("/downloads/")
-  )
+  ) {
     return false;
+  }
+
   if (request.method !== "GET" && request.method !== "HEAD") {
     closeIfBodyUnread(response);
     response.writeHead(405, { allow: "GET, HEAD" }).end();
+
     return true;
   }
+
   if (["/connect.sh", "/upgrade.sh", "/connect.ps1", "/upgrade.ps1"].includes(path)) {
     const script =
       path === "/connect.sh"
@@ -131,33 +150,47 @@ export async function serveAgentInstallation(
         : path === "/upgrade.sh"
           ? upgradeScript(entryOrigin)
           : windowsScript(entryOrigin, path === "/connect.ps1" ? "Connect" : "Upgrade");
+
     closeIfBodyUnread(response);
+
     response.writeHead(200, {
       "content-type": "text/plain; charset=utf-8",
       "content-length": Buffer.byteLength(script),
       "cache-control": "no-cache",
       "content-disposition": `attachment; filename="${path.slice(1)}"`,
     });
+
     response.end(request.method === "HEAD" ? undefined : script);
+
     return true;
   }
+
   const filename = ["/install.sh", "/install.ps1"].includes(path)
     ? path.slice(1)
     : agentDownloads.get(path);
-  if (!filename) throw new AppError("not_found", "Installation resource not found");
+
+  if (!filename) {
+    throw new AppError("not_found", "Installation resource not found");
+  }
+
   const file = await open(resolve(directory, filename), "r").catch(
     (error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT")
+      if (error.code === "ENOENT") {
         throw new AppError(
           "not_found",
           "This server does not include the matching installation resources; check the release package",
         );
+      }
+
       throw error;
     },
   );
+
   try {
     const info = await file.stat();
+
     closeIfBodyUnread(response);
+
     response.writeHead(200, {
       "content-type": filename.endsWith(".tar.gz")
         ? "application/gzip"
@@ -168,10 +201,15 @@ export async function serveAgentInstallation(
       "cache-control": "no-cache",
       "content-disposition": `attachment; filename="${filename}"`,
     });
-    if (request.method === "HEAD") response.end();
-    else await pipeline(file.createReadStream({ autoClose: false }), response);
+
+    if (request.method === "HEAD") {
+      response.end();
+    } else {
+      await pipeline(file.createReadStream({ autoClose: false }), response);
+    }
   } finally {
     await file.close();
   }
+
   return true;
 }

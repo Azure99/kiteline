@@ -32,35 +32,47 @@ export function paneCommand(socket: string) {
 
 export async function startTerminalServer(options: CreateTerminal, timeout: number) {
   const { config, paneLaunch } = sessionFiles(dirname(options.socket));
+
   const launch: PaneLaunch = {
     shell: options.shell,
     args: options.command === undefined ? ["-NoLogo"] : ["-NoLogo", "-Command", options.command],
     environment: { ...process.env, ...terminalIdentityEnvironment(options) },
   };
+
   await writeFile(config, terminalPreset(options), { mode: 0o600 });
   await writeFile(paneLaunch, JSON.stringify(launch), { mode: 0o600 });
+
   const server = await spawnJob(
     tmuxBinary,
     ["-D", "-S", msysPath(options.socket), "-f", msysPath(config), "-u"],
     { cwd: options.workspacePath, env: tmuxEnvironment(), stdio: ["ignore", "pipe", "pipe"] },
   );
+
   server.stdout!.resume();
   const stderr = new BytePrefix(8192);
+
   server.stderr!.on("data", (data: Buffer) => {
     stderr.append(data);
   });
+
   const drained = Promise.all([
     finished(server.stdout!, { writable: false, cleanup: true }),
     finished(server.stderr!, { writable: false, cleanup: true }),
   ]);
+
   void drained.catch(() => {});
   let exited = false;
+
   void server.exited.then(() => (exited = true));
   try {
     const signal = AbortSignal.timeout(timeout);
+
     while (true) {
       signal.throwIfAborted();
-      if (exited) throw new Error(stderr.text().trim() || "Terminal server exited during startup");
+      if (exited) {
+        throw new Error(stderr.text().trim() || "Terminal server exited during startup");
+      }
+
       try {
         // The first client loads the preset; -D keeps an empty server alive.
         if (
@@ -72,14 +84,19 @@ export async function startTerminalServer(options: CreateTerminal, timeout: numb
               signal,
             )
           ).trim() === "off"
-        )
+        ) {
           break;
+        }
       } catch (error) {
         signal.throwIfAborted();
-        if (!tmuxServerMissing(error)) throw error;
+        if (!tmuxServerMissing(error)) {
+          throw error;
+        }
       }
+
       await delay(20, undefined, { signal });
     }
+
     return { job: server, drained };
   } catch (error) {
     await server.stop();

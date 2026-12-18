@@ -45,30 +45,47 @@ export function navigationSearchEntries(
   navigation?: { request: CodeNavigationRequest; positions: NavigationPositions },
 ): NavigationSearchEntry[] {
   const matches = result?.matches ?? [];
+
   const diskKey = (match: SearchMatch) =>
     JSON.stringify([match.path, "disk", match.line, match.ranges?.[0] ?? match.byteColumn]);
-  if (!navigation) return matches.map((match) => ({ key: diskKey(match), match, source: "disk" }));
+
+  if (!navigation) {
+    return matches.map((match) => ({ key: diskKey(match), match, source: "disk" }));
+  }
+
   const { request, positions } = navigation;
   const { context, origin } = request;
   const { path, draftId } = origin;
   const queryRange = positions.local(context.queryRange);
   const nonMemberProperties = new Set<number>();
+
   for (const property of context.nonMemberProperties) {
     const mapped = positions.local(property);
-    if (mapped) nonMemberProperties.add(mapped.from);
+
+    if (mapped) {
+      nonMemberProperties.add(mapped.from);
+    }
   }
+
   const occurrenceMatch = (occurrence: NavigationContext["queryRange"]): SearchMatch => ({
     path,
     line: occurrence.line,
     text: occurrence.lineText,
     ranges: [[occurrence.column, occurrence.endColumn]],
   });
+
   const localKey = (occurrence: NameOccurrence) =>
     JSON.stringify([path, "draft", occurrence.from, occurrence.to]);
+
   const candidates: (NavigationSearchEntry & { reason: NavigationMatchReason })[] = [];
+
   for (const definition of context.definitions) {
     const mapped = positions.local(definition);
-    if (!mapped) continue;
+
+    if (!mapped) {
+      continue;
+    }
+
     candidates.push({
       key: localKey(definition),
       match: occurrenceMatch(mapped),
@@ -77,19 +94,30 @@ export function navigationSearchEntries(
       draftId,
     });
   }
+
   const originMatch = queryRange && occurrenceMatch(queryRange);
   const matchesToClassify: SearchMatch[] = [];
-  if (originMatch) matchesToClassify.push(originMatch);
+
+  if (originMatch) {
+    matchesToClassify.push(originMatch);
+  }
+
   for (const match of matches) {
     if (match.ranges?.length) {
-      for (const range of match.ranges) matchesToClassify.push({ ...match, ranges: [range] });
-    } else matchesToClassify.push(match);
+      for (const range of match.ranges) {
+        matchesToClassify.push({ ...match, ranges: [range] });
+      }
+    } else {
+      matchesToClassify.push(match);
+    }
   }
+
   // Classify the original disk snippet before replacing it with current draft coordinates.
   const classified = classifyNavigationMatches(matchesToClassify, {
     query: context.query,
     originPath: path,
   });
+
   for (const { match, reason } of classified) {
     if (match === originMatch) {
       candidates.push({
@@ -103,28 +131,40 @@ export function navigationSearchEntries(
       candidates.push({ key: diskKey(match), match, reason, source: "disk" });
     }
   }
+
   // Keep current draft coordinates when an unchanged disk range names the same occurrence.
   candidates.sort(
     (a, b) =>
       Number(b.source === "draft") - Number(a.source === "draft") ||
       compareNavigationMatches(a, b, path),
   );
+
   const unique = new Map<string, NavigationSearchEntry & { reason: NavigationMatchReason }>();
+
   for (const entry of candidates) {
     const { match } = entry;
     const mapped = entry.source === "disk" ? positions.disk(match) : undefined;
-    if (mapped?.status === "missing") continue;
+
+    if (mapped?.status === "missing") {
+      continue;
+    }
+
     let position: { line: number; column: number } | undefined;
     let propertyFrom: number | undefined;
+
     if (entry.source === "draft") {
       position = { line: match.line!, column: match.ranges![0]![0] };
-      if (match === originMatch) propertyFrom = queryRange!.from;
+      if (match === originMatch) {
+        propertyFrom = queryRange!.from;
+      }
     } else if (mapped?.status === "mapped") {
       position = mapped.occurrence;
       propertyFrom = mapped.occurrence.from;
     }
+
     let key: string;
-    if (position)
+
+    if (position) {
       key = JSON.stringify([
         match.path,
         "draft",
@@ -132,29 +172,39 @@ export function navigationSearchEntries(
         position.column,
         context.query.length,
       ]);
-    else key = diskKey(match);
+    } else {
+      key = diskKey(match);
+    }
+
     const isOrigin =
       match.path === path &&
       queryRange !== undefined &&
       position?.line === queryRange.line &&
       position.column === queryRange.column;
+
     let reason = entry.reason;
+
     if (
       reason === "possible-definition" &&
       match.path === path &&
       propertyFrom !== undefined &&
       nonMemberProperties.has(propertyFrom)
-    )
+    ) {
       reason = "current-file";
+    }
+
     const existing = unique.get(key);
+
     if (existing) {
       existing.isOrigin ||= isOrigin;
       if (reason === "possible-definition" && existing.reason !== "syntax-definition") {
         existing.reason = reason;
         existing.group = "definitions";
       }
+
       continue;
     }
+
     const displayed: NavigationSearchEntry & { reason: NavigationMatchReason } = {
       ...entry,
       reason,
@@ -164,6 +214,7 @@ export function navigationSearchEntries(
           : "occurrences",
       isOrigin,
     };
+
     if (mapped?.status === "mapped") {
       displayed.match = {
         ...match,
@@ -171,10 +222,13 @@ export function navigationSearchEntries(
         text: mapped.occurrence.lineText,
         ranges: [[mapped.occurrence.column, mapped.occurrence.endColumn]],
       };
+
       displayed.source = "draft";
       displayed.draftId = mapped.draftId;
     }
+
     unique.set(key, displayed);
   }
+
   return [...unique.values()].sort((a, b) => compareNavigationMatches(a, b, path));
 }

@@ -48,6 +48,7 @@ export function TerminalMenu({
 }) {
   const { t } = useTranslation();
   const multiple = !!group && members(group).length > 1;
+
   return (
     <Menu>
       <MenuTrigger

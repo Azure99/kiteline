@@ -9,8 +9,13 @@ export function connectServer(
   options: Omit<ClientOptions, "headers">,
 ) {
   const url = new URL(path, identity.server);
-  for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
+
+  for (const [key, value] of Object.entries(query)) {
+    url.searchParams.set(key, value);
+  }
+
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+
   return connectServerSocket(url, {
     ...options,
     headers: { authorization: `Bearer ${identity.deviceToken}` },

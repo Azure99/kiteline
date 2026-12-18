@@ -14,5 +14,6 @@ const icons = {
 
 export function ShortcutIcon({ icon = "terminal" }: { icon?: IconName }) {
   const Icon = icons[icon];
+
   return <Icon size={16} className="shrink-0" aria-hidden="true" />;
 }

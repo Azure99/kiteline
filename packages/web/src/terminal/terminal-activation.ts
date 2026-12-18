@@ -12,9 +12,17 @@ export function paneOperation(event: {
   type: string;
   isTrusted: boolean;
 }): PaneOperation | undefined {
-  if (!event.isTrusted) return;
-  if (event.type === "wheel") return "preserve-selection";
-  if (event.type === "pointerdown" || event.type === "keydown") return "select";
+  if (!event.isTrusted) {
+    return;
+  }
+
+  if (event.type === "wheel") {
+    return "preserve-selection";
+  }
+
+  if (event.type === "pointerdown" || event.type === "keydown") {
+    return "select";
+  }
 }
 
 // App keeps this ledger across workspace changes and reauthentication, until the page hides.
@@ -24,8 +32,11 @@ export class TerminalActivations {
 
   watchVisible(activate: () => void): () => void {
     this.visible = activate;
+
     return () => {
-      if (this.visible === activate) this.visible = undefined;
+      if (this.visible === activate) {
+        this.visible = undefined;
+      }
     };
   }
 
@@ -38,10 +49,19 @@ export class TerminalActivations {
   claim(target: TerminalTarget, noticeId: string | undefined, operation: boolean) {
     const key = reportKey(target);
     const notices = this.sent.get(key);
-    if (operation && notices && (noticeId === undefined || notices.has(noticeId))) return false;
+
+    if (operation && notices && (noticeId === undefined || notices.has(noticeId))) {
+      return false;
+    }
+
     const marks = notices ?? new Set<string>();
-    if (noticeId !== undefined) marks.add(noticeId);
+
+    if (noticeId !== undefined) {
+      marks.add(noticeId);
+    }
+
     this.sent.set(key, marks);
+
     return true;
   }
 

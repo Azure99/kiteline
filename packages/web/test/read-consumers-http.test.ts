@@ -19,9 +19,16 @@ import { deferred } from "./connection-transport";
 
 const handles: ReadHandle[] = [];
 const hosts: ReadControllerFixture[] = [];
+
 afterEach(() => {
-  for (const handle of handles.splice(0)) handle.detach();
-  for (const host of hosts.splice(0)) host.dispose();
+  for (const handle of handles.splice(0)) {
+    handle.detach();
+  }
+
+  for (const host of hosts.splice(0)) {
+    host.dispose();
+  }
+
   vi.unstubAllGlobals();
 });
 
@@ -33,7 +40,9 @@ interface ReadConsumerHost extends ReadControllerFixture {
 function readerHost(): ReadConsumerHost {
   let healthy = true;
   const page = createReadControllerFixture({ confirmConnection: async () => healthy });
+
   hosts.push(page);
+
   return {
     ...page,
     healthy(value: boolean): void {
@@ -44,6 +53,7 @@ function readerHost(): ReadConsumerHost {
 }
 
 const target = { deviceId: "device", workspaceId: "workspace", repoId: "repo" };
+
 const repository: Repo = {
   id: target.repoId,
   path: ".",
@@ -53,6 +63,7 @@ const repository: Repo = {
   linked: false,
   available: true,
 };
+
 const session: Session = {
   id: "terminal",
   workspaceId: target.workspaceId,
@@ -92,7 +103,9 @@ function sessionSource(host: ReturnType<typeof readerHost>): {
   terminal(): TerminalStatus;
 } {
   const state = new DeviceSessionState(target.deviceId, host.controller);
+
   handles.push(state.handle);
+
   return {
     handle: state.handle,
     state,
@@ -101,7 +114,9 @@ function sessionSource(host: ReturnType<typeof readerHost>): {
     },
     register(options: ReadOptions<RecordsReading>): ReadHandle {
       const handle = state.register(target.workspaceId, session.id, options);
+
       handles.push(handle);
+
       return handle;
     },
     terminal(): TerminalStatus {
@@ -119,10 +134,12 @@ function sessionSource(host: ReturnType<typeof readerHost>): {
 
 test("discard preview retains old data but loses confirmation permission after a quiet recovery failure", async () => {
   const host = readerHost();
+
   const git = new WorkspaceGitState(target.deviceId, target.workspaceId, {
     controller: host.controller,
     resourceFor: () => ({}),
   });
+
   const discovery = git.discovery;
   const resource = {};
   let review: GitReview | undefined;
@@ -130,21 +147,28 @@ test("discard preview retains old data but loses confirmation permission after a
   let discoveryGate: ReturnType<typeof deferred<void>> | undefined;
   const discoveryReceived = deferred<void>();
   let reviews = 0;
+
   await serveRpc(
     (request, response) => {
       if (request.method === "repos.discover") {
         const finish = () =>
           succeed(response, request, { repos: [repository], complete: true, issues: [] });
+
         if (discoveryGate) {
           void discoveryGate.promise.then(finish);
           discoveryReceived.resolve();
-        } else finish();
+        } else {
+          finish();
+        }
+
         return;
       }
+
       expect(request.method).toBe("git.review");
       reviews++;
-      if (mode === "connection") response.destroy();
-      else if (mode === "rejected")
+      if (mode === "connection") {
+        response.destroy();
+      } else if (mode === "rejected") {
         response.end(
           JSON.stringify({
             id: request.id,
@@ -155,15 +179,17 @@ test("discard preview retains old data but loses confirmation permission after a
             },
           }),
         );
-      else
+      } else {
         succeed(response, request, {
           paths: ["tracked.txt"],
           summary: [{ path: "tracked.txt", action: "restore" }],
           reviewToken: "accepted-review",
         });
+      }
     },
     async () => {
       git.updateView({ online: true, files: false, git: true });
+
       const preview = git.register(
         target.repoId,
         discardReviewOptions({
@@ -177,6 +203,7 @@ test("discard preview retains old data but loses confirmation permission after a
           },
         }),
       );
+
       handles.push(discovery, preview);
       await discovery.idle();
       await preview.idle();
@@ -184,6 +211,7 @@ test("discard preview retains old data but loses confirmation permission after a
       mode = "success";
       await preview.refresh();
       const accepted = review;
+
       expect(accepted?.reviewToken).toBe("accepted-review");
       expect(preview.snapshot().valid).toBe(true);
 
@@ -210,6 +238,7 @@ test("discard preview retains old data but loses confirmation permission after a
       mode = "success";
       const finishWrite = host.controller.beginWrite(resource);
       const beforeWriteFinished = reviews;
+
       host.recover();
       await discovery.idle();
       await preview.idle();
@@ -229,16 +258,20 @@ test("fixed program records survive ordinary visible reads and replace only afte
   let reading: RecordsReading | undefined;
   let mode: "connection" | "success" | "ended" = "connection";
   let snapshots = 0;
+
   await serveRpc(
     (request, response) => {
       if (request.method === "sessions.list") {
         succeed(response, request, { sessions: [session] });
+
         return;
       }
+
       expect(request.method).toBe("sessions.snapshot");
       snapshots++;
-      if (mode === "connection") response.destroy();
-      else if (mode === "ended") {
+      if (mode === "connection") {
+        response.destroy();
+      } else if (mode === "ended") {
         const ended: SnapshotResult = {
           reason: "ended",
           exitCode: 0,
@@ -249,6 +282,7 @@ test("fixed program records survive ordinary visible reads and replace only afte
             message: "Recorder reported incomplete data",
           },
         };
+
         succeed(response, request, ended);
       } else {
         succeed(response, request, snapshot([{ id: "root", state: "working", msg: "Body A" }]));
@@ -256,6 +290,7 @@ test("fixed program records survive ordinary visible reads and replace only afte
     },
     async () => {
       source.configure();
+
       details = source.register(
         entryReading.readOptions({
           terminal: source.terminal(),
@@ -265,14 +300,17 @@ test("fixed program records survive ordinary visible reads and replace only afte
           },
         }),
       );
+
       await source.handle.idle();
       await details.idle();
       expect(details.snapshot().error).toMatchObject({ category: "connection" });
       mode = "success";
       await details.refresh();
       const accepted = reading;
+
       expect(accepted?.records?.[0]?.msg).toBe("Body A");
       expect(snapshots).toBe(2);
+
       source.state.update(
         details,
         target.workspaceId,
@@ -285,6 +323,7 @@ test("fixed program records survive ordinary visible reads and replace only afte
           },
         }),
       );
+
       host.visible(false);
       host.visible(true);
       await source.handle.idle();
@@ -322,11 +361,14 @@ test("recovery before a seeded detail can execute reads the server instead of ac
   const entryReading = new ProgramRecordsEntry(seed);
   let reading: RecordsReading | undefined;
   let snapshots = 0;
+
   await serveRpc(
     (request, response) => {
-      if (request.method === "sessions.list") succeed(response, request, { sessions: [session] });
-      else {
+      if (request.method === "sessions.list") {
+        succeed(response, request, { sessions: [session] });
+      } else {
         snapshots++;
+
         succeed(
           response,
           request,
@@ -336,6 +378,7 @@ test("recovery before a seeded detail can execute reads the server instead of ac
     },
     async () => {
       source.configure({ enabled: false });
+
       details = source.register(
         entryReading.readOptions({
           terminal: source.terminal(),
@@ -345,6 +388,7 @@ test("recovery before a seeded detail can execute reads the server instead of ac
           },
         }),
       );
+
       expect(reading).toBeUndefined();
       expect(snapshots).toBe(0);
       host.recover();
@@ -362,13 +406,16 @@ test("opening a fixed detail adopts its accepted row payload and business diagno
   const host = readerHost();
   const source = sessionSource(host);
   let details: ReadHandle;
+
   const seed: RecordsReading = {
     records: [{ id: "root", state: "working", msg: "Accepted row" }],
     error: new ApiError("recording_unavailable", "A trusted ended snapshot was incomplete"),
   };
+
   const entryReading = new ProgramRecordsEntry(seed);
   let reading: RecordsReading | undefined;
   const methods: string[] = [];
+
   await serveRpc(
     (request, response) => {
       methods.push(request.method);
@@ -377,6 +424,7 @@ test("opening a fixed detail adopts its accepted row payload and business diagno
     async () => {
       source.configure();
       await source.handle.idle();
+
       details = source.register(
         entryReading.readOptions({
           terminal: source.terminal(),
@@ -386,6 +434,7 @@ test("opening a fixed detail adopts its accepted row payload and business diagno
           },
         }),
       );
+
       await source.handle.idle();
       await details.idle();
       expect(methods).toEqual(["sessions.list"]);
@@ -405,16 +454,19 @@ test("a changed session list blocks an old row before its React configuration ca
   let sessions = [session];
   let snapshots = 0;
   const readings: RecordsReading[] = [];
+
   await serveRpc(
     (request, response) => {
-      if (request.method === "sessions.list") succeed(response, request, { sessions });
-      else {
+      if (request.method === "sessions.list") {
+        succeed(response, request, { sessions });
+      } else {
         snapshots++;
         succeed(response, request, snapshot([]));
       }
     },
     async () => {
       source.configure();
+
       row = source.register(
         entryReading.readOptions({
           terminal: source.terminal(),
@@ -425,6 +477,7 @@ test("a changed session list blocks an old row before its React configuration ca
           },
         }),
       );
+
       await source.handle.idle();
       await row.idle();
       expect(snapshots).toBe(1);
@@ -459,6 +512,7 @@ test("device list recovery closes record reads synchronously until a fresh list 
   const releaseList = deferred<void>();
   const methods: string[] = [];
   let recovering = false;
+
   await serveRpc(
     (request, response) => {
       methods.push(request.method);
@@ -469,13 +523,16 @@ test("device list recovery closes record reads synchronously until a fresh list 
         } else {
           succeed(response, request, { sessions: [session] });
         }
+
         return;
       }
+
       expect(request.method).toBe("sessions.snapshot");
       succeed(response, request, snapshot([{ id: "root", state: "working", msg: "Record" }]));
     },
     async () => {
       source.configure();
+
       const row = source.register(
         entryReading.readOptions({
           terminal: source.terminal(),
@@ -484,6 +541,7 @@ test("device list recovery closes record reads synchronously until a fresh list 
           receive: () => undefined,
         }),
       );
+
       await source.handle.idle();
       await row.idle();
       expect(row.snapshot().valid).toBe(true);
@@ -499,12 +557,14 @@ test("device list recovery closes record reads synchronously until a fresh list 
       releaseList.resolve();
       await source.handle.idle();
       await row.idle();
+
       expect(methods).toEqual([
         "sessions.list",
         "sessions.snapshot",
         "sessions.list",
         "sessions.snapshot",
       ]);
+
       expect(row.snapshot().valid).toBe(true);
     },
   );

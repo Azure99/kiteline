@@ -12,18 +12,32 @@ import { headIdentity, observeIndex } from "./observe.js";
 
 export async function commit(repo: Repo, message: string, indexToken: string, signal: AbortSignal) {
   const observation = await observeIndex(repo, signal);
-  if (observation.token !== indexToken)
+
+  if (observation.token !== indexToken) {
     throw new AppError("conflict", "HEAD/index has changed; refresh before committing");
-  if (observation.hasConflicts)
+  }
+
+  if (observation.hasConflicts) {
     throw new AppError("conflict", "Repository still has unresolved conflicts");
-  if (!observation.hasStagedChanges) throw new AppError("conflict", "No staged changes");
+  }
+
+  if (!observation.hasStagedChanges) {
+    throw new AppError("conflict", "No staged changes");
+  }
+
   await gitWrite(repo.rootPath, ["commit", "-F", "-"], signal, { input: message });
+
   return readAfterWrite({ committed: true }, async () => {
     const head = await headIdentity(repo.rootPath, signal);
-    if (!head.oid) throw new AppError("io_error", "HEAD is unreadable; refresh to verify");
+
+    if (!head.oid) {
+      throw new AppError("io_error", "HEAD is unreadable; refresh to verify");
+    }
+
     return { commitOid: head.oid };
   });
 }
+
 export async function createBranch(
   repo: Repo,
   name: string,
@@ -34,12 +48,17 @@ export async function createBranch(
   const start = startOid
     ? await resolveCommitOid(repo, startOid, signal)
     : (await headIdentity(repo.rootPath, signal)).oid;
-  if (!start) throw new AppError("conflict", "Current repository has no commits yet");
+
+  if (!start) {
+    throw new AppError("conflict", "Current repository has no commits yet");
+  }
+
   await gitWrite(
     repo.rootPath,
     ["-c", "submodule.recurse=false", "branch", "--", name, start],
     signal,
   );
+
   if (switchTo) {
     try {
       await gitWrite(repo.rootPath, ["switch", "--no-recurse-submodules", "--", name], signal);
@@ -47,6 +66,7 @@ export async function createBranch(
       const reason = asError(error);
       const head = await headIdentity(repo.rootPath, signal).catch(() => undefined);
       const switched = head?.symbolicRef === `refs/heads/${name}`;
+
       throw new OperationError(
         reason.code,
         `Branch created${switched ? " and switched to, but Git reported an error" : "; the switch command did not complete normally"}: ${reason.message}`,
@@ -56,6 +76,7 @@ export async function createBranch(
       );
     }
   }
+
   return {
     created: true,
     switched: switchTo,
@@ -64,6 +85,7 @@ export async function createBranch(
     ),
   };
 }
+
 async function checkBranch(repo: Repo, name: string, refOid: string, signal: AbortSignal) {
   const actual = await gitRead(
     repo.rootPath,
@@ -71,9 +93,12 @@ async function checkBranch(repo: Repo, name: string, refOid: string, signal: Abo
     signal,
     { allowedCodes: [0, 1] },
   );
-  if (actual.code !== 0 || commandLine(actual.bytes) !== refOid)
+
+  if (actual.code !== 0 || commandLine(actual.bytes) !== refOid) {
     throw new AppError("conflict", "Target branch has changed; refresh");
+  }
 }
+
 export async function switchBranch(
   repo: Repo,
   name: string,
@@ -82,10 +107,12 @@ export async function switchBranch(
 ): Promise<RpcResult<"git.branch.switch">> {
   await checkBranch(repo, name, refOid, signal);
   await gitWrite(repo.rootPath, ["switch", "--no-recurse-submodules", "--", name], signal);
+
   return {
     head: await readAfterWrite({ switched: true }, () => headIdentity(repo.rootPath, signal)),
   };
 }
+
 export async function deleteBranch(
   repo: Repo,
   name: string,
@@ -94,5 +121,6 @@ export async function deleteBranch(
 ): Promise<RpcResult<"git.branch.delete">> {
   await checkBranch(repo, name, refOid, signal);
   await gitWrite(repo.rootPath, ["branch", "-d", "--", name], signal);
+
   return { deleted: true };
 }

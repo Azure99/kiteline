@@ -41,10 +41,15 @@ const MermaidDiagram = deferredView(async () => ({
 }));
 
 function localPath(target: FileTarget, href: string) {
-  if (!href || /^[a-z][a-z\d+.-]*:|^\/\//i.test(href) || href.startsWith("#")) return;
+  if (!href || /^[a-z][a-z\d+.-]*:|^\/\//i.test(href) || href.startsWith("#")) {
+    return;
+  }
+
   const base = `https://workspace.invalid/${parentPath(target.path).split("/").map(encodeURIComponent).join("/")}/`;
+
   return decodeURIComponent(new URL(href, base).pathname.slice(1));
 }
+
 function FileLink({
   file: target,
   href = "",
@@ -54,13 +59,17 @@ function FileLink({
   file: FileTarget;
 } & AnchorHTMLAttributes<HTMLAnchorElement>) {
   const { t } = useTranslation();
-  if (href.startsWith("#"))
+
+  if (href.startsWith("#")) {
     return (
       <a {...props} href={`#kiteline-md-${href.slice(1)}`}>
         {children}
       </a>
     );
+  }
+
   let path: string | undefined;
+
   try {
     path = localPath(target, href);
   } catch {
@@ -70,6 +79,7 @@ function FileLink({
       </span>
     );
   }
+
   return path === undefined ? (
     <a {...props} href={href} target="_blank" rel="noreferrer">
       {children}
@@ -82,7 +92,10 @@ function FileLink({
         folder: parentPath(path),
       })}
       onClick={(event) => {
-        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) {
+          return;
+        }
+
         event.preventDefault();
         showFile({ ...target, path });
       }}
@@ -91,9 +104,11 @@ function FileLink({
     </a>
   );
 }
+
 const MarkdownVisible = createContext(false);
 
 type Enqueue = (task: () => Promise<DiskImage>) => Promise<DiskImage>;
+
 function LocalImage({
   target: { deviceId, workspaceId, path },
   alt,
@@ -110,6 +125,7 @@ function LocalImage({
   const deviceState = deviceDisplayState(device, connection.status);
   const [url, setUrl] = useState<string>();
   const [decodeError, setDecodeError] = useState<Error>();
+
   const { error: readError } = useRead({
     enabled: visible && deviceState.operable,
     resource: deviceFilesResource(deviceId),
@@ -117,8 +133,11 @@ function LocalImage({
     read: ({ signal }) =>
       enqueue(async () => {
         const content = await readContent({ deviceId, workspaceId, path }, signal);
-        if (content.kind !== "image")
+
+        if (content.kind !== "image") {
           throw new Error(i18n.t(($) => $.files.unsupportedPreviewImage));
+        }
+
         return content.value;
       }),
     receive(image) {
@@ -126,13 +145,18 @@ function LocalImage({
       setUrl(URL.createObjectURL(image.blob));
     },
   });
+
   const error = readError ?? decodeError;
+
   useEffect(
     () => () => {
-      if (url) URL.revokeObjectURL(url);
+      if (url) {
+        URL.revokeObjectURL(url);
+      }
     },
     [url],
   );
+
   return (
     <>
       {!!error && (
@@ -154,12 +178,14 @@ function LocalImage({
     </>
   );
 }
+
 function SourceBlock({ node, ...props }: HTMLAttributes<HTMLElement> & ExtraProps) {
   return createElement(node!.tagName, {
     ...props,
     "data-source-line": node!.position?.start.line,
   });
 }
+
 export interface MarkdownPreviewHandle {
   rememberPosition(): number | undefined;
 }
@@ -179,68 +205,101 @@ export function MarkdownPreview({
   const { t } = useTranslation();
   const fontSize = useFileFontSize(useMobile());
   const articleRef = useRef<HTMLElement>(null);
+
   function rememberPosition() {
     const article = articleRef.current;
-    if (!article) return;
+
+    if (!article) {
+      return;
+    }
+
     const viewport = article.getBoundingClientRect();
-    if (!viewport.width || !viewport.height) return;
+
+    if (!viewport.width || !viewport.height) {
+      return;
+    }
+
     let nearest: HTMLElement | undefined;
     let distance = Infinity;
+
     for (const block of article.querySelectorAll<HTMLElement>("[data-source-line]")) {
       const bounds = block.getBoundingClientRect();
       const gap = Math.abs(bounds.top - viewport.top);
+
       if (bounds.bottom > viewport.top && bounds.top < viewport.bottom && gap < distance) {
         nearest = block;
         distance = gap;
       }
     }
+
     if (nearest) {
       const line = Number(nearest.dataset.sourceLine);
+
       view.markdownPosition = {
         line,
         offset: nearest.getBoundingClientRect().top - viewport.top,
       };
+
       return line;
     }
   }
+
   useImperativeHandle(ref, () => ({ rememberPosition }));
   const rememberCurrentPosition = useEffectEvent(rememberPosition);
+
   const restorePosition = useEffectEvent(() => {
     const position = view.markdownPosition;
-    if (!position) return;
+
+    if (!position) {
+      return;
+    }
+
     const article = articleRef.current!;
     let nearest: HTMLElement | undefined;
     let distance = Infinity;
+
     for (const block of article.querySelectorAll<HTMLElement>("[data-source-line]")) {
       const gap = Math.abs(Number(block.dataset.sourceLine) - position.line);
+
       if (gap < distance) {
         nearest = block;
         distance = gap;
       }
     }
+
     if (nearest) {
       article.scrollTop +=
         nearest.getBoundingClientRect().top - article.getBoundingClientRect().top - position.offset;
     }
   });
+
   useLayoutEffect(() => {
     // Apply the font after cleanup captured the source-line anchor in the old layout.
     articleRef.current!.style.fontSize = `${fontSize}px`;
-    if (!visible) return;
+    if (!visible) {
+      return;
+    }
+
     restorePosition();
+
     return () => void rememberCurrentPosition();
   }, [visible, fontSize]);
+
   const components = useMemo<Components>(() => {
     const target = { deviceId, workspaceId, path };
     let pending = Promise.resolve();
+
     const enqueue: Enqueue = (task) => {
       const next = pending.then(task);
+
       pending = next.then(
         () => undefined,
         () => undefined,
       );
+
       return next;
     };
+
     return {
       p: SourceBlock,
       h1: SourceBlock,
@@ -253,6 +312,7 @@ export function MarkdownPreview({
       tr: SourceBlock,
       pre: ({ node, children, ...props }) => {
         const child = Children.toArray(children)[0];
+
         return isValidElement<{ className?: string; children: ReactNode }>(child) &&
           child.props.className === "language-mermaid" ? (
           <div className="my-4" data-source-line={node!.position?.start.line}>
@@ -276,6 +336,7 @@ export function MarkdownPreview({
       img: ({ src, alt }) => {
         const href = typeof src === "string" ? src : "";
         let path: string | undefined;
+
         try {
           path = localPath(target, href);
         } catch {
@@ -285,6 +346,7 @@ export function MarkdownPreview({
             </span>
           );
         }
+
         return path === undefined ? (
           <FileLink file={target} href={href}>
             {alt || href} ↗
@@ -295,6 +357,7 @@ export function MarkdownPreview({
       },
     };
   }, [deviceId, workspaceId, path, t]);
+
   return (
     <article
       ref={articleRef}

@@ -27,20 +27,33 @@ export class RecorderPipes {
 
   pauseInput(): () => Promise<void> {
     const stdin = this.stdin;
-    if (!stdin) throw new Error("Expected the recorder stdin pipe");
+
+    if (!stdin) {
+      throw new Error("Expected the recorder stdin pipe");
+    }
+
     stdin.cork();
+
     return async (): Promise<void> => {
       const drained = stdin.writableNeedDrain ? once(stdin, "drain") : undefined;
+
       stdin.uncork();
-      if (drained) await drained;
+      if (drained) {
+        await drained;
+      }
     };
   }
 
   release(): void {
     this.input = undefined;
     this.output = undefined;
-    for (const packet of this.heldInputs) packet.forward();
-    for (const packet of this.heldOutputs) packet.forward();
+    for (const packet of this.heldInputs) {
+      packet.forward();
+    }
+
+    for (const packet of this.heldOutputs) {
+      packet.forward();
+    }
   }
 
   wrapInput(destination: Writable): Writable {
@@ -49,7 +62,11 @@ export class RecorderPipes {
         const value = record(JSON.parse(chunk.toString()));
         const type = string(value.type);
         const sessionId = typeof value.sessionId === "string" ? value.sessionId : undefined;
-        if (typeof value.id === "string") this.requests.set(value.id, { type, sessionId });
+
+        if (typeof value.id === "string") {
+          this.requests.set(value.id, { type, sessionId });
+        }
+
         const packet: RecorderPacket = {
           value,
           type,
@@ -62,26 +79,37 @@ export class RecorderPipes {
             this.heldInputs.delete(packet);
           },
         };
+
         this.heldInputs.add(packet);
-        if (this.input) this.input(packet);
-        else packet.forward();
+        if (this.input) {
+          this.input(packet);
+        } else {
+          packet.forward();
+        }
+
         callback();
       },
       final: (callback): void => {
         destination.end(callback);
       },
     });
+
     destination.on("error", (error) => proxy.destroy(error));
     this.stdin = proxy;
+
     return proxy;
   }
 
   wrapOutput(source: Readable): Readable {
     const delivered = new PassThrough();
     let pendingLines = 0;
+
     const finish = (): void => {
-      if (source.readableEnded && pendingLines === 0) delivered.end();
+      if (source.readableEnded && pendingLines === 0) {
+        delivered.end();
+      }
     };
+
     readLines(
       source,
       (line): void => {
@@ -89,8 +117,13 @@ export class RecorderPipes {
         const type = string(value.type);
         const reply = type === "reply" ? record(value.reply) : undefined;
         const request = reply ? this.requests.get(string(reply.id)) : undefined;
-        if (reply) this.requests.delete(string(reply.id));
+
+        if (reply) {
+          this.requests.delete(string(reply.id));
+        }
+
         pendingLines++;
+
         const packet: RecorderPacket = {
           value,
           type,
@@ -98,11 +131,13 @@ export class RecorderPipes {
           requestType: request?.type,
           forward: (replacement): void => {
             this.heldOutputs.delete(packet);
+
             delivered.write(
               replacement
                 ? JSON.stringify(replacement) + "\n"
                 : Buffer.concat([line, Buffer.from("\n")]),
             );
+
             pendingLines--;
             finish();
           },
@@ -112,13 +147,19 @@ export class RecorderPipes {
             finish();
           },
         };
+
         this.heldOutputs.add(packet);
-        if (this.output) this.output(packet);
-        else packet.forward();
+        if (this.output) {
+          this.output(packet);
+        } else {
+          packet.forward();
+        }
       },
       (error) => delivered.destroy(error),
     );
+
     source.on("end", finish);
+
     return delivered;
   }
 }

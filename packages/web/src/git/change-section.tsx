@@ -11,6 +11,7 @@ import { useGitStatusLabel } from "./status-label";
 
 function submoduleLabel(submodule: NonNullable<GitEntry["submodule"]>) {
   const dirty = submodule.trackedDirty || submodule.untrackedDirty;
+
   return submodule.commitChanged
     ? dirty
       ? "submodulePointerDirty"
@@ -47,6 +48,7 @@ export function ChangeSection({
 }): ReactElement | null {
   const { t, i18n } = useTranslation();
   const statusLabel = useGitStatusLabel();
+
   const label = t(($) =>
     side === "conflict"
       ? $.git.conflicts
@@ -54,13 +56,19 @@ export function ChangeSection({
         ? $.git.stagedChanges
         : $.git.worktreeChanges,
   );
+
   const entries = status.entries.filter((entry) => inSide(entry, side));
+
   const chosen = entries.filter(
     (entry): entry is GitEntry & { path: string } =>
       entry.path !== undefined &&
       selected.some((item) => item.path === entry.path && item.side === side),
   );
-  if (side === "conflict" && !entries.length) return null;
+
+  if (side === "conflict" && !entries.length) {
+    return null;
+  }
+
   return (
     <div>
       <div className="flex items-center gap-2 bg-muted px-3 py-2 text-xs">
@@ -113,7 +121,7 @@ export function ChangeSection({
         )}
       </div>
       {entries.map((entry) => {
-        if (entry.path === undefined)
+        if (entry.path === undefined) {
           return (
             <div
               key={`invalid:${entry.pathError}`}
@@ -125,13 +133,17 @@ export function ChangeSection({
               {t(($) => $.git.invalidPath, { path: entry.pathError })}
             </div>
           );
+        }
+
         const description = entry.submodule
           ? t(($) => $.git[submoduleLabel(entry.submodule!)])
           : undefined;
+
         const code = side === "staged" ? entry.indexStatus : entry.worktreeStatus;
         const stateLabel = entry.conflict ? t(($) => $.git.conflicts) : statusLabel(code);
         const missing = entry.types.worktree === "absent";
         const unsaved = hasUnsavedDraft(entry.path);
+
         const button = (
           <button
             title={description ? undefined : entry.path}
@@ -158,15 +170,19 @@ export function ChangeSection({
                 event.altKey ||
                 event.metaKey ||
                 event.shiftKey
-              )
+              ) {
                 return;
+              }
+
               event.preventDefault();
-              if (side === "conflict") onFile(entry.path!, true);
-              else
+              if (side === "conflict") {
+                onFile(entry.path!, true);
+              } else {
                 onTarget(
                   { path: entry.path!, side: side === "staged" ? "staged" : "worktree" },
                   true,
                 );
+              }
             }}
             className="flex min-h-8 min-w-0 flex-1 items-center gap-2 text-left text-sm max-desk:min-h-11"
           >
@@ -182,6 +198,7 @@ export function ChangeSection({
             )}
           </button>
         );
+
         return (
           <div
             key={`path:${entry.path}`}

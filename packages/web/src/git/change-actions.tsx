@@ -33,13 +33,21 @@ import { GitPathDetails } from "./feedback";
 import { useRepoRead, type RepoReadPrerequisite } from "./use-repos";
 
 export function stageable(entry: GitEntry) {
-  if (entry.conflict && Object.values(entry.types).includes("gitlink")) return false;
-  if (!entry.submodule) return true;
+  if (entry.conflict && Object.values(entry.types).includes("gitlink")) {
+    return false;
+  }
+
+  if (!entry.submodule) {
+    return true;
+  }
+
   return !entry.conflict && (entry.submodule.commitChanged || entry.worktreeStatus === "D");
 }
+
 export function discardable(entry: GitEntry) {
   return !Object.values(entry.types).includes("gitlink");
 }
+
 export function RowActions({
   button,
   entry,
@@ -63,12 +71,15 @@ export function RowActions({
 
   const staged = side === "staged";
   const indexDisabled = disabled || (!staged && !stageable(entry));
+
   const indexLabel = t(
     ($) =>
       staged ? $.git.unstageNamed : side === "conflict" ? $.git.resolveNamed : $.git.stageNamed,
     { path: entry.path },
   );
+
   const index = () => onIndex(defaultIndexPaths(entry, side), staged ? "unstage" : "stage");
+
   const details = (
     <>
       <p className="max-w-72 px-2 py-1 text-xs break-all text-muted-foreground">{entry.path}</p>
@@ -87,6 +98,7 @@ export function RowActions({
       )}
     </>
   );
+
   const items = (
     <>
       <MenuItem disabled={entry.types.worktree === "absent"} onClick={onFile}>
@@ -120,7 +132,9 @@ export function RowActions({
       )}
     </>
   );
+
   const trigger = <ContextMenuTrigger render={button} />;
+
   return (
     <>
       <ContextMenu>
@@ -178,8 +192,10 @@ export function confirmDiskVersion(
   paths: string[],
 ) {
   const dirty = hasUnsavedDraft(store.snapshot(), target, repoPath, paths);
+
   return !dirty || window.confirm(i18n.t(($) => $.git.stageDiskConfirm));
 }
+
 export function discardReviewOptions({
   enabled,
   target,
@@ -238,6 +254,7 @@ export function DiscardDialog({
   const { t } = useTranslation();
 
   const [review, setReview] = useState<GitReview>();
+
   const reading = useRepoRead(
     target.repoId,
     discovery,
@@ -252,13 +269,17 @@ export function DiscardDialog({
       },
     }),
   );
+
   const error = reading.error;
   const currentReview = reading.valid;
+
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open) onClose();
+        if (!open) {
+          onClose();
+        }
       }}
     >
       <DialogContent>
@@ -330,10 +351,15 @@ export function DiscardSummary({
   scope: DiscardScope;
 }) {
   const { t } = useTranslation();
+
   return (["delete", "restore"] as const).map((action) => {
     const entries = summary.filter((entry) => entry.action === action);
     const count = entries.length;
-    if (!count) return null;
+
+    if (!count) {
+      return null;
+    }
+
     return (
       <section key={action} className="space-y-2">
         <h3

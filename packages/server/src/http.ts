@@ -6,15 +6,24 @@ import { AppError, appVersion, asError, limits, type ErrorCode } from "@kiteline
 
 function bearer(request: IncomingMessage) {
   const value = request.headers.authorization;
-  if (!value?.startsWith("Bearer "))
+
+  if (!value?.startsWith("Bearer ")) {
     throw new AppError("unauthenticated", "Missing device credentials");
+  }
+
   return value.slice(7);
 }
+
 export function requireAgent(store: Store, request: IncomingMessage) {
   const device = store.authenticateAgent(bearer(request));
-  if (!device) throw new AppError("unauthenticated", "Invalid device credentials");
+
+  if (!device) {
+    throw new AppError("unauthenticated", "Invalid device credentials");
+  }
+
   return device;
 }
+
 export function requireLogin(store: Store, request: IncomingMessage, entryOrigin: string) {
   // A project's proxy Authorization header must keep working with an owner Cookie.
   const login =
@@ -24,34 +33,54 @@ export function requireLogin(store: Store, request: IncomingMessage, entryOrigin
         ? request.headers.authorization.slice(7)
         : undefined,
     );
-  if (!login) throw new AppError("unauthenticated", "Please sign in");
+
+  if (!login) {
+    throw new AppError("unauthenticated", "Please sign in");
+  }
+
   return login;
 }
+
 export function requireOwner(login: Login) {
-  if (login.kind !== "owner") throw new AppError("forbidden", "Owner login required");
+  if (login.kind !== "owner") {
+    throw new AppError("forbidden", "Owner login required");
+  }
 }
+
 export function permitsDevice(login: Login, deviceId: string) {
   return login.kind === "owner" || login.deviceIds.includes(deviceId);
 }
+
 export function requireDevice(login: Login, deviceId: string) {
-  if (!permitsDevice(login, deviceId))
+  if (!permitsDevice(login, deviceId)) {
     throw new AppError("forbidden", "Credential does not permit this device");
+  }
 }
 
 export function rawHead(status: number, message: string, headers: OutgoingHttpHeaders) {
   const lines = [`HTTP/1.1 ${status} ${message}`];
-  for (const [key, value] of Object.entries(headers))
-    if (value !== undefined)
-      for (const item of Array.isArray(value) ? value : [value]) lines.push(`${key}: ${item}`);
+
+  for (const [key, value] of Object.entries(headers)) {
+    if (value !== undefined) {
+      for (const item of Array.isArray(value) ? value : [value]) {
+        lines.push(`${key}: ${item}`);
+      }
+    }
+  }
+
   return lines.join("\r\n") + "\r\n\r\n";
 }
+
 export function endRawResponse(socket: Duplex, response: string) {
   socket.end(response, () => socket.destroy());
 }
 
 export function requireVersion(clientVersion: string | null, component: "agent" | "web" | "cli") {
-  if (clientVersion !== appVersion) throw versionMismatch(clientVersion, component);
+  if (clientVersion !== appVersion) {
+    throw versionMismatch(clientVersion, component);
+  }
 }
+
 export function versionMismatch(clientVersion: string | null, component: "agent" | "web" | "cli") {
   return new AppError(
     "version_mismatch",
@@ -70,22 +99,27 @@ export function decodePath(value: string, message = "Invalid URL path") {
 
 export function closeIfBodyUnread(response: ServerResponse) {
   const request = response.req;
+
   if (
     !request.complete &&
     (request.headers["transfer-encoding"] !== undefined ||
       Number(request.headers["content-length"] ?? 0) > 0)
-  )
+  ) {
     response.setHeader("connection", "close");
+  }
 }
 
 export function json(response: ServerResponse, status: number, value: unknown) {
   closeIfBodyUnread(response);
+
   response.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
     "cache-control": "no-store",
   });
+
   response.end(JSON.stringify(value));
 }
+
 const jsonBodyDeadlineMs = 30_000;
 
 export async function body(request: IncomingMessage): Promise<unknown> {
@@ -93,15 +127,20 @@ export async function body(request: IncomingMessage): Promise<unknown> {
     () => request.destroy(new AppError("timeout", "JSON body reception timed out")),
     jsonBodyDeadlineMs,
   ).unref();
+
   try {
     let size = 0;
     const parts: Buffer[] = [];
+
     for await (const part of request) {
       size += part.length;
-      if (size > limits.controlMessageBytes)
+      if (size > limits.controlMessageBytes) {
         throw new AppError("limit_exceeded", "Request exceeds the size limit");
+      }
+
       parts.push(part);
     }
+
     try {
       return JSON.parse(Buffer.concat(parts).toString("utf8"));
     } catch {
@@ -111,51 +150,74 @@ export async function body(request: IncomingMessage): Promise<unknown> {
     clearTimeout(timer);
   }
 }
+
 export function requestOrigin(request: IncomingMessage, trustProxyProto: boolean) {
   const host = request.headers.host;
   const protocol = trustProxyProto ? (request.headers["x-forwarded-proto"] ?? "http") : "http";
-  if (protocol !== "http" && protocol !== "https")
+
+  if (protocol !== "http" && protocol !== "https") {
     throw new AppError("invalid_argument", "Invalid X-Forwarded-Proto");
-  if (!host || request.headersDistinct.host?.length !== 1 || /[\s/@?#,\\]/.test(host))
+  }
+
+  if (!host || request.headersDistinct.host?.length !== 1 || /[\s/@?#,\\]/.test(host)) {
     throw new AppError("invalid_argument", "Invalid Host header");
+  }
+
   try {
     return new URL(`${protocol}://${host}`).origin;
   } catch {
     throw new AppError("invalid_argument", "Invalid Host header");
   }
 }
+
 export function clientAddress(request: IncomingMessage, trustedProxies: BlockList) {
   const peer = request.socket.remoteAddress;
+
   if (
     !peer ||
     !trustedProxies.check(peer, request.socket.remoteFamily === "IPv6" ? "ipv6" : "ipv4")
-  )
+  ) {
     return peer ?? "unknown";
+  }
+
   const address = request.headers["x-real-ip"];
-  if (typeof address !== "string" || !isIP(address))
+
+  if (typeof address !== "string" || !isIP(address)) {
     throw new AppError("invalid_argument", "Expected one valid X-Real-IP from the trusted proxy");
+  }
+
   return new SocketAddress({ address, family: address.includes(":") ? "ipv6" : "ipv4" }).address;
 }
+
 export const loginCookieNames = ["kiteline_session", "kiteline_session_http"] as const;
+
 function cookieName(entryOrigin: string) {
   return entryOrigin.startsWith("https:") ? loginCookieNames[0] : loginCookieNames[1];
 }
+
 export function loginCookie(entryOrigin: string, token: string, expiresAt: string) {
   const secure = entryOrigin.startsWith("https:") ? " Secure;" : "";
   const expiry = token ? `Expires=${new Date(expiresAt).toUTCString()}` : "Max-Age=0";
+
   return `${cookieName(entryOrigin)}=${token}; Path=/; HttpOnly;${secure} SameSite=Strict; ${expiry}`;
 }
+
 function loginCookieToken(request: IncomingMessage, entryOrigin: string) {
   const prefix = cookieName(entryOrigin) + "=";
+
   return request.headers.cookie
     ?.split(";")
     .map((s) => s.trim())
     .find((s) => s.startsWith(prefix))
     ?.slice(prefix.length);
 }
+
 export function requireOrigin(request: IncomingMessage, expected: string) {
-  if (request.headers.origin !== expected) throw new AppError("forbidden", "Origin mismatch");
+  if (request.headers.origin !== expected) {
+    throw new AppError("forbidden", "Origin mismatch");
+  }
 }
+
 export function errorStatus(error: unknown) {
   const statuses: Partial<Record<ErrorCode, number>> = {
     unauthenticated: 401,
@@ -171,23 +233,39 @@ export function errorStatus(error: unknown) {
     offline: 503,
     version_mismatch: 426,
   };
+
   const code = asError(error).code;
+
   return Object.hasOwn(statuses, code) ? statuses[code as ErrorCode]! : 500;
 }
+
 export function serverError(error: unknown) {
-  if (error instanceof AppError) return error;
+  if (error instanceof AppError) {
+    return error;
+  }
+
   console.error(
     "Unexpected server error:",
     error instanceof Error ? (error.stack ?? error.message) : "Non-Error exception",
   );
+
   return new AppError("io_error", "Internal server error");
 }
+
 export function failure(response: ServerResponse, cause: unknown) {
   const error = serverError(cause);
-  if (response.destroyed) return;
-  if (response.headersSent) response.destroy();
-  else json(response, errorStatus(error), { error: asError(error) });
+
+  if (response.destroyed) {
+    return;
+  }
+
+  if (response.headersSent) {
+    response.destroy();
+  } else {
+    json(response, errorStatus(error), { error: asError(error) });
+  }
 }
+
 const attemptWindowMs = 60_000;
 const attemptsPerSource = 10;
 const attemptsAcrossSources = 30;
@@ -200,16 +278,23 @@ export class AttemptLimiter {
   check(source: string) {
     const now = Date.now();
     const windowEnd = now + attemptWindowMs;
+
     if (now >= this.until) {
       this.count = 0;
       this.until = windowEnd;
     }
+
     const previous = this.sources.get(source);
     const current = previous && previous.until > now ? previous : { count: 0, until: windowEnd };
-    if (this.count >= attemptsAcrossSources || current.count >= attemptsPerSource)
+
+    if (this.count >= attemptsAcrossSources || current.count >= attemptsPerSource) {
       throw new AppError("busy", "Too many attempts; try again later");
-    if (this.sources.size >= rememberedAttemptSources && !this.sources.has(source))
+    }
+
+    if (this.sources.size >= rememberedAttemptSources && !this.sources.has(source)) {
       this.sources.delete(this.sources.keys().next().value!);
+    }
+
     this.count++;
     current.count++;
     this.sources.set(source, current);

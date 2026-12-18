@@ -73,6 +73,7 @@ export class BrowserConnection {
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
+
     return () => {
       this.listeners.delete(listener);
     };
@@ -82,6 +83,7 @@ export class BrowserConnection {
 
   observeTerminal(terminal: TerminalConnectionObserver): () => void {
     this.terminals.add(terminal);
+
     return () => {
       this.terminals.delete(terminal);
     };
@@ -89,9 +91,13 @@ export class BrowserConnection {
 
   start(): void {
     this.running = true;
+
     this.interval = setInterval(() => {
-      if (this.options.visible()) this.probe();
+      if (this.options.visible()) {
+        this.probe();
+      }
     }, pingIntervalMs);
+
     void this.connect();
   }
 
@@ -101,53 +107,80 @@ export class BrowserConnection {
   }
 
   probeAndSyncNotices(): void {
-    if (!this.options.visible()) return;
+    if (!this.options.visible()) {
+      return;
+    }
+
     this.probe();
     this.send({ type: "notices.sync" });
   }
 
   probe = (): void => {
-    if (this.socket?.readyState !== socketOpen) return;
+    if (this.socket?.readyState !== socketOpen) {
+      return;
+    }
+
     // Additional probes must not postpone the first unanswered probe's deadline.
     this.waiting ??= setTimeout(() => {
       this.waiting = undefined;
       this.retry();
-      for (const terminal of this.terminals) terminal.disconnect();
+      for (const terminal of this.terminals) {
+        terminal.disconnect();
+      }
     }, unansweredProbeTimeoutMs);
+
     this.send({ type: "ping" });
   };
 
   private publish(next: BrowserConnectionSnapshot): void {
     this.state = next;
-    for (const listener of this.listeners) listener();
+    for (const listener of this.listeners) {
+      listener();
+    }
   }
 
   private send(message: BrowserControlMessage): void {
-    if (this.socket?.readyState === socketOpen) this.socket.send(JSON.stringify(message));
+    if (this.socket?.readyState === socketOpen) {
+      this.socket.send(JSON.stringify(message));
+    }
   }
 
   private async connect(): Promise<void> {
     const attempt = ++this.attempt;
+
     this.abort = new AbortController();
     this.deadline = setTimeout(() => this.retry(), establishmentTimeoutMs);
     try {
       const result = await this.options.devices(this.abort.signal);
-      if (!this.running || attempt !== this.attempt) return;
+
+      if (!this.running || attempt !== this.attempt) {
+        return;
+      }
+
       this.publish({ ...this.state, devices: result.devices });
       clearTimeout(this.deadline);
       if (!this.options.compatible()) {
         this.retry();
+
         return;
       }
+
       const socket = this.options.socket();
+
       this.socket = socket;
       this.deadline = setTimeout(() => this.retry(), establishmentTimeoutMs);
       const current = (): boolean => this.running && attempt === this.attempt;
+
       socket.onopen = () => {
-        if (!current()) return;
+        if (!current()) {
+          return;
+        }
+
         clearTimeout(this.deadline);
         const initial = !this.opened;
+
         this.opened = true;
+
         this.publish({
           ...this.state,
           status: "connected",
@@ -155,29 +188,50 @@ export class BrowserConnection {
             ? this.state.connectionGeneration
             : (this.state.connectionGeneration ?? 0) + 1,
         });
+
         this.send({ type: "watch.set", targets: this.targets });
         this.options.opened({ initial });
-        if (this.options.visible()) this.probe();
+        if (this.options.visible()) {
+          this.probe();
+        }
       };
+
       socket.onmessage = (event) => {
-        if (!current()) return;
+        if (!current()) {
+          return;
+        }
+
         clearTimeout(this.waiting);
         this.waiting = undefined;
         const message: BrowserEvent = JSON.parse(String(event.data));
-        if (message.type === "devices.changed")
+
+        if (message.type === "devices.changed") {
           this.publish({ ...this.state, devices: message.devices });
+        }
+
         this.options.message(message);
         const frame = { pong: message.type === "pong", snapshot: this.state };
-        for (const terminal of this.terminals) terminal.inbound(frame);
+
+        for (const terminal of this.terminals) {
+          terminal.inbound(frame);
+        }
       };
+
       socket.onerror = () => {
-        if (current()) this.retry();
+        if (current()) {
+          this.retry();
+        }
       };
+
       socket.onclose = () => {
-        if (current()) this.retry();
+        if (current()) {
+          this.retry();
+        }
       };
     } catch {
-      if (this.running && attempt === this.attempt) this.retry();
+      if (this.running && attempt === this.attempt) {
+        this.retry();
+      }
     }
   }
 
@@ -188,12 +242,14 @@ export class BrowserConnection {
     clearTimeout(this.waiting);
     this.waiting = undefined;
     const socket = this.socket;
+
     this.socket = undefined;
     socket?.close();
   }
 
   private retry(): void {
     this.clearAttempt();
+
     this.publish({
       ...this.state,
       status: "disconnected",
@@ -202,13 +258,19 @@ export class BrowserConnection {
           ? (this.state.connectionGeneration ?? 0) + 1
           : this.state.connectionGeneration,
     });
-    for (const terminal of this.terminals) terminal.disconnected();
+
+    for (const terminal of this.terminals) {
+      terminal.disconnected();
+    }
+
     clearTimeout(this.reconnect);
     this.reconnect = setTimeout(() => void this.connect(), reconnectDelayMs);
   }
 
   versionChanged(): void {
-    if (this.running && !this.options.compatible()) this.retry();
+    if (this.running && !this.options.compatible()) {
+      this.retry();
+    }
   }
 
   dispose(): void {
@@ -217,11 +279,15 @@ export class BrowserConnection {
     this.clearAttempt();
     clearTimeout(this.reconnect);
     clearInterval(this.interval);
+
     this.publish({
       status: "pending",
       connectionGeneration: 0,
     });
-    for (const terminal of this.terminals) terminal.disconnected();
+
+    for (const terminal of this.terminals) {
+      terminal.disconnected();
+    }
   }
 }
 
@@ -229,7 +295,9 @@ export const browserConnection = new BrowserConnection({
   devices: (signal) => api<{ devices: Device[] }>("/api/devices", { signal }),
   socket: () => {
     const url = new URL(versionedPath("/api/events"), location.origin);
+
     url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+
     return new WebSocket(url);
   },
   compatible: webCompatible,

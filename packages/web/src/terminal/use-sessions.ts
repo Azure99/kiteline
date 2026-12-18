@@ -25,40 +25,63 @@ export function useSessions(
   const [busy, setBusy] = useState(false);
   const alive = useRef(true);
   const source = deviceSessions?.read;
+
   useEffect(() => {
     alive.current = true;
+
     return () => {
       alive.current = false;
     };
   }, []);
+
   useEffect(() => {
-    if (visible) return source?.observeVisible();
+    if (visible) {
+      return source?.observeVisible();
+    }
   }, [source, visible]);
 
   async function create(shortcutId?: string): Promise<Session | undefined> {
-    if (!source) return;
+    if (!source) {
+      return;
+    }
+
     setBusy(true);
     setOperationError(undefined);
     const result = await source.createSession(workspaceId, shortcutId);
-    if (!alive.current) return;
+
+    if (!alive.current) {
+      return;
+    }
+
     setOperationError(result.error);
     setBusy(false);
+
     return result.session;
   }
 
   async function change(kind: "rename" | "end", sessionId: string, name: string): Promise<boolean> {
-    if (!source) return false;
+    if (!source) {
+      return false;
+    }
+
     setBusy(true);
     setOperationError(undefined);
     try {
       const mutation = kind === "rename" ? { kind, sessionId, name } : { kind, sessionId };
+
       await source.changeSession(workspaceId, mutation);
+
       return alive.current;
     } catch (error) {
-      if (alive.current) setOperationError(error);
+      if (alive.current) {
+        setOperationError(error);
+      }
     } finally {
-      if (alive.current) setBusy(false);
+      if (alive.current) {
+        setBusy(false);
+      }
     }
+
     return false;
   }
 

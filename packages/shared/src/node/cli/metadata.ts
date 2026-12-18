@@ -29,14 +29,19 @@ export async function executeMetadataCommand(
   switch (plan.command) {
     case "targets": {
       const reply = await access.targets();
+
       return writeResult(reply, targetLines(reply.devices), plan);
     }
+
     case "workspace list": {
       const reply = await access.workspaces(plan.target);
+
       return writeResult(reply, workspaceLines(reply.workspaces), plan);
     }
+
     case "shortcuts list": {
       const reply = await access.shortcuts(plan.target);
+
       return writeResult(reply, shortcutLines(reply.shortcuts), plan);
     }
   }

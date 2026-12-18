@@ -51,18 +51,23 @@ export function DiffPageView({
   const displayState = useDeviceDisplayStates();
   const { t } = useTranslation();
   const mobile = useMobile();
+
   const unsaved = hasUnsavedDraft(useDrafts(store), { deviceId, workspaceId }, page.repoPath, [
     page.target.path,
   ]);
+
   const reader = useRef<{ refresh(): Promise<void> }>(undefined);
+
   const setReader = useCallback((value: { refresh(): Promise<void> } | undefined) => {
     reader.current = value;
   }, []);
+
   const repo = repositories.repos.find((repo) => repo.id === page.repoId);
   const resource = actions.get({ deviceId, workspaceId, repoId: page.repoId });
   const nextView = view === "unified" ? "split" : "unified";
   const source = diffSourceLabel(t, page.target);
   let unavailableMessage: ReactNode;
+
   if (!active) {
     unavailableMessage = t(($) => $.common[displayState(deviceId).text]);
   } else if (repositories.error) {
@@ -76,6 +81,7 @@ export function DiffPageView({
   } else {
     unavailableMessage = t(($) => $.git.repoNotFoundYet);
   }
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-1 border-b border-border px-2 text-xs">
@@ -129,7 +135,10 @@ export function DiffPageView({
             label={t(($) => $.git.refresh)}
             disabled={!active}
             onClick={() => {
-              if (!repo?.available) void repositories.discover();
+              if (!repo?.available) {
+                void repositories.discover();
+              }
+
               void reader.current?.refresh();
             }}
           >
@@ -175,6 +184,7 @@ export function DiffPageView({
             page.target.side === "worktree" || page.target.side === "compare"
               ? (line, focusContent) => {
                   onOpenContent(focusContent);
+
                   showFile(
                     { deviceId, workspaceId, path: childPath(page.repoPath, page.target.path) },
                     unsaved ? undefined : line,

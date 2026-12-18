@@ -22,24 +22,47 @@ const statusEnvelopeReserveBytes = 2048;
 const porcelainHeaderFields = { "1": 8, "2": 9, u: 10 };
 
 export function modeType(mode: string): GitType {
-  if (mode === "000000") return "absent";
-  if (mode === "160000") return "gitlink";
-  if (mode === "120000") return "symlink";
-  if (mode.startsWith("100")) return "file";
-  if (mode === "040000") return "directory";
+  if (mode === "000000") {
+    return "absent";
+  }
+
+  if (mode === "160000") {
+    return "gitlink";
+  }
+
+  if (mode === "120000") {
+    return "symlink";
+  }
+
+  if (mode.startsWith("100")) {
+    return "file";
+  }
+
+  if (mode === "040000") {
+    return "directory";
+  }
+
   return "other";
 }
+
 function porcelainFields(record: Buffer, count: number) {
   const header: string[] = [];
   let start = 0;
+
   for (let i = 0; i < count; i++) {
     const end = record.indexOf(32, start);
-    if (end < 0) throw new AppError("io_error", "Git status record is incomplete");
+
+    if (end < 0) {
+      throw new AppError("io_error", "Git status record is incomplete");
+    }
+
     header.push(record.subarray(start, end).toString("ascii"));
     start = end + 1;
   }
+
   return { header, path: record.subarray(start) };
 }
+
 export async function readStatus(
   repo: Repo,
   signal: AbortSignal,
@@ -50,17 +73,23 @@ export async function readStatus(
   let pendingRename:
     | { entry: Omit<GitEntry, "path" | "oldPath" | "pathError">; targetPath: Buffer }
     | undefined;
+
   const reader = new NulRecords((record) => {
     if (pendingRename) {
       each({ ...pendingRename.entry, ...gitPath(pendingRename.targetPath, record) });
       pendingRename = undefined;
+
       return;
     }
+
     const kind = String.fromCharCode(record[0] ?? 0);
+
     if (kind === "#") {
       onHeader?.(utf8(record));
+
       return;
     }
+
     if (kind === "?") {
       each({
         ...gitPath(record.subarray(2)),
@@ -69,15 +98,21 @@ export async function readStatus(
         worktreeStatus: "?",
         conflict: false,
       });
+
       return;
     }
-    if (kind !== "1" && kind !== "2" && kind !== "u")
+
+    if (kind !== "1" && kind !== "2" && kind !== "u") {
       throw new AppError("io_error", "Unsupported Git status record");
+    }
+
     const { header, path } = porcelainFields(record, porcelainHeaderFields[kind]);
     const [, statuses, submodule] = header;
     let types: GitEntry["types"];
+
     if (kind === "u") {
       const [, , , baseMode, oursMode, theirsMode, worktreeMode] = header;
+
       types = {
         base: modeType(baseMode!),
         ours: modeType(oursMode!),
@@ -86,12 +121,14 @@ export async function readStatus(
       };
     } else {
       const [, , , headMode, indexMode, worktreeMode] = header;
+
       types = {
         head: modeType(headMode!),
         index: modeType(indexMode!),
         worktree: modeType(worktreeMode!),
       };
     }
+
     const entry: Omit<GitEntry, "path" | "oldPath" | "pathError"> = {
       indexStatus: statuses![0]!,
       worktreeStatus: statuses![1]!,
@@ -107,10 +144,15 @@ export async function readStatus(
           }
         : {}),
     };
+
     // Unlike raw diff, porcelain gives the target before the rename source.
-    if (kind === "2") pendingRename = { entry, targetPath: path };
-    else each({ ...entry, ...gitPath(path) });
+    if (kind === "2") {
+      pendingRename = { entry, targetPath: path };
+    } else {
+      each({ ...entry, ...gitPath(path) });
+    }
   });
+
   await gitRead(
     repo.rootPath,
     [
@@ -129,9 +171,13 @@ export async function readStatus(
       },
     },
   );
+
   reader.end();
-  if (pendingRename) throw new AppError("io_error", "Git rename record is incomplete");
+  if (pendingRename) {
+    throw new AppError("io_error", "Git rename record is incomplete");
+  }
 }
+
 export async function status(
   repo: Repo,
   offset: number,
@@ -146,34 +192,52 @@ export async function status(
   let hasConflicts = false;
   let bytes = statusEnvelopeReserveBytes;
   let full = false;
-  let branch: string | undefined,
-    upstream: string | undefined,
-    ahead: number | undefined,
-    behind: number | undefined;
+
+  let branch: string | undefined;
+  let upstream: string | undefined;
+  let ahead: number | undefined;
+  let behind: number | undefined;
+
   await readStatus(
     repo,
     signal,
     (entry) => {
       hasConflicts ||= entry.conflict;
-      if (isStagedChange(entry)) stagedCount++;
+      if (isStagedChange(entry)) {
+        stagedCount++;
+      }
+
       const size = Buffer.byteLength(JSON.stringify(entry)) + 1;
-      if (size + statusEnvelopeReserveBytes > agentLimits.resultBytes)
+
+      if (size + statusEnvelopeReserveBytes > agentLimits.resultBytes) {
         throw new AppError("limit_exceeded", "A Git change exceeds the size limit");
-      if (totalCount++ < offset || full) return;
-      if (entries.length >= agentLimits.listPageEntries || bytes + size > agentLimits.resultBytes) {
-        full = true;
+      }
+
+      if (totalCount++ < offset || full) {
         return;
       }
+
+      if (entries.length >= agentLimits.listPageEntries || bytes + size > agentLimits.resultBytes) {
+        full = true;
+
+        return;
+      }
+
       bytes += size;
       entries.push(entry);
     },
     (header) => {
       if (header.startsWith("# branch.head ")) {
         const value = header.slice(14);
-        if (value !== "(detached)") branch = value;
-      } else if (header.startsWith("# branch.upstream ")) upstream = header.slice(18);
-      else if (header.startsWith("# branch.ab ")) {
+
+        if (value !== "(detached)") {
+          branch = value;
+        }
+      } else if (header.startsWith("# branch.upstream ")) {
+        upstream = header.slice(18);
+      } else if (header.startsWith("# branch.ab ")) {
         const values = header.slice(12).split(" ");
+
         ahead = Number(values[0]!.slice(1));
         behind = Number(values[1]!.slice(1));
       }
@@ -182,18 +246,25 @@ export async function status(
       hash.update(chunk);
     },
   );
-  for (const entry of entries)
+
+  for (const entry of entries) {
     if (isUntracked(entry) && entry.path !== undefined) {
       let info;
+
       try {
         info = await lstat(join(repo.rootPath, entry.path));
       } catch (error) {
         // The path may vanish after Git lists it; any other lstat failure fails the whole page.
         const code = (error as NodeJS.ErrnoException).code;
-        if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+
+        if (code !== "ENOENT" && code !== "ENOTDIR") {
+          throw error;
+        }
+
         entry.types.worktree = "absent";
         continue;
       }
+
       entry.types.worktree = info.isFile()
         ? "file"
         : info.isSymbolicLink()
@@ -202,19 +273,28 @@ export async function status(
             ? "directory"
             : "other";
     }
+  }
+
   const listToken = createHash("sha256")
     .update(JSON.stringify([repo.id, before.token, hash.digest("hex")]))
     .digest("hex");
-  if (expectedListToken !== undefined && expectedListToken !== listToken)
+
+  if (expectedListToken !== undefined && expectedListToken !== listToken) {
     throw new AppError("conflict", "Git list has changed; refresh the current page");
+  }
+
   const operation = await readOperation(repo, before.head, hasConflicts, signal);
+
   for (;;) {
-    if (!entries.length && offset < totalCount)
+    if (!entries.length && offset < totalCount) {
       throw new AppError(
         "limit_exceeded",
         "A Git change and repository information exceed the size limit",
       );
+    }
+
     const nextOffset = offset + entries.length < totalCount ? offset + entries.length : undefined;
+
     const result: GitStatus = {
       head: before.head,
       branch,
@@ -232,8 +312,11 @@ export async function status(
       operation,
       truncated: nextOffset !== undefined,
     };
-    if (Buffer.byteLength(JSON.stringify(result)) <= agentLimits.resultBytes || !entries.length)
+
+    if (Buffer.byteLength(JSON.stringify(result)) <= agentLimits.resultBytes || !entries.length) {
       return result;
+    }
+
     entries.pop();
   }
 }

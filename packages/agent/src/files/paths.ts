@@ -30,10 +30,17 @@ const operatingSystem =
 
 export function relativePath(value: unknown): string {
   const path = string(value, "path");
-  if (posix.isAbsolute(path) || path.split("/").includes(".."))
+
+  if (posix.isAbsolute(path) || path.split("/").includes("..")) {
     throw new AppError("invalid_argument", "A relative path within the workspace is required");
-  for (const part of path.split("/"))
-    if (part && part !== ".") checkEntryName(part, operatingSystem);
+  }
+
+  for (const part of path.split("/")) {
+    if (part && part !== ".") {
+      checkEntryName(part, operatingSystem);
+    }
+  }
+
   return posix.normalize(path).replace(/\/$/, "") || ".";
 }
 
@@ -45,6 +52,7 @@ const nameHelper = resolve(nativeDirectory, "bin/entry-name");
 
 async function storedName(path: string, signal?: AbortSignal) {
   let output: Buffer;
+
   try {
     ({ stdout: output } = await promisify(execFile)(nameHelper, [path], {
       encoding: "buffer",
@@ -53,13 +61,20 @@ async function storedName(path: string, signal?: AbortSignal) {
     }));
   } catch (error) {
     const result = error as { code?: number; stderr?: Buffer };
+
     if (result.code === 1 && /^\d+\n$/.test(String(result.stderr))) {
       const code = getSystemErrorName(-Number(String(result.stderr).trim()));
+
       throw Object.assign(new Error(`${code}: ${path}`), { code });
     }
+
     throw error;
   }
-  if (!isUtf8(output)) throw new AppError("unsupported", "Name is not valid UTF-8");
+
+  if (!isUtf8(output)) {
+    throw new AppError("unsupported", "Name is not valid UTF-8");
+  }
+
   return entryName(output.toString());
 }
 
@@ -71,44 +86,65 @@ export async function logicalPath(
   signal?: AbortSignal,
 ) {
   const path = relativePath(input);
-  if (process.platform !== "darwin" || path === ".") return path;
+
+  if (process.platform !== "darwin" || path === ".") {
+    return path;
+  }
+
   const parts = path.split("/");
   let current = ".";
+
   for (const [index, part] of parts.entries()) {
     signal?.throwIfAborted();
     let name = part;
+
     if (!newLeaf || index < parts.length - 1) {
       try {
         name = await storedName(join(root, current, part), signal);
       } catch (error) {
         // The caller owns missing-leaf semantics (read, create, or confirmed replacement).
-        if (index < parts.length - 1 || (error as NodeJS.ErrnoException).code !== "ENOENT")
+        if (index < parts.length - 1 || (error as NodeJS.ErrnoException).code !== "ENOENT") {
           throw error;
+        }
       }
     }
+
     current = posix.join(current, name);
   }
+
   return current;
 }
 
 export async function gitMetadataPath(root: string, path: string) {
-  if (process.platform !== "darwin") return false;
+  if (process.platform !== "darwin") {
+    return false;
+  }
+
   const parts = path.split("/");
+
   for (const [index, part] of parts.entries()) {
-    if (part.toLowerCase() !== ".git") continue;
+    if (part.toLowerCase() !== ".git") {
+      continue;
+    }
+
     const parent = join(root, ...parts.slice(0, index));
+
     try {
       if (
         sameObject(
           await lstat(join(parent, part), { bigint: true }),
           await lstat(join(parent, ".git"), { bigint: true }),
         )
-      )
+      ) {
         return true;
+      }
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        throw error;
+      }
     }
   }
+
   return false;
 }
 
@@ -122,25 +158,40 @@ const windowsReparseTagMountPoint = 0xa0000003;
 const windowsReparseTagSymlink = 0xa000000c;
 
 function windowsLinkType({ attributes, tag }: { attributes: number; tag: number }) {
-  if (!(attributes & windowsFileAttributeReparsePoint)) return;
-  if (tag === windowsReparseTagMountPoint) return "junction";
-  if (tag === windowsReparseTagSymlink)
+  if (!(attributes & windowsFileAttributeReparsePoint)) {
+    return;
+  }
+
+  if (tag === windowsReparseTagMountPoint) {
+    return "junction";
+  }
+
+  if (tag === windowsReparseTagSymlink) {
     return attributes & windowsFileAttributeDirectory ? "dir" : "file";
+  }
+
   return "unsupported";
 }
 
 export async function linkType(path: string | Buffer) {
-  if (process.platform !== "win32") return;
+  if (process.platform !== "win32") {
+    return;
+  }
+
   const type = windowsLinkType(
     await windowsNative().fileAttributes(toNamespacedPath(String(path))),
   );
-  if (type === "unsupported")
+
+  if (type === "unsupported") {
     throw new AppError("unsupported", `Unsupported Windows reparse point: ${String(path)}`);
+  }
+
   return type;
 }
 
 export async function entryInfo(path: string | Buffer) {
   await linkType(path);
+
   return lstat(path, { bigint: true });
 }
 
@@ -149,27 +200,40 @@ async function windowsRealPath(path: string) {
   let current = parse(path).root;
   const remaining = path.slice(current.length).split(sep).filter(Boolean);
   let links = 0;
+
   while (remaining.length) {
     const part = remaining.shift()!;
-    if (part === ".") continue;
+
+    if (part === ".") {
+      continue;
+    }
+
     if (part === "..") {
       current = dirname(current);
       continue;
     }
+
     const next = join(current, part);
     const info = await entryInfo(next);
+
     if (info.isSymbolicLink()) {
-      if (++links > 40) throw new AppError("conflict", "Too many symbolic links in the write path");
+      if (++links > 40) {
+        throw new AppError("conflict", "Too many symbolic links in the write path");
+      }
+
       let target = (await readlink(next)).replaceAll("/", "\\");
+
       if (isAbsolute(target)) {
         current = parse(target).root;
         target = target.slice(current.length);
       }
+
       remaining.unshift(...target.split(sep).filter(Boolean));
     } else {
       current = next;
     }
   }
+
   return realpath(current);
 }
 
@@ -183,9 +247,16 @@ export function sameObject(a: BigIntStats, b: BigIntStats) {
 
 export async function containsDirectory(info: BigIntStats, parent: string) {
   for (;;) {
-    if (sameObject(info, await stat(parent, { bigint: true }))) return true;
+    if (sameObject(info, await stat(parent, { bigint: true }))) {
+      return true;
+    }
+
     const next = dirname(parent);
-    if (next === parent) return false;
+
+    if (next === parent) {
+      return false;
+    }
+
     parent = next;
   }
 }
@@ -204,6 +275,7 @@ export async function locate(root: string, path: string) {
   const absolute = join(root, relativePath(path));
   const parent = await realPath(dirname(absolute));
   const name = basename(absolute);
+
   return {
     parent,
     name,
@@ -213,11 +285,15 @@ export async function locate(root: string, path: string) {
 }
 
 export async function protectRoot(root: string, path: string, info: BigIntStats) {
-  if (path === "." || (info.isDirectory() && sameObject(info, await stat(root, { bigint: true }))))
+  if (
+    path === "." ||
+    (info.isDirectory() && sameObject(info, await stat(root, { bigint: true })))
+  ) {
     throw new AppError(
       "invalid_argument",
       "Cannot rename, move, or delete the workspace root directory",
     );
+  }
 }
 
 export async function readEntry(parent: string, rawName: Buffer, path?: string): Promise<Entry> {
@@ -225,9 +301,11 @@ export async function readEntry(parent: string, rawName: Buffer, path?: string):
     Buffer.from(parent.endsWith("/") ? parent : parent + "/"),
     rawName,
   ]);
+
   const valid = isUtf8(rawName);
   const info = valid ? await entryInfo(absolute) : await lstat(absolute, { bigint: true });
   const name = rawName.toString("utf8");
+
   return {
     name,
     ...(valid
@@ -251,12 +329,16 @@ export async function readDirectoryEntry(
   rawName: Buffer,
   path: string,
 ): Promise<Entry> {
-  if (process.platform !== "win32" || !isUtf8(rawName)) return readEntry(parent, rawName, path);
+  if (process.platform !== "win32" || !isUtf8(rawName)) {
+    return readEntry(parent, rawName, path);
+  }
+
   const name = rawName.toString("utf8");
   const absolute = join(parent, name);
   // Enumeration can read metadata for entries whose attribute handles are locked or denied.
   const info = await windowsNative().directoryEntry(toNamespacedPath(absolute));
   const link = windowsLinkType(info);
+
   if (link === "unsupported") {
     return {
       name,
@@ -267,15 +349,20 @@ export async function readDirectoryEntry(
       unavailableReason: "unsupported_reparse_point",
     };
   }
+
   let linkTarget: string | undefined;
+
   if (link) {
     try {
       linkTarget = await readlink(absolute);
     } catch (error) {
       // Node treats volume mount points as directories and rejects readlink with EINVAL.
-      if (link !== "junction" || (error as NodeJS.ErrnoException).code !== "EINVAL") throw error;
+      if (link !== "junction" || (error as NodeJS.ErrnoException).code !== "EINVAL") {
+        throw error;
+      }
     }
   }
+
   return {
     name,
     path,

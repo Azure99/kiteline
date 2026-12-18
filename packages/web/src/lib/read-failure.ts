@@ -6,17 +6,36 @@ interface ReadFailure {
 }
 
 export function classifyReadFailure(error: unknown): ReadFailure {
-  if (!(error instanceof ApiError)) return { kind: "response", cursor: "uncertain" };
-  if (error.code === "offline" || error.code === "version_mismatch")
+  if (!(error instanceof ApiError)) {
+    return { kind: "response", cursor: "uncertain" };
+  }
+
+  if (error.code === "offline" || error.code === "version_mismatch") {
     return { kind: "unavailable", cursor: "closed" };
-  if (error.category === "connection") return { kind: "connection", cursor: "uncertain" };
-  if (error.outcome === "unknown") return { kind: "response", cursor: "uncertain" };
+  }
+
+  if (error.category === "connection") {
+    return { kind: "connection", cursor: "uncertain" };
+  }
+
+  if (error.outcome === "unknown") {
+    return { kind: "response", cursor: "uncertain" };
+  }
+
   if (error.outcome === undefined) {
     const cursor = error.code === "conflict" ? "request-id-conflict" : "not-forwarded";
+
     return { kind: "response", cursor };
   }
-  if (error.code === "conflict") return { kind: "response", cursor: "expired" };
-  if (error.code === "busy") return { kind: "response", cursor: "busy" };
+
+  if (error.code === "conflict") {
+    return { kind: "response", cursor: "expired" };
+  }
+
+  if (error.code === "busy") {
+    return { kind: "response", cursor: "busy" };
+  }
+
   return { kind: "response", cursor: "closed" };
 }
 

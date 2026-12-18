@@ -34,6 +34,7 @@ export function PortDialog({
   const [retain, setRetain] = useState(false);
   const [ports, setPorts] = useState<ListeningPorts>();
   const { copied, error: copyError, copy, reset } = useCopyFeedback();
+
   const {
     busy: loading,
     error,
@@ -51,18 +52,25 @@ export function PortDialog({
       setPorts(value);
     },
   });
+
   const value = /^\d{1,5}$/.test(port) ? Number(port) : 0;
   const service = value >= 1 && value <= 65535 ? serviceURL(device.id, value, retain) : undefined;
   const url = service?.href;
   const copyFailure = copyError?.id === url ? copyError : undefined;
+
   function open() {
-    if (url) window.open(url, "_blank", "noopener,noreferrer");
+    if (url) {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
   }
+
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open) onClose();
+        if (!open) {
+          onClose();
+        }
       }}
     >
       <DialogContent initialFocus={input}>
@@ -213,7 +221,9 @@ export function PortDialog({
               disabled={!url}
               onPointerDown={(event) => event.preventDefault()}
               onClick={() => {
-                if (url) void copy(url);
+                if (url) {
+                  void copy(url);
+                }
               }}
             >
               <Copy />

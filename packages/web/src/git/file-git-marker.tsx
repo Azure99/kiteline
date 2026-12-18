@@ -7,10 +7,16 @@ export function FileGitMarker({ marker }: { marker?: Marker }): ReactElement {
   const { t } = useTranslation();
   const statusLabel = useGitStatusLabel();
   let className = "text-warning";
-  if (marker === "U") className = "text-destructive";
-  else if (marker === "A") className = "text-success";
+
+  if (marker === "U") {
+    className = "text-destructive";
+  } else if (marker === "A") {
+    className = "text-success";
+  }
+
   const label =
     marker === "directory" ? t(($) => $.git.containsChanges) : marker && statusLabel(marker);
+
   return (
     <span
       className={`flex w-4 shrink-0 items-center justify-center font-mono text-xs ${className}`}

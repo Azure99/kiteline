@@ -17,9 +17,19 @@ export const releaseCache = "/var/tmp/kiteline-release-cache";
 
 export function run(command, args, options = {}) {
   const result = spawnSync(command, args, { stdio: "inherit", ...options });
-  if (result.error) throw result.error;
-  if (result.signal) throw new Error(`${command} terminated by ${result.signal}`);
-  if (result.status !== 0) throw new Error(`${command} exited with ${result.status}`);
+
+  if (result.error) {
+    throw result.error;
+  }
+
+  if (result.signal) {
+    throw new Error(`${command} terminated by ${result.signal}`);
+  }
+
+  if (result.status !== 0) {
+    throw new Error(`${command} exited with ${result.status}`);
+  }
+
   return result.stdout;
 }
 
@@ -45,8 +55,13 @@ export function tmuxPatchFiles(root) {
 
 export function nodeInput(node, target) {
   const input = node.archives[target];
-  if (!input) throw new Error(`Unsupported Node target: ${target}`);
+
+  if (!input) {
+    throw new Error(`Unsupported Node target: ${target}`);
+  }
+
   const archiveName = `node-v${node.version}-${input.archiveSuffix}`;
+
   return {
     download: {
       url: `https://nodejs.org/dist/v${node.version}/${archiveName}`,
@@ -67,6 +82,7 @@ export function nodeHeadersInput(node) {
 
 export function staticNodeInput(version, recipe, architecture) {
   const name = `node-v${version}-r${recipe.recipeRevision}`;
+
   return {
     url: `https://github.com/Azure99/node-static-builds/releases/download/${name}/${name}-linux-${architecture}.tar.gz`,
     sha256: recipe.archives[architecture].sha256,
@@ -77,8 +93,13 @@ export const ripgrepLicenseFiles = ["COPYING", "LICENSE-MIT", "UNLICENSE"];
 
 export function ripgrepInput(ripgrep, target) {
   const input = ripgrep.archives[target];
-  if (!input) throw new Error(`Unsupported ripgrep target: ${target}`);
+
+  if (!input) {
+    throw new Error(`Unsupported ripgrep target: ${target}`);
+  }
+
   const archiveName = `ripgrep-${ripgrep.version}-${input.archiveSuffix}`;
+
   return {
     download: {
       url: `https://github.com/BurntSushi/ripgrep/releases/download/${ripgrep.version}/${archiveName}`,
@@ -99,14 +120,21 @@ export function copy(source, destination) {
 
 export function files(directory, prefix = "") {
   const entries = {};
+
   for (const name of readdirSync(directory).sort()) {
     const file = join(directory, name);
     const key = prefix + name;
     const stat = lstatSync(file);
-    if (stat.isDirectory()) Object.assign(entries, files(file, key + "/"));
-    else if (stat.isFile()) entries[key] = digest(file);
-    else throw new Error(`Unexpected component link: ${file}`);
+
+    if (stat.isDirectory()) {
+      Object.assign(entries, files(file, key + "/"));
+    } else if (stat.isFile()) {
+      entries[key] = digest(file);
+    } else {
+      throw new Error(`Unexpected component link: ${file}`);
+    }
   }
+
   return entries;
 }
 
@@ -115,38 +143,63 @@ export function prepareInputs(directory, root, sourceFiles, expected, { download
   for (const [file, input] of Object.entries(expected.downloads)) {
     const target = join(directory, file);
     const cached = downloadCache ? join(downloadCache, input.sha256) : target;
+
     fetchPinned(input, cached);
-    if (downloadCache) copy(cached, target);
+    if (downloadCache) {
+      copy(cached, target);
+    }
   }
-  for (const file of sourceFiles) copy(join(root, file), join(directory, file));
+
+  for (const file of sourceFiles) {
+    copy(join(root, file), join(directory, file));
+  }
+
   writeJson(join(directory, "inputs.json"), expected);
 }
 
 export function verifyPreparedInputs(directory, expected, platform) {
-  if (hash(json(join(directory, "inputs.json"))) !== hash(expected))
+  if (hash(json(join(directory, "inputs.json"))) !== hash(expected)) {
     throw new Error(`${platform} component inputs do not match this source; prepare them again`);
-  for (const [file, input] of Object.entries(expected.downloads))
-    if (digest(join(directory, file)) !== input.sha256)
+  }
+
+  for (const [file, input] of Object.entries(expected.downloads)) {
+    if (digest(join(directory, file)) !== input.sha256) {
       throw new Error(`${platform} component input checksum mismatch: ${file}`);
-  for (const [file, sha256] of Object.entries(expected.files))
-    if (digest(join(directory, file)) !== sha256)
+    }
+  }
+
+  for (const [file, sha256] of Object.entries(expected.files)) {
+    if (digest(join(directory, file)) !== sha256) {
       throw new Error(`${platform} component recipe checksum mismatch: ${file}`);
+    }
+  }
+
   return expected;
 }
 
 export function verifyComponentFiles(directory, identity, required, platform) {
   const actual = files(directory);
+
   delete actual["native/identity.json"];
-  for (const file of required)
-    if (!actual[file]) throw new Error(`Missing ${platform} component: ${file}`);
-  if (hash(actual) !== hash(identity.files))
+  for (const file of required) {
+    if (!actual[file]) {
+      throw new Error(`Missing ${platform} component: ${file}`);
+    }
+  }
+
+  if (hash(actual) !== hash(identity.files)) {
     throw new Error(`${platform} component checksum mismatch`);
+  }
 }
 
 export function fetchPinned(input, target) {
-  if (existsSync(target) && digest(target) === input.sha256) return;
+  if (existsSync(target) && digest(target) === input.sha256) {
+    return;
+  }
+
   mkdirSync(dirname(target), { recursive: true });
   const pending = `${target}.${process.pid}.pending`;
+
   try {
     run("curl", [
       "--fail",
@@ -159,7 +212,11 @@ export function fetchPinned(input, target) {
       pending,
       input.url,
     ]);
-    if (digest(pending) !== input.sha256) throw new Error(`Checksum mismatch: ${input.url}`);
+
+    if (digest(pending) !== input.sha256) {
+      throw new Error(`Checksum mismatch: ${input.url}`);
+    }
+
     renameSync(pending, target);
   } finally {
     rmSync(pending, { force: true });

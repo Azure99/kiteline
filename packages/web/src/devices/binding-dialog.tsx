@@ -24,6 +24,7 @@ interface Binding {
   expiresAt: string;
   commands: Record<AgentPlatform, Record<"install" | "bind", string>>;
 }
+
 interface Result {
   status: "pending" | "consumed" | "expired";
   deviceId?: string;
@@ -54,9 +55,11 @@ export function BindingDialog({
   const [platform, setPlatform] = useState<AgentPlatform>("linux");
   const [creating, setCreating] = useState(true);
   const [pollingStopped, setPollingStopped] = useState(false);
+
   const boundDevicePresent = result?.deviceId
     ? devices.some((device) => device.id === result.deviceId)
     : undefined;
+
   const create = useCallback(async () => {
     failures.current = 0;
     setBinding(undefined);
@@ -73,22 +76,31 @@ export function BindingDialog({
       setCreating(false);
     }
   }, [reset]);
+
   const started = useRef(false);
+
   useEffect(() => {
-    if (started.current) return;
+    if (started.current) {
+      return;
+    }
+
     started.current = true;
     void create();
   }, [create]);
+
   const pollTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const failures = useRef(0);
+
   function cancelPoll(): void {
     clearTimeout(pollTimer.current);
     pollTimer.current = undefined;
   }
+
   function schedulePoll(delay: number): void {
     cancelPoll();
     pollTimer.current = setTimeout(() => handle.queueRefresh(), delay);
   }
+
   const {
     error: readError,
     busy: polling,
@@ -99,22 +111,33 @@ export function BindingDialog({
     dependencies: [binding, boundDevicePresent],
     cancelled: cancelPoll,
     read: async ({ signal, recovered }) => {
-      if (!binding) throw new Error("A binding is required to read its status");
-      if (recovered) failures.current = 0;
+      if (!binding) {
+        throw new Error("A binding is required to read its status");
+      }
+
+      if (recovered) {
+        failures.current = 0;
+      }
+
       cancelPoll();
       try {
         return await api<Result>(`/api/bindings/${binding.bindingId}`, { signal });
       } catch (error) {
-        if (signal.aborted) throw error;
+        if (signal.aborted) {
+          throw error;
+        }
+
         const temporary =
           error instanceof ApiError &&
           (error.category === "gateway" || error.category === "connection");
+
         if (temporary && failures.current < bindingRetryLimit) {
           failures.current++;
           schedulePoll(bindingRetryPollMs);
         } else {
           setPollingStopped(true);
         }
+
         throw error;
       }
     },
@@ -122,34 +145,47 @@ export function BindingDialog({
       failures.current = 0;
       setPollingStopped(false);
       setResult(status);
-      if (status.status === "pending") schedulePoll(bindingPendingPollMs);
+      if (status.status === "pending") {
+        schedulePoll(bindingPendingPollMs);
+      }
     },
   });
+
   const error = createError ?? readError;
   const unavailable = error instanceof ApiError && error.code === "not_found";
   const pending = result?.status === "pending" && !unavailable;
   const commands = binding?.commands[platform];
   const command = commands?.install;
+
   const visibleCopyError =
     copyError && (copyError.id === command || copyError.id === commands?.bind)
       ? copyError.error
       : undefined;
+
   const device = devices.find((entry) => entry.id === result?.deviceId);
   const online = !!device && displayState(device).operable;
   let statusMessage: string;
-  if (unavailable) statusMessage = t(($) => $.devices.bindingUnavailable);
-  else if (result?.status === "consumed") {
+
+  if (unavailable) {
+    statusMessage = t(($) => $.devices.bindingUnavailable);
+  } else if (result?.status === "consumed") {
     statusMessage = device
       ? `${device.name} · ${t(($) => $.common[displayState(device).text])}`
       : t(($) => $.devices.registeredOffline);
-  } else if (result?.status === "expired") statusMessage = t(($) => $.devices.bindingExpired);
-  else statusMessage = t(($) => $.devices.waitingDevice);
+  } else if (result?.status === "expired") {
+    statusMessage = t(($) => $.devices.bindingExpired);
+  } else {
+    statusMessage = t(($) => $.devices.waitingDevice);
+  }
+
   const hostname = window.location.hostname;
+
   const loopback =
     hostname === "localhost" ||
     hostname.endsWith(".localhost") ||
     hostname.startsWith("127.") ||
     hostname === "[::1]";
+
   return (
     <DialogContent finalFocus={finalFocus}>
       <DialogHeader>

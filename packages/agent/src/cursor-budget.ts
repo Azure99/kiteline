@@ -5,9 +5,12 @@ import { randomUUID } from "node:crypto";
 export class CursorBudget {
   private count = 0;
   reserve() {
-    if (this.count >= agentLimits.cursorsPerDevice)
+    if (this.count >= agentLimits.cursorsPerDevice) {
       throw new AppError("busy", "Too many active list reads; try again later");
+    }
+
     this.count++;
+
     return () => {
       this.count--;
     };
@@ -40,10 +43,14 @@ export class CursorTable<T> {
   ) {
     const id = token ?? randomUUID();
     let cursor = this.entries.get(id);
-    if (token && (!cursor || cursor.closing || !accepts(cursor.value)))
+
+    if (token && (!cursor || cursor.closing || !accepts(cursor.value))) {
       throw new AppError("conflict", this.messages.expired);
+    }
+
     if (!cursor) {
       const release = this.budget.reserve();
+
       cursor = {
         value: create(),
         release,
@@ -51,16 +58,23 @@ export class CursorTable<T> {
         controller: new AbortController(),
         timer: setTimeout(() => void this.release(id), agentLimits.cursorLifetime),
       };
+
       this.entries.set(id, cursor);
     }
-    if (cursor.busy) throw new AppError("busy", this.messages.busy);
+
+    if (cursor.busy) {
+      throw new AppError("busy", this.messages.busy);
+    }
+
     cursor.busy = true;
     cursor.timer.refresh();
     const readingSignal = AbortSignal.any([cursor.controller.signal, ...(signal ? [signal] : [])]);
     let finishRead!: () => void;
+
     cursor.reading = new Promise<void>((resolve) => {
       finishRead = resolve;
     });
+
     return {
       id,
       value: cursor.value,
@@ -69,7 +83,9 @@ export class CursorTable<T> {
         cursor.busy = false;
         // Release waits for this read, so resolve it before awaiting resource cleanup.
         finishRead();
-        if (!keep || readingSignal.aborted) await this.release(id);
+        if (!keep || readingSignal.aborted) {
+          await this.release(id);
+        }
       },
     };
   }
@@ -81,9 +97,14 @@ export class CursorTable<T> {
 
   async release(id: string) {
     const cursor = this.entries.get(id);
-    if (!cursor) return;
+
+    if (!cursor) {
+      return;
+    }
+
     clearTimeout(cursor.timer);
     cursor.controller.abort(new AppError("cancelled", this.messages.ended));
+
     cursor.closing ??= (async () => {
       // Return the budget slot only after the handle closes, so the cursor limit bounds open handles.
       await cursor.reading;
@@ -91,6 +112,7 @@ export class CursorTable<T> {
       this.entries.delete(id);
       cursor.release();
     })();
+
     await cursor.closing;
   }
 

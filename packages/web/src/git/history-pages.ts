@@ -30,6 +30,7 @@ export class HistoryPages {
       offset: this.shown?.offset ?? 0,
       visited: this.shown?.visited ?? [],
     };
+
     if (
       !this.requested &&
       position.offset === 0 &&
@@ -38,6 +39,7 @@ export class HistoryPages {
     ) {
       position = { ...position, anchor: undefined };
     }
+
     const value = await rpc(
       this.deviceId,
       "git.history",
@@ -49,6 +51,7 @@ export class HistoryPages {
       },
       signal,
     );
+
     return { value, offset: position.offset, visited: position.visited };
   };
 
@@ -63,6 +66,7 @@ export class HistoryPages {
 
   previous(): void {
     const offset = this.shown?.visited.at(-1) ?? 0;
+
     this.requested = {
       anchor: offset === 0 ? undefined : this.shown?.value.anchorOid,
       offset,
@@ -71,7 +75,10 @@ export class HistoryPages {
   }
 
   next(): void {
-    if (this.shown?.value.nextOffset === undefined) return;
+    if (this.shown?.value.nextOffset === undefined) {
+      return;
+    }
+
     this.requested = {
       anchor: this.shown.value.anchorOid,
       offset: this.shown.value.nextOffset,

@@ -35,9 +35,11 @@ export class TextFiles {
     private metadata: MetadataStore,
     private temporary: TemporaryFiles,
   ) {}
+
   private absolute(workspaceId: string, path: string) {
     return join(this.metadata.workspace(workspaceId).path, relativePath(path));
   }
+
   async prepare(
     workspaceId: string,
     path: string,
@@ -46,39 +48,54 @@ export class TextFiles {
     expectedRevision: string | undefined,
     signal: AbortSignal,
   ): Promise<TextWrite> {
-    if (size > this.config.limits.editorBytes)
+    if (size > this.config.limits.editorBytes) {
       throw new AppError("limit_exceeded", "Content to save exceeds the editing size limit");
-    if (createOnly ? expectedRevision !== undefined : !expectedRevision)
+    }
+
+    if (createOnly ? expectedRevision !== undefined : !expectedRevision) {
       throw new AppError("invalid_argument", "Saving requires the corresponding file revision");
+    }
+
     try {
       path = await logicalPath(this.metadata.workspace(workspaceId).path, path, createOnly, signal);
     } catch (error) {
-      if (!createOnly && (error as NodeJS.ErrnoException).code === "ENOENT")
+      if (!createOnly && (error as NodeJS.ErrnoException).code === "ENOENT") {
         throw new AppError("conflict", "Original file no longer exists; save as a new file");
+      }
+
       throw error;
     }
+
     const absolute = this.absolute(workspaceId, path);
     let target: string;
+
     if (createOnly) {
       const location = await locate(this.metadata.workspace(workspaceId).path, path);
+
       target = location.absolute;
       try {
         await entryInfo(target);
         throw new AppError("conflict", "Target already exists");
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+          throw error;
+        }
       }
     } else {
       try {
         target = await realPath(absolute);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT")
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") {
           throw new AppError("conflict", "Original file no longer exists; save as a new file");
+        }
+
         throw error;
       }
     }
+
     const parent = dirname(target);
     const temporary = await this.temporary.create(parent, signal);
+
     return {
       workspaceId,
       path,
@@ -91,33 +108,43 @@ export class TextFiles {
   }
 
   async save(item: TextWrite, signal: AbortSignal): Promise<SavedFile> {
-    if (item.temporary.bytesWritten !== item.size)
+    if (item.temporary.bytesWritten !== item.size) {
       throw new AppError("invalid_argument", "Received body length is incomplete");
+    }
+
     const content = await readExact(item.temporary.handle, item.size, signal);
+
     decodeText(content);
     const { dev } = await item.temporary.handle.stat({ bigint: true });
+
     return withPublicationLock(async () => {
       signal.throwIfAborted();
       let target: string;
       let mode = 0o666 & ~process.umask();
+
       if (item.createOnly) {
         target = (await locate(this.metadata.workspace(item.workspaceId).path, item.path)).absolute;
       } else {
         let current: { resolvedPath: string; mode: number; revision: string };
+
         try {
           current = await this.currentVersion(item.workspaceId, item.path, signal);
         } catch (error) {
           if (
             (error as NodeJS.ErrnoException).code === "ENOENT" ||
             (error instanceof AppError && error.code === "not_found")
-          )
+          ) {
             throw new AppError("conflict", "Original file no longer exists; save as a new file");
+          }
+
           throw error;
         }
+
         target = current.resolvedPath;
         if (current.revision !== item.expectedRevision) {
           const location = await locate(this.metadata.workspace(item.workspaceId).path, item.path);
           const info = await entryInfo(location.absolute);
+
           throw new AppError("conflict", "Disk content or link target has changed", {
             path: item.path,
             current: {
@@ -127,17 +154,24 @@ export class TextFiles {
             },
           });
         }
+
         mode = current.mode;
       }
-      if (target !== item.target) throw new AppError("conflict", "Save target path has changed");
+
+      if (target !== item.target) {
+        throw new AppError("conflict", "Save target path has changed");
+      }
+
       await item.temporary.seal(mode);
       signal.throwIfAborted();
       await item.temporary.publish(target, { replace: !item.createOnly });
+
       const result = {
         path: item.path,
         size: item.size,
         revision: revisionOf(target, dev, content),
       };
+
       return result;
     }, signal);
   }
@@ -145,28 +179,43 @@ export class TextFiles {
   private async currentVersion(workspaceId: string, path: string, signal: AbortSignal) {
     const resolvedPath = await realPath(this.absolute(workspaceId, path));
     const file = await open(resolvedPath, constants.O_RDONLY | constants.O_NONBLOCK);
+
     try {
       const info = await file.stat({ bigint: true });
-      if (!info.isFile()) throw new AppError("conflict", "Original file type has changed");
+
+      if (!info.isFile()) {
+        throw new AppError("conflict", "Original file type has changed");
+      }
+
       const hash = createHash("sha256");
       const block = Buffer.alloc(limits.dataChunkBytes);
       const size = Number(info.size);
       let offset = 0;
+
       while (offset < size) {
         signal.throwIfAborted();
+
         const { bytesRead } = await file.read(
           block,
           0,
           Math.min(block.length, size - offset),
           offset,
         );
-        if (!bytesRead) throw new AppError("conflict", "File changed during verification");
+
+        if (!bytesRead) {
+          throw new AppError("conflict", "File changed during verification");
+        }
+
         hash.update(block.subarray(0, bytesRead));
         offset += bytesRead;
       }
+
       const after = await file.stat({ bigint: true });
-      if (after.size !== info.size || after.mtimeNs !== info.mtimeNs)
+
+      if (after.size !== info.size || after.mtimeNs !== info.mtimeNs) {
         throw new AppError("conflict", "File changed during verification");
+      }
+
       return {
         resolvedPath,
         mode: Number(info.mode & 0o777n),
