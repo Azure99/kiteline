@@ -29,6 +29,8 @@ Run the agent separately per the setup guide, using `KITELINE_AGENT_HOME=/var/tm
 
 Use two-space indentation, double quotes, semicolons, and Prettier's 100-column width with trailing commas. Follow existing kebab-case filenames, PascalCase components, and `useX` hooks. Reuse `packages/web/src/components/ui/`; do not regenerate with shadcn CLI. Keep `en.ts` and `zh-CN.ts` synchronized in `packages/web/src/i18n/`. Preserve Chromium 111 compatibility. Follow [UI copy rules](docs/design/interaction.md#界面文字).
 
+Use braces for every control statement body and declare one variable per statement. Separate top-level declarations and logical steps with blank lines, including around multiline declarations and expressions. Avoid nested ternaries and give magic numbers meaningful constant names. Run `pnpm lint --fix` before `pnpm format`.
+
 ## Testing Guidelines
 
 Vitest test locations are defined in [vitest.config.ts](vitest.config.ts); `packages/web/test/*.typecheck.ts` are checked by `pnpm typecheck`. Add focused behavior tests for changed contracts. Run `pnpm test` after `pnpm native:build` and `pnpm build`, with Git >=2.25; target files with `pnpm test packages/agent/test/git-read.test.ts`. See [GitHub Actions](docs/development/release.md#github-actions) for CI coverage. Check UI changes in current Chrome and Chromium 111 at desktop/mobile sizes; verify terminal input on Android Chrome. For installer/native changes, test final [release packages](docs/development/release.md) on affected platforms.
