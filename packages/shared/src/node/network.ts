@@ -83,11 +83,15 @@ export function connectServerSocket(url: URL, options: ClientOptions) {
   const proxy = proxyFor(url);
   const controller = new AbortController();
 
-  const agent = proxy
-    ? new HttpsProxyAgent(proxy, { signal: controller.signal })
-    : url.protocol === "wss:"
-      ? new HttpsAgent()
-      : new HttpAgent();
+  let agent: HttpAgent;
+
+  if (proxy) {
+    agent = new HttpsProxyAgent(proxy, { signal: controller.signal });
+  } else if (url.protocol === "wss:") {
+    agent = new HttpsAgent();
+  } else {
+    agent = new HttpAgent();
+  }
 
   let socket: WebSocket;
 

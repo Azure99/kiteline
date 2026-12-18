@@ -249,13 +249,17 @@ export class Recorder {
     instance.stopping = true;
     instance.writer?.close();
 
-    const reason =
-      instance.failure?.trim() ||
-      (signal
-        ? `Terminal recorder exited with signal ${signal}`
-        : code !== null
-          ? `Terminal recorder exited with code ${code}`
-          : "Terminal recorder exited");
+    let reason: string | undefined = instance.failure?.trim();
+
+    if (!reason) {
+      if (signal) {
+        reason = `Terminal recorder exited with signal ${signal}`;
+      } else if (code !== null) {
+        reason = `Terminal recorder exited with code ${code}`;
+      } else {
+        reason = "Terminal recorder exited";
+      }
+    }
 
     console.error(reason);
     for (const pending of instance.pending.values()) {

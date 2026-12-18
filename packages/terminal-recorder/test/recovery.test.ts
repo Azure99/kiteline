@@ -499,16 +499,19 @@ test.skipIf(process.platform === "win32").each(["error", "timeout", "dispose", "
 
       const cause = await captureFailure;
 
-      expect(cause).toMatchObject({
-        code:
-          failure === "error"
-            ? "command_failed"
-            : failure === "timeout"
-              ? "timeout"
-              : failure === "dispose"
-                ? "cancelled"
-                : "io_error",
-      });
+      let expectedCode: AppError["code"];
+
+      if (failure === "error") {
+        expectedCode = "command_failed";
+      } else if (failure === "timeout") {
+        expectedCode = "timeout";
+      } else if (failure === "dispose") {
+        expectedCode = "cancelled";
+      } else {
+        expectedCode = "io_error";
+      }
+
+      expect(cause).toMatchObject({ code: expectedCode });
 
       if (followingFailure) {
         expect(await followingFailure).toMatchObject({

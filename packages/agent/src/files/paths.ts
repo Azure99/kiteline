@@ -25,8 +25,15 @@ import {
 import { nativeDirectory } from "@kiteline/shared/node/paths";
 import { windowsNative } from "@kiteline/shared/windows/native";
 
-const operatingSystem =
-  process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux";
+let operatingSystem: "windows" | "macos" | "linux";
+
+if (process.platform === "win32") {
+  operatingSystem = "windows";
+} else if (process.platform === "darwin") {
+  operatingSystem = "macos";
+} else {
+  operatingSystem = "linux";
+}
 
 export function relativePath(value: unknown): string {
   const path = string(value, "path");
@@ -296,6 +303,18 @@ export async function protectRoot(root: string, path: string, info: BigIntStats)
   }
 }
 
+function entryKind(info: BigIntStats): Entry["kind"] {
+  if (info.isDirectory()) {
+    return "directory";
+  }
+
+  if (info.isFile()) {
+    return "file";
+  }
+
+  return info.isSymbolicLink() ? "symlink" : "other";
+}
+
 export async function readEntry(parent: string, rawName: Buffer, path?: string): Promise<Entry> {
   const absolute = Buffer.concat([
     Buffer.from(parent.endsWith("/") ? parent : parent + "/"),
@@ -311,13 +330,7 @@ export async function readEntry(parent: string, rawName: Buffer, path?: string):
     ...(valid
       ? { path: path ?? join(parent, name) }
       : { path: null, unavailableReason: "invalid_utf8" as const }),
-    kind: info.isDirectory()
-      ? "directory"
-      : info.isFile()
-        ? "file"
-        : info.isSymbolicLink()
-          ? "symlink"
-          : "other",
+    kind: entryKind(info),
     size: Number(info.size),
     mtime: new Date(Number(info.mtimeMs)).toISOString(),
     ...(info.isSymbolicLink() ? { linkTarget: await readlink(absolute) } : {}),
@@ -363,15 +376,20 @@ export async function readDirectoryEntry(
     }
   }
 
+  let kind: Entry["kind"];
+
+  if (linkTarget !== undefined) {
+    kind = "symlink";
+  } else if (info.attributes & windowsFileAttributeDirectory) {
+    kind = "directory";
+  } else {
+    kind = "file";
+  }
+
   return {
     name,
     path,
-    kind:
-      linkTarget !== undefined
-        ? "symlink"
-        : info.attributes & windowsFileAttributeDirectory
-          ? "directory"
-          : "file",
+    kind,
     size: info.size,
     mtime: new Date(info.mtimeMs).toISOString(),
     ...(linkTarget !== undefined ? { linkTarget } : {}),

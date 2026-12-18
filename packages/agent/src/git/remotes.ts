@@ -93,13 +93,15 @@ export async function remotes(repo: Repo, signal: AbortSignal): Promise<GitRemot
     ? (await config(repo, `branch.${branch}.remote`, signal)).at(-1)
     : undefined;
 
-  const defaultFetchRemote =
-    remote ??
-    (entries.size === 1
-      ? entries.keys().next().value
-      : entries.has("origin")
-        ? "origin"
-        : undefined);
+  let defaultFetchRemote: string | undefined;
+
+  if (remote !== undefined && remote !== null) {
+    defaultFetchRemote = remote;
+  } else if (entries.size === 1) {
+    defaultFetchRemote = entries.keys().next().value;
+  } else if (entries.has("origin")) {
+    defaultFetchRemote = "origin";
+  }
 
   const defaultPushRemote =
     (branch ? (await config(repo, `branch.${branch}.pushRemote`, signal)).at(-1) : undefined) ??

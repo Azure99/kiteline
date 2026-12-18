@@ -110,7 +110,11 @@ async function attachSelected(
             await output(2, Buffer.from(`failed [${failure.code}] ${failure.message}\r\n`));
           }
 
-          const code = error ? (error instanceof ApiError ? 1 : 2) : 0;
+          let code: number = 0;
+
+          if (error) {
+            code = error instanceof ApiError ? 1 : 2;
+          }
 
           if (process.platform === "win32") {
             // Even native exit cleanup can block behind a stopped ConPTY host.

@@ -34,7 +34,13 @@ function environmentBlock(environment: NodeJS.ProcessEnv) {
 
   return (
     [...values.entries()]
-      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .sort(([leftKey], [rightKey]): number => {
+        if (leftKey < rightKey) {
+          return -1;
+        }
+
+        return leftKey > rightKey ? 1 : 0;
+      })
       .map(([, [key, value]]) => `${key}=${value}`)
       .join("\0") + "\0\0"
   );

@@ -111,12 +111,15 @@ export async function agentConfig(): Promise<AgentConfig> {
     }
   }
 
-  const shell =
-    input.shell === undefined
-      ? process.platform === "win32"
-        ? await powershell()
-        : userInfo().shell || "/bin/sh"
-      : string(input.shell, "shell");
+  let shell: string;
+
+  if (input.shell !== undefined) {
+    shell = string(input.shell, "shell");
+  } else if (process.platform === "win32") {
+    shell = await powershell();
+  } else {
+    shell = userInfo().shell || "/bin/sh";
+  }
 
   if (!isAbsolute(shell)) {
     throw new AppError("invalid_argument", "Shell must be an absolute path");

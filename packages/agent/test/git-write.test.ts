@@ -277,13 +277,17 @@ test.skipIf(process.platform === "win32").each(["stage", "unstage", "discard"])(
       await exec("git", ["ls-files", "--stage", "-z"], { cwd: root, encoding: "buffer" })
     ).stdout;
 
-    await expect(
-      kind === "stage"
-        ? stage(["a"])
-        : kind === "unstage"
-          ? unstage(["a"])
-          : reviewDiscard(repo, ["a"], "all", signal()),
-    ).rejects.toMatchObject({
+    let operation: ReturnType<typeof stage | typeof unstage | typeof reviewDiscard>;
+
+    if (kind === "stage") {
+      operation = stage(["a"]);
+    } else if (kind === "unstage") {
+      operation = unstage(["a"]);
+    } else {
+      operation = reviewDiscard(repo, ["a"], "all", signal());
+    }
+
+    await expect(operation).rejects.toMatchObject({
       code: "conflict",
       details: { blockedPaths: [], invalidPaths: ["\\x61\\x2f\\xff"] },
     });

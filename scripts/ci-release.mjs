@@ -242,14 +242,24 @@ function commitLog() {
       version: name.slice(1).split(".").map(Number),
       distance: Number(capture("git", ["rev-list", "--count", `refs/tags/${name}..${product}`])),
     }))
-    .sort(
-      (a, b) =>
-        a.distance - b.distance ||
-        b.version[0] - a.version[0] ||
-        b.version[1] - a.version[1] ||
-        b.version[2] - a.version[2] ||
-        (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
-    )[0]?.name;
+    .sort((left, right) => {
+      /** @type {number} */
+      const order =
+        left.distance - right.distance ||
+        right.version[0] - left.version[0] ||
+        right.version[1] - left.version[1] ||
+        right.version[2] - left.version[2];
+
+      if (order) {
+        return order;
+      }
+
+      if (left.name < right.name) {
+        return -1;
+      }
+
+      return left.name > right.name ? 1 : 0;
+    })[0]?.name;
 
   const range = previous ? `refs/tags/${previous}..${product}` : product;
 

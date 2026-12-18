@@ -265,13 +265,15 @@ export async function status(
         continue;
       }
 
-      entry.types.worktree = info.isFile()
-        ? "file"
-        : info.isSymbolicLink()
-          ? "symlink"
-          : info.isDirectory()
-            ? "directory"
-            : "other";
+      if (info.isFile()) {
+        entry.types.worktree = "file";
+      } else if (info.isSymbolicLink()) {
+        entry.types.worktree = "symlink";
+      } else if (info.isDirectory()) {
+        entry.types.worktree = "directory";
+      } else {
+        entry.types.worktree = "other";
+      }
     }
   }
 

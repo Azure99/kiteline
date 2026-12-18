@@ -119,13 +119,18 @@ export class FileTransfer {
 
     closeIfBodyUnread(response);
 
+    let contentType: string;
+
+    if (purpose === "image" || purpose === "open") {
+      contentType = meta.contentType;
+    } else if (purpose === "download") {
+      contentType = "application/octet-stream";
+    } else {
+      contentType = "text/plain; charset=utf-8";
+    }
+
     response.writeHead(200, {
-      "content-type":
-        purpose === "image" || purpose === "open"
-          ? meta.contentType
-          : purpose === "download"
-            ? "application/octet-stream"
-            : "text/plain; charset=utf-8",
+      "content-type": contentType,
       "content-length": meta.size,
       "cache-control": "no-store",
       "x-content-type-options": "nosniff",

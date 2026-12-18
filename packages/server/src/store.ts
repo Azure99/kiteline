@@ -256,14 +256,20 @@ export class Store {
       throw new AppError("not_found", "Binding record not found");
     }
 
+    let status: string;
+
+    if (row.consumedDeviceId) {
+      status = "consumed";
+    } else if (row.expiresAt <= new Date().toISOString()) {
+      status = "expired";
+    } else {
+      status = "pending";
+    }
+
     return {
       bindingId: id,
       expiresAt: row.expiresAt,
-      status: row.consumedDeviceId
-        ? "consumed"
-        : row.expiresAt <= new Date().toISOString()
-          ? "expired"
-          : "pending",
+      status,
       ...(row.consumedDeviceId ? { deviceId: row.consumedDeviceId } : {}),
     };
   }

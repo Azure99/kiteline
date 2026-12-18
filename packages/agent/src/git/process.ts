@@ -339,14 +339,21 @@ export async function readAfterWrite<T>(known: object, read: () => Promise<T>): 
 }
 
 export function gitProgressError(error: unknown, progressed: boolean, result: object) {
-  return OperationError.from(
-    asError(error),
-    progressed ? "partial" : error instanceof OperationError ? error.outcome : "failed",
-    {
-      ...(error instanceof OperationError && typeof error.result === "object" ? error.result : {}),
-      ...result,
-    },
-  );
+  const reason: ReturnType<typeof asError> = asError(error);
+  let outcome: OperationError["outcome"];
+
+  if (progressed) {
+    outcome = "partial";
+  } else if (error instanceof OperationError) {
+    outcome = error.outcome;
+  } else {
+    outcome = "failed";
+  }
+
+  return OperationError.from(reason, outcome, {
+    ...(error instanceof OperationError && typeof error.result === "object" ? error.result : {}),
+    ...result,
+  });
 }
 
 export async function gitHash(root: string, args: string[], signal: AbortSignal) {

@@ -25,21 +25,25 @@ export async function windowsExecutable(file: string, env = process.env) {
 
   const name = /\.exe$/i.test(file) ? file : file + ".exe";
 
-  const candidates = fullPath(name)
-    ? [name]
-    : /[/\\:]/.test(name)
-      ? []
-      : (
-          Object.entries(env).findLast(
-            ([key, value]) => key.toUpperCase() === "PATH" && value !== undefined,
-          )?.[1] ?? ""
-        )
-          .split(";")
-          .flatMap((directory) => {
-            directory = directory.replace(/^"(.*)"$/, "$1");
+  let candidates: string[];
 
-            return fullPath(directory) ? [join(directory, name)] : [];
-          });
+  if (fullPath(name)) {
+    candidates = [name];
+  } else if (/[/\\:]/.test(name)) {
+    candidates = [];
+  } else {
+    candidates = (
+      Object.entries(env).findLast(
+        ([key, value]) => key.toUpperCase() === "PATH" && value !== undefined,
+      )?.[1] ?? ""
+    )
+      .split(";")
+      .flatMap((directory) => {
+        directory = directory.replace(/^"(.*)"$/, "$1");
+
+        return fullPath(directory) ? [join(directory, name)] : [];
+      });
+  }
 
   for (const path of candidates) {
     try {

@@ -39,8 +39,18 @@ export class MetadataStore {
   ) {
     const windows = process.platform === "win32" ? windowsNative().identity() : undefined;
 
+    let os: AgentEnvironment["os"];
+
+    if (windows) {
+      os = "windows";
+    } else if (process.platform === "darwin") {
+      os = "macos";
+    } else {
+      os = "linux";
+    }
+
     this.environment = checkEnvironment({
-      os: windows ? "windows" : process.platform === "darwin" ? "macos" : "linux",
+      os,
       homePath: windows?.home ?? homedir(),
       rootPaths: windows?.roots ?? ["/"],
       dataDir: config.dataDir,

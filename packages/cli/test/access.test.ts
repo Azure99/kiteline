@@ -1746,24 +1746,27 @@ test.each([0, 1, 2, 3])(
       }
     });
 
-    const args =
-      code === 2
-        ? ["--bogus", "--json"]
-        : code === 3
-          ? [
-              "terminal",
-              "send",
-              "--device",
-              "d",
-              "--workspace",
-              "w",
-              "--session",
-              "s",
-              "--text",
-              "x",
-              "--json",
-            ]
-          : ["targets", "--json"];
+    let args: string[];
+
+    if (code === 2) {
+      args = ["--bogus", "--json"];
+    } else if (code === 3) {
+      args = [
+        "terminal",
+        "send",
+        "--device",
+        "d",
+        "--workspace",
+        "w",
+        "--session",
+        "s",
+        "--text",
+        "x",
+        "--json",
+      ];
+    } else {
+      args = ["targets", "--json"];
+    }
 
     const reply = await cli(root, args, {
       closedOutput: true,

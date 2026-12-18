@@ -186,7 +186,17 @@ test.skipIf(process.platform === "win32").each(["linux", "macos"] as const)(
 
     const server = createServer((request, response) => {
       if (request.url === "/connect.sh" && mode.startsWith("first-")) {
-        response.writeHead(mode === "first-404" ? 404 : mode === "first-503" ? 503 : 200, {
+        let statusCode: number;
+
+        if (mode === "first-404") {
+          statusCode = 404;
+        } else if (mode === "first-503") {
+          statusCode = 503;
+        } else {
+          statusCode = 200;
+        }
+
+        response.writeHead(statusCode, {
           connection: "close",
           "content-length": Buffer.byteLength(script) + (mode === "first-truncated" ? 100 : 0),
         });

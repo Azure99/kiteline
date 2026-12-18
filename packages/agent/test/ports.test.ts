@@ -96,16 +96,15 @@ test.skipIf(process.platform !== "linux")(
 
     const redirected = vi
       .spyOn(fs, "createReadStream")
-      .mockImplementation((path, options) =>
-        createReadStream(
-          path === "/proc/net/tcp"
-            ? join(root, "tcp")
-            : path === "/proc/net/tcp6"
-              ? join(root, "tcp6")
-              : path,
-          options,
-        ),
-      );
+      .mockImplementation((path, options): fs.ReadStream => {
+        if (path === "/proc/net/tcp") {
+          path = join(root, "tcp");
+        } else if (path === "/proc/net/tcp6") {
+          path = join(root, "tcp6");
+        }
+
+        return createReadStream(path, options);
+      });
 
     syncBuiltinESMExports();
 

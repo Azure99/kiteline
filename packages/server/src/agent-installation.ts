@@ -144,12 +144,15 @@ export async function serveAgentInstallation(
   }
 
   if (["/connect.sh", "/upgrade.sh", "/connect.ps1", "/upgrade.ps1"].includes(path)) {
-    const script =
-      path === "/connect.sh"
-        ? connectionScript(entryOrigin)
-        : path === "/upgrade.sh"
-          ? upgradeScript(entryOrigin)
-          : windowsScript(entryOrigin, path === "/connect.ps1" ? "Connect" : "Upgrade");
+    let script: string;
+
+    if (path === "/connect.sh") {
+      script = connectionScript(entryOrigin);
+    } else if (path === "/upgrade.sh") {
+      script = upgradeScript(entryOrigin);
+    } else {
+      script = windowsScript(entryOrigin, path === "/connect.ps1" ? "Connect" : "Upgrade");
+    }
 
     closeIfBodyUnread(response);
 
@@ -191,12 +194,18 @@ export async function serveAgentInstallation(
 
     closeIfBodyUnread(response);
 
+    let contentType: string;
+
+    if (filename.endsWith(".tar.gz")) {
+      contentType = "application/gzip";
+    } else if (filename.endsWith(".zip")) {
+      contentType = "application/zip";
+    } else {
+      contentType = "text/plain; charset=utf-8";
+    }
+
     response.writeHead(200, {
-      "content-type": filename.endsWith(".tar.gz")
-        ? "application/gzip"
-        : filename.endsWith(".zip")
-          ? "application/zip"
-          : "text/plain; charset=utf-8",
+      "content-type": contentType,
       "content-length": info.size,
       "cache-control": "no-cache",
       "content-disposition": `attachment; filename="${filename}"`,

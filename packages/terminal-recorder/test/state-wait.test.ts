@@ -236,10 +236,17 @@ test.each(["clear", "prompt", "RIS"])(
 
       await write(target, osc("state=blocked"));
 
-      await write(
-        target,
-        clear === "clear" ? osc("state=clear") : clear === "prompt" ? "\x1b]133;A\x07" : "\x1bc",
-      );
+      let clearSequence: string;
+
+      if (clear === "clear") {
+        clearSequence = osc("state=clear");
+      } else if (clear === "prompt") {
+        clearSequence = "\x1b]133;A\x07";
+      } else {
+        clearSequence = "\x1bc";
+      }
+
+      await write(target, clearSequence);
 
       expect(await wait(target, ["blocked"], before)).toMatchObject({
         reason: "matched",

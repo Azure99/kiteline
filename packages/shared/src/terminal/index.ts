@@ -144,7 +144,11 @@ export function atGround(terminal: object) {
 export function mouseEncodingVT(terminal: object) {
   const encoding = core(terminal).mouseStateService.activeEncoding;
 
-  return encoding === "SGR" ? "\x1b[?1006h" : encoding === "SGR_PIXELS" ? "\x1b[?1016h" : "";
+  if (encoding === "SGR") {
+    return "\x1b[?1006h";
+  }
+
+  return encoding === "SGR_PIXELS" ? "\x1b[?1016h" : "";
 }
 
 export function forwardUserInput(terminal: AdaptableTerminal, send: (data: string) => void) {

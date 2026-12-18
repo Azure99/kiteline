@@ -241,12 +241,19 @@ export async function workingDiff(
       { allowedCodes: [0, 1] },
     );
 
-    const summary: DiffSummary = {
-      path,
-      status: "?",
-      binary: binaryPaths(nums.bytes).size > 0,
-      newMode: info.isSymbolicLink() ? "120000" : info.mode & 0o111 ? "100755" : "100644",
-    };
+    const binary: boolean = binaryPaths(nums.bytes).size > 0;
+    const executePermissionBits: number = 0o111;
+    let newMode: string;
+
+    if (info.isSymbolicLink()) {
+      newMode = "120000";
+    } else if (info.mode & executePermissionBits) {
+      newMode = "100755";
+    } else {
+      newMode = "100644";
+    }
+
+    const summary: DiffSummary = { path, status: "?", binary, newMode };
 
     const patch = await gitRead(
       repo.rootPath,

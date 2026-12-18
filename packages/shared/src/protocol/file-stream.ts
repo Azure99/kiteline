@@ -54,11 +54,15 @@ export function consumeFileFrames(
       return;
     }
 
-    const data = Buffer.isBuffer(raw)
-      ? raw
-      : Array.isArray(raw)
-        ? Buffer.concat(raw)
-        : Buffer.from(raw);
+    let data: Buffer;
+
+    if (Buffer.isBuffer(raw)) {
+      data = raw;
+    } else if (Array.isArray(raw)) {
+      data = Buffer.concat(raw);
+    } else {
+      data = Buffer.from(raw);
+    }
 
     if (
       data.length > (binary ? limits.dataChunkBytes : limits.controlMessageBytes) ||

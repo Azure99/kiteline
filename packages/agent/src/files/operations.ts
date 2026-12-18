@@ -156,11 +156,15 @@ export class FileOperations {
         return resolve(result);
       }
 
-      const outcome = results.some((item) => item.outcome === "unknown")
-        ? "unknown"
-        : results.some((item) => item.completedItems)
-          ? "partial"
-          : "failed";
+      let outcome: OperationError["outcome"];
+
+      if (results.some((item) => item.outcome === "unknown")) {
+        outcome = "unknown";
+      } else if (results.some((item) => item.completedItems)) {
+        outcome = "partial";
+      } else {
+        outcome = "failed";
+      }
 
       const error = results.find((item) => item.error)?.error;
 
@@ -605,6 +609,18 @@ function parseItems(kind: "copy" | "move" | "delete", inputs: unknown): CopyItem
   return items;
 }
 
+function itemOutcome(state: ResultState): FileItemResult["outcome"] {
+  if (state.unknown) {
+    return "unknown";
+  }
+
+  if (state.failed) {
+    return state.completed ? "partial" : "failed";
+  }
+
+  return "succeeded";
+}
+
 function itemResult(
   item: CopyItem,
   source: ResultState,
@@ -624,13 +640,7 @@ function itemResult(
   return {
     path: item.path,
     ...(kind !== "delete" ? { targetPath: item.targetPath } : {}),
-    outcome: state.unknown
-      ? "unknown"
-      : state.failed
-        ? state.completed
-          ? "partial"
-          : "failed"
-        : "succeeded",
+    outcome: itemOutcome(state),
     completedItems: state.completed,
     ...(state.error ? { error: state.error } : {}),
     ...(state.failed ? { failures: state.failures, truncated: state.truncated } : {}),

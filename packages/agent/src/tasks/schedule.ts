@@ -174,6 +174,10 @@ export function previewSchedule(input: unknown, timezone?: unknown) {
   return { timezone: zone, nextRunAts };
 }
 
+function readDefaultTaskWorkingDirectory(): string {
+  return process.platform === "win32" ? windowsNative().identity().home : homedir();
+}
+
 function taskFields(value: unknown): Required<ScheduledTaskInput> {
   const input = record(value);
   const name = text(input.name, "name", taskTextLimits.nameBytes);
@@ -181,12 +185,8 @@ function taskFields(value: unknown): Required<ScheduledTaskInput> {
   const schedule = checkSchedule(input.schedule);
   const timezone = checkTimezone(input.timezone);
 
-  const cwd = devicePath(
-    input.cwd === undefined
-      ? process.platform === "win32"
-        ? windowsNative().identity().home
-        : homedir()
-      : input.cwd,
+  const cwd: string = devicePath(
+    input.cwd === undefined ? readDefaultTaskWorkingDirectory() : input.cwd,
   );
 
   return { name, command, schedule, timezone, cwd };

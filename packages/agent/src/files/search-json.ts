@@ -78,12 +78,18 @@ export class SearchJson {
     }
   }
 
+  private outputBuffer(): BytePrefix | undefined {
+    if (this.field.startsWith("data.lines.")) {
+      return this.current!.text;
+    }
+
+    if (this.field.startsWith("data.path.")) {
+      return this.current!.path;
+    }
+  }
+
   private chunk(value: string) {
-    const output = this.field.startsWith("data.lines.")
-      ? this.current!.text
-      : this.field.startsWith("data.path.")
-        ? this.current!.path
-        : undefined;
+    const output: BytePrefix | undefined = this.outputBuffer();
 
     if (output && this.field.endsWith(".bytes")) {
       const encoded = this.carry + value;
@@ -115,11 +121,7 @@ export class SearchJson {
   private finishScalar() {
     const item = this.current!;
 
-    const output = this.field.startsWith("data.lines.")
-      ? item.text
-      : this.field.startsWith("data.path.")
-        ? item.path
-        : undefined;
+    const output: BytePrefix | undefined = this.outputBuffer();
 
     if (output && this.carry) {
       output.append(Buffer.from(this.carry, this.field.endsWith(".bytes") ? "base64" : "utf8"));
