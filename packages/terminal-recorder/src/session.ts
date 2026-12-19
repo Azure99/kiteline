@@ -2,6 +2,7 @@ import {
   AppError,
   asError,
   limits,
+  type KitelineError,
   type TerminalNotice,
   type TerminalEndedResult,
 } from "@kiteline/shared/protocol";
@@ -12,7 +13,7 @@ import type {
   RecorderMessage,
   TerminalFrame,
 } from "@kiteline/shared/protocol/ipc";
-import { killTerminalServer } from "@kiteline/shared/terminal/node";
+import { killTerminalServer, type PaneLife } from "@kiteline/shared/terminal/node";
 import { Control } from "./control.js";
 import { Model, modelLimits } from "./model.js";
 import { Attachment } from "./attachment.js";
@@ -26,6 +27,10 @@ interface Display {
   ready: boolean;
 }
 
+export type SessionCloseReason =
+  | { type: "retire" }
+  | { type: "shutdown"; controlDeadline: AbortSignal };
+
 export class RecordedSession {
   readonly model: Model;
   readonly control: Control;
@@ -34,6 +39,8 @@ export class RecordedSession {
   private ended = false;
   private failed = false;
   private starting?: Promise<TerminalIdentity>;
+  private naturalEnd?: Promise<void>;
+  private exitCheck?: Promise<Error | undefined>;
   private closing?: Promise<void>;
   private initialized: boolean;
   constructor(
@@ -74,8 +81,15 @@ export class RecordedSession {
             this.initialized = true;
           });
         },
-        dead: (exitCode) => this.finish({ exitCode, explicit: false }),
-        fault: (error) => this.fault(error),
+        dead: (exitCode: number | null): void => {
+          this.queueNaturalEnd(exitCode);
+
+          // A subscription can settle a stalled query before the model drains its last output.
+          if (this.exitCheck) {
+            this.control.dispose();
+          }
+        },
+        fault: (error: Error): void => this.reportControlFailure(error),
       },
       limits.interactionTimeout,
     );
@@ -91,8 +105,13 @@ export class RecordedSession {
     );
   }
 
-  start() {
-    return (this.starting ??= this.initialize());
+  start(): Promise<TerminalIdentity> {
+    return (this.starting ??= this.initialize().catch(async (error: unknown): Promise<never> => {
+      this.reportControlFailure(error);
+      // A failed redraw must not overtake an exit queued behind the program's last output.
+      await (this.naturalEnd ?? this.exitCheck);
+      throw error;
+    }));
   }
 
   private notice(notice: TerminalNotice): void {
@@ -307,7 +326,14 @@ export class RecordedSession {
     });
   }
 
-  fault(cause: unknown) {
+  private reportControlFailure(cause: unknown): void {
+    // A final query reports its own errors. A later disconnect cannot undo a known exit.
+    if (!this.exitCheck && !this.naturalEnd) {
+      this.fault(cause);
+    }
+  }
+
+  private fault(cause: unknown): void {
     if (this.ended || this.failed) {
       return;
     }
@@ -344,40 +370,134 @@ export class RecordedSession {
     }
   }
 
+  private checkExitAndCloseControl(
+    reason: SessionCloseReason | { type: "end" },
+  ): Promise<Error | undefined> {
+    if (this.exitCheck) {
+      return this.exitCheck;
+    }
+
+    const deadline: AbortSignal =
+      reason.type === "shutdown" ? reason.controlDeadline : this.shutdown.controlDeadline();
+
+    const paneId: string | undefined = this.control.paneForExitCheck;
+
+    if (reason.type === "retire" || this.naturalEnd || !paneId) {
+      return this.releaseControl({ deadline });
+    }
+
+    this.exitCheck = this.releaseControl({ deadline, queryPaneId: paneId });
+
+    return this.exitCheck;
+  }
+
+  private async releaseControl({
+    deadline,
+    queryPaneId,
+  }: {
+    deadline: AbortSignal;
+    queryPaneId?: string;
+  }): Promise<Error | undefined> {
+    const interrupt = (): void => {
+      this.control.forceClose(
+        new AppError("timeout", "tmux exit check timed out while closing the recording"),
+      );
+    };
+
+    if (deadline.aborted) {
+      interrupt();
+    } else {
+      deadline.addEventListener("abort", interrupt);
+    }
+
+    let checkError: Error | undefined;
+
+    try {
+      if (queryPaneId) {
+        this.control.signal.throwIfAborted();
+        const pane: PaneLife | undefined = await this.control.queryPaneLife(queryPaneId);
+
+        if (!pane) {
+          throw new AppError("io_error", "Could not read the final terminal state from tmux");
+        }
+
+        // The query reply and a disconnect can arrive in one read, in that order.
+        if (pane.alive) {
+          this.control.signal.throwIfAborted();
+        } else {
+          this.queueNaturalEnd(pane.exitCode);
+        }
+      }
+    } catch (error) {
+      checkError = error instanceof Error ? error : new Error(String(error));
+    } finally {
+      await this.control.close();
+      deadline.removeEventListener("abort", interrupt);
+    }
+
+    if (this.naturalEnd) {
+      await this.naturalEnd;
+
+      return;
+    }
+
+    return checkError;
+  }
+
+  private queueNaturalEnd(exitCode: number | null): void {
+    this.naturalEnd ??= this.finish({ exitCode, explicit: false });
+  }
+
   async end(): Promise<void> {
     await this.starting?.catch(() => {});
-    await this.control.close();
+    const checkError: Error | undefined = await this.checkExitAndCloseControl({ type: "end" });
+
     try {
       const result: Pick<TerminalEndedResult, "exitCode" | "explicit"> = await killTerminalServer(
         this.options.socket,
         this.shutdown.commandDeadline(),
       );
 
-      await this.finish(result);
+      if (this.ended) {
+        return;
+      }
+
+      const snapshotError: KitelineError | undefined = checkError
+        ? {
+            code: "recording_unavailable",
+            message: `Final screen may be incomplete: ${checkError.message}`,
+          }
+        : undefined;
+
+      await this.finish({ ...result, snapshotError });
     } catch (error) {
       this.fault(error);
       throw error;
     }
   }
 
-  close() {
+  close(reason: SessionCloseReason = { type: "retire" }): Promise<void> {
     if (this.closing) {
       return this.closing;
     }
 
-    this.failed = true;
-    const input = this.input.close();
+    this.closing = (async (): Promise<void> => {
+      const input: Promise<void> = this.input.close();
+      const checkError: Error | undefined = await this.checkExitAndCloseControl(reason);
 
-    this.control.dispose();
+      if (checkError) {
+        this.fault(checkError);
+      }
 
-    this.closing = (async () => {
+      this.failed = true;
       await this.starting?.catch(() => {});
-      await Promise.all([input, this.control.close(), this.model.dispose()]);
-    })();
 
-    for (const display of this.displays.values()) {
-      display.attachment.close();
-    }
+      for (const display of this.displays.values()) {
+        display.attachment.close();
+      }
+
+      await Promise.all([input, this.model.dispose()]);
+    })();
 
     return this.closing;
   }

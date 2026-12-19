@@ -17,6 +17,7 @@ import {
   tmuxBinary,
   tmuxEnvironment,
   tmuxSession,
+  type PaneLife,
 } from "@kiteline/shared/terminal/node";
 import { paneCommand } from "@kiteline/shared/terminal/windows";
 import { spawnJob, type JobChild } from "@kiteline/shared/windows/job";
@@ -388,12 +389,10 @@ export class Control {
 
     await this.command(`refresh-client -B 'life:%*:${this.lifeFormat}'`);
 
-    const life = await this.command(
-      `display-message -p -t ${this.identity.paneId} '${this.lifeFormat}'`,
-    );
+    const life: PaneLife | undefined = await this.queryPaneLife(this.identity.paneId);
 
     this.abort.signal.throwIfAborted();
-    this.life(life[0] ?? "");
+    this.reportPaneExit(life);
     this.initializing = false;
     if (this.initialDeath !== undefined) {
       this.events.dead(this.initialDeath);
@@ -506,9 +505,23 @@ export class Control {
     return process.platform === "win32" ? "#{pane_dead}" : "#{pane_dead} #{pane_dead_status}";
   }
 
-  private life(value: string): void {
-    const state = readPaneLife(this.options.socket, value);
+  async queryPaneLife(paneId: string): Promise<PaneLife | undefined> {
+    const lines: string[] = await this.command(
+      `display-message -p -t ${paneId} '${this.lifeFormat}'`,
+    );
 
+    return readPaneLife(this.options.socket, lines[0] ?? "");
+  }
+
+  get paneForExitCheck(): string | undefined {
+    if (this.initializing || !this.captured || this.disposed) {
+      return;
+    }
+
+    return this.identity?.paneId;
+  }
+
+  private reportPaneExit(state: PaneLife | undefined): void {
     if (state && !state.alive) {
       if (this.initializing) {
         this.initialDeath = state.exitCode;
@@ -629,14 +642,14 @@ export class Control {
         life &&
         (!this.identity || (life[1] === this.identity.windowId && life[2] === this.identity.paneId))
       ) {
-        this.life(life[3]!);
+        this.reportPaneExit(readPaneLife(this.options.socket, life[3]!));
       }
     } else if (/^%(?:pause|continue|extended-output|exit)(?: |$)/.test(text)) {
       throw new Error(`Terminal recording interrupted: ${text}`);
     }
   }
 
-  private fail(error: Error) {
+  private fail(error: Error): void {
     if (this.disposed) {
       return;
     }

@@ -5,10 +5,11 @@ import { PassThrough, Writable } from "node:stream";
 import { expect, onTestFinished, test, vi } from "vitest";
 import headless from "@xterm/headless";
 import { AppError, type TerminalNotice, type TerminalScreen } from "@kiteline/shared/protocol";
-import type {
-  RecorderMessage,
-  RecoverTerminal,
-  TerminalEvent,
+import {
+  recorderShutdown,
+  type RecorderMessage,
+  type RecoverTerminal,
+  type TerminalEvent,
 } from "@kiteline/shared/protocol/ipc";
 import { shellWords, tmux } from "@kiteline/shared/terminal/node";
 import { RecordedSession } from "../src/session.js";
@@ -18,6 +19,8 @@ import { terminalDirectory, removeTerminalDirectory } from "./support/terminal.j
 const transport = vi.hoisted(() => ({
   wrap: undefined as ((child: ChildProcessWithoutNullStreams) => void) | undefined,
 }));
+
+const paneDeath: RegExp = /^%subscription-changed life .* : 1(?: \d*)?\n/m;
 
 vi.mock("node:child_process", async (original) => {
   const actual = await original<typeof import("node:child_process")>();
@@ -402,11 +405,9 @@ test.skipIf(process.platform === "win32").each(["after", "before"] as const)(
 
     await delivery.ready;
     await target.exit();
-    const death = /^%subscription-changed life .* : 1(?: \d*)?\n/m;
-
-    await expect.poll(delivery.text, { timeout: 5000 }).toMatch(death);
+    await expect.poll(delivery.text, { timeout: 5000 }).toMatch(paneDeath);
     if (order === "before") {
-      delivery.deliver(death);
+      delivery.deliver(paneDeath);
 
       await expect
         .poll(() => target.messages.some((message) => message.type === "ended"))
@@ -455,6 +456,59 @@ test.skipIf(process.platform === "win32").each(["after", "before"] as const)(
     }
   },
   10000,
+);
+
+// Hold the capture reply on the real POSIX control stream until shutdown interrupts recovery.
+test.skipIf(process.platform === "win32")(
+  "a failed recovery waits for a queued natural exit during shutdown",
+  async (): Promise<void> => {
+    const target: Awaited<ReturnType<typeof fixture>> = await fixture("normal");
+    const delivery: ReturnType<typeof holdCaptureReply> = holdCaptureReply();
+    const session: RecordedSession = target.recover();
+
+    const messagesAtFailure: Promise<RecorderMessage[]> = session.start().then(
+      (): never => {
+        throw new Error("Interrupted recovery unexpectedly succeeded");
+      },
+      (error: unknown): RecorderMessage[] => {
+        expect(error).toBeInstanceOf(Error);
+
+        return [...target.messages];
+      },
+    );
+
+    await delivery.ready;
+    let resume!: () => void;
+
+    const blocked: Promise<void> = new Promise<void>((resolve: () => void): void => {
+      resume = resolve;
+    });
+
+    onTestFinished((): void => resume());
+    const queued: Promise<void> = session.model.ordered((): Promise<void> => blocked);
+
+    await target.exit();
+
+    await expect
+      .poll(delivery.text, { timeout: recorderShutdown.controlCloseMs })
+      .toMatch(paneDeath);
+
+    delivery.deliver(paneDeath);
+
+    const closing: Promise<void> = session.close({
+      type: "shutdown",
+      controlDeadline: AbortSignal.timeout(recorderShutdown.controlCloseMs),
+    });
+
+    await vi.waitUntil((): boolean => session.control.signal.aborted);
+    resume();
+    await queued;
+    await closing;
+
+    expect(await messagesAtFailure).toMatchObject([
+      { type: "ended", result: { exitCode: 23, explicit: false } },
+    ]);
+  },
 );
 
 // This recovery fixture wraps POSIX spawn and compares the receiver PID with pane_pid.

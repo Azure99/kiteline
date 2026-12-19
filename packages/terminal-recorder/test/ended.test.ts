@@ -709,6 +709,77 @@ test(
 );
 
 test.skipIf(process.platform === "win32")(
+  "recorder shutdown reports an unconfirmed end before the agent has to kill it",
+  async (): Promise<void> => {
+    const recorder: RunningRecorder = await startRecorderWithLargeScreens([singleProgram]);
+
+    const pending: CreateRequest = await recorder.prepareSource(
+      "pending",
+      nodeCommand("process.stdin.resume()"),
+    );
+
+    expect(await recorder.request({ ...pending, id: "create-pending" })).toMatchObject({
+      reply: { outcome: "succeeded" },
+    });
+
+    await pauseOutputAndWaitForNaturalExits(recorder);
+
+    const serverPid: number = Number(
+      await tmux(pending.socket, ["display-message", "-p", "#{pid}"]),
+    );
+
+    expect(serverPid).toBeGreaterThan(0);
+    process.kill(serverPid, "SIGSTOP");
+
+    try {
+      const end: RecorderRequest = { type: "end", id: "end-pending", sessionId: pending.sessionId };
+
+      recorder.child.stdin.end(JSON.stringify(end) + "\n");
+      await delay(pipePauseMs);
+      recorder.child.stdout.resume();
+
+      await expect
+        .poll((): number | null => recorder.child.exitCode, {
+          timeout: limits.interactionTimeout - pipePauseMs,
+        })
+        .toBe(0);
+    } finally {
+      process.kill(serverPid, "SIGCONT");
+    }
+
+    await recorder.closed;
+
+    expect(
+      recorder.messages.filter((message: RecorderMessage): boolean => message.type === "ended"),
+    ).toMatchObject([
+      {
+        sessionId: singleProgram.sessionId,
+        result: {
+          exitCode: singleProgram.naturalExitCode,
+          snapshot: {
+            screen: expect.arrayContaining([
+              expect.objectContaining({ text: expect.stringContaining(singleProgram.marker) }),
+            ]),
+          },
+        },
+      },
+    ]);
+
+    expect(recorder.messages).toContainEqual(
+      expect.objectContaining({
+        type: "reply",
+        reply: expect.objectContaining({
+          id: "end-pending",
+          outcome: "unknown",
+          error: expect.objectContaining({ code: "timeout" }),
+        }),
+      }),
+    );
+  },
+  recorderTestTimeoutMs,
+);
+
+test.skipIf(process.platform === "win32")(
   "recorder shutdown rejects an end before issuing kill-server when recovery is still waiting for tmux",
   async (): Promise<void> => {
     const recorder: RunningRecorder = await startRecorderWithLargeScreens([]);
@@ -794,6 +865,61 @@ test.skipIf(process.platform === "win32")(
     } finally {
       process.kill(serverPid, "SIGCONT");
     }
+  },
+  recorderTestTimeoutMs,
+);
+
+test.skipIf(process.platform === "win32")(
+  "recorder shutdown reports a recording fault when tmux stops responding and leaves the pane alive",
+  async (): Promise<void> => {
+    const recorder: RunningRecorder = await startRecorderWithLargeScreens([]);
+
+    const options: CreateRequest = await recorder.prepareSource(
+      "stalled",
+      nodeCommand("process.stdin.resume()"),
+    );
+
+    expect(await recorder.request({ ...options, id: "create-stalled" })).toMatchObject({
+      reply: { outcome: "succeeded" },
+    });
+
+    const serverPid: number = Number(
+      await tmux(options.socket, ["display-message", "-p", "#{pid}"]),
+    );
+
+    expect(serverPid).toBeGreaterThan(0);
+    process.kill(serverPid, "SIGSTOP");
+
+    try {
+      recorder.child.stdin.end();
+
+      await expect
+        .poll((): number | null => recorder.child.exitCode, { timeout: shutdownTimeoutMs })
+        .toBe(0);
+    } finally {
+      process.kill(serverPid, "SIGCONT");
+    }
+
+    await recorder.closed;
+
+    expect(recorder.messages).toContainEqual(
+      expect.objectContaining({
+        type: "fault",
+        sessionId: options.sessionId,
+        error: expect.objectContaining({
+          code: "recording_unavailable",
+          message: expect.stringContaining("timed out"),
+        }),
+      }),
+    );
+
+    expect(
+      recorder.messages.some((message: RecorderMessage): boolean => message.type === "ended"),
+    ).toBe(false);
+
+    expect((await tmux(options.socket, ["display-message", "-p", "#{pane_dead}"])).trim()).toBe(
+      "0",
+    );
   },
   recorderTestTimeoutMs,
 );

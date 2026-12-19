@@ -8,7 +8,7 @@ import {
   type RecorderRequest,
 } from "@kiteline/shared/protocol/ipc";
 import { JsonWriter, readLines } from "@kiteline/shared/protocol/stdio";
-import { RecordedSession } from "./session.js";
+import { RecordedSession, type SessionCloseReason } from "./session.js";
 import { RecorderShutdown } from "./shutdown.js";
 
 interface Creation {
@@ -40,7 +40,7 @@ async function main(): Promise<void> {
   const endRequests: Set<Promise<void>> = new Set();
   let outputError: Error | undefined;
 
-  function retire(session: RecordedSession) {
+  function retire(session: RecordedSession, reason?: SessionCloseReason): Promise<void> {
     const id = session.options.sessionId;
 
     if (sessions.get(id) === session) {
@@ -53,7 +53,7 @@ async function main(): Promise<void> {
       return previous;
     }
 
-    const cleanup = session.close().then(() => {
+    const cleanup = session.close(reason).then(() => {
       for (const [id, owner] of creations) {
         if (owner.session === session) {
           creations.delete(id);
@@ -176,7 +176,6 @@ async function main(): Promise<void> {
         try {
           result = await session.start();
         } catch (error) {
-          session.fault(error);
           if (
             message.type === "create" &&
             error instanceof AppError &&
@@ -317,6 +316,11 @@ async function main(): Promise<void> {
     // An accepted end can still be reading the exit status and preparing its final screen.
     const endings: PromiseSettledResult<void>[] = await Promise.allSettled(endRequests);
 
+    const stopping: SessionCloseReason = {
+      type: "shutdown",
+      controlDeadline: shutdown.controlDeadline(),
+    };
+
     const results = await Promise.allSettled(
       [
         ...new Set([
@@ -325,7 +329,7 @@ async function main(): Promise<void> {
             creation.session ? [creation.session] : [],
           ),
         ]),
-      ].map((session) => retire(session)),
+      ].map((session: RecordedSession): Promise<void> => retire(session, stopping)),
     );
 
     await Promise.all([...creations.values()].map((creation) => creation.settled));
