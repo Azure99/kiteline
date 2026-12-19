@@ -54,6 +54,7 @@ vi.mock("../src/terminal/sessions.js", async (original) => {
         const observers = construction.observers;
 
         super(config, metadata, {
+          ...events,
           changed: (workspaceId) => {
             events.changed(workspaceId);
             observers?.changed?.(workspaceId);
@@ -1024,6 +1025,43 @@ test("control client death makes recording unavailable and recovery keeps the sa
   await agent.sessions.end(target);
   expect(agent.sessions.list().sessions).toEqual([]);
 }, 15000);
+
+test.skipIf(process.platform === "win32")(
+  "recorder shutdown preserves a specific recording fault and reports exit to other live sessions",
+  async (): Promise<void> => {
+    const { agent, workspace, dataDir, signal } = await fixture();
+    const stalled: Session = await agent.sessions.create({ workspaceId: workspace.id }, signal);
+    const live: Session = await agent.sessions.create({ workspaceId: workspace.id }, signal);
+    const { socket } = await paneIdentity(dataDir, stalled.id);
+    const serverPid: number = Number(await tmux(socket, ["display-message", "-p", "#{pid}"]));
+    const shutdownDeadlineMs: number = 10_000;
+    const recorderPid: number | undefined = agent.sessions.recorder.pid;
+
+    assert(recorderPid !== undefined);
+    process.kill(serverPid, "SIGSTOP");
+    try {
+      process.kill(recorderPid, "SIGTERM");
+
+      await expect
+        .poll((): number | undefined => agent.sessions.recorder.pid, {
+          timeout: shutdownDeadlineMs,
+        })
+        .toBeUndefined();
+    } finally {
+      process.kill(serverPid, "SIGCONT");
+    }
+
+    expect(agent.sessions.list().sessions).toMatchObject([
+      {
+        id: stalled.id,
+        webReason: "tmux exit check timed out while closing the recording",
+        historyGap: true,
+      },
+      { id: live.id, webReason: "Terminal recorder exited with code 0", historyGap: true },
+    ]);
+  },
+  15_000,
+);
 
 // This fixture suspends the recorder with SIGSTOP before killing it.
 test.skipIf(process.platform === "win32")(

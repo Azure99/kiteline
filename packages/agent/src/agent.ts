@@ -170,6 +170,9 @@ export class Agent {
 
     this.sessions = new Sessions(config, this.metadata, {
       frame: (message) => this.terminalChannels.frame(message),
+      recorderExited: (reason: string): void => {
+        this.terminalChannels.failWebDisplays(new AppError("recording_unavailable", reason));
+      },
       notice: (message) => {
         const status = this.send(message);
 

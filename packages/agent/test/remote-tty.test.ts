@@ -1,9 +1,14 @@
 import { once } from "node:events";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, assert, expect, test, vi } from "vitest";
 import { WebSocket } from "ws";
-import { limits, type ChannelReady, type Session } from "@kiteline/shared/protocol";
+import {
+  limits,
+  type ChannelReady,
+  type Session,
+  type SnapshotResult,
+} from "@kiteline/shared/protocol";
 import { versionedPath } from "@kiteline/shared/protocol/client";
 import { terminalOutputCost, type RecorderCall } from "@kiteline/shared/protocol/ipc";
 import { tmux } from "@kiteline/shared/terminal/node";
@@ -568,9 +573,11 @@ test("ending blocks live RPCs while end observations wait and Web attaches to th
   expect(f.agent.sessions.list().sessions).toEqual([]);
 }, 15000);
 
-test("a channel drains its credit-blocked tail and ended after the session leaves the list", async () => {
-  const f = await fixture();
-  const web = await f.open("web");
+const tailDeliveryTestTimeoutMs: number = 15_000;
+
+async function checkWebTailAfterRemoval(action: "resume" | "stop recorder"): Promise<void> {
+  const context: Awaited<ReturnType<typeof fixture>> = await fixture();
+  const web: Awaited<ReturnType<typeof context.open>> = await context.open("web");
 
   await expect.poll(() => web.frames.some((frame) => frame.type === "ready"), polling).toBe(true);
   const tail = "\nTAIL-AFTER-REMOVAL\n";
@@ -581,18 +588,18 @@ test("a channel drains its credit-blocked tail and ended after the session leave
   ]);
 
   expect(body.length).toBeLessThan(limits.terminalDisplayBytes);
-  await writeFile(join(f.root, "tail.bin"), body);
+  await writeFile(join(context.root, "tail.bin"), body);
   web.holdAcknowledgements();
   const beforeCost = web.receivedCost();
 
-  await tmux(f.tmuxSocket, [
+  await tmux(context.tmuxSocket, [
     "send-keys",
     "-l",
     nodeCommand("process.stdout.write(require('node:fs').readFileSync('tail.bin'))") + "; exit 23",
   ]);
 
-  await tmux(f.tmuxSocket, ["send-keys", "Enter"]);
-  await expect.poll(() => f.agent.sessions.list().sessions, polling).toEqual([]);
+  await tmux(context.tmuxSocket, ["send-keys", "Enter"]);
+  await expect.poll(() => context.agent.sessions.list().sessions, polling).toEqual([]);
   const heldCost = web.receivedCost() - beforeCost;
 
   expect(heldCost).toBeGreaterThan(terminalOutstandingBytes - limits.dataChunkBytes);
@@ -600,12 +607,48 @@ test("a channel drains its credit-blocked tail and ended after the session leave
   expect(web.socket.readyState).toBe(WebSocket.OPEN);
   expect(web.output()).not.toContain("TAIL-AFTER-REMOVAL");
   expect(web.frames.some((frame) => frame.type === "ended" || frame.type === "error")).toBe(false);
+
+  if (action === "stop recorder") {
+    const sessions: Agent["sessions"] = context.agent.sessions;
+    const result: SnapshotResult = await sessions.snapshot(context.params);
+
+    assert(result.reason === "ended");
+    expect(result.exitCode).toBe(23);
+
+    expect(result.snapshot?.screen).toContainEqual(
+      expect.objectContaining({ text: expect.stringContaining("TAIL-AFTER-REMOVAL") }),
+    );
+
+    const recorderPid: number | undefined = sessions.recorder.pid;
+
+    assert(recorderPid !== undefined);
+    process.kill(recorderPid, "SIGKILL");
+    await expect.poll((): number => web.socket.readyState, polling).toBe(WebSocket.CLOSED);
+    expect(web.frames.at(-1)).toMatchObject({ type: "error", code: "recording_unavailable" });
+    expect(web.order.at(-1)).toBe("error");
+    expect(await sessions.snapshot(context.params)).toEqual(result);
+
+    return;
+  }
+
   web.releaseAcknowledgements();
   await web.closed;
   expect(web.output().includes(body.toString().replaceAll("\n", "\r\n"))).toBe(true);
   expect(web.frames.at(-1)).toEqual({ type: "ended", exitCode: 23 });
   expect(web.order.at(-1)).toBe("ended");
-}, 15000);
+}
+
+test(
+  "a channel drains its credit-blocked tail and ended after the session leaves the list",
+  (): Promise<void> => checkWebTailAfterRemoval("resume"),
+  tailDeliveryTestTimeoutMs,
+);
+
+test(
+  "recorder exit closes a credit-blocked Web display after the session leaves the list",
+  (): Promise<void> => checkWebTailAfterRemoval("stop recorder"),
+  tailDeliveryTestTimeoutMs,
+);
 
 // This fixture suspends the POSIX tmux client with SIGSTOP to block native input.
 test.skipIf(process.platform === "win32")(

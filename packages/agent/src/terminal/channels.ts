@@ -332,13 +332,26 @@ export class TerminalChannels {
     socket.on("close", () => this.cancel(id));
   }
 
+  failWebDisplays(error: AppError, sessionId?: string): void {
+    for (const channel of this.entries.values()) {
+      if (!(channel.backend instanceof WebBackend)) {
+        continue;
+      }
+
+      if (sessionId !== undefined && channel.sessionId !== sessionId) {
+        continue;
+      }
+
+      this.fail(channel.id, error);
+    }
+  }
+
   frame(message: RecorderMessage) {
     if (message.type === "fault") {
-      for (const item of this.entries.values()) {
-        if (item.backend instanceof WebBackend && item.sessionId === message.sessionId) {
-          this.fail(item.id, new AppError(message.error.code, message.error.message));
-        }
-      }
+      this.failWebDisplays(
+        new AppError(message.error.code, message.error.message),
+        message.sessionId,
+      );
 
       return;
     }

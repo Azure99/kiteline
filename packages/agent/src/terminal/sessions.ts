@@ -100,6 +100,7 @@ interface CreateSession {
 interface SessionEvents {
   changed(workspaceId: string): void;
   frame(message: RecorderMessage): void;
+  recorderExited(reason: string): void;
   notice(message: Extract<AgentEvent, { type: "terminal.notice" }>): void;
 }
 
@@ -163,12 +164,11 @@ export class Sessions {
               item.creationMayArrive = false;
             }
 
-            this.message({
-              type: "fault",
-              sessionId: item.session.id,
-              error: { code: "recording_unavailable", message: reason },
-            });
+            this.recordingFailed(item, item.session.webReason ?? reason);
           }
+
+          // Displays can still be waiting for their final frames after removal from records.
+          this.events.recorderExited(reason);
         },
       },
     );
