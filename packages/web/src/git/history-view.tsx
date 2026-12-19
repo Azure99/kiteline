@@ -99,6 +99,14 @@ export function HistoryView({ ref, ...props }: Props): ReactElement {
     },
   }));
 
+  function emptyHistoryMessage(): string {
+    if (shownError || !active) {
+      return "";
+    }
+
+    return busy || !value ? t(($) => $.common.reading) : t(($) => $.git.noCommits);
+  }
+
   return (
     <>
       {!active && props.visible && (
@@ -143,11 +151,7 @@ export function HistoryView({ ref, ...props }: Props): ReactElement {
           ))}
           {!value?.commits.length && (
             <p role="status" className="p-4 text-sm text-muted-foreground">
-              {shownError || !active
-                ? ""
-                : busy || !value
-                  ? t(($) => $.common.reading)
-                  : t(($) => $.git.noCommits)}
+              {emptyHistoryMessage()}
             </p>
           )}
         </div>
@@ -525,17 +529,23 @@ function CommitMessageView({
     },
   });
 
-  const content = error ? (
-    <div role="alert" className="break-words text-destructive">
-      <ErrorNotice error={error} />
-    </div>
-  ) : message !== undefined ? (
-    <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{message}</p>
-  ) : (
-    <p role="status" className="text-muted-foreground">
-      {active ? t(($) => $.common.reading) : t(($) => $.common[displayState(deviceId).text])}
-    </p>
-  );
+  let content: ReactElement;
+
+  if (error) {
+    content = (
+      <div role="alert" className="break-words text-destructive">
+        <ErrorNotice error={error} />
+      </div>
+    );
+  } else if (message !== undefined) {
+    content = <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{message}</p>;
+  } else {
+    content = (
+      <p role="status" className="text-muted-foreground">
+        {active ? t(($) => $.common.reading) : t(($) => $.common[displayState(deviceId).text])}
+      </p>
+    );
+  }
 
   return (
     <div className="border-b border-border p-3 text-xs">

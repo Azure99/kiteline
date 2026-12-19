@@ -3,6 +3,7 @@ import {
   isStagedChange,
   type GitEntry,
   type GitStatus,
+  type GitType,
   type HeadIdentity,
 } from "@kiteline/shared/protocol";
 
@@ -43,12 +44,15 @@ export function inSide(entry: GitEntry, side: ChangeSide) {
 export function selectionOf(entry: GitEntry & { path: string }, side: ChangeSide): ChangeSelection {
   const status = side === "staged" ? entry.indexStatus : entry.worktreeStatus;
 
-  const types =
-    side === "staged"
-      ? [entry.types.head, entry.types.index]
-      : side === "worktree"
-        ? [entry.types.index, entry.types.worktree]
-        : entry.types;
+  let types: (GitType | undefined)[] | GitEntry["types"];
+
+  if (side === "staged") {
+    types = [entry.types.head, entry.types.index];
+  } else if (side === "worktree") {
+    types = [entry.types.index, entry.types.worktree];
+  } else {
+    types = entry.types;
+  }
 
   return {
     path: entry.path,

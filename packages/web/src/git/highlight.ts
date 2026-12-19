@@ -92,12 +92,13 @@ export function diffTokens(
       );
 
       changes.forEach((change, index) => {
-        const number =
-          change.type === "normal"
-            ? side === "old"
-              ? change.oldLineNumber
-              : change.newLineNumber
-            : change.lineNumber;
+        let number: number;
+
+        if (change.type === "normal") {
+          number = side === "old" ? change.oldLineNumber : change.newLineNumber;
+        } else {
+          number = change.lineNumber;
+        }
 
         tokens[side][number - 1] = markInline(colored[index]!, inline?.[hunkIndex]?.[side][number]);
       });

@@ -10,6 +10,7 @@ import {
   useState,
   type CSSProperties,
   type ReactElement,
+  type ReactNode,
 } from "react";
 import {
   Decoration,
@@ -627,8 +628,16 @@ function DiffBlock({
     (!oldLanguage || oldLanguage.support !== undefined) &&
     (!newLanguage || newLanguage.support !== undefined);
 
-  const oldSupport = matching ? matching.old : languagesLoaded ? oldLanguage?.support : undefined;
-  const newSupport = matching ? matching.new : languagesLoaded ? newLanguage?.support : undefined;
+  let oldSupport: LanguageSupport | undefined;
+  let newSupport: LanguageSupport | undefined;
+
+  if (matching) {
+    oldSupport = matching.old;
+    newSupport = matching.new;
+  } else if (languagesLoaded) {
+    oldSupport = oldLanguage?.support;
+    newSupport = newLanguage?.support;
+  }
 
   const tokens = useMemo(
     () => diffTokens(file, oldSupport, newSupport, inline),
@@ -778,18 +787,21 @@ function DiffBlock({
           },
         }}
         renderGutter={({ change, side, renderDefault }) => {
+          const lineNumber: ReactNode = renderDefault();
+          let marker: string = "";
+
+          if (side === "new" || (viewType === "split" && side === "old")) {
+            if (change.type === "insert") {
+              marker = "+";
+            } else if (change.type === "delete") {
+              marker = "−";
+            }
+          }
+
           const content = (
             <span aria-hidden="true" className="select-none">
-              {renderDefault()}
-              <span className="diff-gutter-marker">
-                {side === "new" || (viewType === "split" && side === "old")
-                  ? change.type === "insert"
-                    ? "+"
-                    : change.type === "delete"
-                      ? "−"
-                      : ""
-                  : ""}
-              </span>
+              {lineNumber}
+              <span className="diff-gutter-marker">{marker}</span>
             </span>
           );
 
@@ -860,13 +872,13 @@ function DiffBlock({
       </Diff>
       {(file.oldEndingNewLine === false || file.newEndingNewLine === false) && (
         <p className="border-t border-border px-4 py-2 text-xs text-muted-foreground">
-          {t(($) =>
-            file.oldEndingNewLine === false && file.newEndingNewLine === false
-              ? $.git.noNewlineBoth
-              : file.oldEndingNewLine === false
-                ? $.git.noNewlineOld
-                : $.git.noNewlineNew,
-          )}
+          {t(($) => {
+            if (file.oldEndingNewLine === false && file.newEndingNewLine === false) {
+              return $.git.noNewlineBoth;
+            }
+
+            return file.oldEndingNewLine === false ? $.git.noNewlineOld : $.git.noNewlineNew;
+          })}
         </p>
       )}
     </div>

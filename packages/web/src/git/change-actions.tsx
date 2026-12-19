@@ -48,6 +48,14 @@ export function discardable(entry: GitEntry) {
   return !Object.values(entry.types).includes("gitlink");
 }
 
+export function indexActionIcon(side: ChangeSide): ReactElement {
+  if (side === "staged") {
+    return <Minus />;
+  }
+
+  return side === "conflict" ? <Check /> : <Plus />;
+}
+
 export function RowActions({
   button,
   entry,
@@ -73,8 +81,13 @@ export function RowActions({
   const indexDisabled = disabled || (!staged && !stageable(entry));
 
   const indexLabel = t(
-    ($) =>
-      staged ? $.git.unstageNamed : side === "conflict" ? $.git.resolveNamed : $.git.stageNamed,
+    ($) => {
+      if (staged) {
+        return $.git.unstageNamed;
+      }
+
+      return side === "conflict" ? $.git.resolveNamed : $.git.stageNamed;
+    },
     { path: entry.path },
   );
 
@@ -152,15 +165,21 @@ export function RowActions({
         <ContextMenuContent>
           {details}
           <MenuItem aria-label={indexLabel} disabled={indexDisabled} onClick={index}>
-            {staged ? <Minus /> : side === "conflict" ? <Check /> : <Plus />}
-            {t(($) => (staged ? $.git.unstage : side === "conflict" ? $.git.resolve : $.git.stage))}
+            {indexActionIcon(side)}
+            {t(($) => {
+              if (staged) {
+                return $.git.unstage;
+              }
+
+              return side === "conflict" ? $.git.resolve : $.git.stage;
+            })}
           </MenuItem>
           {items}
         </ContextMenuContent>
       </ContextMenu>
       <div className="flex shrink-0 items-center">
         <IconButton label={indexLabel} disabled={indexDisabled} onClick={index}>
-          {staged ? <Minus /> : side === "conflict" ? <Check /> : <Plus />}
+          {indexActionIcon(side)}
         </IconButton>
         <Menu>
           <MenuTrigger
@@ -373,11 +392,16 @@ export function DiscardSummary({
           ) : (
             <Undo2 size={16} className="shrink-0 text-muted-foreground" />
           )}
-          {action === "delete"
-            ? t(($) => $.git.discardDeletes, { count })
-            : scope === "all"
-              ? t(($) => $.git.discardRestoresHead, { count })
-              : t(($) => $.git.discardRestoresIndex, { count })}
+          {t(
+            ($) => {
+              if (action === "delete") {
+                return $.git.discardDeletes;
+              }
+
+              return scope === "all" ? $.git.discardRestoresHead : $.git.discardRestoresIndex;
+            },
+            { count },
+          )}
         </h3>
         {action === "delete" && (
           <p className="text-xs text-destructive">{t(($) => $.git.discardDeleteHint)}</p>

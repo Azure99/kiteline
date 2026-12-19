@@ -3,7 +3,7 @@ import { useDeviceDisplayStates } from "../devices/use-device-connection-status"
 import { useEffect, useRef, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, ChevronRight, Pause, Pencil, Play, RefreshCw, Trash2 } from "lucide-react";
-import type { ScheduledTask } from "@kiteline/shared/protocol";
+import type { ScheduledTask, TaskRunSummary } from "@kiteline/shared/protocol";
 import { ApiError, rpc } from "../lib/api";
 import { newId } from "../lib/id";
 import { Button } from "../components/ui/button";
@@ -12,6 +12,32 @@ import { ErrorNotice } from "../components/error-notice";
 import { taskTime } from "./form";
 import { taskResource } from "./read-resource";
 import { TaskHistory, type TaskHistoryResult } from "./task-history";
+
+type TaskStateAction = "acknowledge" | "pause" | "resume";
+
+function taskStateAction(task: ScheduledTask): TaskStateAction {
+  if (task.reviewRunId) {
+    return "acknowledge";
+  }
+
+  return task.state === "active" ? "pause" : "resume";
+}
+
+function taskStateIcon(action: TaskStateAction): ReactElement {
+  if (action === "acknowledge") {
+    return <Check />;
+  }
+
+  return action === "pause" ? <Pause /> : <Play />;
+}
+
+export function runStateClass(run: TaskRunSummary): string | undefined {
+  if (run.state === "failed") {
+    return "text-destructive";
+  }
+
+  return run.state === "unknown" ? "text-warning" : undefined;
+}
 
 export function TaskDetail({
   deviceId,
@@ -79,6 +105,14 @@ export function TaskDetail({
 
     historyPages.requestMore(runs.items.length);
     void refresh();
+  }
+
+  function taskStateLabel(action: TaskStateAction): string {
+    if (action === "acknowledge") {
+      return t(($) => $.schedules.confirmReview);
+    }
+
+    return t(($) => $.schedules[action]);
   }
 
   async function act(kind: "run" | "pause" | "resume" | "acknowledge" | "delete"): Promise<void> {
@@ -175,20 +209,10 @@ export function TaskDetail({
             </Button>
             <IconButton
               disabled={!online || busy}
-              label={
-                task.reviewRunId
-                  ? t(($) => $.schedules.confirmReview)
-                  : task.state === "active"
-                    ? t(($) => $.schedules.pause)
-                    : t(($) => $.schedules.resume)
-              }
-              onClick={() =>
-                void act(
-                  task.reviewRunId ? "acknowledge" : task.state === "active" ? "pause" : "resume",
-                )
-              }
+              label={taskStateLabel(taskStateAction(task))}
+              onClick={() => void act(taskStateAction(task))}
             >
-              {task.reviewRunId ? <Check /> : task.state === "active" ? <Pause /> : <Play />}
+              {taskStateIcon(taskStateAction(task))}
             </IconButton>
             <IconButton
               disabled={!online || busy}
@@ -288,15 +312,7 @@ export function TaskDetail({
                     </span>
                     <span className="text-xs text-muted-foreground">
                       {t(($) => $.schedules[run.trigger])} ·{" "}
-                      <span
-                        className={
-                          run.state === "failed"
-                            ? "text-destructive"
-                            : run.state === "unknown"
-                              ? "text-warning"
-                              : undefined
-                        }
-                      >
+                      <span className={runStateClass(run)}>
                         {t(($) => $.schedules[`state_${run.state}`])}
                       </span>
                       {run.exitCode != null &&

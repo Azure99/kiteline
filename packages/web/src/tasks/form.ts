@@ -94,12 +94,15 @@ export function formSchedule(
 
   const [hour, minute] = form.time.split(":").map(Number);
 
-  const expression =
-    form.preset === "cron"
-      ? form.cron
-      : form.preset === "hourly"
-        ? "0 * * * *"
-        : `${minute} ${hour} * * ${form.preset === "weekly" ? form.weekday : "*"}`;
+  let expression: string;
+
+  if (form.preset === "cron") {
+    expression = form.cron;
+  } else if (form.preset === "hourly") {
+    expression = "0 * * * *";
+  } else {
+    expression = `${minute} ${hour} * * ${form.preset === "weekly" ? form.weekday : "*"}`;
+  }
 
   return { kind: "cron", expression };
 }

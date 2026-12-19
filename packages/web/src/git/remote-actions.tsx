@@ -56,11 +56,15 @@ export function RemoteActions({
     ? t(($) => $.git.pullTarget, { target: value.upstream })
     : t(($) => $.git.pullConfigured);
 
-  const pushLabel = value?.pushTarget
-    ? t(($) => $.git.pushTarget, { target: value.pushTarget })
-    : value?.defaultPushRemote
-      ? t(($) => $.git.pushConfiguredRemote, { remote: value.defaultPushRemote })
-      : t(($) => $.git.pushConfigured);
+  let pushLabel: string;
+
+  if (value?.pushTarget) {
+    pushLabel = t(($) => $.git.pushTarget, { target: value.pushTarget });
+  } else if (value?.defaultPushRemote) {
+    pushLabel = t(($) => $.git.pushConfiguredRemote, { remote: value.defaultPushRemote });
+  } else {
+    pushLabel = t(($) => $.git.pushConfigured);
+  }
 
   const pull = (): void => {
     if (!head) {

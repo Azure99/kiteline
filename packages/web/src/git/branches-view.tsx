@@ -74,6 +74,14 @@ export function BranchesView({
 
   useWorkspaceChanges(deviceId, workspaceId, active, handle);
 
+  function emptyBranchMessage(): string {
+    if (busy) {
+      return t(($) => $.common.reading);
+    }
+
+    return error ? "" : t(($) => $.git.noBranches);
+  }
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {!!error && (
@@ -170,7 +178,7 @@ export function BranchesView({
         ))}
         {!items.length && (
           <p role="status" className="p-4 text-sm text-muted-foreground">
-            {busy ? t(($) => $.common.reading) : error ? "" : t(($) => $.git.noBranches)}
+            {emptyBranchMessage()}
           </p>
         )}
       </div>

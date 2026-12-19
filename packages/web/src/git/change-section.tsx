@@ -1,9 +1,9 @@
 import type { ReactElement } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, ChevronDown, Circle, Minus, Plus, Undo2 } from "lucide-react";
+import { ChevronDown, Circle, Undo2 } from "lucide-react";
 import type { DiscardScope, GitEntry, GitStatus } from "@kiteline/shared/protocol";
 import { IconButton } from "../components/icon-button";
-import { discardable, RowActions, stageable } from "./change-actions";
+import { discardable, indexActionIcon, RowActions, stageable } from "./change-actions";
 import { defaultIndexPaths, inSide, type ChangeSelection, type ChangeSide } from "./selection";
 import type { DiffTarget } from "./diff-view";
 import { GitFilePath } from "./view-header";
@@ -12,13 +12,11 @@ import { useGitStatusLabel } from "./status-label";
 function submoduleLabel(submodule: NonNullable<GitEntry["submodule"]>) {
   const dirty = submodule.trackedDirty || submodule.untrackedDirty;
 
-  return submodule.commitChanged
-    ? dirty
-      ? "submodulePointerDirty"
-      : "submodulePointer"
-    : dirty
-      ? "submoduleDirty"
-      : "submodule";
+  if (submodule.commitChanged) {
+    return dirty ? "submodulePointerDirty" : "submodulePointer";
+  }
+
+  return dirty ? "submoduleDirty" : "submodule";
 }
 
 export function ChangeSection({
@@ -49,13 +47,13 @@ export function ChangeSection({
   const { t, i18n } = useTranslation();
   const statusLabel = useGitStatusLabel();
 
-  const label = t(($) =>
-    side === "conflict"
-      ? $.git.conflicts
-      : side === "staged"
-        ? $.git.stagedChanges
-        : $.git.worktreeChanges,
-  );
+  const label = t(($) => {
+    if (side === "conflict") {
+      return $.git.conflicts;
+    }
+
+    return side === "staged" ? $.git.stagedChanges : $.git.worktreeChanges;
+  });
 
   const entries = status.entries.filter((entry) => inSide(entry, side));
 
@@ -82,13 +80,13 @@ export function ChangeSection({
         {!!chosen.length && (
           <>
             <IconButton
-              label={
-                side === "staged"
-                  ? t(($) => $.git.unstageSelected)
-                  : side === "conflict"
-                    ? t(($) => $.git.resolveSelected)
-                    : t(($) => $.git.stageSelected)
-              }
+              label={t(($) => {
+                if (side === "staged") {
+                  return $.git.unstageSelected;
+                }
+
+                return side === "conflict" ? $.git.resolveSelected : $.git.stageSelected;
+              })}
               disabled={
                 disabled || (side !== "staged" && chosen.some((entry) => !stageable(entry)))
               }
@@ -99,7 +97,7 @@ export function ChangeSection({
                 )
               }
             >
-              {side === "staged" ? <Minus /> : side === "conflict" ? <Check /> : <Plus />}
+              {indexActionIcon(side)}
             </IconButton>
             <IconButton
               label={

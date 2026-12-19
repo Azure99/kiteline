@@ -10,7 +10,7 @@ import { IconButton } from "../components/icon-button";
 import { Button } from "../components/ui/button";
 import { ErrorNotice } from "../components/error-notice";
 import { scheduleSelectClass, TaskEditor } from "./task-editor";
-import { TaskDetail } from "./task-detail";
+import { runStateClass, TaskDetail } from "./task-detail";
 import { RunDetail } from "./run-detail";
 import { taskTime } from "./form";
 import {
@@ -115,6 +115,117 @@ export function TasksPage({
 
   const filtered = devices.filter((device) => !filter || device.id === filter);
 
+  function renderDeviceTasks(
+    device: Device,
+    group: DeviceTaskSummary | undefined,
+  ): ReactElement | ReactElement[] {
+    if (!displayState(device).operable) {
+      return (
+        <p className="p-3 text-sm text-muted-foreground">
+          {t(($) => $.common[displayState(device).text])}
+        </p>
+      );
+    }
+
+    if (!group?.snapshot) {
+      return (
+        <p className="p-3 text-sm text-muted-foreground">{t(($) => $.schedules.unobserved)}</p>
+      );
+    }
+
+    if (group.snapshot.storageError) {
+      return (
+        <p role="status" className="p-3 text-sm text-destructive">
+          {t(($) => $.schedules.storageError)}
+        </p>
+      );
+    }
+
+    if (!group.snapshot.items.length) {
+      return <p className="p-3 text-sm text-muted-foreground">{t(($) => $.schedules.noTasks)}</p>;
+    }
+
+    return group.snapshot.items.map((task) => {
+      const result = task.currentRun ?? task.latestRun;
+
+      return (
+        <button
+          key={task.id}
+          className={`block min-h-16 w-full space-y-1 border-t border-border px-3 py-2 text-left ${route.deviceId === device.id && route.taskId === task.id ? "bg-primary-soft shadow-[inset_3px_0_var(--primary)]" : "hover:bg-muted"}`}
+          aria-current={
+            route.deviceId === device.id && route.taskId === task.id ? "true" : undefined
+          }
+          onClick={() => select({ filter: route.filter, deviceId: device.id, taskId: task.id })}
+        >
+          <span className="block truncate text-sm font-medium" title={task.name}>
+            {task.name}
+          </span>
+          <span className="block truncate text-xs text-muted-foreground">
+            {task.reviewRunId
+              ? t(($) => $.schedules.reviewRequired)
+              : t(($) => $.schedules[`state_${task.state}`])}
+            {result && (
+              <>
+                {" · "}
+                <span className={runStateClass(result)}>
+                  {t(($) => $.schedules[`state_${result.state}`])}
+                </span>
+              </>
+            )}
+          </span>
+          <span className="block text-xs text-muted-foreground">
+            {task.nextRunAt
+              ? t(($) => $.schedules.next, {
+                  time: taskTime(task.nextRunAt, i18n.resolvedLanguage),
+                })
+              : t(($) => $.schedules.noNext)}
+          </span>
+        </button>
+      );
+    });
+  }
+
+  function renderTaskDetail(): ReactElement {
+    if (storageError) {
+      return (
+        <p role="status" className="p-4 text-sm text-destructive">
+          {t(($) => $.schedules.storageError)}
+        </p>
+      );
+    }
+
+    if (route.runId) {
+      return (
+        <RunDetail
+          key={`${route.deviceId}:${route.taskId}:${route.runId}`}
+          deviceId={route.deviceId!}
+          taskId={route.taskId!}
+          runId={route.runId}
+          online={online}
+        />
+      );
+    }
+
+    return (
+      <TaskDetail
+        key={`${route.deviceId}:${route.taskId}`}
+        deviceId={route.deviceId!}
+        taskId={route.taskId!}
+        online={online}
+        revision={summary?.snapshot?.revision}
+        onEdit={(task) =>
+          setEditor({ deviceId: route.deviceId, task, origin, filter: route.filter })
+        }
+        onRun={selectRun}
+        onDelete={() => {
+          if (currentPath() === origin) {
+            select({ filter: route.filter });
+          }
+        }}
+      />
+    );
+  }
+
   return (
     <section className="flex min-h-0 flex-1 flex-col" aria-label={t(($) => $.schedules.title)}>
       <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-4 py-2">
@@ -185,74 +296,7 @@ export function TasksPage({
                     <div className="space-y-1 bg-muted px-3 py-2">
                       <p className="break-words text-xs font-medium">{device.name}</p>
                     </div>
-                    {!displayState(device).operable ? (
-                      <p className="p-3 text-sm text-muted-foreground">
-                        {t(($) => $.common[displayState(device).text])}
-                      </p>
-                    ) : !group?.snapshot ? (
-                      <p className="p-3 text-sm text-muted-foreground">
-                        {t(($) => $.schedules.unobserved)}
-                      </p>
-                    ) : group.snapshot.storageError ? (
-                      <p role="status" className="p-3 text-sm text-destructive">
-                        {t(($) => $.schedules.storageError)}
-                      </p>
-                    ) : !group.snapshot.items.length ? (
-                      <p className="p-3 text-sm text-muted-foreground">
-                        {t(($) => $.schedules.noTasks)}
-                      </p>
-                    ) : (
-                      group.snapshot.items.map((task) => {
-                        const result = task.currentRun ?? task.latestRun;
-
-                        return (
-                          <button
-                            key={task.id}
-                            className={`block min-h-16 w-full space-y-1 border-t border-border px-3 py-2 text-left ${route.deviceId === device.id && route.taskId === task.id ? "bg-primary-soft shadow-[inset_3px_0_var(--primary)]" : "hover:bg-muted"}`}
-                            aria-current={
-                              route.deviceId === device.id && route.taskId === task.id
-                                ? "true"
-                                : undefined
-                            }
-                            onClick={() =>
-                              select({ filter: route.filter, deviceId: device.id, taskId: task.id })
-                            }
-                          >
-                            <span className="block truncate text-sm font-medium" title={task.name}>
-                              {task.name}
-                            </span>
-                            <span className="block truncate text-xs text-muted-foreground">
-                              {task.reviewRunId
-                                ? t(($) => $.schedules.reviewRequired)
-                                : t(($) => $.schedules[`state_${task.state}`])}
-                              {result && (
-                                <>
-                                  {" · "}
-                                  <span
-                                    className={
-                                      result.state === "failed"
-                                        ? "text-destructive"
-                                        : result.state === "unknown"
-                                          ? "text-warning"
-                                          : undefined
-                                    }
-                                  >
-                                    {t(($) => $.schedules[`state_${result.state}`])}
-                                  </span>
-                                </>
-                              )}
-                            </span>
-                            <span className="block text-xs text-muted-foreground">
-                              {task.nextRunAt
-                                ? t(($) => $.schedules.next, {
-                                    time: taskTime(task.nextRunAt, i18n.resolvedLanguage),
-                                  })
-                                : t(($) => $.schedules.noNext)}
-                            </span>
-                          </button>
-                        );
-                      })
-                    )}
+                    {renderDeviceTasks(device, group)}
                   </div>
                 );
               })}
@@ -284,36 +328,7 @@ export function TasksPage({
                   {t(($) => $.common[displayState(selected).text])}
                 </p>
               )}
-              {storageError ? (
-                <p role="status" className="p-4 text-sm text-destructive">
-                  {t(($) => $.schedules.storageError)}
-                </p>
-              ) : route.runId ? (
-                <RunDetail
-                  key={`${route.deviceId}:${route.taskId}:${route.runId}`}
-                  deviceId={route.deviceId!}
-                  taskId={route.taskId!}
-                  runId={route.runId}
-                  online={online}
-                />
-              ) : (
-                <TaskDetail
-                  key={`${route.deviceId}:${route.taskId}`}
-                  deviceId={route.deviceId!}
-                  taskId={route.taskId!}
-                  online={online}
-                  revision={summary?.snapshot?.revision}
-                  onEdit={(task) =>
-                    setEditor({ deviceId: route.deviceId, task, origin, filter: route.filter })
-                  }
-                  onRun={selectRun}
-                  onDelete={() => {
-                    if (currentPath() === origin) {
-                      select({ filter: route.filter });
-                    }
-                  }}
-                />
-              )}
+              {renderTaskDetail()}
             </>
           ) : (
             available &&
