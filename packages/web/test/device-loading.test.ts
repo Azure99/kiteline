@@ -6,6 +6,7 @@ import {
   SessionListError,
   useSessionListErrorPresentation,
 } from "../src/devices/session-list-error";
+import { EndResultStatus } from "../src/terminal/end-result";
 import { ApiError } from "../src/lib/api";
 import { TooltipProvider } from "../src/components/ui/tooltip";
 import { DraftStore } from "../src/files/drafts";
@@ -74,6 +75,46 @@ test.each(["en", "zh-CN"] as const)(
     const visible: string = markup.replace(/<details[\s\S]*?<\/details>/g, "");
 
     expect(visible).toContain("rejected-session");
+  },
+);
+
+test.each(["en", "zh-CN"] as const)(
+  "an end result names the unconfirmed creation once in %s",
+  async (language: "en" | "zh-CN"): Promise<void> => {
+    await setLanguagePreference(language);
+    const sessionId: string = "unconfirmed-session";
+    const exitCode: number = 17;
+
+    const error: ApiError = new ApiError(
+      "cancelled",
+      "Confirmation interrupted",
+      "unknown",
+      undefined,
+      { sessionId },
+    );
+
+    const markup: string = renderToStaticMarkup(
+      createElement(
+        TooltipProvider,
+        null,
+        createElement(SessionListError, {
+          error,
+          onDismiss(): void {},
+          creationStatus: createElement(EndResultStatus, {
+            result: { reason: "ended", exitCode, explicit: false },
+          }),
+        }),
+      ),
+    );
+
+    const visible: string = markup.replace(/<details[\s\S]*?<\/details>/g, "");
+
+    const label: string =
+      language === "en" ? "Creation request · Session ID" : "本次创建 · 会话 ID";
+
+    expect(visible).toContain(`${label} ${sessionId}`);
+    expect(visible.lastIndexOf(sessionId)).toBe(visible.indexOf(sessionId));
+    expect(visible).toContain(language === "en" ? `exit code ${exitCode}` : `退出码 ${exitCode}`);
   },
 );
 

@@ -8,9 +8,12 @@ import { IconButton } from "../components/icon-button";
 import { Button } from "../components/ui/button";
 import { ApiError } from "../lib/api";
 import type { DisplayState } from "./display";
+import type { EndResultCheck } from "./use-sessions";
+import { EndResultStatus } from "./end-result";
 
 export function TerminalNotice({
   state,
+  endResult,
   deviceId,
   notice,
   recovering,
@@ -21,6 +24,7 @@ export function TerminalNotice({
   onDismiss,
 }: {
   state: DisplayState;
+  endResult?: EndResultCheck;
   deviceId: string;
   notice: unknown;
   recovering: boolean;
@@ -37,11 +41,13 @@ export function TerminalNotice({
   const [dismissedState, setDismissedState] = useState<DisplayState>();
   const readyNoticeDismissed = state.status === "ready" && dismissedState === state;
   const code = state.error instanceof ApiError ? state.error.code : undefined;
+  const missing: boolean = !!state.missing || (state.status === "error" && code === "not_found");
 
-  const screenRetry =
-    state.status === "error" && ["limit_exceeded", "timeout", "busy"].includes(code ?? "");
+  const retryAttachment: boolean =
+    state.status === "error" && !offline && !missing && endResult?.reason !== "checking";
 
-  const missing = !!state.missing || (state.status === "error" && code === "not_found");
+  const screenRetry: boolean =
+    retryAttachment && ["limit_exceeded", "timeout", "busy"].includes(code ?? "");
 
   const connectionNotice =
     !compatible ||
@@ -49,7 +55,9 @@ export function TerminalNotice({
     state.notice === "connectionLost" ||
     state.status === "connecting";
 
-  if (offline && connectionNotice && !notice && !missing && state.status !== "ended") {
+  const showLocalFeedback: boolean = !!notice || !!endResult || missing || state.status === "ended";
+
+  if (offline && connectionNotice && !showLocalFeedback) {
     return null;
   }
 
@@ -73,6 +81,14 @@ export function TerminalNotice({
 
   if (notice) {
     message = <ErrorNotice error={notice} />;
+  } else if (endResult) {
+    message = (
+      <>
+        {missing && endResult.reason !== "ended" && <p>{t(($) => $.terminal.sessionNotFound)}</p>}
+        {code === "busy" && endResult.reason !== "checking" && <ErrorNotice error={state.error} />}
+        <EndResultStatus result={endResult} />
+      </>
+    );
   } else if (missing) {
     message = t(($) => $.terminal.endedMissing);
   } else if (state.status === "ended") {
@@ -116,7 +132,7 @@ export function TerminalNotice({
   return (
     <div
       className="terminal-notice flex flex-wrap items-start gap-2 px-3 py-1 text-xs"
-      data-two-actions={screenRetry && !offline}
+      data-two-actions={screenRetry}
       data-compact={
         !notice &&
         !missing &&
@@ -127,11 +143,11 @@ export function TerminalNotice({
       role="status"
     >
       <div className="min-w-0 flex-1 break-words">{message}</div>
-      {state.status === "error" && !missing && !offline && (
+      {retryAttachment && (
         <>
           <Button
             variant="ghost"
-            disabled={recovering || !compatible || offline}
+            disabled={recovering || !compatible}
             onClick={() =>
               code === "recording_unavailable" ? void onRecover() : onRestore("retained")
             }
@@ -142,7 +158,7 @@ export function TerminalNotice({
           {screenRetry && (
             <Button
               variant="ghost"
-              disabled={recovering || !compatible || offline}
+              disabled={recovering || !compatible}
               onClick={() => onRestore("screen")}
               title={t(($) => $.terminal.screenOnlyHint)}
             >
@@ -151,7 +167,7 @@ export function TerminalNotice({
           )}
         </>
       )}
-      {missing && (
+      {(missing || endResult?.reason === "ended") && (
         <Button variant="ghost" onClick={onClose}>
           <X />
           {t(($) => $.terminal.closeDisplay)}

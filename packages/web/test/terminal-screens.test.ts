@@ -1,12 +1,22 @@
+import type { ServerResponse } from "node:http";
 import { WorkspaceMemories } from "../src/workspace/memory";
 import { afterEach, expect, test, vi } from "vitest";
 import type { Terminal } from "@xterm/xterm";
-import type { Device } from "@kiteline/shared/protocol";
+import {
+  defaultTerminalHistoryLines,
+  type Device,
+  type KitelineError,
+  type Session,
+  type TerminalEndedResult,
+} from "@kiteline/shared/protocol";
 import type { TerminalDisplay, DisplayState, ProgramCopyRequest } from "../src/terminal/display";
 import { TerminalScreens, type TerminalScreenSnapshot } from "../src/terminal/screens";
 import { BrowserConnection } from "../src/lib/browser-connection";
-import { FakeSocket } from "./connection-transport";
+import { deferred, FakeSocket } from "./connection-transport";
 import { ApiError } from "../src/lib/api";
+import { CreatedSessionChecks, type CheckedSessionCreation } from "../src/terminal/use-sessions";
+import type { SessionCreation } from "../src/devices/workspace-status";
+import { serveRpc, succeed, type RpcRequest } from "./support/rpc-http";
 
 type DisplayOptions = ConstructorParameters<typeof TerminalDisplay>[0];
 
@@ -55,6 +65,11 @@ vi.mock("../src/terminal/display", () => ({
     });
 
     retainScreen() {}
+
+    sessionMissing(): void {
+      this.change({ status: "ended", missing: true });
+    }
+
     dispose = vi.fn();
   },
 }));
@@ -75,7 +90,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function createScreens(): Promise<{
+async function createScreens({
+  recordFirstAttachmentAndCheckEnd = () => {},
+  initialState = { status: "ready" },
+}: {
+  recordFirstAttachmentAndCheckEnd?: CreatedSessionChecks["recordFirstAttachmentAndCheckEnd"];
+  initialState?: DisplayState;
+} = {}): Promise<{
   screens: TerminalScreens;
   snapshot: () => TerminalScreenSnapshot;
   current: ControlledDisplay;
@@ -125,17 +146,29 @@ async function createScreens(): Promise<{
   const screens = new TerminalScreens(
     { append() {} } as unknown as HTMLElement,
     { deviceId: "d", workspaceId: "w", sessionId: "s" },
-    (snapshot) => snapshots.push(snapshot),
-    connection,
+    {
+      changed: (snapshot) => snapshots.push(snapshot),
+      recordFirstAttachmentAndCheckEnd,
+      connection,
+    },
   );
 
   owners.push(screens);
-  displays[0]!.change({ status: "ready" });
+
+  const current: ControlledDisplay | undefined = displays.find((display) =>
+    Object.is(display, screens.display),
+  );
+
+  if (!current) {
+    throw new Error("The terminal did not open a display");
+  }
+
+  current.change(initialState);
 
   return {
     screens,
     snapshot: () => snapshots.at(-1)!,
-    current: displays[0]!,
+    current,
     socket,
     connection,
     inbound,
@@ -420,6 +453,239 @@ test("an explicit retry remains available after the automatic candidate fails", 
   expect(displays[2]!.options.history).toBe("screen");
   displays[2]!.change({ status: "ready" });
   expect(screens.inputDisplay).toBe(displays[2]);
+});
+
+function startRetry(screens: TerminalScreens): ControlledDisplay {
+  const existing = new Set(displays);
+
+  screens.restore("retained");
+  const retry: ControlledDisplay | undefined = displays.find((display) => !existing.has(display));
+
+  if (!retry) {
+    throw new Error("The retry did not open a display");
+  }
+
+  return retry;
+}
+
+interface InterruptedAttachmentCase {
+  outcome: "ready" | "forbidden" | "busy" | "not_found";
+  expectedState: DisplayState;
+}
+
+test.each([
+  { outcome: "ready", expectedState: { status: "ready" } },
+  { outcome: "forbidden", expectedState: { status: "error", error: { code: "forbidden" } } },
+  { outcome: "busy", expectedState: { status: "error", error: { code: "busy" } } },
+  { outcome: "not_found", expectedState: { status: "ended", missing: true } },
+] satisfies InterruptedAttachmentCase[])(
+  "an interrupted display receives $outcome on automatic retry before the create reply",
+  async ({ outcome, expectedState }: InterruptedAttachmentCase): Promise<void> => {
+    const checks: CreatedSessionChecks = new CreatedSessionChecks();
+
+    const { screens, current, socket, snapshot } = await createScreens({
+      initialState: { status: "connecting" },
+      recordFirstAttachmentAndCheckEnd: checks.recordFirstAttachmentAndCheckEnd,
+    });
+
+    const { target } = current.options;
+    const reply = deferred<SessionCreation>();
+    const creation: Promise<CheckedSessionCreation> = checks.trackCreation(target, reply.promise);
+
+    screens.context({ visible: true });
+    current.change({ status: "error", notice: "connectionLost" });
+    socket.receive(JSON.stringify({ type: "pong" }));
+    const retry: ControlledDisplay | undefined = displays.find((display) => display !== current);
+
+    if (!retry) {
+      throw new Error("The interruption did not open a recovery display");
+    }
+
+    if (outcome === "ready") {
+      retry.change({ status: "ready" });
+    } else {
+      retry.change({ status: "error", error: new ApiError(outcome, "Attachment refused") });
+    }
+
+    expect(snapshot().state).toMatchObject(expectedState);
+    const busyIsLaterFailure: boolean = outcome === "ready" || outcome === "forbidden";
+
+    if (busyIsLaterFailure) {
+      const display: ControlledDisplay = outcome === "ready" ? retry : startRetry(screens);
+
+      display.change({ status: "error", error: new ApiError("busy", "Later failure") });
+      expect(snapshot().state).toMatchObject({ status: "error", error: { code: "busy" } });
+    }
+
+    const requests: string[] = [];
+
+    const session: Session = {
+      id: target.sessionId,
+      workspaceId: target.workspaceId,
+      name: "Short command",
+      createdAt: "2026-12-18T00:00:00Z",
+      historyLines: defaultTerminalHistoryLines,
+      state: "running",
+      webStatus: "available",
+      historyGap: false,
+    };
+
+    await serveRpc(
+      (request: RpcRequest, response: ServerResponse): void => {
+        requests.push(request.method);
+        const failure: KitelineError = { code: "timeout", message: "Lookup timed out" };
+
+        response.end(JSON.stringify({ id: request.id, outcome: "failed", error: failure }));
+      },
+      async (): Promise<void> => {
+        expect(snapshot().endResult).toBeUndefined();
+        reply.resolve({ session });
+        await creation;
+
+        if (busyIsLaterFailure) {
+          expect(snapshot().endResult).toBeUndefined();
+          expect(requests).toHaveLength(0);
+
+          return;
+        }
+
+        await vi.waitFor(() => expect(snapshot().endResult?.reason).toBe("failed"));
+        expect(snapshot().state).toMatchObject(expectedState);
+        screens.detach();
+        const received: TerminalScreenSnapshot[] = [];
+
+        screens.attach(document.createElement("div"), (next: TerminalScreenSnapshot): void => {
+          received.push(next);
+        });
+
+        screens.context({ visible: true });
+        expect(received.at(-1)?.state).toMatchObject(expectedState);
+        expect(received.at(-1)?.endResult?.reason).toBe("failed");
+        if (outcome === "busy") {
+          const manualRetry: ControlledDisplay = startRetry(screens);
+
+          manualRetry.change({ status: "ready" });
+          expect(screens.inputDisplay).toBe(manualRetry);
+        }
+
+        expect(requests).toEqual(["sessions.snapshot"]);
+      },
+    );
+  },
+);
+
+test.each([{ terminalOpened: false }, { terminalOpened: true }])(
+  "a successful retry supersedes a delayed creation check (terminal opened $terminalOpened)",
+  async ({ terminalOpened }): Promise<void> => {
+    const checks = new CreatedSessionChecks();
+    const reply = deferred<SessionCreation>();
+
+    const creation: Promise<CheckedSessionCreation> = checks.trackCreation(
+      { deviceId: "d", workspaceId: "w" },
+      reply.promise,
+    );
+
+    let check: Promise<void> | undefined;
+
+    const { screens, current, snapshot } = await createScreens({
+      recordFirstAttachmentAndCheckEnd: (id, state, read) => {
+        checks.recordFirstAttachmentAndCheckEnd(id, state, () => {
+          check = read();
+
+          return check;
+        });
+      },
+      initialState: { status: "error", error: new ApiError("busy", "Attachment refused") },
+    });
+
+    if (!terminalOpened) {
+      current.terminal = undefined;
+    }
+
+    const retry: ControlledDisplay = startRetry(screens);
+
+    const error = new ApiError("timeout", "Startup not confirmed", "unknown", undefined, {
+      sessionId: "s",
+    });
+
+    await serveRpc(
+      (request, response) =>
+        succeed(response, request, { reason: "ended", exitCode: 17, explicit: false }),
+      async (): Promise<void> => {
+        reply.resolve({ error });
+        await creation;
+        expect(snapshot().endResult?.reason).toBe("checking");
+        retry.change({ status: "ready" });
+        await check;
+        expect(screens.inputDisplay).toBe(retry);
+        expect(snapshot().endResult).toBeUndefined();
+      },
+    );
+  },
+);
+
+test("a retry exit before the create reply stays visible during and after a missing lookup", async (): Promise<void> => {
+  const firstAttachment = deferred<() => Promise<void>>();
+
+  const { screens, snapshot } = await createScreens({
+    initialState: { status: "error", error: new ApiError("busy", "Attachment refused") },
+    recordFirstAttachmentAndCheckEnd: (_sessionId, _state, read) => firstAttachment.resolve(read),
+  });
+
+  const retry: ControlledDisplay = startRetry(screens);
+  const exit: DisplayState = { status: "ended", exitCode: 17 };
+
+  retry.change(exit);
+  const read: () => Promise<void> = await firstAttachment.promise;
+
+  await serveRpc(
+    (request, response) => {
+      const error: KitelineError = { code: "not_found", message: "Session is missing" };
+
+      response.end(JSON.stringify({ id: request.id, outcome: "failed", error }));
+    },
+    async (): Promise<void> => {
+      const check: Promise<void> = read();
+
+      expect(snapshot().state).toMatchObject(exit);
+      expect(snapshot().endResult).toBeUndefined();
+      await check;
+      expect(snapshot().endResult).toBeUndefined();
+      screens.detach();
+      const received: TerminalScreenSnapshot[] = [];
+
+      screens.attach(document.createElement("div"), (value) => received.push(value));
+      expect(received.at(-1)?.state).toMatchObject(exit);
+      expect(received.at(-1)?.endResult).toBeUndefined();
+    },
+  );
+});
+
+test("a confirmed end releases a pending candidate and ignores its late ready event", async (): Promise<void> => {
+  const ended: TerminalEndedResult = { reason: "ended", exitCode: 17, explicit: false };
+  const firstAttachment = deferred<() => Promise<void>>();
+
+  const { screens, snapshot } = await createScreens({
+    initialState: { status: "error", error: new ApiError("busy", "Attachment refused") },
+    recordFirstAttachmentAndCheckEnd: (_sessionId, _state, read) => firstAttachment.resolve(read),
+  });
+
+  const candidate: ControlledDisplay = startRetry(screens);
+
+  await serveRpc(
+    (request, response) => succeed(response, request, ended),
+    await firstAttachment.promise,
+  );
+
+  expect(candidate.dispose).toHaveBeenCalledOnce();
+  candidate.change({ status: "ready" });
+  expect(screens.connecting).toBe(false);
+
+  expect(snapshot()).toMatchObject({
+    state: { status: "ended", exitCode: ended.exitCode },
+    endResult: ended,
+    inputAvailable: false,
+  });
 });
 
 test("leaving disconnects the current screen and returning restores into a separate candidate", async () => {

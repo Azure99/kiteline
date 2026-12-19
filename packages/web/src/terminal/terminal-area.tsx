@@ -30,7 +30,9 @@ import {
   type NavigationOptions,
 } from "../lib/navigation";
 import { useMobile } from "../lib/use-mobile";
+import { cn } from "../lib/utils";
 import { useSessions } from "./use-sessions";
+import { EndResultStatus, FinalScreen } from "./end-result";
 import {
   currentGroup,
   emptyLayout,
@@ -532,6 +534,7 @@ export function TerminalArea({
   }
 
   function close(id: string): void {
+    remote.creationChecks.forgetSession(id);
     memory.terminalScreens.get(id)?.screens.dispose();
     memory.terminalScreens.delete(id);
 
@@ -588,6 +591,11 @@ export function TerminalArea({
       selectionEpoch.current === intent &&
       (!isWorkspaceRoute(current, { deviceId: device.id, workspaceId: workspace.id }) ||
         (current.query.session ?? null) === routeSession);
+
+    if (activate) {
+      // A full list can already omit a short-lived session before the first visible render.
+      setOpened((previous) => new Set([...previous, session.id]));
+    }
 
     if (mobile) {
       if (activate) {
@@ -720,13 +728,30 @@ export function TerminalArea({
       />
       {remote.operationError !== undefined && !action && (
         <div
-          role="alert"
-          className="workbench-notice flex shrink-0 items-start gap-2 bg-danger-soft px-3 py-2 text-sm text-destructive"
+          className={cn(
+            remote.endResult ? "shrink-0 bg-danger-soft" : "contents",
+            remote.endResult && visibleIds.length === 0 && "max-h-[50%] overflow-auto",
+          )}
         >
-          <SessionListError
-            error={remote.operationError}
-            onDismiss={remote.dismissOperationError}
-          />
+          <div
+            role="alert"
+            className={cn(
+              "flex shrink-0 items-start gap-2 px-3 py-2 text-sm text-destructive",
+              !remote.endResult && "workbench-notice bg-danger-soft",
+            )}
+          >
+            <SessionListError
+              error={remote.operationError}
+              onDismiss={remote.dismissOperationError}
+              creationStatus={remote.endResult && <EndResultStatus result={remote.endResult} />}
+            />
+          </div>
+          {remote.endResult && (
+            <FinalScreen
+              result={remote.endResult}
+              className="terminal-surface mx-3 mb-2 max-h-32 rounded-md"
+            />
+          )}
         </div>
       )}
     </>
@@ -881,6 +906,8 @@ export function TerminalArea({
             }
             events={{
               actions: register,
+              recordFirstAttachmentAndCheckEnd:
+                remote.creationChecks.recordFirstAttachmentAndCheckEnd,
               capabilities: reportCapabilities,
               requestFocus: (id) => {
                 if (!mobile) {

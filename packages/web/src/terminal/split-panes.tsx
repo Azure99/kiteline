@@ -10,6 +10,7 @@ import {
 } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import type { TerminalActions, TerminalCapabilities } from "./terminal-view";
+import type { CreatedSessionChecks } from "./use-sessions";
 import { TerminalView } from "./lazy-terminal-view";
 import { members, type TerminalGroup, type TerminalNode } from "./groups";
 import { paneOperation, type PaneOperation } from "./terminal-activation";
@@ -17,6 +18,7 @@ import { paneOperation, type PaneOperation } from "./terminal-activation";
 const dividerSize = 4;
 
 interface PaneEvents {
+  recordFirstAttachmentAndCheckEnd: CreatedSessionChecks["recordFirstAttachmentAndCheckEnd"];
   actions(id: string, value: TerminalActions | null): void;
   capabilities(id: string, value: TerminalCapabilities | undefined): void;
   focus(id: string): void;
@@ -372,6 +374,7 @@ function TerminalPane({
         retained={retained}
         ref={setActions}
         onCapabilities={events.capabilities}
+        recordFirstAttachmentAndCheckEnd={events.recordFirstAttachmentAndCheckEnd}
         deviceId={deviceId}
         deviceName={deviceName}
         workspaceId={workspaceId}

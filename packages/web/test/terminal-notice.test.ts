@@ -2,6 +2,9 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, test, vi } from "vitest";
 import type { DisplayState } from "../src/terminal/display";
+import type { ScreenLine, TerminalEndedResult } from "@kiteline/shared/protocol";
+import type { EndResultCheck } from "../src/terminal/use-sessions";
+import { EndResultStatus, FinalScreen } from "../src/terminal/end-result";
 import { TerminalNotice } from "../src/terminal/terminal-notice";
 import { TooltipProvider } from "../src/components/ui/tooltip";
 import { ApiError } from "../src/lib/api";
@@ -24,10 +27,12 @@ function notice({
   compatible = true,
   state = { status: "error", error: new ApiError("offline", "connection closed") },
   localError,
+  endResult,
 }: {
   compatible?: boolean;
   state?: DisplayState;
   localError?: Error;
+  endResult?: EndResultCheck;
 } = {}): string {
   return renderToStaticMarkup(
     createElement(
@@ -37,6 +42,7 @@ function notice({
         deviceId: "device",
         state,
         notice: localError,
+        endResult,
         recovering: false,
         compatible,
         onRecover: async () => {},
@@ -55,6 +61,138 @@ test("device offline feedback is shown only by the device notice", async () => {
   device.status = "offline";
   expect(notice()).toBe("");
   expect(notice({ compatible: false })).toBe("");
+});
+
+test.each(["en", "zh-CN"] as const)(
+  "saved output shows clipping and an incomplete final screen without exposing concealed cells in %s",
+  async (language: "en" | "zh-CN"): Promise<void> => {
+    await setLanguagePreference(language);
+
+    const screen: ScreenLine[] = [
+      { text: "列e\u0301SECRET", wrapped: false, attrs: [{ start: 3, end: 9, invisible: true }] },
+      { text: "LAST <ok>", wrapped: false, attrs: [{ start: 0, end: 4, bold: true }] },
+    ];
+
+    const screenOmitted: number = 1;
+
+    const result: TerminalEndedResult = {
+      reason: "ended",
+      exitCode: 17,
+      explicit: false,
+      snapshotError: { code: "recording_unavailable", message: "Output did not drain" },
+      snapshot: {
+        position: { epoch: "session", seq: 1 },
+        input: { epoch: "session", inputSeq: 0 },
+        cols: 80,
+        rows: screen.length + screenOmitted,
+        active: "normal",
+        cursor: { x: 0, y: 0, visible: false },
+        historyGap: false,
+        synchronizedOutput: false,
+        programStatus: [],
+        screen,
+        screenOmitted,
+      },
+    };
+
+    const status: string = notice({
+      state: { status: "ended", exitCode: result.exitCode },
+      endResult: result,
+    });
+
+    const output: string = renderToStaticMarkup(createElement(FinalScreen, { result }));
+
+    expect(status).toContain(language === "en" ? "exit code 17" : "退出码 17");
+    expect(status).toContain(language === "en" ? "1 line omitted from the top" : "顶部已裁去 1 行");
+    expect(status).toContain(language === "en" ? "missing the last output" : "可能缺少末尾输出");
+    expect(status).toContain("Output did not drain");
+    expect(status).toContain(language === "en" ? "Close display" : "关闭显示");
+    expect(status).not.toContain(language === "en" ? "Reconnect" : "重新连接");
+    expect(output).toContain(language === "en" ? "hidden text" : "隐藏内容");
+    expect(output).toContain("LAST &lt;ok&gt;");
+    expect(status + output).not.toContain("SECRET");
+  },
+);
+
+test("a missing result, a failed lookup and a confirmed end without a screen have distinct messages", async (): Promise<void> => {
+  await setLanguagePreference("zh-CN");
+
+  const status = (result: EndResultCheck): string =>
+    renderToStaticMarkup(createElement(EndResultStatus, { result }));
+
+  expect(status({ reason: "missing" })).toContain(
+    "未查到结束结果，记录可能已被清除，不能据此判断命令是否执行",
+  );
+
+  const failed: string = status({
+    reason: "failed",
+    error: new ApiError("offline", "Device disconnected"),
+  });
+
+  expect(failed).toContain("无法查询结束结果");
+  expect(failed).toContain("Device disconnected");
+  expect(failed).not.toContain("记录可能已被清除");
+
+  const ended: string = status({ reason: "ended", exitCode: null, explicit: false });
+
+  expect(ended).toContain("退出码未知");
+  expect(ended).toContain("没有可用的终屏");
+});
+
+test.each(["en", "zh-CN"] as const)(
+  "a missing attachment keeps its context until an end is confirmed in %s",
+  async (language: "en" | "zh-CN"): Promise<void> => {
+    await setLanguagePreference(language);
+
+    const state: DisplayState = {
+      status: "error",
+      error: new ApiError("not_found", "Session missing"),
+    };
+
+    const notFound: string = language === "en" ? "The session was not found." : "未找到会话。";
+    const active: string = notice({ state, endResult: { reason: "active" } });
+
+    const failed: string = notice({
+      state,
+      endResult: { reason: "failed", error: new ApiError("timeout", "Lookup timed out") },
+    });
+
+    const removed: string = notice({
+      state: { status: "ended", missing: true },
+      endResult: { reason: "missing" },
+    });
+
+    expect(notice({ state, endResult: { reason: "checking" } })).toContain(notFound);
+    expect(active).toContain(notFound);
+    expect(active).toContain(language === "en" ? "still active" : "查询时会话尚未结束");
+    expect(active).not.toContain(language === "en" ? "no longer exists" : "会话已不存在");
+    expect(failed).toContain(notFound);
+    expect(failed).toContain(language === "en" ? "Could not check" : "无法查询结束结果");
+    expect(failed).toContain("Lookup timed out");
+    expect(removed).toContain(notFound);
+    expect(removed).toContain(language === "en" ? "may have been cleared" : "记录可能已被清除");
+    expect(removed).toContain(language === "en" ? "Close display" : "关闭显示");
+  },
+);
+
+test("a busy attachment to an active terminal keeps both retry actions", async (): Promise<void> => {
+  await setLanguagePreference("en");
+
+  const state: DisplayState = {
+    status: "error",
+    error: new ApiError("busy", "Attachment refused"),
+  };
+
+  const pending: string = notice({ state, endResult: { reason: "checking" } });
+  const markup: string = notice({ state, endResult: { reason: "active" } });
+
+  expect(pending).not.toContain("Reconnect");
+  expect(pending).not.toContain("Retry with less history");
+  expect(markup).toContain("still active");
+  expect(markup).toContain("Reconnect");
+  expect(markup).toContain("Retry with less history");
+  expect(markup).not.toContain("Close display");
+  expect(markup).not.toContain("exit code");
 });
 
 test.each([

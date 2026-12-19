@@ -201,11 +201,13 @@ export function SessionListError({
   error,
   onDismiss,
   describeList = false,
+  creationStatus,
   contentRef,
 }: {
   error: unknown;
   onDismiss(error: unknown): void;
   describeList?: boolean;
+  creationStatus?: ReactNode;
   contentRef?: Ref<HTMLDivElement>;
 }): ReactNode {
   const { t } = useTranslation();
@@ -223,11 +225,19 @@ export function SessionListError({
         ) : (
           <ErrorNotice error={error} />
         )}
-        {creation && (
-          <p className="mt-1 break-all font-mono text-xs">
-            {t(($) => $.terminal.sessionId, { id: creation.sessionId })}
-          </p>
-        )}
+        {creation &&
+          (creationStatus ? (
+            <div className="mt-1 flex flex-wrap items-baseline gap-x-3 text-foreground">
+              <strong className="min-w-0">
+                {t(($) => $.terminal.creationSession, { id: creation.sessionId })}
+              </strong>
+              <div className="min-w-0">{creationStatus}</div>
+            </div>
+          ) : (
+            <p className="mt-1 break-all font-mono text-xs">
+              {t(($) => $.terminal.sessionId, { id: creation.sessionId })}
+            </p>
+          ))}
       </div>
       <IconButton label={t(($) => $.common.dismiss)} onClick={() => onDismiss(error)}>
         <X />

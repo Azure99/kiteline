@@ -1,6 +1,11 @@
 import { afterEach, expect, test, vi } from "vitest";
 import type { ServerResponse } from "node:http";
-import type { Device, Session } from "@kiteline/shared/protocol";
+import type {
+  Device,
+  KitelineError,
+  Session,
+  TerminalEndedResult,
+} from "@kiteline/shared/protocol";
 import { BrowserConnection } from "../src/lib/browser-connection";
 import { FakeSocket, deferred } from "./connection-transport";
 import {
@@ -10,6 +15,11 @@ import {
 } from "../src/devices/workspace-status";
 import { ReadController } from "../src/lib/read-controller";
 import { rpc } from "../src/lib/api";
+import {
+  CreatedSessionChecks,
+  readEndResult,
+  type CheckedSessionCreation,
+} from "../src/terminal/use-sessions";
 import { serveRpc, succeed, type RpcRequest } from "./support/rpc-http";
 
 const states: DeviceSessionState[] = [];
@@ -203,6 +213,97 @@ test("an unconfirmed startup keeps the rejection and ID after an empty workspace
     },
   );
 });
+
+test.each([
+  { code: "unsupported", message: "Startup check failed" },
+  { code: "timeout", message: "Creation could not be confirmed" },
+] satisfies KitelineError[])(
+  "an unconfirmed shortcut with $code and no live session reads its end result by ID",
+  async (error: KitelineError): Promise<void> => {
+    const state: DeviceSessionState = sessionTable();
+    const checks: CreatedSessionChecks = new CreatedSessionChecks();
+    const requests: RpcRequest[] = [];
+    const shortcutId: string = "print-last";
+    const ended: TerminalEndedResult = { reason: "ended", exitCode: 17, explicit: false };
+
+    await serveRpc(
+      (request: RpcRequest, response: ServerResponse): void => {
+        requests.push(request);
+        if (request.method === "sessions.create") {
+          response.end(
+            JSON.stringify({
+              id: request.id,
+              outcome: "unknown",
+              error,
+              result: { sessionId: created.id },
+            }),
+          );
+        } else if (request.method === "sessions.list") {
+          succeed(response, request, { sessions: [original] });
+        } else {
+          succeed(response, request, ended);
+        }
+      },
+      async (): Promise<void> => {
+        const creation: CheckedSessionCreation = await checks.trackCreation(
+          { deviceId: state.deviceId, workspaceId },
+          state.createSession(workspaceId, shortcutId),
+        );
+
+        if (!creation.endResultTarget) {
+          throw new Error("No lookup target for the unconfirmed creation");
+        }
+
+        await expect(readEndResult(creation.endResultTarget)).resolves.toEqual(ended);
+        expect(creation.error).toMatchObject({ ...error, outcome: "unknown" });
+        expect(creation.session).toBeUndefined();
+        expect(state.sessions).toEqual([]);
+
+        expect(requests).toMatchObject([
+          { method: "sessions.create", params: { workspaceId, shortcutId } },
+          { method: "sessions.list", params: { workspaceId } },
+          {
+            method: "sessions.snapshot",
+            params: { workspaceId, sessionId: created.id, attrs: true },
+          },
+        ]);
+      },
+    );
+  },
+);
+
+test.each([
+  {
+    outcome: "failed",
+    error: { code: "recording_unavailable", message: "Recorder did not start" },
+  },
+  { outcome: "failed", error: { code: "timeout", message: "Request expired before startup" } },
+  { outcome: "unknown", error: { code: "timeout", message: "No session ID was received" } },
+] satisfies { outcome: "failed" | "unknown"; error: KitelineError }[])(
+  "creation with $outcome/$error.code and no ID does not trigger verification",
+  async ({ outcome, error }): Promise<void> => {
+    const state: DeviceSessionState = sessionTable();
+    const checks: CreatedSessionChecks = new CreatedSessionChecks();
+    const methods: string[] = [];
+
+    await serveRpc(
+      (request: RpcRequest, response: ServerResponse): void => {
+        methods.push(request.method);
+        response.end(JSON.stringify({ id: request.id, outcome, error }));
+      },
+      async (): Promise<void> => {
+        const creation: CheckedSessionCreation = await checks.trackCreation(
+          { deviceId: state.deviceId, workspaceId },
+          state.createSession(workspaceId),
+        );
+
+        expect(creation.error).toMatchObject({ ...error, outcome });
+        expect(creation.endResultTarget).toBeUndefined();
+        expect(methods).toEqual(["sessions.create"]);
+      },
+    );
+  },
+);
 
 test("creation confirmation merges only the requested session from its workspace response", async () => {
   const state = sessionTable();

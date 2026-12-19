@@ -4,6 +4,7 @@ import type { Terminal } from "@xterm/xterm";
 import { ApiError } from "../lib/api";
 import { copyText } from "../lib/clipboard";
 import { releasedModifiers, type Modifiers } from "./auxiliary-input";
+import { readEndResult, type CreatedSessionChecks, type EndResultCheck } from "./use-sessions";
 import {
   TerminalDisplay,
   type DisplayState,
@@ -22,6 +23,7 @@ export interface TerminalScreenSnapshot {
   reading: boolean;
   modifiers: Modifiers;
   state: DisplayState;
+  endResult?: EndResultCheck;
   inputAvailable: boolean;
   programCopy?: ProgramCopy;
 }
@@ -41,20 +43,37 @@ interface Screen {
   programCopy?: ProgramCopy;
 }
 
+interface TerminalScreenOptions {
+  changed(snapshot: TerminalScreenSnapshot): void;
+  recordFirstAttachmentAndCheckEnd: CreatedSessionChecks["recordFirstAttachmentAndCheckEnd"];
+  connection?: BrowserConnection;
+}
+
 export class TerminalScreens {
+  private changed: TerminalScreenOptions["changed"];
+  private readonly recordFirstAttachmentAndCheckEnd: TerminalScreenOptions["recordFirstAttachmentAndCheckEnd"];
+  private readonly connection: BrowserConnection;
   private current?: Screen;
   private visible = false;
   private recovery: TerminalReconnection;
   private candidate?: Screen;
+  private endResult?: EndResultCheck;
   // Recovery feedback may belong to a failed candidate while the current screen stays readable.
   private feedback: DisplayState = { status: "connecting" };
 
   constructor(
     private host: HTMLElement,
     private target: TerminalTarget,
-    private changed: (snapshot: TerminalScreenSnapshot) => void,
-    private connection: BrowserConnection = browserConnection,
+    {
+      changed,
+      recordFirstAttachmentAndCheckEnd,
+      connection = browserConnection,
+    }: TerminalScreenOptions,
   ) {
+    this.changed = changed;
+    this.recordFirstAttachmentAndCheckEnd = recordFirstAttachmentAndCheckEnd;
+    this.connection = connection;
+
     this.recovery = new TerminalReconnection(connection, {
       deviceId: target.deviceId,
       state: () => this.feedback,
@@ -81,7 +100,12 @@ export class TerminalScreens {
       host.append(this.candidate.host);
     }
 
-    if (this.feedback.status !== "ended") {
+    if (this.endResult) {
+      // Detach discards a pending retry. A completed retry still owns its feedback.
+      if (this.feedback.status === "connecting" && this.current) {
+        this.feedback = this.current.display.state;
+      }
+    } else if (this.feedback.status !== "ended") {
       this.feedback =
         this.connection.snapshot().status === "connected"
           ? { status: "connecting" }
@@ -89,7 +113,9 @@ export class TerminalScreens {
     }
 
     this.publish();
-    this.recovery.reopen();
+    if (!this.endResult) {
+      this.recovery.reopen();
+    }
   }
 
   detach(): void {
@@ -111,11 +137,6 @@ export class TerminalScreens {
     this.host.append(this.current.host);
     this.current.suspended = true;
     void this.current.display.disconnectAndRetainScreen();
-
-    this.feedback =
-      this.current.display.state.status === "ended"
-        ? this.current.display.state
-        : { status: "connecting" };
   }
 
   context({ visible }: { visible: boolean }): void {
@@ -178,10 +199,15 @@ export class TerminalScreens {
   }
 
   restore(history: "retained" | "screen"): void {
-    if (this.connecting) {
+    if (
+      this.connecting ||
+      this.endResult?.reason === "checking" ||
+      this.endResult?.reason === "ended"
+    ) {
       return;
     }
 
+    this.endResult = undefined;
     this.feedback = { status: "connecting" };
     const previous = this.current;
 
@@ -200,39 +226,90 @@ export class TerminalScreens {
     this.publish();
   }
 
+  private readonly checkEndResult = async (): Promise<void> => {
+    const screen: Screen | undefined = this.current;
+
+    if (!screen || screen.display.state.status === "ready") {
+      return;
+    }
+
+    this.endResult = { reason: "checking" };
+    this.publish();
+    const result: EndResultCheck = await readEndResult(this.target);
+
+    if (screen !== this.current || this.endResult?.reason !== "checking") {
+      return;
+    }
+
+    this.endResult = result;
+    if (result.reason === "ended") {
+      // The saved result replaces the live display, including any retry still opening.
+      this.disposeScreens();
+      this.feedback = { status: "ended", exitCode: result.exitCode };
+    }
+
+    this.publish();
+  };
+
   private publish() {
+    // A retry can report an actual exit before ready, even while its first failure is being checked.
+    const confirmedEnd: boolean = this.feedback.status === "ended" && !this.feedback.missing;
+    const showCheck: boolean = !confirmedEnd || this.endResult?.reason === "ended";
+
     this.changed({
       terminal: this.current?.display.terminal,
       title: this.current?.title ?? "",
       reading: this.current?.reading ?? false,
       modifiers: this.current?.modifiers ?? releasedModifiers,
       state: this.feedback,
+      endResult: showCheck ? this.endResult : undefined,
       inputAvailable: !!this.inputDisplay,
       programCopy: this.current?.programCopy,
     });
   }
 
   private stateChanged(screen: Screen, state: DisplayState): void {
+    if (screen !== this.current && screen !== this.candidate) {
+      return;
+    }
+
+    if (screen.suspended && state.status !== "ended") {
+      return;
+    }
+
+    if (screen === this.candidate && state.status === "connecting") {
+      return;
+    }
+
+    // A retry can already be in progress when the create reply identifies the first failure.
+    if (state.status === "ready") {
+      this.endResult = undefined;
+    }
+
+    this.feedback = state;
+    // A retry can finish the first attachment. Record not_found before reject ends the old screen.
+    this.recordFirstAttachmentAndCheckEnd(this.target.sessionId, state, this.checkEndResult);
+
     if (screen === this.candidate) {
       if (state.status === "ready") {
-        this.promote(screen, state);
-      } else if (state.status === "error" || state.status === "ended") {
-        this.reject(screen, state);
+        this.promote(screen);
+
+        return;
       }
-    } else if (screen === this.current && (!screen.suspended || state.status === "ended")) {
-      this.feedback = state;
-      this.recovery.probeAfterError();
-      this.publish();
+
+      this.reject(screen, state);
     }
+
+    this.recovery.probeAfterError();
+    this.publish();
   }
 
-  private promote(screen: Screen, state: DisplayState): void {
+  private promote(screen: Screen): void {
     const previous = this.current;
 
     this.candidate = undefined;
     this.current = screen;
     screen.host.style.visibility = "";
-    this.feedback = state;
     this.publish();
     const restoreFocus = this.visible && previous?.host.contains(document.activeElement);
 
@@ -251,12 +328,7 @@ export class TerminalScreens {
     if (state.error instanceof ApiError && state.error.code === "not_found") {
       this.current?.display.sessionMissing();
       this.feedback = { status: "ended", missing: true };
-    } else {
-      this.feedback = state;
     }
-
-    this.recovery.probeAfterError();
-    this.publish();
   }
 
   private createScreen(history: "retained" | "screen", role: "current" | "candidate"): Screen {
@@ -335,8 +407,7 @@ export class TerminalScreens {
     screen.host.remove();
   }
 
-  dispose(): void {
-    this.recovery.dispose();
+  private disposeScreens(): void {
     const { current, candidate } = this;
 
     this.current = undefined;
@@ -348,5 +419,10 @@ export class TerminalScreens {
     if (current) {
       this.disposeScreen(current);
     }
+  }
+
+  dispose(): void {
+    this.recovery.dispose();
+    this.disposeScreens();
   }
 }

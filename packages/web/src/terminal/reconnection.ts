@@ -4,21 +4,25 @@ import { deviceDisplayState } from "../devices/device-display-state";
 import type { BrowserConnection, BrowserConnectionSnapshot } from "../lib/browser-connection";
 import type { DisplayState } from "./display";
 
-export function automaticHistory(state: DisplayState): "retained" | "screen" | undefined {
+export function isConnectionInterruption(state: DisplayState): boolean {
   if (state.status !== "error") {
-    return;
+    return false;
   }
 
   if (state.notice === "connectionLost") {
+    return true;
+  }
+
+  return state.error instanceof ApiError && state.error.code === "offline";
+}
+
+export function automaticHistory(state: DisplayState): "retained" | "screen" | undefined {
+  if (isConnectionInterruption(state)) {
     return "retained";
   }
 
-  if (!(state.error instanceof ApiError)) {
+  if (state.status !== "error" || !(state.error instanceof ApiError)) {
     return;
-  }
-
-  if (state.error.code === "offline") {
-    return "retained";
   }
 
   if (state.error.code !== "limit_exceeded") {

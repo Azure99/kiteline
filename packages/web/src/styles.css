@@ -433,7 +433,7 @@ body {
   flex-shrink: 0;
   overflow: visible;
 }
-.terminal-notices pre {
+.terminal-notices details pre {
   max-height: none;
   overflow: visible;
 }

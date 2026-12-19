@@ -86,7 +86,7 @@ Ordinary Shell sessions without an explicit name use the first available name Sh
 
 Shortcuts run one command in the login shell; the session ends when that command exits. Install the AI CLI programs used by the default shortcuts yourself.
 
-"Close display" closes only the display; the session continues and can be reopened through "Select terminal session". On desktop, split and arrange sessions from the terminal area menu; the phone shows one terminal at a time.
+"Close display" keeps a running session active. Reopen it through "Select terminal session". Once a session ends and leaves the list, copy any output you need before closing the display. You can no longer reopen it in the browser. On desktop, split and arrange sessions from the terminal area menu; the phone shows one terminal at a time.
 
 ### Copy and paste
 
@@ -119,7 +119,7 @@ Supported forms are `/`-separated relative paths, POSIX absolute paths inside th
 
 ### Search and display
 
-Terminal search covers currently loaded display content, including history, without case sensitivity; choose Search terminal from the terminal area menu. Ended sessions still support history navigation.
+Terminal search covers currently loaded display content, including history, without case sensitivity; choose Search terminal from the terminal area menu. You can still browse history loaded before a session ended. If the program exited before the browser connected, the saved final screen contains no history.
 
 "Scrollback lines for new sessions" in "Terminal settings" controls the history retained per session (range in [Limits](reference.en.md#limits)). It affects only sessions created afterward. Increasing it makes terminal loading, reconnection, and heavy output processing slower and can pause other web terminals on the same device. If you need less history, lower it and create a new session.
 

@@ -38,6 +38,8 @@ import { releasedModifiers, type Modifiers } from "./auxiliary-input";
 import { TerminalSearch } from "./terminal-search";
 import { TerminalAuxKeys } from "./terminal-aux-keys";
 import { TerminalNotice } from "./terminal-notice";
+import { FinalScreen } from "./end-result";
+import type { CreatedSessionChecks } from "./use-sessions";
 import { ContextMenu as ContextMenuPrimitive } from "@base-ui/react/context-menu";
 import { ContextMenuContent } from "../components/ui/context-menu";
 import { MenuItem } from "../components/ui/menu";
@@ -68,6 +70,7 @@ export function TerminalView({
   sessionMissing,
   ref,
   onCapabilities,
+  recordFirstAttachmentAndCheckEnd,
   onClose,
   onRequestFocus,
   searchHost,
@@ -86,6 +89,7 @@ export function TerminalView({
   sessionMissing: boolean;
   ref?: Ref<TerminalActions>;
   onCapabilities(id: string, value: TerminalCapabilities | undefined): void;
+  recordFirstAttachmentAndCheckEnd: CreatedSessionChecks["recordFirstAttachmentAndCheckEnd"];
   onClose(): void;
   onRequestFocus(): void;
   searchHost: HTMLDivElement | null;
@@ -349,7 +353,14 @@ export function TerminalView({
 
     const current =
       previous ??
-      new TerminalScreens(element.current!, { deviceId, workspaceId, sessionId }, setSnapshot);
+      new TerminalScreens(
+        element.current!,
+        { deviceId, workspaceId, sessionId },
+        {
+          changed: setSnapshot,
+          recordFirstAttachmentAndCheckEnd,
+        },
+      );
 
     retained.set(sessionId, { name: currentSessionName(), screens: current });
     if (previous) {
@@ -362,7 +373,7 @@ export function TerminalView({
       screens.current = undefined;
       current.detach();
     };
-  }, [deviceId, workspaceId, sessionId, retained]);
+  }, [deviceId, workspaceId, sessionId, retained, recordFirstAttachmentAndCheckEnd]);
 
   useEffect(() => {
     screens.current?.context({ visible: visible && compatible });
@@ -524,11 +535,17 @@ export function TerminalView({
         openCompose();
       }}
     >
-      <div className="terminal-notices absolute inset-x-0 top-0 z-10 flex max-h-[50%] flex-col overflow-auto">
+      <div
+        className={cn(
+          "terminal-notices z-10 flex max-h-[50%] shrink-0 flex-col overflow-auto",
+          snapshot.endResult?.reason !== "ended" && "absolute inset-x-0 top-0",
+        )}
+      >
         {paneActive && paneNotice}
         <TerminalNotice
           deviceId={deviceId}
           state={state}
+          endResult={snapshot.endResult}
           notice={notice}
           recovering={recovering}
           compatible={compatible}
@@ -541,7 +558,9 @@ export function TerminalView({
           onDismiss={() => setNotice("")}
         />
       </div>
+      {snapshot.endResult && <FinalScreen result={snapshot.endResult} />}
       <div
+        hidden={snapshot.endResult?.reason === "ended"}
         className={cn(
           "terminal-viewport relative flex min-h-0 flex-1",
           state.status === "ended" && "flex-col",
