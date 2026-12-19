@@ -2,7 +2,7 @@ import { agentLimits } from "../limits.js";
 import { recorderStartupCheckFailed } from "@kiteline/shared/protocol/ipc";
 import { randomBytes } from "node:crypto";
 import { access, rm } from "node:fs/promises";
-import { constants, mkdirSync } from "node:fs";
+import { constants, lstatSync, mkdirSync, type Stats } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -23,6 +23,7 @@ import {
   type Session,
   type AgentEvent,
   type KitelineError,
+  type Reply,
   type RpcResult,
   type TerminalEndedResult,
   type ScreenOptions,
@@ -45,7 +46,7 @@ import {
 import { startTerminalServer } from "@kiteline/shared/terminal/windows";
 import type { AgentConfig } from "../config.js";
 import type { MetadataStore } from "../metadata.js";
-import { Recorder, type Creation } from "./recorder.js";
+import { Recorder, type Creation, type ReplyObserver } from "./recorder.js";
 import { sessionIdBytes } from "./paths.js";
 
 const retainedEndedSessions = 64;
@@ -55,8 +56,7 @@ interface Managed {
   session: Session;
   socket: string;
   creation?: Promise<Session>;
-  // A recorder timeout can leave creation in flight; a missing tmux server is not yet proof of failure.
-  creationMayArrive?: boolean;
+  paneStartup: PaneStartup;
   createRequest?: Creation;
   server?: Awaited<ReturnType<typeof startTerminalServer>>;
   cleanup?: { confirmationFailed: AbortSignal; outcome: Promise<EndOutcome> };
@@ -64,6 +64,45 @@ interface Managed {
   ending?: boolean;
   program: ProgramState;
   recordingInterrupted: AbortController;
+}
+
+type PaneStartup =
+  | { kind: "not-started"; lateReason?: string }
+  | { kind: "pending" }
+  | { kind: "unclaimed-config" }
+  | { kind: "possibly-started" }
+  | { kind: "rejected"; lateReason?: string };
+
+function advancePaneStartup(item: Managed, next: PaneStartup): boolean {
+  switch (item.paneStartup.kind) {
+    case "not-started":
+      if (next.kind !== "pending") {
+        return false;
+      }
+
+      break;
+    case "pending":
+      break;
+    case "unclaimed-config":
+      if (next.kind !== "not-started" && next.kind !== "possibly-started") {
+        return false;
+      }
+
+      break;
+    case "possibly-started":
+      // A late rejection cannot revoke a live session already published after a timeout.
+      if (next.kind !== "rejected" || item.session.state === "running") {
+        return false;
+      }
+
+      break;
+    case "rejected":
+      return false;
+  }
+
+  item.paneStartup = next;
+
+  return true;
 }
 
 type ProgramState =
@@ -78,6 +117,34 @@ type EndOutcome =
   | { kind: "unconfirmed"; error: unknown }
   | { kind: "retained"; error: AppError }
   | { kind: "released"; error?: unknown };
+
+function creationErrorAfterCleanup(
+  { paneStartup, session }: Managed,
+  creationFailure: KitelineError,
+  cleanup: EndOutcome,
+): OperationError {
+  const failure: KitelineError = { ...creationFailure };
+
+  if (failure.code === recorderStartupCheckFailed) {
+    failure.code = "unsupported";
+  }
+
+  if (paneStartup.kind === "rejected" && paneStartup.lateReason !== undefined) {
+    failure.message += `; terminal startup rejected: ${paneStartup.lateReason}`;
+  } else if (paneStartup.kind === "not-started" && paneStartup.lateReason !== undefined) {
+    failure.message += `; recorder failed before launch: ${paneStartup.lateReason}`;
+  }
+
+  if ("error" in cleanup) {
+    failure.message += `; terminal cleanup failed: ${asError(cleanup.error).message}`;
+  }
+
+  if (paneStartup.kind === "not-started") {
+    return OperationError.from(failure, "failed");
+  }
+
+  return OperationError.from(failure, "unknown", { sessionId: session.id });
+}
 
 type TerminationEvidence = Pick<TerminalEndedResult, "exitCode" | "explicit">;
 
@@ -161,8 +228,12 @@ export class Sessions {
         message: (message) => this.message(message),
         exit: (reason) => {
           for (const item of this.records.values()) {
-            if (process.platform !== "win32") {
-              item.creationMayArrive = false;
+            // A newly registered creation may still be waiting for a replacement recorder.
+            if (
+              item.paneStartup.kind !== "possibly-started" &&
+              item.paneStartup.kind !== "rejected"
+            ) {
+              continue;
             }
 
             this.recordingFailed(item, item.session.webReason ?? reason);
@@ -627,6 +698,7 @@ export class Sessions {
 
         const item: Managed = {
           program: { status: "awaiting-end", settled, resolve: resolveEnd },
+          paneStartup: { kind: "not-started" },
           recordingInterrupted: new AbortController(),
           session: {
             id,
@@ -664,7 +736,7 @@ export class Sessions {
   }
 
   private async startCreation(item: Managed, options: CreateTerminal): Promise<Session> {
-    const { id, workspaceId } = item.session;
+    const { workspaceId } = item.session;
 
     try {
       if (process.platform === "win32") {
@@ -677,31 +749,33 @@ export class Sessions {
         throw new AppError("cancelled", "Agent is stopping");
       }
 
-      item.creationMayArrive = true;
+      const observer: ReplyObserver = {
+        onSubmitted: (): void => {
+          advancePaneStartup(item, { kind: "pending" });
+        },
+        onReply: (reply: Reply): void => {
+          this.applyCreationReply(item, reply, "on-time");
+        },
+        onRecorderExit: (): void => this.checkConfigAfterRecorderExit(item),
+        afterTimeout:
+          item.program.status === "awaiting-end"
+            ? {
+                until: item.program.settled,
+                onReply: (reply: Reply): void =>
+                  this.applyCreationReply(item, reply, "after-timeout"),
+              }
+            : undefined,
+      };
+
       if (process.platform === "win32") {
-        item.createRequest = this.recorder.create(options);
+        item.createRequest = this.recorder.create(options, observer);
         await item.createRequest.result;
       } else {
-        await this.recorder.request<TerminalIdentity>({
-          type: "create",
-          ...options,
-        });
+        await this.recorder.request<TerminalIdentity>({ type: "create", ...options }, observer);
       }
 
-      item.creationMayArrive = false;
       if (item.program.status === "ended") {
         return { ...item.session, state: "running" };
-      }
-
-      if (!this.records.has(id) || item.cleanup) {
-        throw new OperationError(
-          "io_error",
-          "Terminal creation could not be confirmed",
-          "unknown",
-          {
-            sessionId: id,
-          },
-        );
       }
 
       item.session.state = "running";
@@ -714,75 +788,99 @@ export class Sessions {
     }
   }
 
+  private applyCreationReply(
+    item: Managed,
+    reply: Reply,
+    timing: "on-time" | "after-timeout",
+  ): void {
+    const error: KitelineError | undefined =
+      reply.outcome === "succeeded" ? undefined : reply.error;
+
+    const lateReason: string | undefined = timing === "after-timeout" ? error?.message : undefined;
+
+    if (error?.code === recorderStartupCheckFailed) {
+      const rejected: boolean = advancePaneStartup(item, { kind: "rejected", lateReason });
+
+      if (rejected && !item.creation) {
+        void this.track(this.cleanupOrThrow(item, { reason: "startup-failed" })).catch(
+          console.error,
+        );
+      }
+    } else if (reply.outcome === "failed") {
+      advancePaneStartup(item, { kind: "not-started", lateReason });
+    } else {
+      advancePaneStartup(item, { kind: "possibly-started" });
+    }
+  }
+
+  private checkConfigAfterRecorderExit(item: Managed): void {
+    if (item.paneStartup.kind !== "pending") {
+      return;
+    }
+
+    if (process.platform !== "win32") {
+      const { pendingConfig, config } = sessionFiles(dirname(item.socket));
+
+      try {
+        const inspect = (path: string): Stats | undefined =>
+          lstatSync(path, { throwIfNoEntry: false });
+
+        if (inspect(pendingConfig)?.isFile() && !inspect(config) && !inspect(item.socket)) {
+          advancePaneStartup(item, { kind: "unclaimed-config" });
+
+          return;
+        }
+      } catch (error) {
+        console.error("Could not check the pending terminal configuration:", error);
+      }
+    }
+
+    advancePaneStartup(item, { kind: "possibly-started" });
+  }
+
   private async settleCreationFailure(item: Managed, error: unknown): Promise<Session> {
     const { id } = item.session;
 
-    if (process.platform === "win32") {
-      await item.createRequest?.cancel();
-      item.creationMayArrive = false;
-    } else if (!(error instanceof OperationError)) {
-      item.creationMayArrive = false;
+    if (item.createRequest && item.paneStartup.kind !== "not-started") {
+      await item.createRequest.cancel();
     }
 
-    if (error instanceof AppError && error.code === recorderStartupCheckFailed) {
-      item.creationMayArrive = false;
-      try {
-        await this.cleanupOrThrow(item, { reason: "startup-failed" });
-      } catch (cleanupError) {
-        throw new OperationError(
-          "unsupported",
-          `${error.message}; terminal cleanup failed: ${asError(cleanupError).message}`,
-          "unknown",
-          { sessionId: id },
-        );
+    const failure: KitelineError = asError(error);
+    const evidence: RemovalEvidence = {};
+
+    if (item.paneStartup.kind !== "rejected" && !item.cleanup) {
+      evidence.pane = await this.refreshPaneFacts(item).catch((cause: unknown): undefined => {
+        failure.message += `; terminal inspection failed: ${asError(cause).message}`;
+
+        return undefined;
+      });
+    }
+
+    // A late reply can settle startup even when inspection failed.
+    const startup: PaneStartup = item.paneStartup;
+
+    if (startup.kind === "rejected") {
+      evidence.reason = "startup-failed";
+    } else if (
+      startup.kind !== "not-started" &&
+      !item.cleanup &&
+      item.program.status === "awaiting-end"
+    ) {
+      if (evidence.pane?.kind === "pane" && evidence.pane.alive) {
+        item.session.state = "running";
+        this.recordingFailed(item, failure.message);
+
+        return { ...item.session };
       }
 
-      if (error instanceof OperationError) {
-        throw new OperationError(
-          "unsupported",
-          error.message,
-          error.outcome,
-          error.result,
-          error.details,
-        );
+      if (!evidence.pane || startup.kind === "pending") {
+        throw OperationError.from(failure, "unknown", { sessionId: id });
       }
-
-      throw new AppError("unsupported", error.message, error.details);
     }
 
-    if (!this.records.has(id)) {
-      throw new OperationError(
-        "io_error",
-        "Terminal was created and then ended; check the session list",
-        "unknown",
-        {
-          sessionId: id,
-        },
-      );
-    }
+    const cleanup: EndOutcome = await this.startOrJoinCleanup(item, evidence);
 
-    const facts = await this.refreshPaneFacts(item).catch(() => undefined);
-
-    if (facts?.kind === "pane" && facts.alive) {
-      item.session.state = "running";
-      this.recordingFailed(item, asError(error).message);
-
-      return { ...item.session };
-    }
-
-    if (facts && !item.creationMayArrive) {
-      await this.cleanupOrThrow(item, { pane: facts });
-      throw error;
-    }
-
-    throw new OperationError(
-      "io_error",
-      "Could not confirm terminal creation; check the session list",
-      "unknown",
-      {
-        sessionId: id,
-      },
-    );
+    throw creationErrorAfterCleanup(item, failure, cleanup);
   }
 
   rename(target: SessionTarget, name: string) {
@@ -906,21 +1004,15 @@ export class Sessions {
   }
 
   private message(message: RecorderMessage): void {
-    if (message.type === "program.status") {
+    if (message.type === "program.status" || message.type === "notice") {
       const item = this.records.get(message.sessionId);
 
-      if (item && JSON.stringify(item.session.programStatus) !== JSON.stringify(message.summary)) {
-        item.session.programStatus = message.summary;
-        this.events.changed(item.session.workspaceId);
+      if (!item) {
+        return;
       }
 
-      return;
-    }
-
-    if (message.type === "notice") {
-      const item = this.records.get(message.sessionId);
-
-      if (item) {
+      advancePaneStartup(item, { kind: "possibly-started" });
+      if (message.type === "notice") {
         this.events.notice({
           type: "terminal.notice",
           workspaceId: item.session.workspaceId,
@@ -928,6 +1020,9 @@ export class Sessions {
           name: item.session.name,
           notice: message.notice,
         });
+      } else if (JSON.stringify(item.session.programStatus) !== JSON.stringify(message.summary)) {
+        item.session.programStatus = message.summary;
+        this.events.changed(item.session.workspaceId);
       }
 
       return;
@@ -953,16 +1048,12 @@ export class Sessions {
   }
 
   private async refreshPaneFacts(item: Managed): Promise<TerminalFacts> {
-    const facts = await this.inspect(item.socket);
-
-    if (facts.kind === "pane") {
-      item.creationMayArrive = false;
+    if (item.paneStartup.kind === "not-started") {
+      return { kind: "missing" };
     }
 
-    return facts;
-  }
+    const { socket } = item;
 
-  private async inspect(socket: string): Promise<TerminalFacts> {
     try {
       const output = await tmux(
         socket,
@@ -986,6 +1077,8 @@ export class Sessions {
         throw new Error("Cannot verify the managed terminal identity");
       }
 
+      advancePaneStartup(item, { kind: "possibly-started" });
+
       return {
         kind: "pane",
         identity: { socket, paneId: result[1]!, windowId: result[2]! },
@@ -995,7 +1088,13 @@ export class Sessions {
         exitCode: state.exitCode,
       };
     } catch (error) {
-      if (tmuxServerMissing(error)) {
+      const unclaimed: boolean = item.paneStartup.kind === "unclaimed-config";
+
+      if (tmuxServerMissing(error, { socketExpected: !unclaimed })) {
+        if (unclaimed) {
+          advancePaneStartup(item, { kind: "not-started" });
+        }
+
         return { kind: "missing" };
       }
 
@@ -1021,13 +1120,19 @@ export class Sessions {
           continue;
         }
 
-        const facts = await this.refreshPaneFacts(item).catch(() => undefined);
+        const facts: TerminalFacts | undefined = await this.refreshPaneFacts(item).catch(
+          (): undefined => undefined,
+        );
 
-        if (facts?.kind === "pane" && facts.alive && item.session.state === "starting") {
+        if (!facts || item.paneStartup.kind === "pending") {
+          continue;
+        }
+
+        if (facts.kind === "missing" || !facts.alive) {
+          await this.cleanupOrThrow(item, { pane: facts }).catch(console.error);
+        } else if (item.session.state === "starting" && item.paneStartup.kind !== "rejected") {
           item.session.state = "running";
           this.events.changed(item.session.workspaceId);
-        } else if (facts && (facts.kind === "missing" || !facts.alive) && !item.creationMayArrive) {
-          await this.cleanupOrThrow(item, { pane: facts }).catch(console.error);
         }
       }
     } finally {
@@ -1045,6 +1150,7 @@ export class Sessions {
 
   private startOrJoinCleanup(item: Managed, evidence: RemovalEvidence): Promise<EndOutcome> {
     if (evidence.recorderEnded) {
+      advancePaneStartup(item, { kind: "possibly-started" });
       this.settleEnd(item, evidence.recorderEnded);
     }
 
@@ -1085,7 +1191,10 @@ export class Sessions {
       (termination ??= this.stopTerminal(item, reason, pane));
 
     try {
-      if (item.program.status === "awaiting-end" && reason !== "startup-failed") {
+      const mayHaveRecording: boolean =
+        item.paneStartup.kind !== "not-started" && reason !== "startup-failed";
+
+      if (item.program.status === "awaiting-end" && mayHaveRecording) {
         const terminateOnTimeout: (() => Promise<void>) | undefined =
           process.platform === "win32" && reason === "end"
             ? async (): Promise<void> => {
@@ -1104,16 +1213,29 @@ export class Sessions {
         }
       }
 
-      const stopping: TerminalTermination = stopProgram();
-      const stopped: TerminationEvidence = await stopping.confirmed;
+      // The recorder can exit while endSession waits. An unclaimed config still needs a probe.
+      if (item.paneStartup.kind === "unclaimed-config") {
+        await this.refreshPaneFacts(item);
+      }
 
-      this.settleEnd(item, {
-        reason: "ended",
-        exitCode: stopped.exitCode,
-        explicit: reason === "end" && stopped.explicit,
-      });
+      if (item.paneStartup.kind === "not-started") {
+        confirmationFailed.abort(missingSession());
+        if (item.server) {
+          await item.server.job.stop();
+          await item.server.drained;
+        }
+      } else {
+        const stopping: TerminalTermination = stopProgram();
+        const stopped: TerminationEvidence = await stopping.confirmed;
 
-      await stopping.closed;
+        this.settleEnd(item, {
+          reason: "ended",
+          exitCode: stopped.exitCode,
+          explicit: reason === "end" && stopped.explicit,
+        });
+
+        await stopping.closed;
+      }
     } catch (error) {
       if (item.program.status === "awaiting-end") {
         confirmationFailed.abort(error);

@@ -289,7 +289,7 @@ process.exit(3);
           message: invalidReply
             ? expect.stringContaining("is not valid JSON")
             : "Terminal recorder exited with code 3",
-          outcome: "unknown",
+          outcome: "failed",
         },
       },
     ]);

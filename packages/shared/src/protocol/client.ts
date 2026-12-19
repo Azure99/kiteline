@@ -1,5 +1,6 @@
 import {
   appVersion,
+  OperationError,
   rpcTraits,
   type KitelineError,
   type ChannelParams,
@@ -33,6 +34,37 @@ export class ApiError extends Error {
 }
 export function apiError(error: KitelineError, outcome?: Outcome, result?: unknown) {
   return new ApiError(error.code, error.message, outcome, error.details, result);
+}
+
+export interface UnconfirmedTerminalCreation {
+  sessionId: string;
+  startupRejected: boolean;
+}
+
+export function unconfirmedTerminalCreation(
+  error: unknown,
+): UnconfirmedTerminalCreation | undefined {
+  if (!(error instanceof ApiError || error instanceof OperationError)) {
+    return;
+  }
+
+  if (error.outcome !== "unknown") {
+    return;
+  }
+
+  const result: unknown = error.result;
+
+  if (!result || typeof result !== "object" || !("sessionId" in result)) {
+    return;
+  }
+
+  const sessionId: unknown = result.sessionId;
+
+  if (typeof sessionId !== "string" || !sessionId) {
+    return;
+  }
+
+  return { sessionId, startupRejected: error.code === "unsupported" };
 }
 
 const gatewayStatuses = new Set([502, 503, 504]);

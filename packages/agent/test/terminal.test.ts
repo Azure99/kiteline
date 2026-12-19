@@ -1,4 +1,4 @@
-import { afterEach, assert, expect, test, vi, type Mock } from "vitest";
+import { afterEach, assert, expect, test, vi, type MockInstance } from "vitest";
 import { access, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { once } from "node:events";
@@ -6,11 +6,11 @@ import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
   AppError,
-  OperationError,
   errorReply,
   limits,
   type AgentEvent,
   type Reply,
+  type RpcParams,
   type Session,
   type Workspace,
 } from "@kiteline/shared/protocol";
@@ -19,11 +19,13 @@ import * as terminalNode from "@kiteline/shared/terminal/node";
 import {
   terminalOutputCost,
   recorderShutdown,
-  recorderStartupCheckFailed,
+  type CreateTerminal,
   type RecorderCall,
   type RecorderMessage,
+  type TerminalIdentity,
 } from "@kiteline/shared/protocol/ipc";
 import { Agent } from "../src/agent.js";
+import type { Creation, ReplyObserver } from "../src/terminal/recorder.js";
 import { testConfig } from "./support/config.js";
 import { delayRecorderOutput, type DelayedRecorderEnd } from "./support/recorder-output.js";
 import { controlProcessPid, observeControlProcess } from "./support/control-process.js";
@@ -434,6 +436,42 @@ test("recording actions start their deadline after values and retain it through 
   });
 }, 15000);
 
+test("a closed recorder releases an unsubmitted terminal without an exit result", async (): Promise<void> => {
+  let registered: Session | undefined;
+
+  const { agent, workspace, dataDir, signal } = await fixture({
+    observers: {
+      changed: (): void => {
+        registered ??= agent.sessions.list().sessions.at(0);
+      },
+    },
+  });
+
+  const sessions: Agent["sessions"] = agent.sessions;
+
+  await sessions.recorder.close();
+
+  await expect(sessions.create({ workspaceId: workspace.id }, signal)).rejects.toMatchObject({
+    code: "cancelled",
+  });
+
+  assert(registered);
+  expect(sessions.list().sessions).toEqual([]);
+
+  const target = {
+    sessionId: registered.id,
+    workspaceId: workspace.id,
+  } satisfies RpcParams<"sessions.snapshot">;
+
+  await expect(agent.dispatch("sessions.snapshot", target, signal)).rejects.toMatchObject({
+    code: "not_found",
+  });
+
+  await expect(access(join(dataDir, "run", registered.id))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+}, 15000);
+
 test("cancelling creation confirmation still creates a real running pane", async () => {
   const controller = new AbortController();
 
@@ -496,38 +534,44 @@ test.each(["create", "recover"] as const)(
     let cancellationAcknowledged = false;
     const originalCreate = recorder.create.bind(recorder);
 
-    const create = vi.spyOn(recorder, "create").mockImplementation((options) => {
-      const operation = originalCreate(options);
+    const create = vi
+      .spyOn(recorder, "create")
+      .mockImplementation((options: CreateTerminal, observer?: ReplyObserver): Creation => {
+        const operation: Creation = originalCreate(options, observer);
 
-      return {
-        ...operation,
-        cancel: async () => {
-          await operation.cancel();
-          cancellationAcknowledged = true;
-        },
-        result: operation.result.then(async (result) => {
-          sessionId = options.sessionId;
-          acknowledge();
-          await gate;
+        return {
+          ...operation,
+          cancel: async (): Promise<void> => {
+            await operation.cancel();
+            cancellationAcknowledged = true;
+          },
+          result: operation.result.then(
+            async (result: TerminalIdentity): Promise<TerminalIdentity> => {
+              sessionId = options.sessionId;
+              acknowledge();
+              await gate;
 
-          return result;
-        }),
-      };
-    });
+              return result;
+            },
+          ),
+        };
+      });
 
     const request = vi
       .spyOn(recorder, "request")
-      .mockImplementation(async <T>(message: RecorderCall) => {
-        const result = await original<T>(message);
+      .mockImplementation(
+        async <T>(message: RecorderCall, observer?: ReplyObserver): Promise<T> => {
+          const result: T = await original<T>(message, observer);
 
-        if (message.type === action) {
-          sessionId = message.sessionId;
-          acknowledge();
-          await gate;
-        }
+          if (message.type === action) {
+            sessionId = message.sessionId;
+            acknowledge();
+            await gate;
+          }
 
-        return result;
-      });
+          return result;
+        },
+      );
 
     let creation: Promise<unknown> | undefined;
     let closing: Promise<void> | undefined;
@@ -1126,7 +1170,7 @@ test.skipIf(process.platform === "win32").each(["sessions.snapshot", "sessions.w
 test.skipIf(process.platform === "win32")(
   "an unresponsive recorder cannot leave a phantom creation or block agent shutdown",
   async () => {
-    const { agent, workspace, signal } = await fixture();
+    const { agent, workspace, signal, dataDir } = await fixture();
 
     await agent.sessions.create({ workspaceId: workspace.id }, signal);
     Object.assign(limits, interactionTimeoutOverrides.stalled);
@@ -1138,9 +1182,49 @@ test.skipIf(process.platform === "win32")(
       outcome: "unknown",
     });
 
-    expect(agent.sessions.list().sessions.some((item) => item.state === "starting")).toBe(true);
-    process.kill(agent.sessions.recorder.pid!, "SIGKILL");
+    const starting: Session | undefined = agent.sessions
+      .list()
+      .sessions.find((item: Session): boolean => item.state === "starting");
+
+    assert.isDefined(starting);
+
+    const target = {
+      workspaceId: workspace.id,
+      sessionId: starting.id,
+    } satisfies RpcParams<"sessions.snapshot">;
+
+    const socket: string = join(dataDir, "run", starting.id, "tmux.sock");
+    const actualTmux: typeof tmux = terminalNode.tmux;
+
+    const inspection: MockInstance<typeof tmux> = vi
+      .spyOn(terminalNode, "tmux")
+      .mockImplementation(
+        async (...[targetSocket, command, options]: Parameters<typeof tmux>): Promise<string> => {
+          if (targetSocket === socket) {
+            throw new AppError(
+              "permission_denied",
+              "tmux cannot inspect the unclaimed configuration",
+            );
+          }
+
+          return actualTmux(targetSocket, command, options);
+        },
+      );
+
+    try {
+      process.kill(agent.sessions.recorder.pid!, "SIGKILL");
+      await expect(agent.sessions.end(target)).rejects.toMatchObject({ code: "permission_denied" });
+      expect(agent.sessions.list().sessions).toContainEqual(expect.objectContaining(starting));
+    } finally {
+      inspection.mockRestore();
+    }
+
     await expect.poll(() => agent.sessions.list().sessions.length === 1, pollOptions).toBe(true);
+
+    await expect(agent.dispatch("sessions.snapshot", target, signal)).rejects.toMatchObject({
+      code: "not_found",
+    });
+
     Object.assign(limits, { interactionTimeout: originalInteractionTimeout });
     const session = await agent.sessions.create({ workspaceId: workspace.id }, signal);
 
@@ -1349,15 +1433,15 @@ test.skipIf(process.platform === "win32")(
     let timeout: unknown;
     let targetId = "";
 
-    recorder.request = async <T>(message: RecorderCall): Promise<T> => {
+    recorder.request = async <T>(message: RecorderCall, observer?: ReplyObserver): Promise<T> => {
       if (message.type !== "create") {
-        return originalRequest<T>(message);
+        return originalRequest<T>(message, observer);
       }
 
       targetId = message.sessionId;
       delayedEnd.sessionId = targetId;
       try {
-        return await originalRequest<T>(message);
+        return await originalRequest<T>(message, observer);
       } catch (error) {
         timeout = error;
         await timeoutRelease;
@@ -1420,7 +1504,13 @@ test.skipIf(process.platform === "win32")(
 
       expect(agent.sessions.list().sessions.some((item) => item.id === targetId)).toBe(true);
       delayedEnd.release?.();
-      await expect(creation).rejects.toBe(timeout);
+
+      await expect(creation).rejects.toMatchObject({
+        code: "timeout",
+        outcome: "unknown",
+        result: { sessionId: targetId },
+      });
+
       expect(agent.sessions.list().sessions.some((item) => item.id === targetId)).toBe(false);
 
       expect(
@@ -1668,14 +1758,17 @@ test.skipIf(process.platform === "win32")(
     const pane = () => tmux(identity.socket, ["display-message", "-p", "#{pane_pid} #{pane_dead}"]);
     const before = await pane();
 
+    const target: { workspaceId: string; sessionId: string } = {
+      workspaceId: workspace.id,
+      sessionId: session.id,
+    };
+
     await rename(identity.socket, identity.socket + ".held");
     held = true;
     try {
-      await expect(
-        agent.sessions.end({ workspaceId: workspace.id, sessionId: session.id }),
-      ).rejects.toMatchObject({
-        code: "command_failed",
-      });
+      await expect(agent.sessions.end(target)).rejects.toMatchObject({ code: "command_failed" });
+      // A second end has no recorder to consult. The missing path is still not proof of exit.
+      await expect(agent.sessions.end(target)).rejects.toMatchObject({ code: "command_failed" });
     } finally {
       await restoreSocket();
     }
@@ -2391,184 +2484,4 @@ test.skipIf(process.platform === "win32")(
     }
   },
   15000,
-);
-
-function rejectCreation(
-  recorder: Agent["sessions"]["recorder"],
-  reject: (sessionId: string) => Promise<never>,
-): Mock<Agent["sessions"]["recorder"]["create"]> | Mock<Agent["sessions"]["recorder"]["request"]> {
-  const request = recorder.request.bind(recorder);
-  const create = recorder.create.bind(recorder);
-
-  return process.platform === "win32"
-    ? vi.spyOn(recorder, "create").mockImplementation((message) => {
-        const creation = create(message);
-
-        return { ...creation, result: creation.result.then(() => reject(message.sessionId)) };
-      })
-    : vi.spyOn(recorder, "request").mockImplementation(async (message) => {
-        const result = await request(message);
-
-        if (message.type === "create") {
-          return reject(message.sessionId);
-        }
-
-        return result;
-      });
-}
-
-test.each([
-  "tmux control client is missing the flow-control flag",
-  "tmux configuration failed: %config-error invalid option",
-])("a known startup rejection ends the newly created terminal: %s", async (diagnostic) => {
-  const { agent, workspace, signal, dataDir } = await fixture();
-  const recorder = agent.sessions.recorder;
-  let identity: { socket: string; paneId: string } | undefined;
-  let directory: string | undefined;
-  let rejectedId: string | undefined;
-
-  const rejectCreated = async (sessionId: string) => {
-    rejectedId = sessionId;
-    directory = join(dataDir, "run", sessionId);
-    identity = await paneIdentity(dataDir, sessionId);
-
-    expect((await tmux(identity.socket, ["display-message", "-p", "#{pane_dead}"])).trim()).toBe(
-      "0",
-    );
-
-    throw new AppError(recorderStartupCheckFailed, diagnostic);
-  };
-
-  const interception = rejectCreation(recorder, rejectCreated);
-
-  try {
-    await expect(
-      agent.sessions.create({ workspaceId: workspace.id }, signal),
-    ).rejects.toMatchObject({ code: "unsupported", message: diagnostic });
-
-    expect(identity).toBeDefined();
-    expect(agent.sessions.list().sessions).toEqual([]);
-    await expect(access(directory!)).rejects.toMatchObject({ code: "ENOENT" });
-    await expect(tmux(identity!.socket, ["list-panes"])).rejects.toThrow();
-
-    expect(
-      await agent.sessions.snapshot({ workspaceId: workspace.id, sessionId: rejectedId }),
-    ).toMatchObject({
-      reason: "ended",
-      exitCode: null,
-      explicit: false,
-    });
-  } finally {
-    interception.mockRestore();
-  }
-});
-
-test("a known rejection retains an uncertain recording cleanup result after ending the server", async () => {
-  const { agent, workspace, dataDir, signal } = await fixture();
-  let sessionId: string | undefined;
-
-  const interception = rejectCreation(agent.sessions.recorder, async (id) => {
-    sessionId = id;
-    throw new OperationError(
-      recorderStartupCheckFailed,
-      "tmux configuration failed; recording cleanup failed",
-      "unknown",
-      { sessionId: id },
-    );
-  });
-
-  try {
-    const reply = await agent.sessions.create({ workspaceId: workspace.id }, signal).then(
-      (result) => ({ outcome: "succeeded", result }),
-      (error: unknown) => errorReply("create", error),
-    );
-
-    expect(reply).toMatchObject({
-      outcome: "unknown",
-      result: { sessionId },
-      error: {
-        code: "unsupported",
-        message: "tmux configuration failed; recording cleanup failed",
-      },
-    });
-
-    expect(agent.sessions.list().sessions).toEqual([]);
-
-    await expect(access(join(dataDir, "run", sessionId!))).rejects.toMatchObject({
-      code: "ENOENT",
-    });
-  } finally {
-    interception.mockRestore();
-  }
-});
-
-// Renaming the Unix socket makes the real kill fail while the original pane remains observable.
-test.skipIf(process.platform === "win32")(
-  "a rejected startup reports unknown and the session ID when its live pane cannot be cleaned up",
-  async () => {
-    const { agent, workspace, dataDir, signal } = await fixture();
-    const actualTmux = terminalNode.tmux;
-    const actualKill = terminalNode.killTerminalServer;
-    let sessionId: string | undefined;
-    let identity: { socket: string; paneId: string } | undefined;
-    let before: string | undefined;
-
-    const rejection = rejectCreation(agent.sessions.recorder, async (id) => {
-      sessionId = id;
-      identity = await paneIdentity(dataDir, id);
-
-      before = await actualTmux(identity.socket, [
-        "display-message",
-        "-p",
-        "#{pane_id} #{pane_pid} #{pane_dead}",
-      ]);
-
-      throw new AppError(recorderStartupCheckFailed, "tmux configuration failed");
-    });
-
-    const killFailure = vi
-      .spyOn(terminalNode, "killTerminalServer")
-      .mockImplementation(async (...args) => {
-        if (args[0] !== identity?.socket) {
-          return actualKill(...args);
-        }
-
-        await rename(identity.socket, identity.socket + ".held");
-        try {
-          return await actualKill(...args);
-        } finally {
-          await rename(identity.socket + ".held", identity.socket);
-        }
-      });
-
-    try {
-      const reply = await agent.sessions.create({ workspaceId: workspace.id }, signal).then(
-        (result) => ({ outcome: "succeeded", result }),
-        (error: unknown) => errorReply("create", error),
-      );
-
-      expect(reply).toMatchObject({
-        outcome: "unknown",
-        result: { sessionId },
-        error: {
-          code: "unsupported",
-          message: expect.stringMatching(/^tmux configuration failed; terminal cleanup failed:/),
-        },
-      });
-
-      expect(sessionId).toBeDefined();
-      expect(agent.sessions.list().sessions.map((session) => session.id)).toEqual([sessionId]);
-
-      expect(
-        await actualTmux(identity!.socket, [
-          "display-message",
-          "-p",
-          "#{pane_id} #{pane_pid} #{pane_dead}",
-        ]),
-      ).toBe(before);
-    } finally {
-      rejection.mockRestore();
-      killFailure.mockRestore();
-    }
-  },
 );

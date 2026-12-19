@@ -1,5 +1,5 @@
 import type { PathLike, RmOptions } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import * as filesystem from "node:fs/promises";
 import { delimiter, join, resolve } from "node:path";
 import { execFile } from "node:child_process";
@@ -7,13 +7,22 @@ import { promisify } from "node:util";
 import { expect, onTestFinished, test, vi, type MockInstance } from "vitest";
 import {
   AppError,
+  errorReply,
   limits,
   record,
+  string,
+  type Reply,
   type Session,
   type SnapshotResult,
 } from "@kiteline/shared/protocol";
+import {
+  apiError,
+  unconfirmedTerminalCreation,
+  type ApiError,
+} from "@kiteline/shared/protocol/client";
 import { recorderStartupCheckFailed } from "@kiteline/shared/protocol/ipc";
-import { tmux, tmuxServerMissing } from "@kiteline/shared/terminal/node";
+import { sessionFiles, tmux, tmuxServerMissing } from "@kiteline/shared/terminal/node";
+import * as terminalNode from "@kiteline/shared/terminal/node";
 import { powershellQuote, shellQuote } from "@kiteline/shared/template";
 import { Agent } from "../src/agent.js";
 import { agentLimits } from "../src/limits.js";
@@ -300,6 +309,20 @@ function holdReply(pipes: RecorderPipes, requestType: string): Promise<RecorderP
   };
 
   return reply.received;
+}
+
+function holdCreateRequest(pipes: RecorderPipes): Promise<RecorderPacket> {
+  const request: ReturnType<typeof packetEvent> = packetEvent();
+
+  pipes.input = (packet: RecorderPacket): void => {
+    if (packet.type === "create") {
+      request.receive(packet);
+    } else {
+      packet.forward();
+    }
+  };
+
+  return request.received;
 }
 
 function observeEndRequest(pipes: RecorderPipes, sessionId: string): Promise<RecorderPacket> {
@@ -1019,6 +1042,249 @@ test("closing reports every directory failure after releasing the registrations"
   expect(sessions.list().sessions).toEqual([]);
 });
 
+async function holdSuccessfulCreation(
+  context: Fixture,
+  command?: string,
+): Promise<{
+  creating: Promise<Session>;
+  reply: RecorderPacket;
+  sessionId: string;
+  directory: string;
+}> {
+  const confirmation: Promise<RecorderPacket> = holdReply(context.pipes, "create");
+
+  const creating: Promise<Session> = context.agent.sessions.create(
+    { workspaceId: context.workspaceId, command },
+    context.signal,
+  );
+
+  const reply: RecorderPacket = await confirmation;
+  const sessionId: string = string(reply.sessionId);
+
+  expect(reply.value.reply).toMatchObject({ outcome: "succeeded" });
+
+  return { creating, reply, sessionId, directory: join(context.directory, "run", sessionId) };
+}
+
+// On POSIX the agent hands off the configuration before the recorder starts tmux.
+test.skipIf(process.platform === "win32")(
+  "the shared client recognizes a real startup rejection in the agent's creation reply",
+  async (): Promise<void> => {
+    const context: Fixture = await fixture();
+    const { agent, workspaceId, pipes } = context;
+    const pending: Promise<RecorderPacket> = holdCreateRequest(pipes);
+
+    const creation: Promise<Session | Reply> = agent.sessions
+      .create({ workspaceId }, context.signal)
+      .catch((error: unknown): Reply => errorReply("create", error));
+
+    const request: RecorderPacket = await pending;
+    const sessionId: string = string(request.sessionId);
+    const { pendingConfig } = sessionFiles(join(agent.config.runDir, sessionId));
+
+    await filesystem.appendFile(pendingConfig, "set -g definitely-invalid-option on\n");
+    request.forward();
+    const reply: Session | Reply = await creation;
+
+    if (!("outcome" in reply) || reply.outcome === "succeeded") {
+      throw new Error("Expected the agent to reject the invalid tmux configuration");
+    }
+
+    expect(reply).toMatchObject({
+      outcome: "unknown",
+      result: { sessionId },
+      error: { code: "unsupported", message: expect.stringContaining("%config-error") },
+    });
+
+    const rejection: ApiError = apiError(reply.error, reply.outcome, reply.result);
+    const withoutId: ApiError = apiError(reply.error, reply.outcome);
+
+    const timeout: ApiError = apiError(
+      { ...reply.error, code: "timeout" },
+      reply.outcome,
+      reply.result,
+    );
+
+    expect(unconfirmedTerminalCreation(rejection)).toEqual({ sessionId, startupRejected: true });
+    expect(unconfirmedTerminalCreation(withoutId)).toBeUndefined();
+    expect(unconfirmedTerminalCreation(timeout)).toEqual({ sessionId, startupRejected: false });
+  },
+);
+
+test.each([
+  "tmux control client is missing the flow-control flag",
+  "tmux configuration failed: %config-error invalid option",
+])(
+  "a startup rejection ends the terminal but cannot rule out program execution: %s",
+  async (diagnostic: string): Promise<void> => {
+    const context: Fixture = await fixture();
+    const { creating, reply, sessionId, directory } = await holdSuccessfulCreation(context);
+    const socket: string = join(directory, "tmux.sock");
+
+    expect((await tmux(socket, ["display-message", "-p", "#{pane_dead}"])).trim()).toBe("0");
+
+    reply.forward(failedReply(reply, recorderStartupCheckFailed, diagnostic));
+
+    await expect(creating).rejects.toMatchObject({
+      code: "unsupported",
+      message: diagnostic,
+      outcome: "unknown",
+      result: { sessionId },
+    });
+
+    expect(context.agent.sessions.list().sessions).toEqual([]);
+    await expect(access(directory)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(tmux(socket, ["list-panes"])).rejects.toThrow();
+
+    expect(
+      await context.agent.sessions.snapshot({ workspaceId: context.workspaceId, sessionId }),
+    ).toMatchObject({ reason: "ended", exitCode: null, explicit: false });
+  },
+);
+
+test.each(["during inspection", "after an unknown result"] as const)(
+  "a late startup rejection %s prevents promoting the live pane",
+  async (arrival: "during inspection" | "after an unknown result"): Promise<void> => {
+    const context: Fixture = await fixture();
+    const sessions: Agent["sessions"] = context.agent.sessions;
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    onTestFinished((): void => {
+      vi.useRealTimers();
+    });
+
+    const { creating, reply, sessionId } = await holdSuccessfulCreation(context);
+
+    const rejection: ReturnType<typeof failedReply> = failedReply(
+      reply,
+      recorderStartupCheckFailed,
+      "tmux configuration failed",
+    );
+
+    const inspect: typeof tmux = terminalNode.tmux;
+
+    const inspection: MockInstance<typeof tmux> = vi
+      .spyOn(terminalNode, "tmux")
+      .mockImplementationOnce(async (...args: Parameters<typeof tmux>): Promise<string> => {
+        if (arrival === "after an unknown result") {
+          throw new AppError("io_error", "Inspection interrupted");
+        }
+
+        reply.forward(rejection);
+
+        return inspect(...args);
+      });
+
+    try {
+      const response: Promise<void> = expect(creating).rejects.toMatchObject({
+        code: "timeout",
+        outcome: "unknown",
+        result: { sessionId },
+        message: expect.stringContaining(
+          arrival === "during inspection" ? "tmux configuration failed" : "Inspection interrupted",
+        ),
+      });
+
+      await vi.advanceTimersByTimeAsync(limits.interactionTimeout);
+      await response;
+    } finally {
+      inspection.mockRestore();
+      vi.useRealTimers();
+    }
+
+    if (arrival === "after an unknown result") {
+      expect(sessions.list().sessions).toMatchObject([{ id: sessionId, state: "starting" }]);
+      reply.forward(rejection);
+    }
+
+    await expect.poll((): Session[] => sessions.list().sessions, polling).toEqual([]);
+
+    expect(await sessions.snapshot({ workspaceId: context.workspaceId, sessionId })).toMatchObject({
+      reason: "ended",
+      explicit: false,
+    });
+  },
+);
+
+test("a known rejection retains an uncertain recording cleanup result after ending the server", async (): Promise<void> => {
+  const context: Fixture = await fixture();
+  const { creating, reply, sessionId, directory } = await holdSuccessfulCreation(context);
+  const message: string = "tmux configuration failed; recording cleanup failed";
+
+  reply.forward({
+    type: "reply",
+    reply: {
+      id: record(reply.value.reply).id,
+      outcome: "unknown",
+      result: { sessionId },
+      error: { code: recorderStartupCheckFailed, message },
+    },
+  });
+
+  await expect(
+    creating.catch((error: unknown): Reply => errorReply("create", error)),
+  ).resolves.toMatchObject({
+    outcome: "unknown",
+    result: { sessionId },
+    error: { code: "unsupported", message },
+  });
+
+  expect(context.agent.sessions.list().sessions).toEqual([]);
+  await expect(access(directory)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+// Renaming the Unix socket makes the real kill fail while the original pane remains observable.
+test.skipIf(process.platform === "win32")(
+  "a rejected startup reports unknown and the session ID when its live pane cannot be cleaned up",
+  async (): Promise<void> => {
+    const context: Fixture = await fixture();
+    const { creating, reply, sessionId, directory } = await holdSuccessfulCreation(context);
+    const socket: string = join(directory, "tmux.sock");
+    const pane: string[] = ["display-message", "-p", "#{pane_id} #{pane_pid} #{pane_dead}"];
+    const before: string = await tmux(socket, pane);
+    const kill: typeof terminalNode.killTerminalServer = terminalNode.killTerminalServer;
+
+    const killFailure: MockInstance<typeof kill> = vi
+      .spyOn(terminalNode, "killTerminalServer")
+      .mockImplementation(async (target: string, signal: AbortSignal): ReturnType<typeof kill> => {
+        if (target !== socket) {
+          return kill(target, signal);
+        }
+
+        await rename(socket, socket + ".held");
+        try {
+          return await kill(target, signal);
+        } finally {
+          await rename(socket + ".held", socket);
+        }
+      });
+
+    try {
+      reply.forward(failedReply(reply, recorderStartupCheckFailed, "tmux configuration failed"));
+
+      await expect(
+        creating.catch((error: unknown): Reply => errorReply("create", error)),
+      ).resolves.toMatchObject({
+        outcome: "unknown",
+        result: { sessionId },
+        error: {
+          code: "unsupported",
+          message: expect.stringMatching(/^tmux configuration failed; terminal cleanup failed:/),
+        },
+      });
+
+      expect(
+        context.agent.sessions.list().sessions.map((session: Session): string => session.id),
+      ).toEqual([sessionId]);
+
+      expect(await tmux(socket, pane)).toBe(before);
+    } finally {
+      killFailure.mockRestore();
+    }
+  },
+);
+
 test.skipIf(process.platform === "win32")(
   "closing reports the directory failure of a cancelled creation still awaiting confirmation",
   async (): Promise<void> => {
@@ -1336,6 +1602,23 @@ test("only the latest 64 sessions remain observable in removal order", async () 
     }
 
     expect(removed).toHaveLength(64);
+    const oldest: Target | undefined = removed.at(0);
+
+    if (!oldest) {
+      throw new Error("Expected the first removed session");
+    }
+
+    const deletedWorkspace: string = join(context.directory, "removed-workspace");
+
+    await mkdir(deletedWorkspace);
+    const { id: workspaceId } = await context.agent.metadata.add(deletedWorkspace);
+
+    await filesystem.rmdir(deletedWorkspace);
+
+    await expect(context.agent.sessions.create({ workspaceId }, context.signal)).rejects.toThrow();
+
+    expect(await context.agent.sessions.snapshot({ ...oldest })).toMatchObject({ reason: "ended" });
+
     try {
       await context.agent.sessions.end(createdFirst);
     } catch (error) {
@@ -1345,17 +1628,12 @@ test("only the latest 64 sessions remain observable in removal order", async () 
     }
 
     expect(removed.at(-1)).toEqual(createdFirst);
-    const [oldest, ...retained] = removed;
-
-    if (!oldest) {
-      throw new Error("Expected the first removed session");
-    }
 
     await expect(
       Promise.resolve().then(() => context.agent.sessions.wait({ ...oldest })),
     ).rejects.toMatchObject({ code: "not_found" });
 
-    for (const target of retained) {
+    for (const target of removed.slice(1)) {
       expect(await context.agent.sessions.wait({ ...target })).toMatchObject({
         reason: "ended",
         explicit: true,
@@ -1469,35 +1747,627 @@ test("periodic cleanup preserves a delayed final screen after recovery confirmat
   );
 });
 
-// Windows creation cancellation drains recorder output before pane inspection.
-test.skipIf(process.platform === "win32")(
-  "failed-creation removal keeps the real final screen when it arrives after pane facts",
-  async () => {
-    const context = await fixture();
-    const confirmation = holdReply(context.pipes, "create");
+test(
+  "an exiting recorder cannot invalidate creation waiting for its replacement",
+  async (): Promise<void> => {
+    const context: Fixture = await fixture();
+    const sessions: Agent["sessions"] = context.agent.sessions;
 
-    const creating = context.agent.sessions.create(
-      { workspaceId: context.workspaceId, command: endingCommand(7) },
+    const original: Session = await sessions.create(
+      { workspaceId: context.workspaceId },
       context.signal,
     );
 
-    const rejected = expect(creating).rejects.toMatchObject({
-      code: "timeout",
-      outcome: "unknown",
+    const confirmation: Promise<RecorderPacket> = holdReply(context.pipes, "snapshot");
+
+    const snapshot: Promise<SnapshotResult> = sessions.snapshot({
+      workspaceId: context.workspaceId,
+      sessionId: original.id,
     });
 
-    const reply = await confirmation;
+    const previousReply: RecorderPacket = await confirmation;
+
+    process.kill(recorderPid(context.agent), "SIGKILL");
+    await expect.poll((): boolean => sessions.recorder.available, polling).toBe(false);
+
+    const creating: Promise<Session | Reply> = sessions
+      .create({ workspaceId: context.workspaceId }, context.signal)
+      .catch((error: unknown): Reply => errorReply("create", error));
+
+    await expect.poll((): Session[] => sessions.list().sessions, polling).toHaveLength(2);
+
+    if (process.platform === "win32") {
+      // Windows cancels timed-out creations, so let the replacement complete this one.
+      previousReply.forward();
+      await snapshot;
+
+      expect(await creating).toMatchObject({
+        state: "running",
+        webStatus: "available",
+        historyGap: false,
+      });
+
+      return;
+    }
+
+    const nextRequest: ReturnType<typeof packetEvent> = packetEvent();
+
+    context.pipes.input = (packet: RecorderPacket): void => {
+      if (packet.type === "create") {
+        nextRequest.receive(packet);
+      } else {
+        packet.forward();
+      }
+    };
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let pending: RecorderPacket;
+
+    try {
+      previousReply.forward();
+      await snapshot;
+      pending = await nextRequest.received;
+      await vi.advanceTimersByTimeAsync(limits.interactionTimeout);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    try {
+      expect(await creating).toMatchObject({
+        outcome: "unknown",
+        result: { sessionId: pending.sessionId },
+      });
+
+      expect(sessions.list().sessions).toContainEqual(
+        expect.objectContaining({
+          id: pending.sessionId,
+          state: "starting",
+          historyGap: false,
+        }),
+      );
+    } catch (error) {
+      pending.discard();
+      throw error;
+    }
+
+    pending.forward();
+
+    await expect
+      .poll((): Session[] => sessions.list().sessions, polling)
+      .toContainEqual(expect.objectContaining({ id: pending.sessionId, state: "running" }));
+  },
+  polling.timeout * 2,
+);
+
+test.skipIf(process.platform === "win32")(
+  "a recorder exit with the configuration still unclaimed and no server confirms launch failed",
+  async (): Promise<void> => {
+    const context: Fixture = await fixture();
+    const { agent, pipes, workspaceId } = context;
+    const pending: Promise<RecorderPacket> = holdCreateRequest(pipes);
+
+    const creation: Promise<Session | Reply> = agent.sessions
+      .create({ workspaceId }, context.signal)
+      .catch((error: unknown): Reply => errorReply("create", error));
+
+    const request: RecorderPacket = await pending;
+    const sessionId: string = string(request.sessionId);
+    const recorder: number = recorderPid(agent);
+
+    process.kill(recorder, "SIGSTOP");
+    request.forward();
+    process.kill(recorder, "SIGKILL");
+    const result: Session | Reply = await creation;
+
+    expect(result).toMatchObject({
+      outcome: "failed",
+      error: { code: "recording_unavailable", message: expect.stringContaining("SIGKILL") },
+    });
+
+    expect(result).not.toHaveProperty("result");
+    expect(agent.sessions.list().sessions).toEqual([]);
+
+    await expect(
+      agent.dispatch("sessions.snapshot", { workspaceId, sessionId }, context.signal),
+    ).rejects.toMatchObject({ code: "not_found" });
+  },
+);
+
+test("a direct pre-launch failure reports the recorder diagnosis once", async (): Promise<void> => {
+  const { agent, pipes, workspaceId, signal, directory }: Fixture = await fixture();
+  const pending: Promise<RecorderPacket> = holdCreateRequest(pipes);
+  const confirmation: Promise<RecorderPacket> = holdReply(pipes, "create");
+  const creating: Promise<Session> = agent.sessions.create({ workspaceId }, signal);
+  const request: RecorderPacket = await pending;
+
+  request.forward({ ...request.value, workspacePath: join(directory, "absent") });
+  const reply: RecorderPacket = await confirmation;
+  const failure: Record<string, unknown> = record(reply.value.reply);
+
+  expect(failure.outcome).toBe("failed");
+  const diagnosis: Record<string, unknown> = record(failure.error);
+
+  reply.forward();
+
+  await expect(creating).rejects.toMatchObject({
+    outcome: "failed",
+    code: diagnosis.code,
+    message: diagnosis.message,
+  });
+});
+
+test.skipIf(process.platform === "win32")(
+  "a pre-launch failure during failed inspection settles the timeout with the recorder diagnosis",
+  async (): Promise<void> => {
+    const context: Fixture = await fixture();
+    const { agent, pipes, workspaceId } = context;
+    const pending: Promise<RecorderPacket> = holdCreateRequest(pipes);
+    const confirmation: Promise<RecorderPacket> = holdReply(pipes, "create");
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    onTestFinished((): void => {
+      vi.useRealTimers();
+    });
+
+    const creation: Promise<Session | Reply> = agent.sessions
+      .create({ workspaceId }, context.signal)
+      .catch((error: unknown): Reply => errorReply("create", error));
+
+    const request: RecorderPacket = await pending;
+    const sessionId: string = string(request.sessionId);
+    const { pendingConfig } = sessionFiles(join(agent.config.runDir, sessionId));
+
+    await filesystem.rm(pendingConfig);
+    request.forward();
+    const reply: RecorderPacket = await confirmation;
+
+    expect(reply.value.reply).toMatchObject({ outcome: "failed", error: { code: "not_found" } });
+    const reason: string = string(record(record(reply.value.reply).error).message);
+    const inspect: typeof tmux = terminalNode.tmux;
+
+    const inspection: MockInstance<typeof tmux> = vi
+      .spyOn(terminalNode, "tmux")
+      .mockImplementationOnce(async (...args: Parameters<typeof tmux>): Promise<string> => {
+        reply.forward();
+
+        return inspect(...args);
+      });
+
+    try {
+      await vi.advanceTimersByTimeAsync(limits.interactionTimeout);
+      const result: Session | Reply = await creation;
+
+      expect(result).toMatchObject({
+        outcome: "failed",
+        error: { code: "timeout", message: expect.stringContaining(reason) },
+      });
+
+      expect(result).toMatchObject({
+        error: { message: expect.stringContaining("terminal inspection failed") },
+      });
+
+      expect(result).not.toHaveProperty("result");
+      expect(agent.sessions.list().sessions).toEqual([]);
+
+      await expect(
+        agent.dispatch("sessions.snapshot", { workspaceId, sessionId }, context.signal),
+      ).rejects.toMatchObject({ code: "not_found" });
+    } finally {
+      inspection.mockRestore();
+    }
+  },
+);
+
+test.skipIf(process.platform === "win32").each(["inspection", "end"] as const)(
+  "a late rejection before launch releases the registration during %s without an exit result",
+  async (cleanup: "inspection" | "end"): Promise<void> => {
+    const context: Fixture = await fixture();
+    const sessions: Agent["sessions"] = context.agent.sessions;
+    const workspacePath: string = join(context.directory, "workspace");
+
+    await mkdir(workspacePath);
+    const workspaceId: string = (await context.agent.metadata.add(workspacePath)).id;
+
+    await filesystem.rename(workspacePath, join(context.directory, "moved"));
+    const confirmation: Promise<RecorderPacket> = holdReply(context.pipes, "create");
+    let reply: RecorderPacket;
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const creating: Promise<Session> = sessions.create({ workspaceId }, context.signal);
+
+      reply = await confirmation;
+      expect(reply.value.reply).toMatchObject({ outcome: "failed", error: { code: "not_found" } });
+
+      const timeout: Promise<void> = expect(creating).rejects.toMatchObject({
+        outcome: "unknown",
+        result: { sessionId: reply.sessionId },
+      });
+
+      await vi.advanceTimersByTimeAsync(limits.interactionTimeout);
+      await timeout;
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(sessions.list().sessions).toMatchObject([{ id: reply.sessionId, state: "starting" }]);
+    const target: Target = { workspaceId, sessionId: string(reply.sessionId) };
+
+    if (cleanup === "end") {
+      const requested: Promise<RecorderPacket> = observeEndRequest(context.pipes, target.sessionId);
+      const endReply: Promise<RecorderPacket> = holdReply(context.pipes, "end");
+      const ending: Promise<{ ended: true }> = sessions.end(target);
+
+      await requested;
+
+      const snapshot: Promise<void> = expect(
+        sessions.snapshot({ ...target }),
+      ).rejects.toMatchObject({
+        code: "not_found",
+      });
+
+      const waiting: Promise<void> = expect(sessions.wait({ ...target })).rejects.toMatchObject({
+        code: "not_found",
+      });
+
+      reply.forward();
+      (await endReply).forward();
+      await Promise.all([ending, snapshot, waiting]);
+    } else {
+      reply.forward();
+    }
+
+    await expect.poll((): Session[] => sessions.list().sessions, polling).toEqual([]);
+
+    await expect(
+      context.agent.dispatch("sessions.wait", { ...target }, context.signal),
+    ).rejects.toMatchObject({ code: "not_found" });
+  },
+  polling.timeout * 2,
+);
+
+test.runIf(process.platform === "win32")(
+  "a pre-launch failure received during cancellation releases the empty Windows server",
+  async (): Promise<void> => {
+    const context: Fixture = await fixture();
+    const { agent, pipes, workspaceId } = context;
+    const confirmation: Promise<RecorderPacket> = holdReply(pipes, "create");
+
+    // Keep the prestarted server's working directory but prevent the control client from spawning.
+    pipes.input = (packet: RecorderPacket): void => {
+      if (packet.type === "create") {
+        packet.forward({ ...packet.value, workspacePath: join(context.directory, "absent") });
+      } else {
+        packet.forward();
+      }
+    };
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    onTestFinished((): void => {
+      vi.useRealTimers();
+    });
+
+    const creating: Promise<Session | Reply> = agent.sessions
+      .create({ workspaceId }, context.signal)
+      .catch((error: unknown): Reply => errorReply("create", error));
+
+    const reply: RecorderPacket = await confirmation;
+    const sessionId: string = string(reply.sessionId);
+
+    expect(reply.value.reply).toMatchObject({ outcome: "failed" });
+    const reason: string = string(record(record(reply.value.reply).error).message);
+
+    pipes.input = (packet: RecorderPacket): void => {
+      if (packet.type === "cancelCreate") {
+        reply.forward();
+      }
+
+      packet.forward();
+    };
+
+    await vi.advanceTimersByTimeAsync(limits.interactionTimeout);
+    const result: Session | Reply = await creating;
+
+    expect(result).toMatchObject({
+      outcome: "failed",
+      error: { code: "timeout", message: expect.stringContaining(reason) },
+    });
+
+    expect(result).not.toHaveProperty("result");
+    expect(agent.sessions.list().sessions).toEqual([]);
+
+    await expect(
+      agent.dispatch("sessions.snapshot", { workspaceId, sessionId }, context.signal),
+    ).rejects.toMatchObject({ code: "not_found" });
+
+    expect(await filesystem.readdir(join(context.directory, "run"))).toEqual([]);
+  },
+);
+
+test.skipIf(process.platform === "win32").each(["reply", "late reply", "recorder exit"] as const)(
+  "a stopped tmux server releases an uncertain creation after a %s",
+  async (settlement: "reply" | "late reply" | "recorder exit"): Promise<void> => {
+    const context: Fixture = await fixture();
+    const sessions: Agent["sessions"] = context.agent.sessions;
+    const confirmation: Promise<RecorderPacket> = holdReply(context.pipes, "create");
+
+    if (settlement === "late reply") {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+      onTestFinished((): void => {
+        vi.useRealTimers();
+      });
+    }
+
+    const creating: Promise<Session | Reply> = sessions
+      .create({ workspaceId: context.workspaceId }, context.signal)
+      .catch((error: unknown): Reply => errorReply("create", error));
+
+    const reply: RecorderPacket = await confirmation;
 
     if (!reply.sessionId) {
       throw new Error("Expected the creation identity");
     }
 
-    const target = { workspaceId: context.workspaceId, sessionId: reply.sessionId };
-    const held = holdEnd(context.pipes, target.sessionId);
-    const removalRequested = observeEndRequest(context.pipes, target.sessionId);
+    const socket: string = join(context.directory, "run", reply.sessionId, "tmux.sock");
+
+    await tmux(socket, ["kill-server"]);
+
+    await expect
+      .poll(async ({ signal }: { signal: AbortSignal }): Promise<boolean> => {
+        try {
+          await tmux(socket, ["list-panes"], { deadline: signal });
+
+          return false;
+        } catch (error) {
+          if (tmuxServerMissing(error, { socketExpected: true })) {
+            return true;
+          }
+
+          throw error;
+        }
+      }, polling)
+      .toBe(true);
+
+    if (settlement === "late reply") {
+      await vi.advanceTimersByTimeAsync(limits.interactionTimeout);
+      vi.useRealTimers();
+      expect(await creating).toMatchObject({ outcome: "unknown" });
+      expect(sessions.list().sessions).toMatchObject([{ id: reply.sessionId, state: "starting" }]);
+    }
+
+    if (settlement === "recorder exit") {
+      reply.discard();
+      process.kill(recorderPid(context.agent), "SIGKILL");
+    } else {
+      reply.forward({
+        type: "reply",
+        reply: {
+          id: record(reply.value.reply).id,
+          outcome: "unknown",
+          error: { code: "io_error", message: "Creation could not be confirmed" },
+          result: { sessionId: reply.sessionId },
+        },
+      });
+    }
+
+    expect(await creating).toMatchObject({
+      outcome: "unknown",
+      result: { sessionId: reply.sessionId },
+    });
+
+    await expect.poll((): Session[] => sessions.list().sessions, polling).toEqual([]);
+
+    expect(
+      await sessions.snapshot({ workspaceId: context.workspaceId, sessionId: reply.sessionId }),
+    ).toMatchObject({ reason: "ended", explicit: false });
+  },
+  polling.timeout * 2,
+);
+
+const startupEvidence = [
+  { description: "startup rejection", action: "reject" },
+  { description: "late success", action: "confirm-after-timeout" },
+  { description: "late rejection", action: "reject-after-timeout" },
+  { description: "program status without a reply", action: "report-status" },
+  {
+    description: "recorder exit without a reply or remaining configuration",
+    action: "kill-recorder",
+    configuration: "remove",
+  },
+  {
+    description: "recorder exit with a recreated pending configuration",
+    action: "kill-recorder",
+    configuration: "recreate-pending",
+  },
+] as const;
+
+for (const scenario of startupEvidence) {
+  const title: string = `${scenario.description} keeps a live pane registered when the established socket disappears`;
+
+  test.skipIf(process.platform === "win32")(title, async (): Promise<void> => {
+    const context: Fixture = await fixture();
+    const sessions: Agent["sessions"] = context.agent.sessions;
+    const confirmation: Promise<RecorderPacket> = holdReply(context.pipes, "create");
+
+    const command: string | undefined =
+      scenario.action === "report-status"
+        ? 'printf "\x1b]7501;state=done:msg=TUFUQ0hFRCBSRUNFSVBU\x07"; read input'
+        : undefined;
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    onTestFinished((): void => {
+      vi.useRealTimers();
+    });
+
+    const creating: Promise<Session> = sessions.create(
+      { workspaceId: context.workspaceId, command },
+      context.signal,
+    );
+
+    const reply: RecorderPacket = await confirmation;
+
+    if (!reply.sessionId) {
+      throw new Error("Expected the creation identity");
+    }
+
+    const target: Target = { workspaceId: context.workspaceId, sessionId: reply.sessionId };
+
+    const { socket, config, pendingConfig }: ReturnType<typeof sessionFiles> = sessionFiles(
+      join(context.directory, "run", target.sessionId),
+    );
+
+    const moved: string = join(context.directory, "moved.sock");
+
+    await filesystem.rename(socket, moved);
+    try {
+      const rejected: Promise<void> = expect(creating).rejects.toMatchObject({
+        code: scenario.action === "reject" ? "unsupported" : "timeout",
+        outcome: "unknown",
+        result: { sessionId: target.sessionId },
+      });
+
+      if (scenario.action === "reject") {
+        reply.forward(failedReply(reply, recorderStartupCheckFailed, "tmux configuration failed"));
+      } else {
+        await vi.advanceTimersByTimeAsync(limits.interactionTimeout);
+      }
+
+      vi.useRealTimers();
+      await rejected;
+
+      if (scenario.action === "confirm-after-timeout") {
+        expect(reply.value.reply).toMatchObject({ outcome: "succeeded" });
+        reply.forward();
+      } else if (scenario.action === "reject-after-timeout") {
+        reply.forward(failedReply(reply, recorderStartupCheckFailed, "tmux configuration failed"));
+      } else if (scenario.action === "report-status") {
+        reply.discard();
+
+        await expect
+          .poll((): Session[] => sessions.list().sessions, polling)
+          .toMatchObject([{ programStatus: { records: 1 } }]);
+      } else if (scenario.action === "kill-recorder") {
+        if (scenario.configuration === "remove") {
+          await filesystem.rm(config);
+        } else {
+          await filesystem.copyFile(config, pendingConfig);
+        }
+
+        reply.discard();
+        process.kill(recorderPid(context.agent), "SIGKILL");
+        await expect.poll((): number | undefined => sessions.recorder.pid, polling).toBeUndefined();
+      }
+
+      await sessions.recorder.close();
+      await expect(sessions.end(target)).rejects.toMatchObject({ code: "command_failed" });
+      expect(sessions.list().sessions).toMatchObject([{ id: target.sessionId, state: "starting" }]);
+
+      await expect(
+        context.agent.dispatch("sessions.snapshot", { ...target }, context.signal),
+      ).rejects.toMatchObject({
+        code: "recording_unavailable",
+      });
+
+      expect(await tmux(moved, ["display-message", "-p", "#{pane_dead}"])).toBe("0\n");
+    } finally {
+      if (sessions.list().sessions.length) {
+        await filesystem.rename(moved, socket);
+      } else {
+        await tmux(moved, ["kill-server"]);
+      }
+    }
+
+    await sessions.end(target);
+    expect(sessions.list().sessions).toEqual([]);
+  });
+}
+
+// Windows creation cancellation drains recorder output before pane inspection.
+test.skipIf(process.platform === "win32")(
+  "a creation timeout includes a startup rejection received during cleanup",
+  async (): Promise<void> => {
+    const context: Fixture = await fixture();
+    const exitCode: number = 17;
+    const diagnostic: string = "tmux configuration failed";
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { creating, reply, sessionId } = await holdSuccessfulCreation(
+        context,
+        endingCommand(exitCode),
+      );
+
+      const heldEnd: ReturnType<typeof holdEnd> = holdEnd(context.pipes, sessionId);
+      const cleanupRequested: Promise<RecorderPacket> = observeEndRequest(context.pipes, sessionId);
+
+      await writeFile(join(context.directory, "go"), "go");
+      await heldEnd.received;
+
+      const creationFailure: Promise<void> = expect(creating).rejects.toMatchObject({
+        code: "timeout",
+        outcome: "unknown",
+        result: { sessionId },
+        message: `Recorder did not acknowledge the operation; terminal startup rejected: ${diagnostic}`,
+      });
+
+      await vi.advanceTimersByTimeAsync(limits.interactionTimeout);
+      await cleanupRequested;
+      reply.forward(failedReply(reply, recorderStartupCheckFailed, diagnostic));
+      heldEnd.release();
+      await creationFailure;
+
+      expect(context.agent.sessions.list().sessions).toEqual([]);
+
+      expect(
+        await context.agent.sessions.snapshot({ workspaceId: context.workspaceId, sessionId }),
+      ).toMatchObject({ reason: "ended", exitCode, explicit: false });
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+const creationCleanup = ["successful cleanup", "tmux failure", "directory failure"] as const;
+
+test.skipIf(process.platform === "win32").each(creationCleanup)(
+  "a lost creation reply keeps its diagnosis, ID and delayed final screen after %s",
+  async (cleanup: (typeof creationCleanup)[number]): Promise<void> => {
+    const context: Fixture = await fixture();
+    const confirmation: Promise<RecorderPacket> = holdReply(context.pipes, "create");
+
+    const creating: Promise<Session | Reply> = context.agent.sessions
+      .create({ workspaceId: context.workspaceId, command: endingCommand(7) }, context.signal)
+      .catch((error: unknown): Reply => errorReply("create", error));
+
+    const reply: RecorderPacket = await confirmation;
+
+    if (!reply.sessionId) {
+      throw new Error("Expected the creation identity");
+    }
+
+    const target: Target = { workspaceId: context.workspaceId, sessionId: reply.sessionId };
+    const held: ReturnType<typeof holdEnd> = holdEnd(context.pipes, target.sessionId);
+
+    const removalRequested: Promise<RecorderPacket> = observeEndRequest(
+      context.pipes,
+      target.sessionId,
+    );
+
+    const directory: string = join(context.directory, "run", target.sessionId);
+    const removalError: Error = new Error("Could not remove the terminal directory");
+
+    if (cleanup === "tmux failure") {
+      transport.failedSocket = join(directory, "tmux.sock");
+    } else if (cleanup === "directory failure") {
+      rejectDirectoryRemovals(new Map([[directory, removalError]]));
+    }
 
     await writeFile(join(context.directory, "go"), "go");
-    const ended = await held.received;
+    const ended: RecorderPacket = await held.received;
 
     reply.forward({
       type: "reply",
@@ -1509,6 +2379,15 @@ test.skipIf(process.platform === "win32")(
     });
 
     await removalRequested;
+    const concurrent: Promise<void>[] = [];
+
+    if (cleanup === "directory failure") {
+      concurrent.push(
+        expect(context.agent.sessions.end(target)).rejects.toBe(removalError),
+        expect(context.agent.sessions.close()).rejects.toMatchObject({ errors: [removalError] }),
+      );
+    }
+
     held.deliverEnd();
 
     expect(await context.agent.sessions.snapshot({ ...target, attrs: true })).toEqual(
@@ -1516,8 +2395,43 @@ test.skipIf(process.platform === "win32")(
     );
 
     held.release();
-    await rejected;
+    const creation: Session | Reply = await creating;
+
+    expect(creation).toMatchObject({
+      outcome: "unknown",
+      result: { sessionId: target.sessionId },
+      error: {
+        code: "timeout",
+        message: expect.stringContaining("Creation confirmation was lost"),
+      },
+    });
+
+    if (cleanup === "tmux failure") {
+      expect(creation).toMatchObject({
+        error: {
+          message: expect.stringContaining("Controlled terminal termination transport failure"),
+        },
+      });
+
+      expect(context.agent.sessions.list().sessions).toMatchObject([
+        { id: target.sessionId, webStatus: "unavailable" },
+      ]);
+
+      transport.failedSocket = undefined;
+      await context.agent.sessions.end(target);
+    } else if (cleanup === "directory failure") {
+      await Promise.all(concurrent);
+
+      expect(creation).toMatchObject({
+        error: { message: expect.stringContaining(removalError.message) },
+      });
+    }
+
     expect(context.agent.sessions.list().sessions).toEqual([]);
+
+    expect(await context.agent.sessions.snapshot({ ...target, attrs: true })).toEqual(
+      ended.value.result,
+    );
   },
 );
 
@@ -1725,6 +2639,26 @@ test("recovery in flight is retired by normal agent shutdown without replacing i
     reason: "ended",
     explicit: true,
   });
+});
+
+test("a creation rejected by the recorder backlog releases its unsubmitted registration", async (): Promise<void> => {
+  const context: Fixture = await fixture();
+  const target: Target = await createEnding(context);
+  const resume: () => Promise<void> = await fillRecorderBacklog(context, target);
+  const sessions: Agent["sessions"] = context.agent.sessions;
+
+  try {
+    await expect(
+      sessions.create({ workspaceId: context.workspaceId }, context.signal),
+    ).rejects.toMatchObject({ code: "limit_exceeded" });
+
+    expect(sessions.list().sessions).toMatchObject([{ id: target.sessionId }]);
+    expect(await filesystem.readdir(join(context.directory, "run"))).toEqual([target.sessionId]);
+  } finally {
+    await resume();
+  }
+
+  expect(await sessions.snapshot({ ...target })).toMatchObject({ reason: "full" });
 });
 
 test("an end rejected by the real IPC backlog preserves the live program and its natural screen", async () => {

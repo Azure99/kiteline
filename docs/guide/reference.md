@@ -97,7 +97,7 @@ Linux 和 macOS 的命令入口是 `/usr/local/bin/kiteline-agent`；用 `sudo` 
 
 Kiteline 终端带有 `KITELINE_WORKSPACE_ID` 和 `KITELINE_SESSION_ID`，显式选项优先。本机 create 和会话操作默认使用工作区，snapshot/wait 还默认使用会话；远程 `kiteline` 从当前目录 `.kiteline.json` 读取默认目标，见 [CLI 指南](cli.md#选择目标)。
 
-会话已确认结束后，wait/snapshot 可返回 `ended`，包含 `exitCode`（未知时为 null）、`explicit`，以及可选的终屏和 `snapshotError` 诊断。显式结束的终屏可能缺少录制停止后写出的最后输出；正常显式结束不带 `snapshotError`。若结束前无法确认已读完录制输出，已有画面也会附带 `snapshotError`，提示末尾可能不全。`explicit=true` 表示程序仍在运行时被明确结束，`false` 表示未确认是运行中被明确结束，包括自然退出和结束原因未知；不能根据退出码是否为空推断。没有终屏时文本在 stderr 标记 `snapshot=unavailable`。agent 按会话移出列表的顺序在内存保留最近 64 条结束结果，没有期限，重启丢失。每条 UTF-8 JSON 上限为 512 KiB。画面过大时从顶部丢弃整行，以 `screenOmitted` 表示行数。只保留终屏，不保留滚屏；有效 `--tail` 不改变结果，`--attrs` 请求保留的样式。终屏按同一份带样式结果的大小裁剪，不带 `--attrs` 也只返回已保留的行。要完整输出，请让命令写入工作区文件。`not_found` 不证明底层程序已经退出。
+会话已确认结束后，wait/snapshot 可返回 `ended`，包含 `exitCode`（未知时为 null）、`explicit`，以及可选的终屏和 `snapshotError` 诊断。显式结束的终屏可能缺少录制停止后写出的最后输出；正常显式结束不带 `snapshotError`。若结束前无法确认已读完录制输出，已有画面也会附带 `snapshotError`，提示末尾可能不全。`explicit=true` 表示程序仍在运行时被明确结束，`false` 表示未确认是运行中被明确结束，包括自然退出和结束原因未知；不能根据退出码是否为空推断。没有终屏时文本在 stderr 标记 `snapshot=unavailable`。agent 按会话移出列表的顺序在内存保留最近 64 条结束结果，没有期限，重启丢失。确认程序从未启动时不占名额。每条 UTF-8 JSON 上限为 512 KiB。画面过大时从顶部丢弃整行，以 `screenOmitted` 表示行数。只保留终屏，不保留滚屏；有效 `--tail` 不改变结果，`--attrs` 请求保留的样式。终屏按同一份带样式结果的大小裁剪，不带 `--attrs` 也只返回已保留的行。要完整输出，请让命令写入工作区文件。`not_found` 不证明底层程序已经退出。
 
 管理调用成功退出 0，设备端失败（包括 `invalid_argument`）和部分结果退出 1，本地用法或配置错误退出 2，结果未确认退出 3。子命令的 `exitCode` 是结果数据，不是 CLI 的退出码。`--json` 在 stdout 输出 `{outcome,result}` 或 `{outcome,error,result?}`；文本错误在 stderr 使用 `outcome [code] message`。server 明确报告设备离线时，`terminal` 的读取和等待命令返回 `failed [offline]`、退出 1，并附核查命令。本机 IPC 连接失败也按 `offline` 报告。远程 CLI 与 server 之间的网络 I/O 故障保留原 I/O 错误；写请求已经发出但失去回执时仍返回 `unknown`、退出 3。创建已确认后的观察失败仍返回 `partial` 和会话信息。未确认结果附核查命令，先观察再决定是否重复。`recording_unavailable` 的处理见[记录不可用时](cli.md#记录不可用时)。
 
@@ -446,7 +446,9 @@ else
 fi
 ```
 
-`kill-server` 会结束会话中的程序；脚本只在确认 server 已不存在（`no server running`）时才删除会话目录。没有 `tmux.sock` 的会话目录可以直接删除。需要保留某个会话中的程序时，先用 `"$TMUX_BIN" -S <socket> attach-session -t kiteline` 附着进去处理，再执行脚本。
+`kill-server` 会结束会话中的程序。脚本只在确认 server 已不存在（`no server running`）时才删除会话目录。需要保留某个会话中的程序时，先用 `"$TMUX_BIN" -S <socket> attach-session -t kiteline` 附着进去处理，再执行脚本。
+
+如果缺少 `tmux.sock`，先保留目录。原 tmux server 可能仍在运行。Linux 上可通过进程命令行中的 `-S` 路径和运行账户核实对应的 tmux server，向确认无误的 server 发送 `SIGUSR1` 以重建 socket，再按上面的方法清理。无法确认 server 已退出时不要删除目录。
 
 Windows 上以项目用户在 PowerShell 中执行，删除运行目录中的会话目录：
 

@@ -27,14 +27,20 @@ tmux 使用会话目录下的私有配置，不加载用户的 tmux 配置或插
 
 Linux 和 macOS 上，agent 发送 `create` 前在私有目录内写入待使用的 tmux 配置。recorder 必须先在同一目录将它原子改名为正式配置，才能启动 tmux。这依赖双方独占会话目录，移交后不得重建同名待使用文件。
 
+如果请求没有提交，或 [recorder 回执](protocol.md#recorder-ipc)明确表示尚未启动 tmux 控制客户端，agent 跳过窗格查证，释放登记。Linux 和 macOS 上若已提交但没有收到回复，agent 仍须向 tmux 查证。只有负责本次创建的 recorder 已退出、输出已排空，且仍有待使用的配置而无正式配置和 socket，才能把查证时报告的路径缺失视为未启动。查证失败且仍无确切证据时保留登记。配置已移交后，单凭 socket 缺失无法区分从未启动和路径丢失。
+
+agent 按答复前已取得的证据结算。确认从未启动时返回 `failed`，保留原错误码并附上 recorder 提供的失败原因，不产生程序结束结果。已交付的结果不随迟到的回执改变。
+
 Shell 的选择和执行参数见 [agent 配置文件](../guide/reference.md#agent-配置文件)；Windows 由 agent 先启动空的 tmux server，见[平台实现](platforms.md#windows)。
 
 ### 创建结果不确定时
 
-- recorder 在应答前失败或退出：agent 在私有 socket 上执行 `list-panes -a` 查证。pane 存活则设为 `running`、记录不可用（可以恢复）；确认不存在且不会再出现时删除登记并返回失败；无法确认时保留 `starting`，返回带 `sessionId` 的结果未确认（见[结果语义](protocol.md#结果语义)）。
+- 创建期间 recorder 发生故障或退出，既未明确拒绝也不能排除启动时，agent 在私有 socket 上查证。pane 存活则设为 `running`，记录不可用，可以恢复。无法确认时保留 `starting`。确认 server 不存在且创建不会再到达时释放登记。释放后仍可能返回 [`unknown`](protocol.md#结果语义)，因为查证只能说明当前是否存在，不能排除命令已执行。
+- 创建结果未确认时，只要还有登记或结束结果，agent 就附上 `sessionId`。查证或清理失败的诊断附在原创建错误之后。并发结束和停机仍各自接收清理错误。
 - 调用方停止等待（RPC 取消、超时或控制连接断开）：agent 只停止等待，返回带 `sessionId` 的 `cancelled`、结果未确认，创建在后台继续。
-- Windows 上创建失败或 agent 停止时，agent 发送 `cancelCreate`。recorder 等该次创建的准备步骤结束、关闭已建立的部分后才应答；不应答时 agent 结束 recorder 的整个进程集合。此后不会有迟到的创建。agent 正常停止时，再等待尚未交付的创建确认，最后清理独立 tmux server 和 pane。
-- Linux 和 macOS 没有撤销步骤，失败后 tmux 会话仍可能出现。agent 定期查证记录不可用的会话：查证找到 pane（包括 dead pane）时确认创建已经到达，暂时缺失的结果本身不清除迟到创建的可能性；存活的 `starting` 会话变为 `running`，确认已结束且不会迟到的转入[结束清理](#存续与结束)。
+- 超时后，若 agent 在首次确认运行前收到[启动检查](#启动检查)的拒绝，即使查到活 pane 也按拒绝清理。仍在等待的创建方收到原超时错误和拒绝原因。若已确认运行，迟到的拒绝不会撤销成功或终止程序。
+- Windows 上创建失败时，如果已提交请求且不能排除启动，agent 发送 `cancelCreate`。recorder 等创建的准备步骤结束、关闭已建立的部分后才应答。得不到应答时，agent 结束 recorder 的整个进程集合。撤销只能防止今后启动，不能证明程序没有运行过。agent 正常停止时也会撤销创建，等待尚未交付的创建确认，最后清理独立 tmux server 和 pane。
+- Linux 和 macOS 上创建结果未知且未收到明确拒绝时不会自动撤销，tmux 会话仍可能出现。agent 定期查证记录不可用的会话：查证找到 pane（包括 dead pane）时确认创建已经到达，暂时缺失的结果本身不清除迟到创建的可能性；存活的 `starting` 会话变为 `running`，确认已结束且不会迟到的转入[结束清理](#存续与结束)。
 - 网页收到结果未确认时重新读取会话列表，按 `sessionId` 找回会话，从不自动重发创建。
 
 ### 存续与结束
@@ -59,7 +65,7 @@ agent 正常停止（包括停止或重启服务）时，`Agent.close()` 通过�
 
 不变量：
 
-- 会话表只在 agent 内存中。列表的 `starting` 和 `running` 表示登记阶段。程序退出后，agent 仍须确认 tmux server 已停止才能删除登记。录制中断、网页断线都不能证明 server 已停止。保留登记时的操作限制见[终端与工作区](../guide/reference.md#终端与工作区)。
+- 会话表只在 agent 内存中。列表的 `starting` 和 `running` 表示登记阶段。程序退出后，agent 仍须确认 tmux server 已停止才能删除登记。录制中断、网页断线或已建立的 socket 路径消失都不能证明 server 已停止。保留登记时的操作限制见[终端与工作区](../guide/reference.md#终端与工作区)。
 - 有会话的工作区不能移除（`workspaces.remove` 返回 `busy`）。
 - 网页收到 `ended` 或 `error` 帧，或显示通道断开时，立即停止该显示的新输入和尺寸上报，包括从这个终端视图发送的[多行撰写](#本地多行撰写)。只有当前显示在恢复就绪后接受输入；重连期间保留为只读的旧画面和尚未就绪的候选附着（见[恢复动作](#恢复动作)中的“重新连接”）都不接受。粘贴、辅助键和撰写在实际发送前再次确认目标仍是同一个可输入显示。
 - 已收到的输出按顺序写完后，显示才转为结束或出错状态；正常结束时关闭程序的鼠标模式，显示变为只读（`freezeMouse`、`retainReadonlyViewport`），仍可滚动、选择和复制，直到用户关闭它。
@@ -247,7 +253,7 @@ list 小摘要、完整 snapshot/wait 和超限规则见[程序当前记录](pro
 
 ### 启动检查
 
-tmux 缺少 `flow-control` 标志或配置出错时拒绝启动。启动核对失败的新建请求会清理该会话的 server 和程序；清理失败时返回 `unknown` 和会话 ID。恢复失败保留原程序。调用超时或调用者取消仍可能留下已创建的程序，按未知结果语义处理。
+tmux 缺少 `flow-control` 标志或配置出错时，recorder 拒绝本次启动。agent 清理新建会话的 server 和程序，清理成功也不改变[创建结果](protocol.md#结果语义)。恢复失败保留原程序。迟到的拒绝见[创建结果不确定时](#创建结果不确定时)。
 
 ### agent 异常退出后
 

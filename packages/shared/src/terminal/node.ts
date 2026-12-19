@@ -167,11 +167,20 @@ export async function writePendingTerminalConfig(options: CreateTerminal): Promi
   await writeFile(pendingConfig, terminalPreset(options), { mode: 0o600, flag: "wx" });
 }
 
-export function tmuxServerMissing(error: unknown) {
-  return (
-    error instanceof Error &&
-    /no server running|No such file or directory|Connection refused/.test(error.message)
-  );
+export function tmuxServerMissing(
+  error: unknown,
+  options: { socketExpected?: boolean } = {},
+): boolean {
+  if (!(error instanceof Error)) {
+    return false;
+  }
+
+  if (/^no server running on |\(Connection refused\)$/.test(error.message)) {
+    return true;
+  }
+
+  // A missing path is inconclusive once we know a POSIX server created its socket.
+  return !options.socketExpected && error.message.endsWith("(No such file or directory)");
 }
 
 class TmuxClientInterrupted extends AppError {

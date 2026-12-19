@@ -58,7 +58,7 @@ export class RecorderPipes {
 
   wrapInput(destination: Writable): Writable {
     const proxy = new Writable({
-      write: (chunk: Buffer, encoding, callback): void => {
+      write: (chunk: Buffer, _encoding: string, callback: (error?: Error | null) => void): void => {
         const value = record(JSON.parse(chunk.toString()));
         const type = string(value.type);
         const sessionId = typeof value.sessionId === "string" ? value.sessionId : undefined;
@@ -71,9 +71,9 @@ export class RecorderPipes {
           value,
           type,
           sessionId,
-          forward: (replacement): void => {
+          forward: (replacement?: Record<string, unknown>): void => {
             this.heldInputs.delete(packet);
-            destination.write(replacement ? JSON.stringify(replacement) + "\n" : chunk, encoding);
+            destination.write(replacement ? JSON.stringify(replacement) + "\n" : chunk);
           },
           discard: (): void => {
             this.heldInputs.delete(packet);

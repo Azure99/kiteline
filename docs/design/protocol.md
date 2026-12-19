@@ -38,7 +38,8 @@ RPC、文件写入和本机 IPC 返回 `Reply`，字段定义见 `packages/share
 - 控制连接在 RPC 返回前断开或被替换：server 返回 `unknown` 和 `offline`。
 - 包含 agent 成功结果的完整 `rpc.result` JSON 信封超过 `controlMessageBytes`：agent 返回 `unknown` 和 `limit_exceeded`，不返回结果正文；`sessions.snapshot` 和 `sessions.wait` 是例外，超限时返回 `failed` 和 `limit_exceeded`。包含非成功结果的完整信封超限时，agent 保留该结果的 `outcome`，同样返回 `limit_exceeded`。
 - 文件写入在 server 开始发送 `end` 后、尚未收到 agent 的 `result` 时通道失败；开始发送之前失败为 `failed`。收到 `result` 时保留其中的 `Reply`。
-- recorder 请求超时；recorder 退出时尚未结束的请求也是结果未确认，但 `snapshot` 和 `wait` 以 `failed` 结束。
+- recorder 请求超时，或 recorder 退出时仍在等待操作结果。退出时未完成的 `snapshot` 和 `wait` 以 `failed` 结束。创建请求由 agent 按[启动事实](terminal.md#创建)查证后答复。
+- [启动检查](terminal.md#启动检查)拒绝创建时，程序可能已经执行。`sessions.create` 的 `unknown`、`unsupported` 和 `result.sessionId` 三者同时出现，专指 agent 收到这类拒绝并直接答复创建方。
 - agent 或 recorder 发出的终止命令超时或被信号中断时，tmux 仍可能执行排队中的命令。如果无法确认终止结果，报告 `unknown`，并保留超时或信号诊断。
 - HTTP RPC 没有收到可解析的响应（网络中断、反向代理返回非 JSON 错误页）时，`rpcTraits.responseLoss` 为 `unknown` 的方法记为 `io_error` 和 `unknown`。其他非 GET、非 HEAD 请求也按此处理；打开数据通道的 POST 仅预约通道，不按此处理。本机命令行还要求请求已经触发 `finish`；发送前的连接失败不记为结果未确认。命令行错误分类见[终端与工作区参考](../guide/reference.md#终端与工作区)。
 - 文件写入收到 2xx 但回执不完整时，记为 `io_error` 和 `unknown`；HTTP RPC 收到的回复信封不完整时，`rpcTraits.responseLoss` 为 `unknown` 的方法记为 `io_error` 和 `unknown`，其他方法记为 `io_error` 和 `failed`。判定见 [`client.ts`](../../packages/shared/src/protocol/client.ts)。
@@ -321,5 +322,5 @@ agent 按需启动 recorder，并通过 `RecorderConfig` 传入配置；Windows 
 - **请求结果。** 需要回复的请求带 `id`，recorder 用 `reply` 返回 `Reply`。除 `redraw` 与 Windows 明确结束会话时的 `end` 外，agent 最多等待 `interactionTimeout`，超时按 `timeout` 和结果未确认处理。Windows `end` 的等待规则见[远程观察](terminal.md#远程观察)。recorder 退出时，等待中的 `snapshot` 和 `wait` 以 `failed/recording_unavailable` 结束，其余请求仍以 `recording_unavailable` 和结果未确认结束。
 - **附着数据。** 终端帧和输出按会话、附着路由到浏览器。普通输入、粘贴、尺寸和消费确认不等待独立回复；一次粘贴始终是一条消息，不能拆成普通输入。
 - **短命令。** snapshot/wait 直接读取 recorder model；`sessions.send` 和 `sessions.resize` 进入该会话的输入队列并返回独立回复，不创建附着。超大快照仅该次请求返回 `limit_exceeded`，不会使 recording 进入故障。
-- **创建。** Linux 和 macOS 的 `create` 请求需要先准备[会话配置](terminal.md#创建)。各平台在启动控制客户端后仍未确认创建结果时，recorder 用 `unknown` 返回控制故障。内部回执的 `recorder_startup_check_failed` 表示[启动检查](terminal.md#启动检查)拒绝创建。其他 `failed` 回执才表示尚未启动控制客户端。
+- **创建。** Linux 和 macOS 的 `create` 请求需要先准备[会话配置](terminal.md#创建)。各平台在启动控制客户端后仍未确认创建结果时，recorder 用 `unknown` 返回控制故障。内部回执的 `recorder_startup_check_failed` 表示[启动检查](terminal.md#启动检查)拒绝创建。其他 `failed` 回执才表示尚未启动控制客户端。agent 按原请求处理迟到的回复和 recorder 退出，见[创建结果不确定时](terminal.md#创建结果不确定时)。
 - **撤销创建。** `cancelCreate` 的成功回复表示所指向的创建不会再启动 tmux；得不到回复时，agent 停止整个 recorder。若 `end` 先于已受理的同会话创建启动，recorder 会取消并等该创建结算后才回复，避免 agent 释放 socket 后又启动程序。随后的查证规则见[会话生命周期](terminal.md#会话生命周期)。

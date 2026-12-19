@@ -30,6 +30,17 @@ interface Pending {
   timer?: NodeJS.Timeout;
   readOnly: boolean;
   onReply?: (reply: Reply) => void;
+  onRecorderExit?: () => void;
+}
+
+export interface ReplyObserver {
+  onSubmitted?: () => void;
+  onReply: (reply: Reply) => void;
+  onRecorderExit?: () => void;
+  afterTimeout?: {
+    until: Promise<unknown>;
+    onReply: (reply: Reply) => void;
+  };
 }
 
 interface Instance {
@@ -269,6 +280,7 @@ export class Recorder {
     console.error(reason);
     for (const pending of instance.pending.values()) {
       clearTimeout(pending.timer);
+      pending.onRecorderExit?.();
 
       pending.reject(
         pending.readOnly
@@ -283,8 +295,8 @@ export class Recorder {
     instance.finish();
   }
 
-  async request<T>(message: RecorderCall): Promise<T> {
-    return this.call<T>(await this.ensure(), message);
+  async request<T>(message: RecorderCall, observer?: ReplyObserver): Promise<T> {
+    return this.call<T>(await this.ensure(), message, undefined, observer);
   }
 
   async endSession(
@@ -373,13 +385,13 @@ export class Recorder {
     }
   }
 
-  create(message: CreateTerminal): Creation {
+  create(message: CreateTerminal, observer?: ReplyObserver): Creation {
     const instance = this.ensure();
     const id = randomUUID();
 
     return {
       result: instance.then((owner) =>
-        this.call<TerminalIdentity>(owner, { type: "create", ...message }, id),
+        this.call<TerminalIdentity>(owner, { type: "create", ...message }, id, observer),
       ),
       cancel: async () => {
         const owner = await instance.catch(() => undefined);
@@ -406,9 +418,8 @@ export class Recorder {
     instance: Instance,
     message: RecorderCall,
     id = randomUUID(),
-    callbacks?: {
+    callbacks?: ReplyObserver & {
       onTimeout?: () => Promise<void>;
-      onReply?: (reply: Reply) => void;
     },
   ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
@@ -426,7 +437,18 @@ export class Recorder {
                 return;
               }
 
-              instance.pending.delete(id);
+              // A timed-out create can still prove tmux started before the program ended.
+              if (callbacks?.afterTimeout) {
+                const pending: Map<string, Pending> = instance.pending;
+
+                request.onReply = callbacks.afterTimeout.onReply;
+
+                void callbacks.afterTimeout.until.then((): void => {
+                  pending.delete(id);
+                });
+              } else {
+                instance.pending.delete(id);
+              }
 
               reject(
                 new OperationError(
@@ -437,16 +459,19 @@ export class Recorder {
               );
             }, limits.interactionTimeout);
 
-      instance.pending.set(id, {
+      const request: Pending = {
         resolve: (value) => resolve(value as T),
         reject,
         timer,
         readOnly: message.type === "snapshot" || message.type === "wait",
         onReply: callbacks?.onReply,
-      });
+        onRecorderExit: callbacks?.onRecorderExit,
+      };
 
+      instance.pending.set(id, request);
       try {
         this.write(instance, { ...message, id } as RecorderRequest);
+        callbacks?.onSubmitted?.();
       } catch (error) {
         clearTimeout(timer);
         instance.pending.delete(id);
