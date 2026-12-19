@@ -25,6 +25,13 @@ tmux 使用会话目录下的私有配置，不加载用户的 tmux 配置或插
 - 以 `0700` 独占新建会话目录，已存在的目录从不复用。
 - 启动 tmux 之前以 `starting` 状态登记会话及创建时的 `historyLines`。确认创建成功后才变为 `running`。创建成功与记录是否可用分别判断，成功回执不能覆盖已经到达的录制故障。
 
+核实 pane 身份、`flow-control` 标志和存活订阅后，recorder 根据控制连接断开前收到的证据决定创建结果。读取分块不影响这项判断。
+
+- 查询回执或订阅通知已确认目标 pane 自然退出时，即使最后一次存活查询没有回执，创建仍成功，按[结束顺序](#存续与结束)交付终屏和退出码。
+- 尚未确认自然退出时，若已收到最后一次查询的完整成功回执，创建成功，另报一次录制故障。若缺少完整回执，则由 agent [查证](#创建结果不确定时)。
+
+与查询回执同次读到的配置错误仍会使[启动检查](#启动检查)拒绝创建。取消、命令失败和超时仍按各自的错误处理。
+
 Linux 和 macOS 上，agent 发送 `create` 前在私有目录内写入待使用的 tmux 配置。recorder 必须先在同一目录将它原子改名为正式配置，才能启动 tmux。这依赖双方独占会话目录，移交后不得重建同名待使用文件。
 
 如果请求没有提交，或 [recorder 回执](protocol.md#recorder-ipc)明确表示尚未启动 tmux 控制客户端，agent 跳过窗格查证，释放登记。Linux 和 macOS 上若已提交但没有收到回复，agent 仍须向 tmux 查证。只有负责本次创建的 recorder 已退出、输出已排空，且仍有待使用的配置而无正式配置和 socket，才能把查证时报告的路径缺失视为未启动。查证失败且仍无确切证据时保留登记。配置已移交后，单凭 socket 缺失无法区分从未启动和路径丢失。
@@ -76,7 +83,7 @@ recorder 由 agent 在第一次需要时启动，通过标准输入输出交换�
 
 ### 顺序与故障
 
-控制流中的 `%output`、`%layout-change` 和存活订阅按到达顺序进入同一个队列：输出写入模型，布局变化调整模型尺寸，存活变化触发结束。以下情况属于记录故障：控制客户端退出、tmux 命令超过应答期限、出现 `%pause`、`%continue`、`%extended-output` 或 `%exit`、出现意外的 pane 或布局、模型待解析的输出超过 `terminalModelPendingBytes`。记录故障时 recorder 关闭该会话的所有显示（`recording_unavailable`），agent 把会话标为记录不可用并设置 `historyGap`；tmux 中的程序不受影响。整个 recorder 退出时，只有尚未确认结束的会话按此处理。退出提示优先使用 agent 已获知的故障，否则显示实际退出码或信号。
+控制流中的 `%output`、`%layout-change` 和存活订阅按到达顺序进入同一个队列：输出写入模型，布局变化调整模型尺寸，存活变化触发结束。以下情况属于记录故障：尚未确认程序结束时控制客户端退出或出现 `%exit`、tmux 命令超过应答期限、出现 `%pause`、`%continue` 或 `%extended-output`、出现意外的 pane 或布局、模型待解析的输出超过 `terminalModelPendingBytes`。记录故障时 recorder 关闭该会话的所有显示（`recording_unavailable`），agent 把会话标为记录不可用并设置 `historyGap`；tmux 中的程序不受影响。整个 recorder 退出时，只有尚未确认结束的会话按此处理。退出提示优先使用 agent 已获知的故障，否则显示实际退出码或信号。
 
 tmux 是终端查询的唯一应答方：headless 模型的应答被丢弃，网页只转发 xterm.js 标记为用户输入的数据（`forwardUserInput`）。
 

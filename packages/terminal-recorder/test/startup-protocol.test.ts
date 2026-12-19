@@ -1,10 +1,19 @@
 import { EventEmitter } from "node:events";
+import { writeFile } from "node:fs/promises";
 import { PassThrough, Writable } from "node:stream";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { expect, onTestFinished, test, vi } from "vitest";
-import { recorderStartupCheckFailed, type TerminalSource } from "@kiteline/shared/protocol/ipc";
-import { writePendingTerminalConfig } from "@kiteline/shared/terminal/node";
+import { AppError, limits } from "@kiteline/shared/protocol";
+import {
+  recorderStartupCheckFailed,
+  type RecorderMessage,
+  type TerminalSource,
+} from "@kiteline/shared/protocol/ipc";
+import { sessionFiles, writePendingTerminalConfig } from "@kiteline/shared/terminal/node";
 import { Control } from "../src/control.js";
+import { modelLimits } from "../src/model.js";
+import { RecordedSession } from "../src/session.js";
 import { removeTerminalDirectory, terminalDirectory } from "./support/terminal.js";
 
 interface ReplayChild extends EventEmitter {
@@ -40,8 +49,25 @@ vi.mock("@kiteline/shared/windows/job", async (original) => {
   return { ...actual, spawnJob: processes.spawnJob };
 });
 
-async function fixture(chunks: readonly [string, ...string[]]): Promise<Control> {
+interface ReplayConnection {
+  stdin: Writable;
+  stdout: PassThrough;
+  close: () => void;
+}
+
+type ReplayReply = string | ((connection: ReplayConnection) => void);
+
+type Transcript = readonly [initial: string, ...replies: ReplayReply[]];
+
+interface Replay {
+  options: TerminalSource;
+  stdout: PassThrough;
+}
+
+async function prepareReplay(chunks: Transcript): Promise<Replay> {
   const directory = await terminalDirectory();
+
+  onTestFinished((): Promise<void> => removeTerminalDirectory(directory), 30_000);
   const [initial, ...replies] = chunks;
   const child = new EventEmitter();
   const stdout = new PassThrough();
@@ -58,7 +84,12 @@ async function fixture(chunks: readonly [string, ...string[]]): Promise<Control>
         return;
       }
 
-      stdout.write(response);
+      if (typeof response === "string") {
+        stdout.write(response);
+      } else {
+        response({ stdin, stdout, close: terminate });
+      }
+
       callback();
     },
   });
@@ -130,19 +161,379 @@ async function fixture(chunks: readonly [string, ...string[]]): Promise<Control>
     await writePendingTerminalConfig(options);
   }
 
-  const control = new Control(
+  return { options, stdout };
+}
+
+async function fixture(chunks: Transcript): Promise<Control> {
+  const { options }: Replay = await prepareReplay(chunks);
+
+  const control: Control = new Control(
     options,
     { output: () => {}, resize: () => {}, restore: () => {}, dead: () => {}, fault: () => {} },
     3000,
   );
 
-  onTestFinished(async () => {
-    await control.close();
-    await removeTerminalDirectory(directory);
-  }, 30_000);
+  onTestFinished((): Promise<void> => control.close(), 30_000);
 
   return control;
 }
+
+const identityAndFlags: Transcript = [
+  "%begin 1 1 0\n%0 @0\n%end 1 1 0\n",
+  "%begin 1 2 0\nflow-control\n%end 1 2 0\n",
+];
+
+const subscribed: string = "%begin 1 3 0\n%end 1 3 0\n";
+const startupChecks: Transcript = [...identityAndFlags, subscribed];
+const exitCode: number = 17;
+const deadPane: string = process.platform === "win32" ? "1" : `1 ${exitCode}`;
+const deathNotification: string = `%subscription-changed life $0 @0 0 %0 : ${deadPane}\n`;
+const lastOutput: string = "%output %0 LAST\n";
+const deadReply: string = `%begin 1 4 0\n${deadPane}\n%end 1 4 0\n`;
+const runningPane: string = process.platform === "win32" ? "0" : "0 ";
+const runningReply: string = `%begin 1 4 0\n${runningPane}\n%end 1 4 0\n`;
+
+interface SessionReplay {
+  session: RecordedSession;
+  stdout: PassThrough;
+  outcomes: RecorderMessage[];
+}
+
+async function prepareSession(chunks: Transcript): Promise<SessionReplay> {
+  const { options, stdout }: Replay = await prepareReplay(chunks);
+  const outcomes: RecorderMessage[] = [];
+
+  const session: RecordedSession = new RecordedSession(
+    options,
+    { terminalInputBytes: limits.dataChunkBytes },
+    (message: RecorderMessage): boolean => {
+      if (message.type === "ended" || message.type === "fault") {
+        outcomes.push(message);
+      }
+
+      return true;
+    },
+    () => {},
+  );
+
+  return { session, stdout, outcomes };
+}
+
+test.each([
+  {
+    scenario: "query reply and disconnect in one read",
+    reply: `${lastOutput}${deadReply}%exit\n`,
+  },
+  {
+    scenario: "disconnect after startup while the last output is still queued",
+    reply: `${lastOutput}${deadReply}`,
+    afterStart: "%exit\n",
+  },
+  {
+    scenario: "subscription notification and disconnect without the query reply",
+    reply: `${lastOutput}${deathNotification}%exit server exited unexpectedly\n`,
+  },
+  {
+    scenario: "stream closure after the notification",
+    reply({ stdout, close }: ReplayConnection): void {
+      stdout.write(`${lastOutput}${deathNotification}`);
+      close();
+    },
+  },
+  {
+    scenario: "broken query pipe before the last output and notification can be read",
+    reply({ stdin, stdout }: ReplayConnection): void {
+      stdin.destroy(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+
+      setImmediate((): void => {
+        stdout.write(`${lastOutput}${deathNotification}%exit\n`);
+      });
+    },
+  },
+  {
+    scenario: "broken query pipe after the notification",
+    reply({ stdin, stdout, close }: ReplayConnection): void {
+      stdout.write(`${lastOutput}${deathNotification}`);
+      stdin.destroy(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+      setImmediate(close);
+    },
+  },
+  {
+    scenario: "another write error before the last output and notification",
+    reply({ stdin, stdout }: ReplayConnection): void {
+      stdin.destroy(Object.assign(new Error("write EIO"), { code: "EIO" }));
+
+      setImmediate((): void => {
+        stdout.write(`${lastOutput}${deathNotification}%exit\n`);
+      });
+    },
+  },
+])(
+  "creation delivers one natural exit with the last screen: $scenario",
+  async ({ reply, afterStart }: { reply: ReplayReply; afterStart?: string }): Promise<void> => {
+    const { session, stdout, outcomes }: SessionReplay = await prepareSession([
+      ...startupChecks,
+      reply,
+    ]);
+
+    if (process.platform === "win32") {
+      const status: Buffer = Buffer.alloc(Uint32Array.BYTES_PER_ELEMENT);
+
+      status.writeUInt32LE(exitCode);
+      await writeFile(sessionFiles(dirname(session.options.socket)).paneExit, status);
+    }
+
+    const startAndCheckIdentity = async (): Promise<void> => {
+      await expect(session.start()).resolves.toMatchObject({ paneId: "%0", windowId: "@0" });
+    };
+
+    try {
+      if (afterStart) {
+        // Hold the model queue until the disconnect has reached the running session.
+        await session.model.ordered(async (): Promise<void> => {
+          await startAndCheckIdentity();
+          expect(outcomes).toHaveLength(0);
+          expect(session.control.signal.aborted).toBe(false);
+          stdout.write(afterStart);
+          expect(session.control.signal.aborted).toBe(true);
+        });
+      } else {
+        await startAndCheckIdentity();
+      }
+    } finally {
+      await session.close();
+    }
+
+    expect(outcomes).toMatchObject([
+      {
+        type: "ended",
+        result: {
+          explicit: false,
+          exitCode,
+          snapshot: { screen: expect.arrayContaining([expect.objectContaining({ text: "LAST" })]) },
+        },
+      },
+    ]);
+  },
+);
+
+test("a subscription reply and confirmed exit in one read suffice before the query", async (): Promise<void> => {
+  const control: Control = await fixture([
+    ...identityAndFlags,
+    `${subscribed}${deathNotification}%exit\n`,
+  ]);
+
+  await expect(control.start()).resolves.toMatchObject({ paneId: "%0", windowId: "@0" });
+});
+
+test("a notification before the subscription is confirmed cannot establish an exit", async (): Promise<void> => {
+  const control: Control = await fixture([
+    ...identityAndFlags,
+    `${deathNotification}${subscribed}%exit\n`,
+  ]);
+
+  await expect(control.start()).rejects.toThrow("Terminal recording interrupted: %exit");
+});
+
+test.each([
+  { scenario: "one read", reply: `${lastOutput}${runningReply}%exit\n` },
+  {
+    scenario: "adjacent reads",
+    reply({ stdout }: ReplayConnection): void {
+      stdout.write(`${lastOutput}${runningReply}`);
+      stdout.write("%exit\n");
+    },
+  },
+  {
+    scenario: "a write error after the disconnect while startup is settling",
+    reply({ stdin, stdout }: ReplayConnection): void {
+      stdout.write(`${lastOutput}${runningReply}%exit\n`);
+      stdin.emit("error", new Error("write EPIPE"));
+    },
+  },
+  {
+    scenario: "the last reply split just before its terminating newline",
+    reply({ stdout }: ReplayConnection): void {
+      stdout.write(`${lastOutput}${runningReply.trimEnd()}`);
+
+      setImmediate((): void => {
+        stdout.write("\n%exit\n");
+      });
+    },
+  },
+  {
+    scenario: "disconnect in the next turn after startup",
+    reply: `${lastOutput}${runningReply}`,
+    afterStart: "%exit\n",
+  },
+])(
+  "a complete reply for a running pane confirms creation before one fault: $scenario",
+  async ({ reply, afterStart }: { reply: ReplayReply; afterStart?: string }): Promise<void> => {
+    const { session, stdout, outcomes }: SessionReplay = await prepareSession([
+      ...startupChecks,
+      reply,
+    ]);
+
+    try {
+      await expect(session.start()).resolves.toMatchObject({ paneId: "%0", windowId: "@0" });
+      if (afterStart) {
+        await nextTurn();
+        stdout.write(afterStart);
+      }
+    } finally {
+      await session.close();
+    }
+
+    expect(outcomes).toMatchObject([
+      {
+        type: "fault",
+        error: { code: "recording_unavailable", message: "Terminal recording interrupted: %exit" },
+      },
+    ]);
+  },
+);
+
+test.each([
+  { scenario: "different pane", reply: `%subscription-changed life $0 @0 0 %1 : ${deadPane}\n` },
+  { scenario: "live notification", reply: "%subscription-changed life $0 @0 0 %0 : 0\n" },
+])(
+  "creation rejects a disconnect with no confirmed exit: $scenario",
+  async ({ reply }: { reply: string }): Promise<void> => {
+    const control: Control = await fixture([...startupChecks, `${lastOutput}${reply}%exit\n`]);
+
+    await expect(control.start()).rejects.toThrow("Terminal recording interrupted: %exit");
+  },
+);
+
+test("an incomplete final reply cannot confirm creation on stream closure", async (): Promise<void> => {
+  const control: Control = await fixture([
+    ...startupChecks,
+    ({ stdout, close }: ReplayConnection): void => {
+      stdout.write(`${lastOutput}${deadReply.trimEnd()}`);
+      close();
+    },
+  ]);
+
+  await expect(control.start()).rejects.toThrow("tmux control connection closed");
+});
+
+test("a completed reply does not excuse a failure in the recording model", async (): Promise<void> => {
+  const { session, outcomes }: SessionReplay = await prepareSession([
+    ...startupChecks,
+    ({ stdout }: ReplayConnection): void => {
+      stdout.write(runningReply);
+      session.model.output(Buffer.alloc(modelLimits.terminalModelPendingBytes + 1));
+    },
+  ]);
+
+  try {
+    await expect(session.start()).rejects.toMatchObject({ code: "limit_exceeded" });
+  } finally {
+    await session.close();
+  }
+
+  expect(outcomes).toMatchObject([{ type: "fault", error: { code: "recording_unavailable" } }]);
+});
+
+test("a late live reply confirms creation and the first write error explains the fault", async (): Promise<void> => {
+  const { session, outcomes }: SessionReplay = await prepareSession([
+    ...startupChecks,
+    ({ stdin, stdout }: ReplayConnection): void => {
+      stdin.emit("error", new Error("write EIO"));
+      stdin.emit("error", new Error("write EPIPE"));
+
+      setImmediate((): void => {
+        stdout.write(runningReply);
+      });
+    },
+  ]);
+
+  try {
+    await expect(session.start()).resolves.toMatchObject({ paneId: "%0", windowId: "@0" });
+  } finally {
+    await session.close();
+  }
+
+  expect(outcomes).toMatchObject([
+    { type: "fault", error: { code: "recording_unavailable", message: "write EIO" } },
+  ]);
+});
+
+test("stream closure without a reply reports the first write error", async (): Promise<void> => {
+  const control: Control = await fixture([
+    ...startupChecks,
+    ({ stdin, close }: ReplayConnection): void => {
+      stdin.emit("error", new Error("write EIO"));
+      stdin.emit("error", new Error("write EPIPE"));
+      close();
+    },
+  ]);
+
+  await expect(control.start()).rejects.toThrow("write EIO");
+});
+
+test("an unanswered command still times out after a write error", async (): Promise<void> => {
+  const control: Control = await fixture([
+    ...startupChecks,
+    ({ stdin }: ReplayConnection): void => {
+      stdin.emit("error", new Error("write EIO"));
+    },
+  ]);
+
+  await expect(control.start()).rejects.toMatchObject({
+    code: "timeout",
+    message: expect.stringContaining("write EIO"),
+  });
+});
+
+test("a write error after a death notification still allows a command rejection to arrive", async (): Promise<void> => {
+  const control: Control = await fixture([
+    ...startupChecks,
+    ({ stdin, stdout }: ReplayConnection): void => {
+      stdout.write(deathNotification);
+      stdin.destroy(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+
+      setImmediate((): void => {
+        stdout.write("%begin 1 4 0\nrejected\n%error 1 4 0\n");
+      });
+    },
+  ]);
+
+  await expect(control.start()).rejects.toMatchObject({
+    code: "command_failed",
+    message: "rejected; write EPIPE",
+  });
+});
+
+test("a death notification cannot override a rejected query", async (): Promise<void> => {
+  const control: Control = await fixture([
+    ...startupChecks,
+    `${deathNotification}%begin 1 4 0\nrejected\n%error 1 4 0\n%exit\n`,
+  ]);
+
+  await expect(control.start()).rejects.toMatchObject({
+    code: "command_failed",
+    message: "rejected",
+  });
+});
+
+test("a death notification cannot override the query deadline", async (): Promise<void> => {
+  const control: Control = await fixture([...startupChecks, deathNotification]);
+
+  await expect(control.start()).rejects.toMatchObject({ code: "timeout" });
+});
+
+test("a death notification cannot override creation cancellation", async (): Promise<void> => {
+  const control: Control = await fixture([
+    ...startupChecks,
+    ({ stdout }: ReplayConnection): void => {
+      stdout.write(deathNotification);
+      control.dispose(new AppError("cancelled", "Terminal creation interrupted"));
+    },
+  ]);
+
+  await expect(control.start()).rejects.toMatchObject({ code: "cancelled" });
+});
 
 // Each replay entry is one stdout chunk, preserving reply/notification ordering on both transports.
 test.each([

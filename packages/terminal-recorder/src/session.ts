@@ -165,10 +165,9 @@ export class RecordedSession {
 
       await this.input.redraw();
       await this.model.checkpointNow();
-    }
-
-    if (this.failed && !this.ended) {
-      throw new AppError("recording_unavailable", "Terminal recording interrupted");
+      if (this.failed && !this.ended) {
+        throw new AppError("recording_unavailable", "Terminal recording interrupted");
+      }
     }
 
     return identity;

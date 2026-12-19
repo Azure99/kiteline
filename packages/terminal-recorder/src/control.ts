@@ -3,7 +3,7 @@ import { rename } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { finished } from "node:stream/promises";
 import type { Readable, Writable } from "node:stream";
-import { AppError, limits } from "@kiteline/shared/protocol";
+import { AppError, asError, limits, type KitelineError } from "@kiteline/shared/protocol";
 import { readLines } from "@kiteline/shared/protocol/stdio";
 import { BytePrefix } from "@kiteline/shared/node/buffers";
 import {
@@ -27,6 +27,8 @@ import {
 } from "@kiteline/shared/protocol/ipc";
 
 const linuxPaneOomScoreAdjustment = 500;
+
+class ControlDisconnected extends Error {}
 
 function configurationError(line: string): AppError | undefined {
   if (!/^%config-error(?: |$)/.test(line)) {
@@ -98,11 +100,12 @@ export class Control {
   private pending: Pending[] = [];
   private block?: { guard: string; lines: string[]; bytes: number; pending: Pending };
   private stderr = new BytePrefix(8192);
-  private initializing = true;
+  private startup: "checking" | "subscribed" | "query-replied" | "ready" = "checking";
+  private startupWriteError?: ControlDisconnected;
+  private initialDeath?: number | null;
   // Pane events before the capture reply are already in the captured screen; later ones must
   // reach the model.
   private captured: boolean;
-  private initialDeath?: number | null;
   identity?: TerminalIdentity;
   paused = false;
   private stdout?: Readable;
@@ -199,13 +202,59 @@ export class Control {
   }
 
   start(): Promise<TerminalIdentity> {
-    return (this.starting ??= this.initialize().catch((error: unknown) => {
-      this.dispose(error instanceof Error ? error : new Error(String(error)));
-      throw this.abort.signal.reason;
-    }));
+    return (this.starting ??= this.completeStartup());
   }
 
-  private async initialize(): Promise<TerminalIdentity> {
+  private async completeStartup(): Promise<TerminalIdentity> {
+    try {
+      await this.startClientAndCheckPane();
+      if (this.startupWriteError) {
+        this.dispose(this.startupWriteError);
+      }
+    } catch (error) {
+      this.dispose(error instanceof Error ? error : new Error(String(error)));
+    }
+
+    // A later line in the same read can close Control before the last command resumes.
+    const failure: unknown = this.signal.reason;
+
+    if (failure !== undefined && !(failure instanceof ControlDisconnected)) {
+      if (!this.startupWriteError) {
+        throw failure;
+      }
+
+      const { code, message, details }: KitelineError = asError(failure);
+
+      throw new AppError(code, `${message}; ${this.startupWriteError.message}`, details);
+    }
+
+    const disconnect: ControlDisconnected | undefined = this.startupWriteError ?? failure;
+
+    if (!this.identity) {
+      throw disconnect;
+    }
+
+    if (disconnect) {
+      if (this.options.type !== "create") {
+        throw disconnect;
+      }
+
+      if (this.startup !== "query-replied" && this.initialDeath === undefined) {
+        throw disconnect;
+      }
+    }
+
+    this.startup = "ready";
+    if (this.initialDeath !== undefined) {
+      this.events.dead(this.initialDeath);
+    } else if (disconnect) {
+      this.events.fault(disconnect);
+    }
+
+    return this.identity;
+  }
+
+  private async startClientAndCheckPane(): Promise<void> {
     const o = this.options;
     const creating = o.type === "create";
     const { config, pendingConfig } = sessionFiles(dirname(o.socket));
@@ -318,9 +367,9 @@ export class Control {
 
       this.stopped = (async () => {
         await job.exited;
-        this.fail(new Error(this.stderr.text().trim() || "tmux control connection closed"));
         await job.stop();
         await drained;
+        this.reportConnectionClosed();
       })().catch((error: unknown) =>
         this.fail(error instanceof Error ? error : new Error(String(error))),
       );
@@ -339,13 +388,26 @@ export class Control {
 
       this.stopped = new Promise<void>((resolve) => {
         this.child!.on("close", () => {
-          this.fail(new Error(this.stderr.text().trim() || "tmux control connection closed"));
+          this.reportConnectionClosed();
           resolve();
         });
       });
     }
 
-    this.stdin.on("error", (error) => this.fail(error));
+    this.stdin.on("error", (error: Error): void => {
+      if (this.disposed) {
+        return;
+      }
+
+      if (this.startup !== "ready") {
+        // The pending command's reply or a startup rejection may still be in stdout.
+        this.startupWriteError ??= new ControlDisconnected(error.message);
+
+        return;
+      }
+
+      this.fail(error);
+    });
 
     stderr.on("data", (data: Buffer) => {
       this.stderr.append(data);
@@ -391,18 +453,14 @@ export class Control {
       }
     });
 
-    await this.command(`refresh-client -B 'life:%*:${this.lifeFormat}'`);
+    await this.command(`refresh-client -B 'life:%*:${this.lifeFormat}'`, (): void => {
+      this.startup = "subscribed";
+    });
 
-    const life: PaneLife | undefined = await this.queryPaneLife(this.identity.paneId);
-
-    this.abort.signal.throwIfAborted();
-    this.reportPaneExit(life);
-    this.initializing = false;
-    if (this.initialDeath !== undefined) {
-      this.events.dead(this.initialDeath);
-    }
-
-    return this.identity;
+    await this.command(this.paneLifeCommand(this.identity.paneId), (lines: string[]): void => {
+      this.startup = "query-replied";
+      this.reportPaneExit(readPaneLife(this.options.socket, lines[0] ?? ""));
+    });
   }
 
   async capture(): Promise<void> {
@@ -488,6 +546,10 @@ export class Control {
       return Promise.reject(new AppError("recording_unavailable", "Recording interrupted"));
     }
 
+    if (this.startupWriteError) {
+      return Promise.reject(this.startupWriteError);
+    }
+
     const result = this.expect(consumeReply);
 
     this.stdin!.write(value + "\n");
@@ -509,16 +571,18 @@ export class Control {
     return process.platform === "win32" ? "#{pane_dead}" : "#{pane_dead} #{pane_dead_status}";
   }
 
+  private paneLifeCommand(paneId: string): string {
+    return `display-message -p -t ${paneId} '${this.lifeFormat}'`;
+  }
+
   async queryPaneLife(paneId: string): Promise<PaneLife | undefined> {
-    const lines: string[] = await this.command(
-      `display-message -p -t ${paneId} '${this.lifeFormat}'`,
-    );
+    const lines: string[] = await this.command(this.paneLifeCommand(paneId));
 
     return readPaneLife(this.options.socket, lines[0] ?? "");
   }
 
   get paneForExitCheck(): string | undefined {
-    if (this.initializing || !this.captured || this.disposed) {
+    if (this.startup !== "ready" || !this.captured || this.disposed) {
       return;
     }
 
@@ -527,11 +591,26 @@ export class Control {
 
   private reportPaneExit(state: PaneLife | undefined): void {
     if (state && !state.alive) {
-      if (this.initializing) {
-        this.initialDeath = state.exitCode;
-      } else {
+      if (this.startup === "ready") {
         this.events.dead(state.exitCode);
+      } else if (this.startup !== "checking") {
+        this.initialDeath = state.exitCode;
       }
+    }
+  }
+
+  private readSubscribedPaneLife(text: string): PaneLife | undefined {
+    const life: Record<string, string> | undefined =
+      /^%subscription-changed life \$\d+ (?<windowId>@\d+) \d+ (?<paneId>%\d+) : (?<state>.*)$/.exec(
+        text,
+      )?.groups;
+
+    if (!life?.state || !this.identity) {
+      return;
+    }
+
+    if (life.windowId === this.identity.windowId && life.paneId === this.identity.paneId) {
+      return readPaneLife(this.options.socket, life.state);
     }
   }
 
@@ -550,17 +629,11 @@ export class Control {
           ? new AppError("command_failed", block.lines.join("\n"))
           : undefined;
 
-        if (error && this.initializing) {
+        if (error && (this.startup !== "ready" || block.pending.consumeReply)) {
           throw error;
         }
 
-        if (block.pending.consumeReply) {
-          if (error) {
-            throw error;
-          }
-
-          block.pending.consumeReply(block.lines);
-        }
+        block.pending.consumeReply?.(block.lines);
 
         this.block = undefined;
         block.pending.cancel();
@@ -640,17 +713,18 @@ export class Control {
     }
 
     if (text.startsWith("%subscription-changed life ")) {
-      const life = /^%subscription-changed life \$\d+ (@\d+) \d+ (%\d+) : (.*)$/.exec(text);
-
-      if (
-        life &&
-        (!this.identity || (life[1] === this.identity.windowId && life[2] === this.identity.paneId))
-      ) {
-        this.reportPaneExit(readPaneLife(this.options.socket, life[3]!));
-      }
-    } else if (/^%(?:pause|continue|extended-output|exit)(?: |$)/.test(text)) {
+      this.reportPaneExit(this.readSubscribedPaneLife(text));
+    } else if (/^%exit(?: |$)/.test(text)) {
+      throw new ControlDisconnected(`Terminal recording interrupted: ${text}`);
+    } else if (/^%(?:pause|continue|extended-output)(?: |$)/.test(text)) {
       throw new Error(`Terminal recording interrupted: ${text}`);
     }
+  }
+
+  private reportConnectionClosed(): void {
+    this.fail(
+      new ControlDisconnected(this.stderr.text().trim() || "tmux control connection closed"),
+    );
   }
 
   private fail(error: Error): void {
@@ -659,7 +733,9 @@ export class Control {
     }
 
     this.dispose(error);
-    this.events.fault(error);
+    if (this.startup === "ready") {
+      this.events.fault(error);
+    }
   }
 
   dispose(error: Error = new Error("Control closed")): void {
