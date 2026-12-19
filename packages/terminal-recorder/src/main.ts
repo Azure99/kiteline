@@ -77,6 +77,14 @@ async function main(): Promise<void> {
     return accepted;
   }
 
+  async function cancelCreation(creation: Creation): Promise<void> {
+    creation.cancelled = true;
+    const stopped: Promise<void> | undefined = creation.session && retire(creation.session);
+
+    await creation.settled;
+    await stopped;
+  }
+
   async function request(message: RecorderRequest): Promise<void> {
     if (closing) {
       return;
@@ -109,11 +117,7 @@ async function main(): Promise<void> {
             throw new AppError("conflict", "Creation identity does not match");
           }
 
-          creation.cancelled = true;
-          const stopped = creation.session && retire(creation.session);
-
-          await creation.settled;
-          await stopped;
+          await cancelCreation(creation);
         }
 
         result = {};
@@ -169,6 +173,16 @@ async function main(): Promise<void> {
         if (!session) {
           if (message.type === "detach" || message.type === "consumed") {
             return;
+          }
+
+          if (message.type === "end") {
+            // The agent can release the socket after this reply, even if create timed out.
+            const pending: Creation[] = [...creations.values()].filter(
+              (candidate: Creation): boolean =>
+                candidate.sessionId === message.sessionId && !candidate.session,
+            );
+
+            await Promise.all(pending.map(cancelCreation));
           }
 
           throw new AppError("recording_unavailable", "Terminal recording is unavailable");

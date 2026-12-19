@@ -17,7 +17,9 @@ import {
   nodeCommand,
 } from "./support/terminal.js";
 
-test("create cancellation fences both same-chunk admission and a retiring recording", async () => {
+const cancellationTestTimeoutMs: number = 10_000;
+
+async function verifyInterruptedCreations(action: "cancelCreate" | "end"): Promise<void> {
   const root = await terminalDirectory();
 
   onTestFinished(() => removeTerminalDirectory(root), 30000);
@@ -116,56 +118,84 @@ test("create cancellation fences both same-chunk admission and a retiring record
     nodeCommand("require('node:fs').writeFileSync('late.txt', 'late')"),
   );
 
-  const cancelled = wait("cancel-first");
+  function interruptCreation(request: { id: string; createId: string }): RecorderRequest {
+    if (action === "end") {
+      return { type: "end", id: request.id, sessionId: "one" };
+    }
 
-  send(
-    { ...first, id: "first" },
-    { type: "cancelCreate", id: "cancel-first", sessionId: "one", createId: "first" },
-  );
+    return { type: "cancelCreate", ...request, sessionId: "one" };
+  }
 
-  expect(await cancelled).toMatchObject({ reply: { outcome: "succeeded" } });
+  function checkCancellationBeforeReply(createId: string, message: RecorderMessage): void {
+    const earlier: RecorderMessage[] = messages.slice(0, messages.indexOf(message));
 
-  expect(messages).toContainEqual(
-    expect.objectContaining({
-      reply: expect.objectContaining({
-        id: "first",
-        outcome: "failed",
-        error: expect.objectContaining({ code: "cancelled" }),
+    expect(earlier).toContainEqual(
+      expect.objectContaining({
+        reply: expect.objectContaining({
+          id: createId,
+          outcome: "failed",
+          error: expect.objectContaining({ code: "cancelled" }),
+        }),
       }),
-    }),
-  );
+    );
 
-  const created = wait("live");
+    if (action === "end") {
+      expect(message).toMatchObject({
+        reply: { outcome: "failed", error: { code: "recording_unavailable" } },
+      });
+    } else {
+      expect(message).toMatchObject({ reply: { outcome: "succeeded" } });
+    }
+  }
 
-  send({ ...live, id: "live" });
-  expect(await created).toMatchObject({ reply: { outcome: "succeeded" } });
-  const retired = wait("cancel-live");
-  const nextCancelled = wait("cancel-next");
+  try {
+    const cancelled = wait("cancel-first");
 
-  send(
-    { type: "cancelCreate", id: "cancel-live", sessionId: "one", createId: "live" },
-    { ...next, id: "next" },
-    { type: "cancelCreate", id: "cancel-next", sessionId: "one", createId: "next" },
-  );
+    send({ ...first, id: "first" }, interruptCreation({ id: "cancel-first", createId: "first" }));
 
-  expect(await retired).toMatchObject({ reply: { outcome: "succeeded" } });
-  expect(await nextCancelled).toMatchObject({ reply: { outcome: "succeeded" } });
+    checkCancellationBeforeReply("first", await cancelled);
 
-  expect(messages).toContainEqual(
-    expect.objectContaining({
-      reply: expect.objectContaining({
-        id: "next",
-        outcome: "failed",
-        error: expect.objectContaining({ code: "cancelled" }),
-      }),
-    }),
-  );
+    const created = wait("live");
 
-  child.stdin.end();
-  await closed;
+    send({ ...live, id: "live" });
+    expect(await created).toMatchObject({ reply: { outcome: "succeeded" } });
+    const retired = wait("cancel-live");
+    const nextCancelled = wait("cancel-next");
+
+    send(
+      { type: "cancelCreate", id: "cancel-live", sessionId: "one", createId: "live" },
+      { ...next, id: "next" },
+      interruptCreation({ id: "cancel-next", createId: "next" }),
+    );
+
+    expect(await retired).toMatchObject({ reply: { outcome: "succeeded" } });
+    checkCancellationBeforeReply("next", await nextCancelled);
+  } finally {
+    child.stdin.end();
+    await closed;
+  }
+
+  if (process.platform !== "win32") {
+    for (const pending of [first, next]) {
+      await expect(tmux(pending.socket, ["list-panes"])).rejects.toSatisfy(tmuxServerMissing);
+    }
+  }
+
   for (const name of ["first", "next"]) {
     await expect(readFile(join(root, name, "late.txt"))).rejects.toMatchObject({
       code: "ENOENT",
     });
   }
-}, 10000);
+}
+
+test(
+  "create cancellation fences both same-chunk admission and a retiring recording",
+  (): Promise<void> => verifyInterruptedCreations("cancelCreate"),
+  cancellationTestTimeoutMs,
+);
+
+test(
+  "end prevents a pending create from starting in the same chunk or after a previous recording retires",
+  (): Promise<void> => verifyInterruptedCreations("end"),
+  cancellationTestTimeoutMs,
+);
