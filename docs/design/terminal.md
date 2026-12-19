@@ -45,13 +45,13 @@ Shell 的选择和执行参数见 [agent 配置文件](../guide/reference.md#age
 | 控制客户端故障、recorder 退出                  | 继续                                     |
 | Shell 或快捷方式程序退出                       | 结束                                     |
 | 网页“结束会话”或 `kiteline-agent terminal end` | 结束                                     |
-| agent 正常停止                                 | 结束                                     |
+| agent 正常停止                                 | 清理成功时结束                           |
 | agent 异常退出                                 | 见 [agent 异常退出后](#agent-异常退出后) |
 | 设备或容器重启                                 | 结束；会话目录留在运行目录中             |
 
 会话没有空闲超时。server 重启、退出登录和删除设备只关闭相关的网页和 TTY 附着。控制客户端故障时会话变为记录不可用，可以[恢复](#记录故障后的恢复)。
 
-agent 正常停止（包括停止或重启服务）时，`Agent.close()` 在每个会话的私有 socket 上执行 `kill-server`，会话中的程序随之结束。新启动的 agent 会话表为空，不导入旧会话。停止顺序见[启动与停止](agent-lifecycle.md#启动与停止)，异常退出见[资源与清理](#资源与清理)。
+agent 正常停止（包括停止或重启服务）时，`Agent.close()` 通过各会话的私有 socket 请求结束 tmux server。若清理失败，原 server 可能仍在运行。新启动的 agent 会话表为空，不导入旧会话。停止顺序见[启动与停止](agent-lifecycle.md#启动与停止)，异常退出见[资源与清理](#资源与清理)。
 
 程序退出后，`remain-on-exit on` 让 pane 保留到 agent 读取退出码。受管 pane 必须同时得到子进程退出状态、PTY 读取 EOF 并排空原始输出后才变为 dead，避免慢消费期间提前关闭 PTY 丢失尾部。recorder 订阅 `#{pane_dead}`，在控制流中排在之前的输出之后处理结束：先把结束帧（含退出码）排入每个显示的有序输出，再通知 agent；显示仍受消费信用限制，agent 删除登记可以早于尾部输出和结束帧的实际交付。agent 在私有 socket 上执行 `kill-server`（Windows 还要结束 tmux server 的进程集合并等它清空），删除登记，推送 `sessions.changed`，再删除会话目录。明确结束会话时，agent 先等进行中的创建或恢复，再让 recorder 关闭控制客户端并执行 `kill-server`；退出信息与录制空档诊断的含义见[参考](../guide/reference.md#终端与工作区)。
 

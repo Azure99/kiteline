@@ -1,3 +1,4 @@
+import { inspect } from "node:util";
 import {
   help,
   guide,
@@ -55,7 +56,7 @@ async function runAgent(): Promise<void> {
 
   const stop = () => {
     void close().catch((error: unknown) => {
-      console.error(error);
+      console.error(inspect(error, { depth: null, maxArrayLength: null }));
       process.exitCode = 1;
     });
   };

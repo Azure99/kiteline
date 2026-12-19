@@ -1,9 +1,10 @@
+import type { PathLike, RmOptions } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import * as filesystem from "node:fs/promises";
 import { delimiter, join, resolve } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { expect, onTestFinished, test, vi } from "vitest";
+import { expect, onTestFinished, test, vi, type MockInstance } from "vitest";
 import {
   AppError,
   limits,
@@ -11,6 +12,7 @@ import {
   type Session,
   type SnapshotResult,
 } from "@kiteline/shared/protocol";
+import { recorderStartupCheckFailed } from "@kiteline/shared/protocol/ipc";
 import { tmux, tmuxServerMissing } from "@kiteline/shared/terminal/node";
 import { powershellQuote, shellQuote } from "@kiteline/shared/template";
 import { Agent } from "../src/agent.js";
@@ -942,6 +944,166 @@ test.each(["removed", "failed"] as const)(
       directoryGate.release();
       removeSpy.mockRestore();
     }
+  },
+);
+
+function rejectDirectoryRemovals(
+  failures: ReadonlyMap<string, Error>,
+  beforeFailure?: () => Promise<void>,
+): void {
+  const remove: typeof filesystem.rm = filesystem.rm;
+
+  const removal: MockInstance<typeof filesystem.rm> = vi
+    .spyOn(filesystem, "rm")
+    .mockImplementation(async (path: PathLike, options?: RmOptions): Promise<void> => {
+      const failure: Error | undefined = typeof path === "string" ? failures.get(path) : undefined;
+
+      if (failure) {
+        if (beforeFailure) {
+          await beforeFailure();
+        }
+
+        throw failure;
+      }
+
+      await remove(path, options);
+    });
+
+  onTestFinished((): void => {
+    removal.mockRestore();
+  });
+}
+
+test("shutdown reports a directory removal already in progress after release", async (): Promise<void> => {
+  const context: Fixture = await fixture();
+  const sessions: Agent["sessions"] = context.agent.sessions;
+  const workspaceId: string = context.workspaceId;
+  const session: Session = await sessions.create({ workspaceId }, context.signal);
+  const directory: string = join(context.directory, "run", session.id);
+  const failure: Error = new Error("Could not remove the released terminal directory");
+  const removing: ReturnType<typeof gate> = gate();
+  const allowFailure: ReturnType<typeof gate> = gate();
+
+  rejectDirectoryRemovals(new Map([[directory, failure]]), (): Promise<void> => {
+    removing.release();
+
+    return allowFailure.waiting;
+  });
+
+  const ending: Promise<void> = expect(
+    sessions.end({ workspaceId, sessionId: session.id }),
+  ).rejects.toBe(failure);
+
+  try {
+    await removing.waiting;
+    expect(sessions.list().sessions).toEqual([]);
+
+    const closing: Promise<void> = expect(sessions.close()).rejects.toMatchObject({
+      errors: [failure],
+    });
+
+    allowFailure.release();
+    await Promise.all([ending, closing]);
+  } finally {
+    allowFailure.release();
+  }
+});
+
+test("closing reports every directory failure after releasing the registrations", async (): Promise<void> => {
+  const context: Fixture = await fixture();
+  const sessions: Agent["sessions"] = context.agent.sessions;
+  const failures: Map<string, Error> = new Map();
+
+  for (const name of ["first", "second"]) {
+    const session: Session = await sessions.create(
+      { workspaceId: context.workspaceId, name },
+      context.signal,
+    );
+
+    failures.set(join(context.directory, "run", session.id), new Error(`Could not remove ${name}`));
+  }
+
+  rejectDirectoryRemovals(failures);
+
+  await expect(sessions.close()).rejects.toMatchObject({
+    errors: expect.arrayContaining([...failures.values()]),
+  });
+
+  expect(sessions.list().sessions).toEqual([]);
+});
+
+test.skipIf(process.platform === "win32")(
+  "closing reports the directory failure of a cancelled creation still awaiting confirmation",
+  async (): Promise<void> => {
+    const context: Fixture = await fixture();
+    const sessions: Agent["sessions"] = context.agent.sessions;
+    const controller: AbortController = new AbortController();
+    const confirmation: Promise<RecorderPacket> = holdReply(context.pipes, "create");
+
+    const creating: Promise<Session> = sessions.create(
+      { workspaceId: context.workspaceId },
+      controller.signal,
+    );
+
+    const reply: RecorderPacket = await confirmation;
+
+    if (!reply.sessionId) {
+      throw new Error("Expected the creation identity");
+    }
+
+    const directory: string = join(context.directory, "run", reply.sessionId);
+    const failure: Error = new Error("Directory removal after cancellation failed");
+
+    rejectDirectoryRemovals(new Map([[directory, failure]]));
+    controller.abort();
+
+    await expect(creating).rejects.toMatchObject({
+      code: "cancelled",
+      outcome: "unknown",
+      result: { sessionId: reply.sessionId },
+    });
+
+    const closing: Promise<void> = sessions.close();
+
+    reply.forward(failedReply(reply, recorderStartupCheckFailed, "tmux configuration failed"));
+    await expect(closing).rejects.toMatchObject({ errors: [failure] });
+    expect(sessions.list().sessions).toEqual([]);
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "an end waiting for recovery receives the directory failure even after registration is released",
+  async (): Promise<void> => {
+    const context: Fixture = await fixture();
+    const target: Target = await createEnding(context);
+    const sessions: Agent["sessions"] = context.agent.sessions;
+    const directory: string = join(context.directory, "run", target.sessionId);
+    const socket: string = join(directory, "tmux.sock");
+
+    process.kill(recorderPid(context.agent), "SIGKILL");
+    await unavailable(context, target);
+    await writeFile(join(context.directory, "go"), "go");
+
+    await expect
+      .poll(async (): Promise<string> => {
+        const state: string = await tmux(socket, ["display-message", "-p", "#{pane_dead}"]);
+
+        return state.trim();
+      }, polling)
+      .toBe("1");
+
+    const failure: Error = new Error("Directory cleanup during recovery failed");
+
+    rejectDirectoryRemovals(new Map([[directory, failure]]));
+    expect(sessions.recover(target)).toMatchObject({ webStatus: "recovering" });
+    await expect(sessions.end(target)).rejects.toBe(failure);
+    await expect(sessions.end(target)).rejects.toMatchObject({ code: "not_found" });
+
+    expect(await sessions.snapshot({ ...target })).toMatchObject({
+      reason: "ended",
+      explicit: false,
+      exitCode: 7,
+    });
   },
 );
 

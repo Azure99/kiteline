@@ -75,7 +75,7 @@ For procedures, prerequisites and data effects, see [Manual installation](device
 
 - `check` checks bundled components, [system prerequisites](devices.en.md#supported-systems-and-prerequisites), data and runtime directory writability, and runtime path length. Success prints `Setup checks passed.` Otherwise it lists failures and exits nonzero.
 - `bind --server URL` registers this machine as a device with a single-use binding code. Enter it at `Binding code: ` or supply it on stdin. `URL` must use `http://` or `https://`; the agent stores only the scheme, host and port. The device name comes from its hostname. `--if-unbound` exits with an error if already bound, preserving the existing identity.
-- `run` starts the agent in the foreground, connects to the server and begins scheduled-task execution. Linux/macOS stop on `SIGINT`, `SIGTERM` or `SIGHUP`; Windows stops on Ctrl-C or Ctrl-Break. Normal shutdown ends all terminal sessions and active scheduled-task runs. For persistent background use, see [Run in the background](devices.en.md#run-in-the-background).
+- `run` starts the agent in the foreground, connects to the server and begins scheduled-task execution. Linux/macOS stop on `SIGINT`, `SIGTERM` or `SIGHUP`; Windows stops on Ctrl-C or Ctrl-Break. During normal shutdown, the agent tries to end all terminal sessions and active scheduled-task runs. If cleanup fails, check for [leftover terminal sessions](#clean-up-leftover-terminal-sessions). For persistent background use, see [Run in the background](devices.en.md#run-in-the-background).
 - `doctor` reports `[ok]`, `[warn]` and `[error]` checks, exiting with status 1 if any is `[error]`. With an agent running, it reports that agent's actual environment: version, server connection, recorder, scheduled tasks, Git configuration sources and `SSH_AUTH_SOCK`. Without one, it checks only installation and configuration files and reports `Runtime environment has not been checked`.
 
 ### Terminals and workspaces
@@ -91,6 +91,8 @@ For procedures, prerequisites and data effects, see [Manual installation](device
 - `guide` prints the version's agent workflow guide in English; it is also available in the remote CLI.
 
 Every listed session counts toward the limit and blocks workspace removal. If the program has exited but cleanup is pending, the session may still appear as `starting` or `running`. You can only read the exit result with `terminal snapshot` or `terminal wait`, or repeat `terminal end`. The agent also retries cleanup.
+
+If retries fail, save any exit results you need, then restart the agent to release the registration. Restarting interrupts other terminals and active scheduled tasks and discards exit results held in memory. If shutdown reports a cleanup failure, wait for the old agent to exit before starting it again. The original tmux process may survive a restart. See [Clean up leftover terminal sessions](#clean-up-leftover-terminal-sessions).
 
 Kiteline terminals provide `KITELINE_WORKSPACE_ID` and `KITELINE_SESSION_ID`. Explicit options override these IDs. Local create and session operations default the workspace; snapshot/wait also default the session. Remote `kiteline` reads default targets from cwd `.kiteline.json`. See [the CLI guide](cli.en.md#select-targets).
 

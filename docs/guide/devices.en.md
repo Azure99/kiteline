@@ -43,7 +43,7 @@ The command downloads the agent release matching the server, verifies SHA-256, a
 
 If the device still appears as registered after binding, check whether the setup command is still running. You can add a workspace once the device is online.
 
-For a foreground agent, Ctrl-C stops the agent and ends its terminal sessions and active scheduled-task runs. Closing the terminal also does this on Linux and macOS. On Windows, closing the PowerShell window directly or signing out forcibly ends the agent without cleanup: active scheduled-task runs require review at the next startup (see [Review after an agent restart](scheduled-tasks.en.md#review-after-an-agent-restart)). Remove leftover session directories as described in [Clean up leftover terminal sessions](reference.en.md#clean-up-leftover-terminal-sessions).
+Press Ctrl-C to stop a foreground agent. Closing the terminal also requests shutdown on Linux and macOS. The agent tries to end its terminal sessions and active scheduled-task runs. On Windows, closing the PowerShell window directly or signing out forces the agent to exit without cleanup. [Review active runs at the next startup](scheduled-tasks.en.md#review-after-an-agent-restart). If cleanup fails or is skipped, check for [leftover terminal sessions](reference.en.md#clean-up-leftover-terminal-sessions).
 
 To start again later, no rebinding is needed. Run as the project user:
 
@@ -269,7 +269,7 @@ Before upgrading a system installation, stop all processes using it, or the upgr
 - Agent instances using other data directories.
 - Other running `kiteline-agent` commands and CLI calls using the package: wait for them to finish.
 
-Stopping the agent ends its terminal sessions and scheduled-task runs. Binding, configuration, workspaces, task definitions and retained run records are kept.
+During shutdown, the agent tries to end its terminal sessions and scheduled-task runs. If shutdown reports a cleanup failure, check for [leftover terminal sessions](reference.en.md#clean-up-leftover-terminal-sessions) before proceeding. Binding, configuration, workspaces, task definitions and retained run records are kept.
 
 ### Manual package replacement
 

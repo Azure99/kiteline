@@ -144,6 +144,7 @@ export class Sessions {
   private records = new Map<string, Managed>();
   private ended = new Map<string, { workspaceId: string; result: TerminalEndedResult }>();
   private jobs = new Set<Promise<unknown>>();
+  private readonly directoryRemovals = new Set<Promise<void>>();
   private closing = false;
   private checking = false;
   private lifeTimer: NodeJS.Timeout;
@@ -535,7 +536,11 @@ export class Sessions {
       .finally(() => {
         item.creation = undefined;
       })
-      .catch(() => {});
+      .catch((error: unknown): void => {
+        if (signal.aborted) {
+          console.error(error);
+        }
+      });
 
     try {
       return await waitFor(operation, signal);
@@ -1139,10 +1144,15 @@ export class Sessions {
     }
 
     this.events.changed(item.session.workspaceId);
+    const removal: Promise<void> = rm(dirname(item.socket), { recursive: true, force: true });
+
+    this.directoryRemovals.add(removal);
     try {
-      await rm(dirname(item.socket), { recursive: true, force: true });
+      await removal;
     } catch (error) {
       return { kind: "released", error };
+    } finally {
+      this.directoryRemovals.delete(removal);
     }
 
     return { kind: "released" };
@@ -1275,17 +1285,34 @@ export class Sessions {
 
   async close(): Promise<void> {
     this.closing = true;
-    for (const item of this.records.values()) {
+
+    // A session leaves the registry before its directory removal settles.
+    const registrations: Managed[] = [...this.records.values()];
+    const pendingRemovals: Promise<void>[] = [...this.directoryRemovals];
+
+    for (const item of registrations) {
       item.recordingInterrupted.abort();
     }
 
     clearInterval(this.lifeTimer);
     if (process.platform === "win32") {
-      await Promise.all([...this.records.values()].map((item) => item.createRequest?.cancel()));
-
-      const starting = [...this.records.values()].flatMap((item) =>
-        [item.creation, item.recovery].filter((operation) => operation !== undefined),
+      await Promise.all(
+        registrations.map((item: Managed): Promise<void> | undefined =>
+          item.createRequest?.cancel(),
+        ),
       );
+
+      const starting: Promise<Session | void>[] = [];
+
+      for (const item of registrations) {
+        if (item.creation) {
+          starting.push(item.creation);
+        }
+
+        if (item.recovery) {
+          starting.push(item.recovery);
+        }
+      }
 
       await Promise.allSettled(starting);
       await Promise.all([this.recorder.close(), Promise.allSettled([...this.jobs])]);
@@ -1294,13 +1321,20 @@ export class Sessions {
       await this.recorder.close();
     }
 
-    const results = await Promise.allSettled(
-      [...this.records.values()].map((item) => this.cleanupOrThrow(item, { reason: "end" })),
-    );
+    const results: PromiseSettledResult<void>[] = await Promise.allSettled([
+      ...pendingRemovals,
+      ...registrations.map(
+        (item: Managed): Promise<void> => this.cleanupOrThrow(item, { reason: "end" }),
+      ),
+    ]);
 
-    const errors = results
-      .filter((result) => result.status === "rejected")
-      .map((result) => result.reason as unknown);
+    const errors: unknown[] = [];
+
+    for (const result of results) {
+      if (result.status === "rejected") {
+        errors.push(result.reason);
+      }
+    }
 
     if (errors.length) {
       throw new AggregateError(errors, "Some terminals could not be ended");

@@ -60,7 +60,7 @@ Terminal sessions keep running when you switch tools, workspaces or devices; uns
 
 ## Terminal
 
-Terminal sessions run on the device. Closing the page, losing the network, signing out, restarting the server or deleting the device does not end them. A session ends when its shell or shortcut command exits, you end it, the agent shuts down normally, or the device restarts. For abnormal exit, see [Clean up leftover terminal sessions](reference.en.md#clean-up-leftover-terminal-sessions). The same session can be open in multiple browsers and local terminals at once. All clients can type directly; simultaneous input is interleaved.
+Terminal sessions run on the device. Closing the page, losing the network, signing out, restarting the server or deleting the device does not end them. A session ends when its shell or shortcut command exits, you end it, the agent successfully cleans up the session, or the device restarts. If the agent exits abnormally or cleanup fails, see [Clean up leftover terminal sessions](reference.en.md#clean-up-leftover-terminal-sessions). The same session can be open in multiple browsers and local terminals at once. All clients can type directly; simultaneous input is interleaved.
 
 Press Ctrl+Shift+F6 in terminal input to move to the toolbar, then use Tab to navigate the workbench; normal Tab and Escape remain terminal input. If the terminal remains unresponsive, close displays of the same session that you are not using, then try again.
 

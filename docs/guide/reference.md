@@ -75,7 +75,7 @@ Linux 和 macOS 的命令入口是 `/usr/local/bin/kiteline-agent`；用 `sudo` 
 
 - `check` 检查随包组件、[系统前提](devices.md#支持的系统与准备)、数据及运行目录是否可写，以及运行目录的路径长度。全部通过时打印 `Setup checks passed.`，否则列出失败项并以非零状态退出。
 - `bind --server URL` 用一次性绑定码把这台机器登记为设备。绑定码在终端中由 `Binding code: ` 提示输入，或从标准输入读入。`URL` 必须是 `http://` 或 `https://` 地址，agent 只保存其中的协议、主机和端口；设备名取主机名。`--if-unbound` 在已经绑定时报错退出，不改动已有身份。
-- `run` 在前台运行 agent，连接 server 并开始执行定时任务。Linux 和 macOS 收到 `SIGINT`、`SIGTERM` 或 `SIGHUP` 时停止，Windows 收到 Ctrl-C 或 Ctrl-Break 时停止。正常停止会结束全部终端会话和正在运行的定时任务。后台常驻见[后台运行](devices.md#后台运行)。
+- `run` 在前台运行 agent，连接 server 并开始执行定时任务。Linux 和 macOS 收到 `SIGINT`、`SIGTERM` 或 `SIGHUP` 时停止，Windows 收到 Ctrl-C 或 Ctrl-Break 时停止。正常停止时，agent 会尝试结束全部终端会话和正在运行的定时任务。清理失败时可能留下[终端会话](#清理遗留的终端会话)。后台常驻见[后台运行](devices.md#后台运行)。
 - `doctor` 输出 `[ok]`、`[warn]`、`[error]` 三类检查结果，有 `[error]` 时以状态 1 退出。agent 正在运行时，它报告 agent 实际的环境：版本、server 连接、recorder、定时任务、Git 配置来源和 `SSH_AUTH_SOCK`；agent 未运行时只检查安装和配置文件，并提示 `Runtime environment has not been checked`。
 
 ### 终端与工作区
@@ -91,6 +91,8 @@ Linux 和 macOS 的命令入口是 `/usr/local/bin/kiteline-agent`；用 `sudo` 
 - `guide` 打印与二进制同版本的英文 agent 工作流指南，远程 CLI 也可使用。
 
 只要登记仍在列表中，就会占用名额并阻止移除工作区。程序已退出但清理未完成时，列表可能仍显示 `starting` 或 `running`。此时只能用 `terminal snapshot` 或 `terminal wait` 读取结束结果，或再次执行 `terminal end`。agent 也会重试清理。
+
+重试无效时，先保存需要的结束结果，再重启 agent 释放登记。重启会中断其他终端和正在运行的定时任务，并丢失内存里的结束结果。若停止时报清理失败，等原 agent 退出后再启动。重启后原 tmux 进程仍可能存在，见[清理遗留的终端会话](#清理遗留的终端会话)。
 
 Kiteline 终端带有 `KITELINE_WORKSPACE_ID` 和 `KITELINE_SESSION_ID`，显式选项优先。本机 create 和会话操作默认使用工作区，snapshot/wait 还默认使用会话；远程 `kiteline` 从当前目录 `.kiteline.json` 读取默认目标，见 [CLI 指南](cli.md#选择目标)。
 
