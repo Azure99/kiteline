@@ -109,6 +109,8 @@ Closing the editor keeps its draft so you can continue in the original terminal,
 
 Attachments are saved in the source workspace's [attachment directory](reference.en.md#workspace-attachments). They are not deleted automatically and may contain sensitive information; delete them yourself when needed. When a paste into the terminal or draft contains both text and files, only the text is pasted. Files without text are uploaded as attachments. A drop containing folders is rejected in full, including any regular files in the same drop. Use the file panel's [upload dialog](#upload-and-download) to set a normal file's destination. When a batch finishes, the absolute paths of its successful attachments are inserted together, separated by spaces. With the editor open, paths are inserted at the caret or at the end of its selection. With the editor closed or sending, paths are appended. Paths are inserted as plain text; quote them according to your shell's rules when using them in a shell command.
 
+Retrying a batch skips attachments with unconfirmed results. They may already be on disk, so check the attachment directory before adding them again.
+
 ### Open files from terminal output
 
 On desktop, Ctrl/Cmd-click a path to open it in Files in the source workspace. On a phone, select the full path with a long press, then choose Open file from the menu. Relative paths always start at the workspace root; they do not follow shell `cd`, SSH or container directories.

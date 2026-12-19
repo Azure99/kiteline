@@ -1,4 +1,4 @@
-import { ErrorNotice } from "../components/error-notice";
+import { ErrorDetails, ErrorNotice } from "../components/error-notice";
 import { useTranslation } from "react-i18next";
 import { useRef, useState, type ReactNode } from "react";
 import { Upload } from "lucide-react";
@@ -12,10 +12,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../components/ui/dialog";
-import { rpc } from "../lib/api";
+import { ApiError, rpc } from "../lib/api";
 import { FileTargetActions, FileTargetConflictDialog } from "./conflict-dialog";
 import { uploadSummary, type UploadBatch, type UploadRow, type Uploads } from "./uploads";
-import { attachmentResultLabel } from "./attachment-status";
+import { attachmentErrorMessage, attachmentResultLabel } from "./attachment-status";
 import { formatBytes } from "./format";
 
 export function UploadDialog({
@@ -40,6 +40,32 @@ export function UploadDialog({
 
   const editable = (row: UploadRow): boolean =>
     row.status === "pending" || row.status === "failed" || row.status === "cancelled";
+
+  const showUploadButton: boolean = !busy && rows.some(editable);
+
+  function renderUploadError(row: UploadRow): ReactNode {
+    const message: string | undefined = attachment
+      ? attachmentErrorMessage(t, { row, showRetry: showUploadButton })
+      : undefined;
+
+    if (message === undefined) {
+      return <ErrorNotice error={row.error} />;
+    }
+
+    return (
+      <>
+        {message}
+        {row.error instanceof ApiError ? (
+          <ErrorDetails error={row.error} />
+        ) : (
+          <details className="mt-1">
+            <summary className="cursor-pointer">{t(($) => $.common.details)}</summary>
+            {String(row.error)}
+          </details>
+        )}
+      </>
+    );
+  }
 
   const update = (rowId: number, values: Partial<UploadRow>): void => {
     uploads.updateRow(id, rowId, values);
@@ -176,7 +202,7 @@ export function UploadDialog({
                     role={batch.prompt ? undefined : "alert"}
                     className="break-words text-xs text-destructive"
                   >
-                    <ErrorNotice error={row.error} />
+                    {renderUploadError(row)}
                   </div>
                 )}
                 {!attachment && editable(row) && (
@@ -218,7 +244,7 @@ export function UploadDialog({
                 {t(($) => (attachment ? $.files.discardBatch : $.common.close))}
               </Button>
             )}
-            {!busy && rows.some(editable) && (
+            {showUploadButton && (
               <Button disabled={checking} onClick={() => void uploads.run(id)}>
                 <Upload />
                 {t(($) => (attachment ? $.common.retry : $.common.upload))}

@@ -60,8 +60,10 @@ export interface UploadSummary {
 
 export function uploadSummary(batch: UploadBatch): UploadSummary {
   return {
-    pending: batch.rows.filter((row) => row.status === "pending" || row.status === "sending")
-      .length,
+    pending: batch.rows.filter(
+      (row: UploadRow): boolean =>
+        row.status === "sending" || (row.status === "pending" && !batch.cancelled),
+    ).length,
     failed: batch.rows.filter((row) => row.status === "failed").length,
     unknown: batch.rows.filter((row) => row.status === "unknown").length,
   };

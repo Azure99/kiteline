@@ -18,6 +18,7 @@ export type { ErrorCode };
 export const appVersion = release.version;
 export const terminalProfile = "xterm-c2-unicode11";
 export const defaultTerminalHistoryLines = 5_000;
+export const attachmentDirectoryName: string = ".kiteline-attachments";
 export { rpcTraits, isRpcMethod } from "./rpc.js";
 export * from "./tasks.js";
 export * from "./terminal-observation.js";

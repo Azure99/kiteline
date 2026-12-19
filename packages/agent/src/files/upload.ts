@@ -1,4 +1,4 @@
-import { AppError, type UploadedFile } from "@kiteline/shared/protocol";
+import { AppError, attachmentDirectoryName, type UploadedFile } from "@kiteline/shared/protocol";
 import { randomUUID } from "node:crypto";
 import { mkdir, open, unlink } from "node:fs/promises";
 import { join, posix } from "node:path";
@@ -45,10 +45,10 @@ export class BinaryFiles {
     const month = String(date.getMonth() + 1).padStart(2, "0");
     const dayOfMonth = String(date.getDate()).padStart(2, "0");
     const day = `${year}-${month}-${dayOfMonth}`;
-    const path = posix.join(".kiteline-attachments", day, attachmentName(name));
+    const path: string = posix.join(attachmentDirectoryName, day, attachmentName(name));
 
     const target = await withPublicationLock(async () => {
-      const directory = await attachmentDirectory(root, ".kiteline-attachments");
+      const directory: string = await attachmentDirectory(root, attachmentDirectoryName);
 
       await attachmentIgnore(directory);
       await attachmentDirectory(directory, day);
