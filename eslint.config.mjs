@@ -61,7 +61,7 @@ export default tseslint.config(
           next: "*",
         },
       ],
-      "no-nested-ternary": "warn",
+      "no-nested-ternary": "error",
       complexity: ["warn", 20],
       "max-depth": ["warn", 4],
       "max-lines-per-function": ["warn", { max: 80, skipBlankLines: true, skipComments: true }],
