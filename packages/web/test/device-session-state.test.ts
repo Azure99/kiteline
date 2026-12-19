@@ -1,4 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
+import type { ServerResponse } from "node:http";
 import type { Device, Session } from "@kiteline/shared/protocol";
 import { BrowserConnection } from "../src/lib/browser-connection";
 import { FakeSocket, deferred } from "./connection-transport";
@@ -9,7 +10,7 @@ import {
 } from "../src/devices/workspace-status";
 import { ReadController } from "../src/lib/read-controller";
 import { rpc } from "../src/lib/api";
-import { serveRpc, succeed } from "./support/rpc-http";
+import { serveRpc, succeed, type RpcRequest } from "./support/rpc-http";
 
 const states: DeviceSessionState[] = [];
 const connections: BrowserConnection[] = [];
@@ -158,6 +159,47 @@ test("rename and end merge their successful results without replacing other work
       await state.changeSession(workspaceId, { kind: "end", sessionId: original.id });
       expect(state.sessions).toEqual([elsewhere]);
       expect(state.handle.snapshot().valid).toBe(true);
+    },
+  );
+});
+
+test("an unconfirmed startup keeps the rejection and ID after an empty workspace check", async (): Promise<void> => {
+  const state: DeviceSessionState = sessionTable();
+  const requests: RpcRequest[] = [];
+
+  await serveRpc(
+    (request: RpcRequest, response: ServerResponse): void => {
+      requests.push(request);
+
+      if (request.method === "sessions.create") {
+        response.end(
+          JSON.stringify({
+            id: request.id,
+            outcome: "unknown",
+            error: { code: "unsupported", message: "tmux configuration failed" },
+            result: { sessionId: created.id },
+          }),
+        );
+      } else {
+        succeed(response, request, { sessions: [] });
+      }
+    },
+    async (): Promise<void> => {
+      const result: SessionCreation = await state.createSession(workspaceId);
+
+      expect(result.error).toMatchObject({
+        code: "unsupported",
+        message: "tmux configuration failed",
+        outcome: "unknown",
+        result: { sessionId: created.id },
+      });
+
+      expect(result.session).toBeUndefined();
+
+      expect(requests).toMatchObject([
+        { method: "sessions.create", params: { workspaceId } },
+        { method: "sessions.list", params: { workspaceId } },
+      ]);
     },
   );
 });

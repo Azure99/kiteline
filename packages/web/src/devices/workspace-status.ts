@@ -1,5 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { Device, ProgramStatusSummary, Session } from "@kiteline/shared/protocol";
+import {
+  unconfirmedTerminalCreation,
+  type UnconfirmedTerminalCreation,
+} from "@kiteline/shared/protocol/client";
 import { ApiError, rpc } from "../lib/api";
 import {
   readController,
@@ -179,18 +183,15 @@ export class DeviceSessionState implements SessionReadPrerequisite {
       result.session = await rpc(this.deviceId, "sessions.create", { workspaceId, shortcutId });
     } catch (error) {
       result.error = error;
-      if (
-        error instanceof ApiError &&
-        error.result &&
-        typeof error.result === "object" &&
-        "sessionId" in error.result
-      ) {
-        const knownId = error.result.sessionId;
+      const creation: UnconfirmedTerminalCreation | undefined = unconfirmedTerminalCreation(error);
 
+      if (error instanceof ApiError && creation) {
         try {
           const confirmation = await rpc(this.deviceId, "sessions.list", { workspaceId });
 
-          result.session = confirmation.sessions.find((session) => session.id === knownId);
+          result.session = confirmation.sessions.find(
+            (session: Session): boolean => session.id === creation.sessionId,
+          );
         } catch (confirmationError) {
           const reason =
             confirmationError instanceof Error

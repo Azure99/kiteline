@@ -456,6 +456,8 @@ export const en = {
     searchEmpty: "No results",
     checkingTarget: "Checking the requested session",
     targetUnknown: "The requested session could not be confirmed",
+    startupRejected:
+      "The program may have run despite the failed terminal startup check, so verify the result before retrying.",
     shortcutIcon: "Icon",
     missing: "Terminal not found or already ended",
     refreshSessions: "Refresh sessions",
@@ -479,6 +481,7 @@ export const en = {
     redrawProgram: "Redraw program",
     ended: "Ended",
     endedMissing: "The session no longer exists",
+    sessionId: "Session ID {{id}}",
     newGroup: "New group",
     resize: "Resize terminal",
     restoreSplit: "Restore split",

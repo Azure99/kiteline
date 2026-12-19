@@ -2,7 +2,11 @@ import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, test, vi } from "vitest";
 import { DeviceNavigation } from "../src/devices/device-navigation";
-import { useSessionListErrorPresentation } from "../src/devices/session-list-error";
+import {
+  SessionListError,
+  useSessionListErrorPresentation,
+} from "../src/devices/session-list-error";
+import { ApiError } from "../src/lib/api";
 import { TooltipProvider } from "../src/components/ui/tooltip";
 import { DraftStore } from "../src/files/drafts";
 import type { Device } from "@kiteline/shared/protocol";
@@ -37,6 +41,41 @@ afterEach(async () => {
   connection.status = "pending";
   await setLanguagePreference("auto");
 });
+
+test.each(["en", "zh-CN"] as const)(
+  "a rejected terminal warns about possible execution and preserves the diagnostic in %s",
+  async (language: "en" | "zh-CN"): Promise<void> => {
+    await setLanguagePreference(language);
+
+    const diagnostic: string =
+      "tmux configuration failed; terminal cleanup failed: Permission denied";
+
+    const error: ApiError = new ApiError("unsupported", diagnostic, "unknown", undefined, {
+      sessionId: "rejected-session",
+    });
+
+    const markup: string = renderToStaticMarkup(
+      createElement(
+        TooltipProvider,
+        null,
+        createElement(SessionListError, { error, onDismiss(): void {} }),
+      ),
+    );
+
+    expect(markup).toContain(language === "en" ? "The program may have run" : "程序可能已经执行");
+
+    expect(markup).toContain(
+      language === "en" ? "verify the result before retrying" : "请先核实结果再重试",
+    );
+
+    expect(markup).toContain("unsupported");
+    expect(markup).toContain(diagnostic);
+    expect(markup).toContain("rejected-session");
+    const visible: string = markup.replace(/<details[\s\S]*?<\/details>/g, "");
+
+    expect(visible).toContain("rejected-session");
+  },
+);
 
 test("a pending first device list displays loading rather than no devices", async () => {
   await setLanguagePreference("en");
