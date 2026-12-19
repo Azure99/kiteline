@@ -1,7 +1,6 @@
 import { memo, useEffect, useMemo, useState, type ReactElement } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
-import { ErrorNotice } from "../components/error-notice";
 import { FileIcon } from "../components/file-icon";
 import {
   ChevronDown,
@@ -334,11 +333,6 @@ export function FileExplorer({
           </div>
         );
       })}
-      {!!page?.error && (
-        <div role="alert" className="break-words px-3 py-2 text-xs text-destructive">
-          <ErrorNotice error={page.error} />
-        </div>
-      )}
       {busy && !page?.listing && (
         <p role="status" className="px-3 py-2 text-xs text-muted-foreground">
           {t(($) => $.common.reading)}

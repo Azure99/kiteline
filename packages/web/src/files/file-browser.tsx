@@ -117,7 +117,6 @@ export function FileBrowser({
   const folder = route.query.folder ?? ".";
   const reveal = route.query.reveal;
   const rootTree = !mobile && !reveal;
-  const folderLabel = folder === "." ? workspace.name : folder;
   const [expanded, setExpanded] = useState(new Set(["."]));
   // A paged refresh can move selected entries outside the currently loaded window.
   const [selected, setSelected] = useState(new Map<string, Entry>());
@@ -134,6 +133,10 @@ export function FileBrowser({
   const previousFolder = useRef(folder);
   const enabled = deviceState.operable;
   const directoryActive = directoryVisible && enabled;
+
+  function folderLabel(path: string): string {
+    return path === "." ? workspace.name : path;
+  }
 
   const onListed = useCallback((listing: FileListing) => {
     setSelected((current) => reconcileFileSelection(current, listing));
@@ -531,7 +534,7 @@ export function FileBrowser({
             className="min-w-0 flex-1 truncate text-xs"
             title={pages[folder]?.listing?.resolvedPath}
           >
-            {folderLabel}
+            {folderLabel(folder)}
           </span>
           {!mobile && (
             <IconButton
@@ -725,6 +728,28 @@ export function FileBrowser({
       </ToolHeader>
       <div className="flex min-h-0 flex-1">
         <ToolSidebar visible={!searching}>
+          {!directoryUnavailable && (
+            <div className="scroll-area max-h-[50%] shrink-0 overflow-auto empty:hidden">
+              {shownPaths.map((path: string): ReactElement | null => {
+                const error: unknown = pages[path]?.error;
+
+                if (!error) {
+                  return null;
+                }
+
+                return (
+                  <div
+                    key={path}
+                    role="alert"
+                    className="break-words border-b border-border px-3 py-2 text-xs text-destructive"
+                  >
+                    <p className="break-all text-muted-foreground">{folderLabel(path)}</p>
+                    <ErrorNotice error={error} />
+                  </div>
+                );
+              })}
+            </div>
+          )}
           <aside
             ref={list}
             key={mobile ? folder : undefined}
