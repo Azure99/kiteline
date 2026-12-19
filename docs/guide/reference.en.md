@@ -258,11 +258,14 @@ Opening text, saving, image previews, uploads and downloads all consume concurre
 | Item                                          | Value                                                                      | Configuration     |
 | --------------------------------------------- | -------------------------------------------------------------------------- | ----------------- |
 | One page of Git status                        | At most 500 entries and 512 KiB; longer paths can cause earlier pagination | Fixed             |
+| Branch comparison base menu                   | Up to 500 entries and 256 KiB                                              | Fixed             |
 | Paths per stage, unstage or discard operation | 1,000                                                                      | Fixed             |
 | One diff                                      | Approximately 512 KiB; excess is truncated                                 | Fixed             |
 | Structured diff display                       | 2,000 lines; beyond this, displays the first 32 KiB of raw text            | Fixed             |
 | Write deadline                                | 10 minutes                                                                 | `gitWriteTimeout` |
 | Read deadline                                 | 30 seconds                                                                 | `rpcTimeout`      |
+
+Branch comparison accepts full ref names of up to 4,096 UTF-16 code units. Longer refs are omitted from the menu. If the default base is too long, the next eligible branch takes its place, which can change the initial comparison. A shortened menu retains the eligible default and selected bases. You can only select listed branches in the web app.
 
 Writes include stage, unstage, discard, commit, branch operations, fetch, pull, push, and continuing or aborting an operation in progress.
 

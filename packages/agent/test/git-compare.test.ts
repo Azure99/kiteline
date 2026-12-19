@@ -1,8 +1,14 @@
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, assert, beforeEach, expect, test, vi } from "vitest";
 import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { AppError, type GitComparisonFile, type Repo } from "@kiteline/shared/protocol";
+import {
+  AppError,
+  type GitComparison,
+  type GitComparisonFile,
+  type GitDiff,
+  type Repo,
+} from "@kiteline/shared/protocol";
 import { compare, compareDiff } from "../src/git/compare.js";
 import { workingDiff } from "../src/git/diff.js";
 import { Repositories } from "../src/git/repos.js";
@@ -278,6 +284,90 @@ test("a remote topic/main branch remains selectable without becoming the default
   ).toBe("refs/remotes/origin/topic/main");
 });
 
+test("default remote names retain their priority across path prefixes and Unicode", async (): Promise<void> => {
+  const { cli, repo }: ComparisonFixture = await setup();
+  const priority: string[] = ["team", "team-aux", "team/group", "\u{10000}", "\uE000"];
+
+  await cli("commit", "--allow-empty", "-m", "base");
+
+  for (const remote of priority) {
+    // Newer Git can read overlapping remote names but refuses to add them via "remote add".
+    await cli("config", `remote.${remote}.url`, ".");
+    await cli("update-ref", `refs/remotes/${remote}/main`, "HEAD");
+  }
+
+  await cli("update-ref", "refs/remotes/team/group/topic/main", "HEAD");
+
+  for (const remote of priority) {
+    const ref: string = `refs/remotes/${remote}/main`;
+    const result: GitComparison = await compare({ repo, offset: 0, signal: signal() });
+
+    expect(result.defaultBaseRef).toBe(ref);
+    await cli("update-ref", "-d", ref);
+  }
+
+  expect((await compare({ repo, offset: 0, signal: signal() })).defaultBaseRef).toBeUndefined();
+});
+
+test("a configured remote still matches when other remote names extend into /master", async (): Promise<void> => {
+  const { cli, repo }: ComparisonFixture = await setup();
+
+  await cli("commit", "--allow-empty", "-m", "base");
+  for (const remote of ["fork", "fork/m", "fork/ma", "fork/mas", "fork/mast", "fork/maste"]) {
+    await cli("config", `remote.${remote}.url`, ".");
+  }
+
+  await cli("update-ref", "refs/remotes/fork/master", "HEAD");
+  // "team" has the same length as "fork". Its main would outrank master if it were configured.
+  await cli("update-ref", "refs/remotes/team/main", "HEAD");
+  const result: GitComparison = await compare({ repo, offset: 0, signal: signal() });
+
+  expect(result.defaultBaseRef).toBe("refs/remotes/fork/master");
+});
+
+// A long clone origin can make every tracking ref too long to pass back to the RPC.
+test.skipIf(process.platform !== "linux")(
+  "a menu with only oversized branches stays truncated and a valid default still wins",
+  async (): Promise<void> => {
+    const { cli, root }: ComparisonFixture = await setup();
+    const home: string = await mkdtemp(join(tmpdir(), "kiteline-git-oversized-"));
+    const clone: string = join(home, "clone");
+
+    temporaryDirectories.push(home);
+    await cli("commit", "--allow-empty", "-m", "shared base");
+    const original: string = (await cli("rev-parse", "HEAD")).stdout.trim();
+
+    await cli("symbolic-ref", "HEAD", "refs/heads/unborn");
+    const segment: string = "integration-review/";
+    const refLimit: number = 4096;
+    const remote: string = segment.repeat(Math.ceil(refLimit / segment.length)) + "upstream";
+
+    await cli("clone", "--no-local", "--origin", remote, root, clone);
+    await cli("-C", clone, "checkout", "-b", "working", original);
+
+    const metadata: MetadataStore = new MetadataStore(testConfig(home), (): void => {});
+    const { repos, repo } = await workspaceFixture(clone, metadata);
+
+    repositories.push(repos);
+
+    expect(await compare({ repo, offset: 0, signal: signal() })).toEqual({
+      bases: [],
+      basesTruncated: true,
+      files: [],
+    });
+
+    await cli("-C", clone, "branch", "master");
+    const fallback: GitComparison = await compare({ repo, offset: 0, signal: signal() });
+
+    expect(fallback).toMatchObject({
+      bases: [{ ref: "refs/heads/master", name: "master" }],
+      basesTruncated: true,
+      defaultBaseRef: "refs/heads/master",
+      baseRef: "refs/heads/master",
+    });
+  },
+);
+
 test.each(["team/upstream", "origin/topic"])(
   "default remote branches use the complete configured remote name %s",
   async (remoteName: string): Promise<void> => {
@@ -382,6 +472,7 @@ test("current main is omitted, remote HEAD aliases are omitted, and no default r
 
   expect(await compare({ repo, offset: 0, signal: signal() })).toEqual({
     bases: [{ ref: "refs/heads/topic", name: "topic" }],
+    basesTruncated: false,
     files: [],
   });
 
@@ -459,43 +550,152 @@ test("comparison preserves a regular file changed into a symbolic link", async (
   expect(diff.patch).toContain("+target.txt");
 });
 
-test("a branch menu over the size limit rejects the comparison list and tracked diff", async (): Promise<void> => {
-  const { root, cli, repo } = await setup();
+const defaultRemoteRef: string = "refs/remotes/origin/trunk";
+const selectedRemoteRef: string = "refs/remotes/origin/selected";
+const reservedRefs: readonly string[] = [defaultRemoteRef, selectedRemoteRef];
+
+interface RemoteBranchSet {
+  branchPrefix: string;
+  branchCount: number;
+}
+
+async function setupRemoteComparison({
+  branchPrefix,
+  branchCount,
+}: RemoteBranchSet): Promise<ComparisonFixture> {
+  const checkout: ComparisonFixture = await setup();
+  const { root, cli }: ComparisonFixture = checkout;
 
   await writeFile(join(root, "file.txt"), "original\n");
   await cli("add", ".");
   await cli("commit", "-m", "shared base");
-  await cli("switch", "-c", "feature");
   await writeFile(join(root, "file.txt"), "changed\n");
-  const oid = (await cli("rev-parse", "HEAD")).stdout.trim();
 
-  // Long names overflow the JSON menu before the smaller for-each-ref output reaches its limit.
-  const branchNamePrefix =
-    "comparison-menu-budget/long-branch-name/long-branch-name/long-branch-name/";
+  const remoteRefs: string[] = [...reservedRefs];
 
-  const entryBytes = Buffer.byteLength(
-    JSON.stringify({ ref: `refs/heads/${branchNamePrefix}`, name: branchNamePrefix }),
-  );
+  for (let index: number = 0; index < branchCount; index++) {
+    remoteRefs.push(`refs/remotes/origin/build/${branchPrefix}${index}`);
+  }
 
-  const branchCount = Math.ceil(agentLimits.resultBytes / entryBytes);
+  const updates: string[] = remoteRefs.map((ref: string): string => `create ${ref} HEAD\n`);
+  const update: ReturnType<ComparisonFixture["cli"]> = cli("update-ref", "--stdin");
 
-  const packedRefs = Array.from(
-    { length: branchCount },
-    (_unused: unknown, index: number): string => `${oid} refs/heads/${branchNamePrefix}${index}\n`,
-  );
+  if (!update.child.stdin) {
+    throw new Error("Cannot write Git reference updates");
+  }
 
-  await writeFile(join(root, ".git", "packed-refs"), packedRefs.join(""));
+  update.child.stdin.end(updates.join(""));
+  await update;
+  await cli("symbolic-ref", "refs/remotes/origin/HEAD", defaultRemoteRef);
 
-  const failure = {
-    code: "limit_exceeded",
-    message: "Comparison branch list exceeds the size limit",
-  };
+  return checkout;
+}
 
-  await expect(compare({ repo, offset: 0, signal: signal() })).rejects.toMatchObject(failure);
+test("comparison keeps the default and selected bases beyond a full menu", async (): Promise<void> => {
+  const { repo }: ComparisonFixture = await setupRemoteComparison({
+    branchPrefix: "",
+    branchCount: agentLimits.listPageEntries,
+  });
 
-  await expect(compareDiff(repo, "refs/heads/main", "file.txt", signal())).rejects.toMatchObject(
-    failure,
-  );
+  const automatic: GitComparison = await compare({ repo, offset: 0, signal: signal() });
+
+  expect(automatic.bases.length).toBe(agentLimits.listPageEntries);
+  expect(automatic.basesTruncated).toBe(true);
+  expect(automatic.bases).toContainEqual({ ref: defaultRemoteRef, name: "origin/trunk" });
+  expect(automatic.bases).not.toContainEqual({ ref: selectedRemoteRef, name: "origin/selected" });
+  expect(automatic.baseRef).toBe(defaultRemoteRef);
+  expect(automatic.files).toEqual([{ path: "file.txt", status: "M" }]);
+
+  const selected: GitComparison = await compare({
+    repo,
+    offset: 0,
+    baseRef: selectedRemoteRef,
+    signal: signal(),
+  });
+
+  expect(selected.basesTruncated).toBe(true);
+  expect(selected.bases).toHaveLength(agentLimits.listPageEntries);
+  expect(selected.bases).toContainEqual({ ref: defaultRemoteRef, name: "origin/trunk" });
+  expect(selected.bases).toContainEqual({ ref: selectedRemoteRef, name: "origin/selected" });
+  expect(selected.baseRef).toBe(selectedRemoteRef);
+  expect(selected.defaultBaseRef).toBe(defaultRemoteRef);
+  expect(selected.files).toEqual(automatic.files);
+});
+
+// Each JSON entry contains the branch name twice. Keep the individual paths short enough for macOS.
+const branchFolder: string = "integration-review/";
+const branchesInFullMenu: number = agentLimits.listPageEntries - reservedRefs.length;
+const bytesPerName: number = Math.ceil(agentLimits.resultBytes / branchesInFullMenu / 2);
+
+const branchPrefix: string = branchFolder.repeat(
+  Math.ceil(bytesPerName / Buffer.byteLength(branchFolder)),
+);
+
+const oversizedOutput: RemoteBranchSet = {
+  branchPrefix,
+  branchCount: Math.ceil(agentLimits.resultBytes / Buffer.byteLength(branchPrefix)),
+};
+
+test("the last configured remote can supply a default beyond the result limit", async (): Promise<void> => {
+  const { root, cli, repo }: ComparisonFixture = await setup();
+  const upstream: string = "refs/remotes/upstream/main";
+  const config: string = join(root, ".git", "archived-remotes");
+
+  const archived: string[] = [];
+
+  for (let index: number = 0; index < oversizedOutput.branchCount; index++) {
+    archived.push(`[remote "${branchPrefix}${index}"]\n  url = .\n`);
+  }
+
+  await cli("commit", "--allow-empty", "-m", "shared base");
+  await cli("remote", "add", "upstream", ".");
+  await cli("update-ref", upstream, "HEAD");
+  await writeFile(config, archived.join(""));
+  await cli("config", "include.path", config);
+
+  const result: GitComparison = await compare({ repo, offset: 0, signal: signal() });
+
+  expect(result.defaultBaseRef).toBe(upstream);
+  expect(result.basesTruncated).toBe(false);
+});
+
+test.each([
+  { overflow: "serialized menu", branchPrefix, branchCount: branchesInFullMenu },
+  { overflow: "Git reference output", ...oversizedOutput },
+])(
+  "comparison still returns files when the $overflow exceeds the result limit",
+  async (branches: RemoteBranchSet): Promise<void> => {
+    const { repo }: ComparisonFixture = await setupRemoteComparison(branches);
+
+    const result: GitComparison = await compare({
+      repo,
+      baseRef: selectedRemoteRef,
+      offset: 0,
+      signal: signal(),
+    });
+
+    expect(result.basesTruncated).toBe(true);
+    expect(result.bases).toContainEqual({ ref: defaultRemoteRef, name: "origin/trunk" });
+    expect(result.bases).toContainEqual({ ref: selectedRemoteRef, name: "origin/selected" });
+
+    expect(Buffer.byteLength(JSON.stringify(result.bases))).toBeLessThanOrEqual(
+      agentLimits.resultBytes / 2,
+    );
+
+    expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(agentLimits.resultBytes);
+    expect(result.files).toEqual([{ path: "file.txt", status: "M" }]);
+  },
+);
+
+test("tracked comparison diff works when Git reference output exceeds the result limit", async (): Promise<void> => {
+  const { root, repo, cli }: ComparisonFixture = await setupRemoteComparison(oversizedOutput);
+
+  await cli("commit", "-am", "advance the selected branch");
+  await cli("update-ref", selectedRemoteRef, "HEAD");
+  await writeFile(join(root, "file.txt"), "latest\n");
+  const diff: GitDiff = await compareDiff(repo, selectedRemoteRef, "file.txt", signal());
+
+  expect(diff.patch).toBe((await cli("diff", selectedRemoteRef, "--", "file.txt")).stdout);
 });
 
 test("comparison pages reject changed lists and a new first page contains only the new observation", async (): Promise<void> => {
@@ -591,7 +791,16 @@ test("untracked binary files and oversized text reuse normal diff metadata and l
   expect(Buffer.byteLength(JSON.stringify(large))).toBeLessThanOrEqual(agentLimits.resultBytes);
 });
 
-test.each(["--output=outside", "HEAD", "refs/heads/main~1", "refs/heads/feature"])(
+test.each([
+  "--output=outside",
+  "HEAD",
+  "refs/heads/main~1",
+  "refs/heads/feature",
+  "refs/heads/m*",
+  "refs/remotes/origin",
+  "refs/remotes/origin/HEAD",
+  "refs/tags/version",
+])(
   "comparison rejects unavailable or nonliteral base %s",
   async (baseRef: string): Promise<void> => {
     const { cli, repo } = await setup();
@@ -599,9 +808,37 @@ test.each(["--output=outside", "HEAD", "refs/heads/main~1", "refs/heads/feature"
     await cli("commit", "--allow-empty", "-m", "base");
     await cli("switch", "-c", "feature");
 
+    await cli("tag", "version");
+    await cli("update-ref", "refs/remotes/origin/main", "HEAD");
+    await cli("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+
     await expect(
       compare({ repo, offset: 0, signal: signal(), baseRef: baseRef }),
     ).rejects.toMatchObject({
+      code: "invalid_argument",
+    });
+
+    await expect(compareDiff(repo, baseRef, "file.txt", signal())).rejects.toMatchObject({
+      code: "invalid_argument",
+    });
+  },
+);
+
+// A loose tag with a raw non-UTF-8 filename needs a byte-oriented filesystem.
+test.skipIf(process.platform !== "linux")(
+  "comparison rejects a tag prefix even when a matching tag is not UTF-8",
+  async (): Promise<void> => {
+    const { cli, repo }: ComparisonFixture = await setup();
+    const baseRef: string = "refs/tags";
+
+    await cli("commit", "--allow-empty", "-m", "base");
+    const update: ReturnType<ComparisonFixture["cli"]> = cli("update-ref", "--stdin");
+
+    assert(update.child.stdin);
+    update.child.stdin.end(Buffer.from("create refs/tags/café HEAD\n", "latin1"));
+    await update;
+
+    await expect(compare({ repo, offset: 0, signal: signal(), baseRef })).rejects.toMatchObject({
       code: "invalid_argument",
     });
 

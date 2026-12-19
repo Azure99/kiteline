@@ -8,19 +8,32 @@ import {
 } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import type { GitComparisonBase } from "@kiteline/shared/protocol";
 import { Button } from "../components/ui/button";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../components/ui/menu";
 import { ErrorDetails, ErrorNotice } from "../components/error-notice";
 import { useDeviceDisplayStates } from "../devices/use-device-connection-status";
 import { errorMessage } from "../lib/api";
 import type { DiffTarget } from "./diff-view";
-import { GitComparisonState, type ComparisonSelection } from "./use-comparison";
+import {
+  GitComparisonState,
+  type ComparisonSelection,
+  type GitComparisonView,
+} from "./use-comparison";
 import { useRepoRead, type RepoReadPrerequisite } from "./use-repos";
 import { useGitStatusLabel } from "./status-label";
 import { GitFilePath } from "./view-header";
 
 export interface CompareViewHandle {
   refresh(): void;
+}
+
+function ComparisonBaseLabel({ text }: { text: string }): ReactElement {
+  return (
+    <span className="min-w-0 flex-1 truncate text-left [direction:rtl]" title={text}>
+      <span dir="ltr">{text}</span>
+    </span>
+  );
 }
 
 export function CompareView({
@@ -64,11 +77,16 @@ export function CompareView({
   useLayoutEffect(() => state.attachReader(handle), [state, handle]);
   useImperativeHandle(ref, () => ({ refresh: () => void state.refresh() }), [state]);
 
-  const { value, bases, defaultBaseRef, selectedBaseRef } = state.view();
-  const selectedBase = bases.find((base) => base.ref === selectedBaseRef);
+  const { value, bases, basesTruncated, defaultBaseRef, selectedBaseRef }: GitComparisonView =
+    state.view();
+
+  const selectedBase: GitComparisonBase | undefined = bases.find(
+    (base: GitComparisonBase): boolean => base.ref === selectedBaseRef,
+  );
+
   const unavailable = deviceState.status !== "online";
 
-  const baseLabel = selectedBase
+  const baseLabel: string = selectedBase
     ? t(($) => $.git.compareBase, { base: selectedBase.name })
     : t(($) => $.git.chooseBase);
 
@@ -85,22 +103,32 @@ export function CompareView({
       {(!unavailable || value) && (
         <div className="shrink-0 border-b border-border px-2 py-1">
           <Menu>
-            <MenuTrigger render={<Button variant="ghost" className="max-w-full text-xs" />}>
-              <span className="truncate">{baseLabel}</span>
+            <MenuTrigger
+              disabled={!bases.length && !basesTruncated}
+              render={<Button variant="ghost" className="max-w-full text-xs" />}
+            >
+              <ComparisonBaseLabel text={baseLabel} />
               <ChevronDown />
             </MenuTrigger>
             <MenuContent>
-              {bases.map((base) => (
-                <MenuItem key={base.ref} onClick={() => state.chooseBase(base.ref)}>
-                  <span className="size-4 shrink-0">
-                    {base.ref === selectedBaseRef && <Check />}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate">{base.name}</span>
-                  {base.ref === defaultBaseRef && (
-                    <span className="text-muted-foreground">{t(($) => $.git.defaultBase)}</span>
-                  )}
-                </MenuItem>
-              ))}
+              {basesTruncated && (
+                <p role="status" className="max-w-sm px-2 py-1.5 text-xs text-muted-foreground">
+                  {bases.length ? t(($) => $.git.basesTruncated) : t(($) => $.git.noListedBases)}
+                </p>
+              )}
+              {bases.map(
+                (base: GitComparisonBase): ReactElement => (
+                  <MenuItem key={base.ref} onClick={(): void => state.chooseBase(base.ref)}>
+                    <span className="size-4 shrink-0">
+                      {base.ref === selectedBaseRef && <Check />}
+                    </span>
+                    <ComparisonBaseLabel text={base.name} />
+                    {base.ref === defaultBaseRef && (
+                      <span className="text-muted-foreground">{t(($) => $.git.defaultBase)}</span>
+                    )}
+                  </MenuItem>
+                ),
+              )}
             </MenuContent>
           </Menu>
         </div>

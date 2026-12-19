@@ -110,7 +110,13 @@ export function DiffPageView({
             <GitFilePath path={page.target.path} title={`${page.repoPath} / ${page.target.path}`} />
           )}
         </div>
-        <span className="shrink-0 text-muted-foreground">{source}</span>
+        <span
+          className="max-w-full shrink-0 overflow-x-auto whitespace-nowrap text-muted-foreground"
+          tabIndex={page.target.side === "compare" ? 0 : undefined}
+          title={source}
+        >
+          {source}
+        </span>
         <div className="ml-auto flex shrink-0 items-center gap-1">
           {!mobile && (
             <IconButton

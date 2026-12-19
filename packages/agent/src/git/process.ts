@@ -1,22 +1,45 @@
 import { agentLimits } from "../limits.js";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { PassThrough } from "node:stream";
 import { AppError, asError, OperationError } from "@kiteline/shared/protocol";
 import { BytePrefix } from "@kiteline/shared/node/buffers";
 import { stopGroup, waitForGroup } from "../process-group.js";
 import { JobChild, spawnJob } from "@kiteline/shared/windows/job";
 import { windowsExecutable } from "../tools.js";
+import { GitRecords } from "./format.js";
 
 interface WriteOptions {
   input?: Buffer | string;
   env?: NodeJS.ProcessEnv;
 }
 
-interface ReadOptions extends WriteOptions {
-  maxBytes?: number;
-  onData?: (data: Buffer) => void;
-  truncate?: boolean;
+type ReadOptions = WriteOptions & {
   allowedCodes?: number[];
+} & (
+    | { maxBytes?: number; truncate?: boolean; onData?: never }
+    | { onData: (data: Buffer) => void; maxBytes?: never; truncate?: never }
+  );
+
+type GitRequest =
+  | { kind: "read"; options: ReadOptions }
+  | { kind: "lines"; output: PassThrough }
+  | { kind: "write"; options: WriteOptions };
+
+interface GitResult {
+  stdout: BytePrefix;
+  stderr: BytePrefix;
+  code: number | null;
+  error: unknown;
+  started: boolean;
+}
+
+interface GitReadResult {
+  bytes: Buffer;
+  text: string;
+  stderr: string;
+  truncated: boolean;
+  code: number | null;
 }
 
 // Inherited values would redirect repository discovery or change pathspec matching, so Git
@@ -48,27 +71,33 @@ const repositoryEnvironment = new Set([
 const processGroupStopGraceMs = 1000;
 const outputDrainTimeoutMs = 1000;
 
-export async function gitRead(
-  root: string,
-  args: string[],
+function checkReadResult(
+  { stdout, stderr, code, error }: GitResult,
   signal: AbortSignal,
-  options: ReadOptions = {},
-) {
-  const { stdout, stderr, code, error } = await runGit(root, args, signal, {
-    kind: "read",
-    options,
-  });
-
+  allowedCodes: number[] = [0],
+): void {
   signal.throwIfAborted();
   if (error) {
     throw error;
   }
 
-  if (!stdout.truncated && !(options.allowedCodes ?? [0]).includes(code ?? -1)) {
+  if (!stdout.truncated && !allowedCodes.includes(code ?? -1)) {
     throw new AppError("io_error", stderr.text().trim() || "Git command failed", {
       exitCode: code,
     });
   }
+}
+
+export async function gitRead(
+  root: string,
+  args: string[],
+  signal: AbortSignal,
+  options: ReadOptions = {},
+): Promise<GitReadResult> {
+  const result: GitResult = await runGit(root, args, signal, { kind: "read", options });
+
+  checkReadResult(result, signal, options.allowedCodes);
+  const { stdout, stderr, code }: GitResult = result;
 
   return {
     bytes: stdout.bytes,
@@ -77,6 +106,46 @@ export async function gitRead(
     truncated: stdout.truncated || stderr.truncated,
     code,
   };
+}
+
+export async function* readGitLineBatches(
+  root: string,
+  args: string[],
+  signal: AbortSignal,
+): AsyncGenerator<readonly Buffer[], void> {
+  const output: PassThrough = new PassThrough();
+
+  const command: Promise<void> = runGit(root, args, signal, { kind: "lines", output })
+    .then((result: GitResult): void => {
+      checkReadResult(result, signal);
+      output.end();
+    })
+    .catch((error: Error): void => {
+      output.destroy(error);
+    });
+
+  let lines: Buffer[] = [];
+
+  const reader: GitRecords = new GitRecords("\n", (line: Buffer): void => {
+    lines.push(line);
+  });
+
+  try {
+    const chunks: AsyncIterable<Buffer> = output;
+
+    for await (const chunk of chunks) {
+      signal.throwIfAborted();
+      reader.data(chunk);
+      if (lines.length) {
+        yield lines;
+        lines = [];
+      }
+    }
+
+    reader.end();
+  } finally {
+    await command;
+  }
 }
 
 export async function gitWrite(
@@ -116,10 +185,13 @@ async function runGit(
   root: string,
   args: string[],
   signal: AbortSignal,
-  request: { kind: "read"; options: ReadOptions } | { kind: "write"; options: WriteOptions },
-) {
-  const { options } = request;
-  const readOptions = request.kind === "read" ? request.options : undefined;
+  request: GitRequest,
+): Promise<GitResult> {
+  const options: WriteOptions = request.kind === "lines" ? {} : request.options;
+  const lineOutput: PassThrough | undefined = request.kind === "lines" ? request.output : undefined;
+
+  const readOptions: ReadOptions | undefined =
+    request.kind === "read" ? request.options : undefined;
 
   signal.throwIfAborted();
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0", ...options.env };
@@ -133,7 +205,7 @@ async function runGit(
   const command = [
     "--no-pager",
     // Reads must not refresh the index, or our own reads would raise workspace change events.
-    ...(request.kind === "read" ? ["--no-optional-locks", "-c", "color.ui=false"] : []),
+    ...(request.kind === "write" ? [] : ["--no-optional-locks", "-c", "color.ui=false"]),
     ...args,
   ];
 
@@ -154,7 +226,7 @@ async function runGit(
             stdio: ["pipe", "pipe", "pipe"],
           });
   } catch (error) {
-    if (request.kind === "read") {
+    if (request.kind !== "write") {
       throw error;
     }
 
@@ -200,9 +272,17 @@ async function runGit(
     }
   };
 
-  const abort = () => stop();
+  const abort = (): void => {
+    if (lineOutput) {
+      child.stdout!.unpipe(lineOutput);
+      child.stdout!.resume();
+    }
+
+    stop();
+  };
 
   signal.addEventListener("abort", abort, { once: true });
+  lineOutput?.once("close", abort);
 
   const exited =
     child instanceof JobChild
@@ -233,7 +313,7 @@ async function runGit(
     }
   });
 
-  child.stdout!.on("data", (chunk: Buffer) => {
+  const consumeOutput = (chunk: Buffer): void => {
     if (error || stdout.truncated) {
       return;
     }
@@ -255,7 +335,14 @@ async function runGit(
       error = reason;
       stop();
     }
-  });
+  };
+
+  if (lineOutput) {
+    // EOF for line readers includes Git's exit status and stderr.
+    child.stdout!.pipe(lineOutput, { end: false });
+  } else {
+    child.stdout!.on("data", consumeOutput);
+  }
 
   child.stderr!.on("data", (chunk: Buffer) => stderr.append(chunk));
 
@@ -288,7 +375,7 @@ async function runGit(
   }
 
   if (signal.aborted) {
-    stop();
+    abort();
   }
 
   const code = await exited;
@@ -297,7 +384,12 @@ async function runGit(
     await child.empty;
   }
 
-  const drainTimer = setTimeout(() => {
+  // A line reader may pause one command while consuming another. Resume timing on drain or unpipe.
+  const drainTimer: NodeJS.Timeout = setTimeout((): void => {
+    if (!child.stdout!.readableEnded && lineOutput?.writableNeedDrain && !signal.aborted) {
+      return;
+    }
+
     if (!child.stdout!.readableEnded || !child.stderr!.readableEnded) {
       error ??= new AppError(
         "io_error",
@@ -309,10 +401,20 @@ async function runGit(
     }
   }, outputDrainTimeoutMs);
 
+  const resumeDrainTimer = (): void => {
+    drainTimer.refresh();
+  };
+
+  lineOutput?.on("drain", resumeDrainTimer);
+  lineOutput?.once("unpipe", resumeDrainTimer);
+
   try {
     await output;
   } finally {
     clearTimeout(drainTimer);
+    lineOutput?.off("drain", resumeDrainTimer);
+    lineOutput?.off("unpipe", resumeDrainTimer);
+    lineOutput?.off("close", abort);
     signal.removeEventListener("abort", abort);
     child.stdin!.destroy();
   }

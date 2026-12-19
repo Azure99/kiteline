@@ -281,6 +281,7 @@ export interface GitComparisonBase {
 export type GitComparisonFile = GitPath & { status: string };
 export interface GitComparison {
   bases: GitComparisonBase[];
+  basesTruncated: boolean;
   defaultBaseRef?: string;
   baseRef?: string;
   mergeBaseOid?: string;

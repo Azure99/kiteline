@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, assert, beforeEach, expect, test, vi } from "vitest";
 import { once } from "node:events";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -759,6 +759,108 @@ exec ${quote(actualGit)} "$@"
     expect(await cli("branch", "--list", "grammar-*")).toBe("");
   },
   15000,
+);
+
+test("comparison RPCs keep origin HEAD usable with a non-UTF-8 remote name", async (): Promise<void> => {
+  const { agent, cli, data, root, params, signal } = await setup();
+  const remoteConfig: string = join(data, "legacy.gitconfig");
+  const baseRef: string = "refs/remotes/origin/trunk";
+
+  await writeFile(remoteConfig, '[remote "café"]\n  url = .\n', "latin1");
+  await cli("config", "include.path", remoteConfig);
+  await cli("remote", "add", "origin", ".");
+  await cli("update-ref", baseRef, "HEAD");
+  await cli("update-ref", "refs/remotes/origin/main", "HEAD");
+  await cli("symbolic-ref", "refs/remotes/origin/HEAD", baseRef);
+  await writeFile(join(root, "file.txt"), "updated\n");
+
+  await expect(agent.dispatch("git.compare", params, signal)).resolves.toMatchObject({
+    defaultBaseRef: baseRef,
+    baseRef,
+    files: [{ path: "file.txt", status: "M" }],
+  });
+
+  await cli("symbolic-ref", "--delete", "refs/remotes/origin/HEAD");
+
+  await expect(agent.dispatch("git.compare", params, signal)).rejects.toMatchObject({
+    code: "unsupported",
+  });
+
+  await expect(
+    agent.dispatch("git.diff", { ...params, baseRef, side: "compare", path: "file.txt" }, signal),
+  ).resolves.toMatchObject({ patch: expect.stringContaining("+updated") });
+});
+
+// This clone needs a source branch longer than the macOS and default Windows path limits.
+test.skipIf(process.platform !== "linux")(
+  "comparison RPCs round-trip a packed tracking ref at the limit and omit longer ones",
+  async (): Promise<void> => {
+    const { agent, cli, data, root, signal } = await setup();
+    const clone: string = join(data, "clone");
+    const refLimit: number = 4096;
+    const segment: string = "integration-review/";
+    const looseBranchBudget: number = 2 * 1024;
+    const remoteDepth: number = Math.ceil((refLimit - looseBranchBudget) / segment.length);
+    const remote: string = segment.repeat(remoteDepth) + "upstream";
+    const prefix: string = `refs/remotes/${remote}/`;
+    const branchLength: number = refLimit - prefix.length;
+    const directories: string = segment.repeat(Math.floor((branchLength - 1) / segment.length));
+    const branch: string = directories.padEnd(branchLength, "x");
+    const longerBranch: string = branch + "y";
+    const baseRef: string = prefix + branch;
+    const defaultBaseRef: string = prefix + "main";
+    const original: string = (await cli("rev-parse", "HEAD")).trim();
+
+    await cli("branch", branch);
+    await cli("branch", longerBranch);
+    // Leave the source HEAD unborn so clone need not write a loose HEAD under the long remote.
+    await cli("symbolic-ref", "HEAD", "refs/heads/unborn");
+    await cli("clone", "--no-local", "--origin", remote, root, clone);
+    await cli("-C", clone, "checkout", "-b", "working", original);
+    await writeFile(join(clone, "file.txt"), "updated\n");
+    const workspaceId: string = (await agent.metadata.add(clone)).id;
+    const { repos } = record(await agent.dispatch("repos.discover", { workspaceId }, signal));
+
+    assert(Array.isArray(repos));
+    const [repository]: unknown[] = repos;
+    const repoId: string = string(record(repository).id);
+    const params: { workspaceId: string; repoId: string } = { workspaceId, repoId };
+
+    await expect(agent.dispatch("git.compare", params, signal)).resolves.toMatchObject({
+      baseRef: defaultBaseRef,
+    });
+
+    await expect(
+      agent.dispatch("git.compare", { ...params, baseRef }, signal),
+    ).resolves.toMatchObject({
+      baseRef,
+      defaultBaseRef,
+      basesTruncated: true,
+      bases: [
+        { ref: defaultBaseRef, name: `${remote}/main` },
+        { ref: baseRef, name: `${remote}/${branch}` },
+      ],
+      files: [{ path: "file.txt", status: "M" }],
+    });
+
+    await expect(
+      agent.dispatch("git.diff", { ...params, baseRef, side: "compare", path: "file.txt" }, signal),
+    ).resolves.toMatchObject({ patch: expect.stringContaining("+updated") });
+
+    const oversized: string = prefix + longerBranch;
+
+    await expect(
+      agent.dispatch("git.compare", { ...params, baseRef: oversized }, signal),
+    ).rejects.toMatchObject({ code: "invalid_argument" });
+
+    await expect(
+      agent.dispatch(
+        "git.diff",
+        { ...params, baseRef: oversized, side: "compare", path: "file.txt" },
+        signal,
+      ),
+    ).rejects.toMatchObject({ code: "invalid_argument" });
+  },
 );
 
 test("comparison RPCs expose branch bases, distinct untracked diffs and argument errors", async () => {

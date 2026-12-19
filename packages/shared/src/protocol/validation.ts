@@ -1,3 +1,5 @@
+import { limits } from "./limits.js";
+
 export const errorCodes = [
   "invalid_argument",
   "unsupported",
@@ -40,7 +42,7 @@ export function record(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-export function string(value: unknown, name = "value", max = 4096): string {
+export function string(value: unknown, name = "value", max: number = limits.stringLength): string {
   if (typeof value !== "string" || !value.length || value.length > max || value.includes("\0")) {
     throw new AppError("invalid_argument", `Invalid ${name}`);
   }
@@ -48,7 +50,7 @@ export function string(value: unknown, name = "value", max = 4096): string {
   return value;
 }
 
-export function optionalString(value: unknown, name = "value", max = 4096): string | undefined {
+export function optionalString(value: unknown, name = "value", max?: number): string | undefined {
   return value === undefined ? undefined : string(value, name, max);
 }
 

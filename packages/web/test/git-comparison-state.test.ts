@@ -31,6 +31,7 @@ const releaseBase = { ref: "refs/heads/release", name: "release" };
 
 const initialComparison: GitComparison = {
   bases: [mainBase, releaseBase],
+  basesTruncated: false,
   defaultBaseRef: mainBase.ref,
   baseRef: mainBase.ref,
   mergeBaseOid: "a".repeat(40),
@@ -229,6 +230,7 @@ test("a saved explicit base is requested by its full ref and a missing merge bas
 
   const noMergeComparison: GitComparison = {
     bases: initialComparison.bases,
+    basesTruncated: false,
     baseRef: releaseBase.ref,
     files: [],
   };
@@ -249,7 +251,12 @@ test("a saved explicit base is requested by its full ref and a missing merge bas
 
 test("a missing default leaves the returned base choices available without inventing a selected base", async () => {
   const host = comparisonHost();
-  const noDefaultComparison: GitComparison = { bases: [releaseBase], files: [] };
+
+  const noDefaultComparison: GitComparison = {
+    bases: [releaseBase],
+    basesTruncated: false,
+    files: [],
+  };
 
   await serveComparison(
     (request, response) => {
@@ -375,6 +382,7 @@ test("late branch choices for a rejected base cannot overwrite a newly selected 
         void finishCandidates.promise.then(() => {
           succeed(response, request, {
             bases: [{ ref: "refs/heads/former", name: "former" }],
+            basesTruncated: true,
             files: [],
           });
 

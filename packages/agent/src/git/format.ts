@@ -43,16 +43,24 @@ export function commandLine(bytes: Buffer) {
   return utf8(bytes.at(-1) === 10 ? bytes.subarray(0, -1) : bytes);
 }
 
-export class NulRecords {
+export class GitRecords {
   private partial = Buffer.alloc(0);
-  constructor(private each: (record: Buffer) => void) {}
+  private readonly separatorByte: number;
+
+  constructor(
+    separator: "\0" | "\n",
+    private readonly each: (record: Buffer) => void,
+  ) {
+    this.separatorByte = separator.charCodeAt(0);
+  }
+
   data = (chunk: Buffer) => {
     const bytes = this.partial.length ? Buffer.concat([this.partial, chunk]) : chunk;
 
     let start = 0;
     let end: number;
 
-    while ((end = bytes.indexOf(0, start)) !== -1) {
+    while ((end = bytes.indexOf(this.separatorByte, start)) !== -1) {
       if (end - start > agentLimits.resultBytes) {
         throw new AppError("limit_exceeded", "A Git record exceeds the size limit");
       }
@@ -71,5 +79,11 @@ export class NulRecords {
     if (this.partial.length) {
       throw new AppError("io_error", "Git record is incomplete");
     }
+  }
+}
+
+export class NulRecords extends GitRecords {
+  constructor(each: (record: Buffer) => void) {
+    super("\0", each);
   }
 }

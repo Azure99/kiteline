@@ -747,6 +747,8 @@ export const en = {
     compareBase: "vs {{base}}",
     defaultBase: "Default",
     chooseBase: "Choose base",
+    basesTruncated: "Only some branches are shown. Unlisted branches cannot be selected here.",
+    noListedBases: "No branches are listed, so you cannot select a base here.",
     noDefaultBase: "No default base found",
     noMergeBase: "No common commit with {{base}}",
     programsRunning_one: "A program is running in {{names}}.",

@@ -1,6 +1,7 @@
 import { createHash, type Hash } from "node:crypto";
 import {
   AppError,
+  limits,
   type DiffSummary,
   type GitComparison,
   type GitComparisonBase,
@@ -14,135 +15,320 @@ import { agentLimits } from "../limits.js";
 import { boundedDiff, numstatReader, rawReader, selectedPatch, type RawChange } from "./diff.js";
 import { commandLine, gitPath, literalPathspec, NulRecords, utf8 } from "./format.js";
 import { diffOptions, headIdentity } from "./observe.js";
-import { gitRead } from "./process.js";
+import { gitRead, readGitLineBatches } from "./process.js";
 
-interface ComparisonRef extends GitComparisonBase {
+interface ComparisonBranch {
+  ref: string;
   oid: string;
-  symbolicTarget: string;
 }
 
-type ComparisonMenu = Pick<GitComparison, "bases" | "defaultBaseRef" | "baseRef">;
+type ComparisonCandidate =
+  | { kind: "branch"; branch: ComparisonBranch }
+  | ({ kind: "remoteHead" } & RemoteBranch)
+  | { kind: "overlong" };
+
+interface RemoteBranch {
+  remote: string;
+  branch: ComparisonBranch;
+}
+
+type DefaultBranchName = "main" | "master";
+
+interface RemoteDefaultCandidate extends RemoteBranch {
+  name: DefaultBranchName;
+}
+
+interface DefaultBranches {
+  originHead?: ComparisonBranch;
+  origin: Partial<Record<DefaultBranchName, ComparisonBranch>>;
+  otherHead?: RemoteBranch;
+  other: Partial<Record<DefaultBranchName, RemoteBranch>>;
+  local: Partial<Record<DefaultBranchName, ComparisonBranch>>;
+}
+
+type ComparisonMenu = Pick<
+  GitComparison,
+  "bases" | "basesTruncated" | "defaultBaseRef" | "baseRef"
+>;
 
 interface ComparisonSelection {
   head: HeadIdentity;
   menu: ComparisonMenu;
-  base?: ComparisonRef;
+  base?: ComparisonBranch;
 }
 
 const comparisonEnvelopeReserveBytes = 256;
-const defaultBranchNames: readonly string[] = ["main", "master"];
+const localPrefix: string = "refs/heads/";
+const remotePrefix: string = "refs/remotes/";
+const referenceFormat: string = "--format=%(refname)%00%(objectname)%00%(symref)";
 
-async function readComparisonRefs(repo: Repo, signal: AbortSignal): Promise<ComparisonRef[]> {
-  const output = await gitRead(
-    repo.rootPath,
-    [
-      "for-each-ref",
-      "--color=never",
-      "--format=%(refname)%00%(objectname)%00%(symref)%00",
-      "--",
-      "refs/heads/",
-      "refs/remotes/",
-    ],
-    signal,
-  );
-
-  const refs: ComparisonRef[] = [];
-
-  for (const record of utf8(output.bytes).split("\0\n").slice(0, -1)) {
-    const [ref, oid, symbolicTarget] = record.split("\0");
-
-    if (ref === undefined || oid === undefined || symbolicTarget === undefined) {
-      throw new AppError("io_error", "Git comparison reference is incomplete");
-    }
-
-    const prefix = ref.startsWith("refs/heads/") ? "refs/heads/" : "refs/remotes/";
-
-    refs.push({ ref, name: ref.slice(prefix.length), oid, symbolicTarget });
+function isComparisonBranchName(ref: string, head: HeadIdentity): boolean {
+  if (ref === head.symbolicRef) {
+    return false;
   }
 
-  return refs;
+  return ref.startsWith(localPrefix) || ref.startsWith(remotePrefix);
 }
 
-async function readDefaultComparisonBase(
-  repo: Repo,
-  refs: ComparisonRef[],
-  candidates: ComparisonRef[],
-  signal: AbortSignal,
-): Promise<string | undefined> {
-  const candidateRefs = new Set(
-    candidates.map((candidate: ComparisonRef): string => candidate.ref),
-  );
+function parseComparisonCandidate(
+  record: string,
+  head: HeadIdentity,
+): ComparisonCandidate | undefined {
+  const [ref, oid, symbolicTarget]: string[] = record.split("\0");
 
-  const remoteHeadTargets = new Map<string, string>();
-
-  for (const item of refs) {
-    if (!item.ref.startsWith("refs/remotes/") || !item.ref.endsWith("/HEAD")) {
-      continue;
-    }
-
-    const remoteName = item.ref.slice("refs/remotes/".length, -"/HEAD".length);
-
-    remoteHeadTargets.set(remoteName, item.symbolicTarget);
+  if (ref === undefined || oid === undefined || symbolicTarget === undefined) {
+    throw new AppError("io_error", "Git comparison reference is incomplete");
   }
 
-  const originHeadRef = remoteHeadTargets.get("origin");
+  const target: string = symbolicTarget || ref;
 
-  if (originHeadRef !== undefined && candidateRefs.has(originHeadRef)) {
-    return originHeadRef;
+  if (!isComparisonBranchName(target, head)) {
+    return undefined;
   }
 
-  const remoteOutput = await gitRead(repo.rootPath, ["remote"], signal);
-
-  const remoteNames = commandLine(remoteOutput.bytes)
-    .split("\n")
-    .filter((name: string): boolean => name.length > 0)
-    .sort();
-
-  if (remoteNames.includes("origin")) {
-    for (const name of defaultBranchNames) {
-      const ref = `refs/remotes/origin/${name}`;
-
-      if (candidateRefs.has(ref)) {
-        return ref;
-      }
-    }
+  if (target.length > limits.stringLength) {
+    return { kind: "overlong" };
   }
 
-  for (const remoteName of [...remoteHeadTargets.keys()].sort()) {
-    if (remoteName === "origin") {
-      continue;
-    }
+  const branch: ComparisonBranch = { ref: target, oid };
 
-    const ref = remoteHeadTargets.get(remoteName);
-
-    if (ref !== undefined && candidateRefs.has(ref)) {
-      return ref;
-    }
+  if (!symbolicTarget) {
+    return { kind: "branch", branch };
   }
 
-  for (const name of defaultBranchNames) {
-    for (const remoteName of remoteNames) {
-      if (remoteName === "origin") {
-        continue;
-      }
+  if (ref.startsWith(remotePrefix) && ref.endsWith("/HEAD")) {
+    const remote: string = ref.slice(remotePrefix.length, -"/HEAD".length);
 
-      const ref = `refs/remotes/${remoteName}/${name}`;
-
-      if (candidateRefs.has(ref)) {
-        return ref;
-      }
-    }
-  }
-
-  for (const name of defaultBranchNames) {
-    const ref = `refs/heads/${name}`;
-
-    if (candidateRefs.has(ref)) {
-      return ref;
-    }
+    return { kind: "remoteHead", remote, branch };
   }
 
   return undefined;
+}
+
+function unavailableComparisonBranch(): AppError {
+  return new AppError("invalid_argument", "Select an available comparison branch");
+}
+
+function comparisonBase(ref: string): GitComparisonBase {
+  const prefix: string = ref.startsWith(localPrefix) ? localPrefix : remotePrefix;
+
+  return { ref, name: ref.slice(prefix.length) };
+}
+
+class ComparisonMenuBuilder {
+  private readonly refs: string[] = [];
+  private truncated: boolean = false;
+
+  collect(candidate: Exclude<ComparisonCandidate, { kind: "remoteHead" }>): void {
+    if (candidate.kind === "overlong" || this.refs.length === agentLimits.listPageEntries) {
+      this.truncated = true;
+
+      return;
+    }
+
+    this.refs.push(candidate.branch.ref);
+  }
+
+  build({
+    defaultBaseRef,
+    baseRef,
+  }: Pick<ComparisonMenu, "defaultBaseRef" | "baseRef">): ComparisonMenu {
+    // Reserve half the result for file entries and pagination.
+    const byteLimit: number = agentLimits.resultBytes / 2;
+
+    const menu: ComparisonMenu = {
+      bases: this.refs.map(comparisonBase),
+      defaultBaseRef,
+      baseRef,
+      basesTruncated: this.truncated,
+    };
+
+    if (!this.truncated && Buffer.byteLength(JSON.stringify(menu)) <= byteLimit) {
+      return menu;
+    }
+
+    const ordered: Set<string> = new Set();
+
+    if (defaultBaseRef) {
+      ordered.add(defaultBaseRef);
+    }
+
+    if (baseRef) {
+      ordered.add(baseRef);
+    }
+
+    for (const ref of this.refs) {
+      ordered.add(ref);
+    }
+
+    menu.bases = [];
+    menu.basesTruncated = true;
+
+    // Reserve space for separators even on a full page.
+    let remaining: number =
+      byteLimit - Buffer.byteLength(JSON.stringify(menu)) - agentLimits.listPageEntries;
+
+    for (const ref of ordered) {
+      const base: GitComparisonBase = comparisonBase(ref);
+
+      remaining -= Buffer.byteLength(JSON.stringify(base));
+      if (menu.bases.length === agentLimits.listPageEntries || remaining < 0) {
+        break;
+      }
+
+      menu.bases.push(base);
+    }
+
+    return menu;
+  }
+}
+
+interface RemoteName {
+  name: string;
+  bytes: Buffer;
+}
+
+async function* readRemoteNames(repo: Repo, signal: AbortSignal): AsyncGenerator<RemoteName, void> {
+  for await (const lines of readGitLineBatches(repo.rootPath, ["remote"], signal)) {
+    for (const bytes of lines) {
+      yield { name: utf8(bytes), bytes };
+    }
+  }
+}
+
+class ConfiguredRemotes {
+  private readonly names: AsyncGenerator<RemoteName, void>;
+  private readonly prefixLengths: number[] = [];
+  private previousTrackingName: string = "";
+  private nextName?: IteratorResult<RemoteName, void>;
+
+  constructor(repo: Repo, signal: AbortSignal) {
+    this.names = readRemoteNames(repo, signal);
+  }
+
+  async readAndCollectDefaults(
+    candidates: readonly RemoteDefaultCandidate[],
+    defaults: DefaultBranches,
+  ): Promise<void> {
+    this.nextName ??= await this.names.next();
+
+    for (const { branch, remote, name } of candidates) {
+      const trackingName: string = branch.ref.slice(remotePrefix.length);
+
+      // The stack holds configured prefixes of the previous tracking name, shortest first.
+      // In Git's byte order, once a path leaves a prefix, no later path can match it.
+      while (this.prefixLengths.length > 0) {
+        const prefix: string = this.previousTrackingName.slice(0, this.prefixLengths.at(-1));
+
+        if (trackingName.startsWith(prefix)) {
+          break;
+        }
+
+        this.prefixLengths.pop();
+      }
+
+      this.previousTrackingName = trackingName;
+
+      if (!this.nextName.done) {
+        const key: Buffer = Buffer.from(trackingName);
+
+        while (!this.nextName.done && this.nextName.value.bytes.compare(key) < 0) {
+          const configured: string = this.nextName.value.name;
+
+          if (trackingName.startsWith(configured)) {
+            this.prefixLengths.push(configured.length);
+          }
+
+          this.nextName = await this.names.next();
+        }
+      }
+
+      // Longer prefixes can only extend partway into /main or /master.
+      const match: number | undefined = this.prefixLengths.findLast(
+        (length: number): boolean => length <= remote.length,
+      );
+
+      if (match !== remote.length) {
+        continue;
+      }
+
+      if (remote === "origin") {
+        defaults.origin[name] = branch;
+      } else {
+        defaults.other[name] = earlierRemoteBranch(defaults.other[name], { remote, branch });
+      }
+    }
+  }
+
+  async finishReading(): Promise<void> {
+    // If configuration was needed, surface decoding and command failures even past the last match.
+    while (this.nextName && !this.nextName.done) {
+      this.nextName = await this.names.next();
+    }
+  }
+
+  async close(): Promise<void> {
+    await this.names.return();
+  }
+}
+
+function earlierRemoteBranch(
+  previous: RemoteBranch | undefined,
+  candidate: RemoteBranch,
+): RemoteBranch {
+  return !previous || candidate.remote < previous.remote ? candidate : previous;
+}
+
+function defaultComparisonBase(branches: DefaultBranches): ComparisonBranch | undefined {
+  return (
+    branches.originHead ??
+    branches.origin.main ??
+    branches.origin.master ??
+    branches.otherHead?.branch ??
+    branches.other.main?.branch ??
+    branches.other.master?.branch ??
+    branches.local.main ??
+    branches.local.master
+  );
+}
+
+function collectRemoteHead(candidate: RemoteBranch, defaults: DefaultBranches): void {
+  if (candidate.remote === "origin") {
+    defaults.originHead = candidate.branch;
+  } else {
+    defaults.otherHead = earlierRemoteBranch(defaults.otherHead, candidate);
+  }
+}
+
+function collectNamedDefaults(
+  branch: ComparisonBranch,
+  defaults: DefaultBranches,
+  remoteCandidates: RemoteDefaultCandidate[],
+): void {
+  const separator: number = branch.ref.lastIndexOf("/");
+  const name: string = branch.ref.slice(separator + 1);
+
+  if (name !== "main" && name !== "master") {
+    return;
+  }
+
+  if (branch.ref === localPrefix + name) {
+    defaults.local[name] = branch;
+
+    return;
+  }
+
+  if (!branch.ref.startsWith(remotePrefix) || separator < remotePrefix.length) {
+    return;
+  }
+
+  const remote: string = branch.ref.slice(remotePrefix.length, separator);
+
+  if (defaults.otherHead && remote !== "origin") {
+    return;
+  }
+
+  remoteCandidates.push({ branch, remote, name });
 }
 
 async function readComparisonSelection(
@@ -150,44 +336,131 @@ async function readComparisonSelection(
   selectedBaseRef: string | undefined,
   signal: AbortSignal,
 ): Promise<ComparisonSelection> {
-  const head = await headIdentity(repo.rootPath, signal);
-  const refs = await readComparisonRefs(repo, signal);
+  const head: HeadIdentity = await headIdentity(repo.rootPath, signal);
+  const menu: ComparisonMenuBuilder = new ComparisonMenuBuilder();
+  const defaults: DefaultBranches = { origin: {}, other: {}, local: {} };
+  const remotes: ConfiguredRemotes = new ConfiguredRemotes(repo, signal);
+  let selected: ComparisonBranch | undefined;
 
-  const candidates = refs.filter((item: ComparisonRef): boolean => {
-    if (item.ref === head.symbolicRef) {
-      return false;
+  // Resolve all symbolic heads before deciding whether any branch needs a configured remote.
+  const refs: AsyncGenerator<readonly Buffer[], void> = readGitLineBatches(
+    repo.rootPath,
+    [
+      "for-each-ref",
+      "--color=never",
+      "--sort=refname",
+      "--sort=-symref",
+      referenceFormat,
+      "--",
+      localPrefix,
+      remotePrefix,
+    ],
+    signal,
+  );
+
+  try {
+    for await (const records of refs) {
+      const remoteCandidates: RemoteDefaultCandidate[] = [];
+
+      for (const record of records) {
+        const candidate: ComparisonCandidate | undefined = parseComparisonCandidate(
+          utf8(record),
+          head,
+        );
+
+        if (!candidate) {
+          continue;
+        }
+
+        if (candidate.kind === "remoteHead") {
+          collectRemoteHead(candidate, defaults);
+
+          continue;
+        }
+
+        menu.collect(candidate);
+
+        if (candidate.kind === "overlong") {
+          continue;
+        }
+
+        if (candidate.branch.ref === selectedBaseRef) {
+          selected = candidate.branch;
+        }
+
+        if (!defaults.originHead) {
+          collectNamedDefaults(candidate.branch, defaults, remoteCandidates);
+        }
+      }
+
+      if (remoteCandidates.length) {
+        await remotes.readAndCollectDefaults(remoteCandidates, defaults);
+      }
     }
 
-    return !item.symbolicTarget;
-  });
+    await remotes.finishReading();
+  } finally {
+    await remotes.close();
+  }
 
-  const defaultBaseRef = await readDefaultComparisonBase(repo, refs, candidates, signal);
-  const baseRef = selectedBaseRef ?? defaultBaseRef;
+  if (selectedBaseRef !== undefined && !selected) {
+    throw unavailableComparisonBranch();
+  }
 
-  const menu: ComparisonMenu = {
-    bases: candidates.map(({ ref, name }: ComparisonRef): GitComparisonBase => ({ ref, name })),
-    defaultBaseRef,
-    baseRef,
+  const defaultBase: ComparisonBranch | undefined = defaultComparisonBase(defaults);
+  const base: ComparisonBranch | undefined = selected ?? defaultBase;
+
+  return {
+    head,
+    menu: menu.build({ defaultBaseRef: defaultBase?.ref, baseRef: base?.ref }),
+    base,
   };
+}
 
-  const envelopeBytes =
-    Buffer.byteLength(JSON.stringify({ ...menu, files: [] })) + comparisonEnvelopeReserveBytes;
-
-  if (envelopeBytes > agentLimits.resultBytes) {
-    throw new AppError("limit_exceeded", "Comparison branch list exceeds the size limit");
+async function readDiffBaseOid(
+  repo: Repo,
+  head: HeadIdentity,
+  baseRef: string,
+  signal: AbortSignal,
+): Promise<string> {
+  if (!isComparisonBranchName(baseRef, head)) {
+    throw unavailableComparisonBranch();
   }
 
-  if (baseRef === undefined) {
-    return { head, menu };
+  const check: Awaited<ReturnType<typeof gitRead>> = await gitRead(
+    repo.rootPath,
+    ["check-ref-format", baseRef],
+    signal,
+    {
+      allowedCodes: [0, 1],
+    },
+  );
+
+  if (check.code !== 0) {
+    throw unavailableComparisonBranch();
   }
 
-  const base = candidates.find((item: ComparisonRef): boolean => item.ref === baseRef);
+  const output: Awaited<ReturnType<typeof gitRead>> = await gitRead(
+    repo.rootPath,
+    ["for-each-ref", "--color=never", "--count=1", referenceFormat, "--", baseRef],
+    signal,
+  );
 
-  if (!base) {
-    throw new AppError("invalid_argument", "Select an available comparison branch");
+  if (!output.bytes.length) {
+    throw unavailableComparisonBranch();
   }
 
-  return { head, menu, base };
+  // A prefix can match a child branch even if the requested branch has been deleted.
+  const candidate: ComparisonCandidate | undefined = parseComparisonCandidate(
+    commandLine(output.bytes),
+    head,
+  );
+
+  if (candidate?.kind !== "branch" || candidate.branch.ref !== baseRef) {
+    throw unavailableComparisonBranch();
+  }
+
+  return candidate.branch.oid;
 }
 
 async function readMergeBaseOid(
@@ -271,7 +544,7 @@ export async function compare({
     JSON.stringify([repo.id, head, result.baseRef, base?.oid, result.mergeBaseOid]),
   );
 
-  // Include the full base menu in every page's envelope, with space for the token and offset.
+  // Include the bounded base menu in every page's envelope, with space for the token and offset.
   const pageEnvelopeBytes =
     Buffer.byteLength(JSON.stringify(result)) + comparisonEnvelopeReserveBytes;
 
@@ -353,10 +626,9 @@ export async function compareDiff(
   signal: AbortSignal,
 ): Promise<GitDiff> {
   path = relativePath(path);
-  const { head, base } = await readComparisonSelection(repo, baseRef, signal);
-
-  const mergeBaseOid =
-    base === undefined ? undefined : await readMergeBaseOid(repo, head, base.oid, signal);
+  const head: HeadIdentity = await headIdentity(repo.rootPath, signal);
+  const baseOid: string = await readDiffBaseOid(repo, head, baseRef, signal);
+  const mergeBaseOid: string | undefined = await readMergeBaseOid(repo, head, baseOid, signal);
 
   if (mergeBaseOid === undefined) {
     throw new AppError("conflict", "Comparison branches have no common commit");

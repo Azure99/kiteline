@@ -744,6 +744,8 @@ export const zhCN = {
     compareBase: "相对 {{base}}",
     defaultBase: "默认",
     chooseBase: "选择基准",
+    basesTruncated: "仅显示部分分支，未列出的分支无法在这里选择。",
+    noListedBases: "未列出任何分支，无法在这里选择基准。",
     noDefaultBase: "未找到默认基准",
     noMergeBase: "与 {{base}} 没有共同的提交",
     programsRunning_one: "{{names}} 里有程序正在运行。",

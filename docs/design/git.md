@@ -80,8 +80,11 @@
 
 ### 分支对比
 
-- `git.compare` 同次返回可选的本地和远端跟踪分支、默认及所选基准、当前 HEAD 与基准的 merge-base、该基点到当前工作树的净变化。当前本地分支及符号远端 HEAD 不作为候选；默认基准依次采用 origin 的远端 HEAD、origin 的 main/master、其他远端按名字排列的远端 HEAD、其他远端的 main/master、本地 main/master，并跳过当前分支。没有默认基准时不返回 `baseRef`；没有共同提交时不返回 `mergeBaseOid`，两种情况的文件列表均为空。
-- 请求中的 `baseRef` 是候选项的完整 ref，不能传任意 revision expression。菜单显示名称不作为身份；所选基准及 diff 页身份由网页内存持有，agent 不保存它们。
+- `git.compare` 同次返回可选的本地和远端跟踪分支、默认及所选基准、当前 HEAD 与基准的 merge-base、该基点到当前工作树的净变化。菜单和单文件对比使用相同的资格规则。当前本地分支、符号引用和超出[参数限制](../guide/reference.md#git)的引用不能作为基准。
+- 远端 HEAD 指向的合格分支可以作为默认值。默认顺序为 origin 的远端 HEAD、origin 的 main/master、其他远端的 HEAD、其他远端的 main/master、本地 main/master。同级优先 main，再选 master，同名按远端名排序。仅按 main/master 推导远端默认值时需要核实远端已配置。
+- 没有默认基准且未指定基准时不返回 `baseRef`。没有共同提交时不返回 `mergeBaseOid`。这两种情况的文件列表均为空。
+- 基准菜单受[条数和大小限制](../guide/reference.md#git)。agent 从所有可用分支确定默认和所选基准，菜单截短时将两者排在最前，并返回 `basesTruncated: true`。文件列表独立分页。
+- 请求中的 `baseRef` 是分支的完整 ref，不能传任意 revision expression。所选基准及 diff 页身份由网页内存持有，agent 不保存它们。已跟踪文件的对比 diff 直接核对指定的分支，不依赖当时的菜单。
 - 受结果大小限制的文件列表包含已提交、已暂存和未暂存的净变化，再追加未跟踪项；未跟踪项用 `?`，diff 将整份内容显示为新增。列表 token 包含仓库、HEAD、基准、合并基点及完整列表的摘要，翻页时变化返回 `conflict`，浏览器必须从第一页重读，不能拼接不同观察的结果。
 - 同一路径可以同时有已暂存删除和未跟踪替代文件，列表保留 `D` 与 `?` 两项。跟踪项通过 `git.diff` 的 `compare` 请求读取；未跟踪项通过已有的 `worktree` 请求读取，打开时采用当时的工作树状态。diff 页身份和意见引文仍保留基准、路径和这一来源，rename 的 `oldPath` 仍指向旧版本路径。
 

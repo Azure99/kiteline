@@ -10,6 +10,7 @@ export interface ComparisonSelection {
 export interface GitComparisonView {
   value?: GitComparison;
   bases: GitComparisonBase[];
+  basesTruncated: boolean;
   defaultBaseRef?: string;
   selectedBaseRef?: string;
 }
@@ -28,6 +29,7 @@ interface ComparisonReadResult {
 export class GitComparisonState {
   private value?: GitComparison;
   private bases: GitComparisonBase[] = [];
+  private basesTruncated: boolean = false;
   private defaultBaseRef?: string;
   private requestedPage?: ComparisonPageTarget;
   private requestedPages = 1;
@@ -70,6 +72,12 @@ export class GitComparisonState {
       detach();
       this.reader = undefined;
     };
+  }
+
+  private updateBaseMenu(comparison: GitComparison): void {
+    this.bases = comparison.bases;
+    this.basesTruncated = comparison.basesTruncated;
+    this.defaultBaseRef = comparison.defaultBaseRef;
   }
 
   private clearWindow(): void {
@@ -157,8 +165,7 @@ export class GitComparisonState {
 
             if (!available.bases.some((base) => base.ref === baseRef)) {
               io.commit(() => {
-                this.bases = available.bases;
-                this.defaultBaseRef = available.defaultBaseRef;
+                this.updateBaseMenu(available);
                 this.notify();
               });
             }
@@ -211,8 +218,7 @@ export class GitComparisonState {
       read: (io) => this.readComparison(io, baseRef),
       receive: ({ comparison, pages }) => {
         this.value = comparison;
-        this.bases = comparison.bases;
-        this.defaultBaseRef = comparison.defaultBaseRef;
+        this.updateBaseMenu(comparison);
         this.loadedPages = pages;
         this.requestedPages = pages;
         this.requestedPage = undefined;
@@ -225,6 +231,7 @@ export class GitComparisonState {
     return {
       value: this.value,
       bases: this.bases,
+      basesTruncated: this.basesTruncated,
       defaultBaseRef: this.defaultBaseRef,
       selectedBaseRef: this.selection.baseRef ?? this.value?.baseRef,
     };

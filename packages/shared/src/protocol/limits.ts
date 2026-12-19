@@ -1,4 +1,5 @@
 export const limits = {
+  stringLength: 4096,
   nameLength: 256,
   shortcutCommandLength: 65536,
   interactionTimeout: 30_000,
