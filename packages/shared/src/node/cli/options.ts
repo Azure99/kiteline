@@ -408,7 +408,8 @@ export const commands = [
     description: "Remove a workspace registration",
 
     syntax: "workspace remove --workspace W",
-    details: "Remove only the registration. Active sessions return busy; files remain.\n",
+    details:
+      "Remove only the registration and keep the files. Returns busy while the workspace lists any sessions.\n",
     parameters: emptyParameters,
   }),
   defineCommand("shortcuts list", {
@@ -430,9 +431,9 @@ export const commands = [
     description: "List terminals and reported program status",
 
     syntax: `terminal list`,
-    details: `List terminals with actual state and recorder webStatus.\nIgnores a cwd default session; rejects explicit --session.\n`,
+    details: `List terminals with registration state and recorder webStatus.\nIgnores a cwd default session; rejects explicit --session.\n`,
     localDetails:
-      "List all local terminals, or only the selected workspace, with process, recorder and reported program status.\n",
+      "List all local terminals, or only the selected workspace, with registration state, recording state and reported program status.\n",
     parameters: emptyParameters,
   }),
   defineCommand("terminal create", {

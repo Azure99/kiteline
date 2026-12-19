@@ -98,7 +98,10 @@ export async function controlProcessPid(socket: string): Promise<number> {
 }
 
 export async function observeControlProcess(socket: string): Promise<() => Promise<boolean>> {
-  const pid = await controlProcessPid(socket);
+  return observeProcess(await controlProcessPid(socket));
+}
+
+export async function observeProcess(pid: number): Promise<() => Promise<boolean>> {
   let identity: ProcessIdentity;
 
   if (process.platform === "win32") {
@@ -112,7 +115,7 @@ export async function observeControlProcess(socket: string): Promise<() => Promi
   const started = await identity();
 
   if (!started) {
-    throw new Error("Control client exited before observation");
+    throw new Error("Terminal process exited before observation");
   }
 
   return async () => (await identity()) === started;

@@ -234,7 +234,7 @@ Use --json for structured results. Help works offline.
 ",
     "terminal list": "terminal list
 Use --workspace W to list one workspace; omitting it lists all local terminals.
-List all local terminals, or only the selected workspace, with process, recorder and reported program status.
+List all local terminals, or only the selected workspace, with registration state, recording state and reported program status.
 
 Use --json for structured results. Help works offline.
 ",
@@ -333,7 +333,7 @@ Use --json for structured results. Help works offline.
 ",
     "workspace remove": "workspace remove --workspace W
 Use --workspace W. Workspace defaults to KITELINE_WORKSPACE_ID.
-Remove only the registration. Active sessions return busy; files remain.
+Remove only the registration and keep the files. Returns busy while the workspace lists any sessions.
 
 Use --json for structured results. Help works offline.
 ",
@@ -468,7 +468,7 @@ Use --json for structured results. Help works offline.
 ",
     "terminal list": "terminal list
 Use --device D --workspace W, or defaults in cwd .kiteline.json.
-List terminals with actual state and recorder webStatus.
+List terminals with registration state and recorder webStatus.
 Ignores a cwd default session; rejects explicit --session.
 
 Use --json for structured results. Help works offline.

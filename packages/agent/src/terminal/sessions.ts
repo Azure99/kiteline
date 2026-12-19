@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { access, rm } from "node:fs/promises";
 import { constants, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   AppError,
   OperationError,
@@ -21,6 +22,7 @@ import {
   string,
   type Session,
   type AgentEvent,
+  type KitelineError,
   type RpcResult,
   type TerminalEndedResult,
   type ScreenOptions,
@@ -46,6 +48,7 @@ import { Recorder, type Creation } from "./recorder.js";
 import { sessionIdBytes } from "./paths.js";
 
 const retainedEndedSessions = 64;
+const tmuxClientExitGraceMs: number = 250;
 
 interface Managed {
   session: Session;
@@ -55,22 +58,30 @@ interface Managed {
   creationMayArrive?: boolean;
   createRequest?: Creation;
   server?: Awaited<ReturnType<typeof startTerminalServer>>;
-  cleanup?: Promise<void>;
+  cleanup?: { confirmationFailed: AbortSignal; outcome: Promise<EndOutcome> };
   recovery?: Promise<void>;
   ending?: boolean;
-  completion: SessionCompletion;
-  endConfirmation?: { failed: AbortSignal };
+  program: ProgramState;
   recordingInterrupted: AbortController;
 }
 
-interface SessionCompletion {
-  result?: TerminalEndedResult;
-  settled: Promise<TerminalEndedResult>;
-  resolve: (result: TerminalEndedResult) => void;
-}
+type ProgramState =
+  | {
+      status: "awaiting-end";
+      settled: Promise<TerminalEndedResult>;
+      resolve: (result: TerminalEndedResult) => void;
+    }
+  | { status: "ended"; result: TerminalEndedResult };
+
+type EndOutcome =
+  | { kind: "unconfirmed"; error: unknown }
+  | { kind: "retained"; error: AppError }
+  | { kind: "released"; error?: unknown };
+
+type TerminationEvidence = Pick<TerminalEndedResult, "exitCode" | "explicit">;
 
 interface TerminalTermination {
-  confirmed: Promise<Pick<TerminalEndedResult, "exitCode" | "explicit">>;
+  confirmed: Promise<TerminationEvidence>;
   closed: Promise<void>;
 }
 
@@ -104,9 +115,13 @@ type TerminalFacts =
     };
 
 interface RemovalEvidence {
-  reason?: "cleanup" | "end" | "startup-failed";
+  reason?: "end" | "startup-failed";
   recorderEnded?: TerminalEndedResult;
   pane?: TerminalFacts;
+}
+
+function missingSession(): AppError {
+  return new AppError("not_found", "Terminal session does not exist");
 }
 
 function waitFor<T>(operation: Promise<T>, signal: AbortSignal) {
@@ -127,7 +142,7 @@ function waitFor<T>(operation: Promise<T>, signal: AbortSignal) {
 export class Sessions {
   readonly recorder: Recorder;
   private records = new Map<string, Managed>();
-  private ended = new Map<string, { workspaceId: string; completion: SessionCompletion }>();
+  private ended = new Map<string, { workspaceId: string; result: TerminalEndedResult }>();
   private jobs = new Set<Promise<unknown>>();
   private closing = false;
   private checking = false;
@@ -172,18 +187,25 @@ export class Sessions {
     };
   }
 
-  private get({ sessionId, workspaceId }: { sessionId: string; workspaceId?: string }) {
-    const item = this.records.get(sessionId);
+  private get(
+    { sessionId, workspaceId }: { sessionId: string; workspaceId?: string },
+    access: "operate" | "include-ended" = "operate",
+  ): Managed {
+    const item: Managed | undefined = this.records.get(sessionId);
 
     if (!item || (workspaceId && item.session.workspaceId !== workspaceId)) {
-      throw new AppError("not_found", "Terminal session does not exist");
+      throw missingSession();
+    }
+
+    if (access === "operate" && item.program.status === "ended") {
+      throw new AppError("busy", "The terminal program has ended and cleanup is pending");
     }
 
     return item;
   }
 
   private recording(target: SessionTarget) {
-    const item = this.get(target);
+    const item: Managed = this.get(target);
 
     if (item.session.webStatus !== "available" || item.ending) {
       throw new AppError("recording_unavailable", "Recover terminal recording first");
@@ -203,13 +225,17 @@ export class Sessions {
     const target = { workspaceId: string(params.workspaceId), sessionId: string(params.sessionId) };
     const retained = this.ended.get(target.sessionId);
 
-    if (retained?.workspaceId === target.workspaceId && retained.completion.result) {
-      return retained.completion.result;
+    if (retained?.workspaceId === target.workspaceId) {
+      return retained.result;
     }
 
-    const item = this.get(target);
+    const item: Managed = this.get(target, "include-ended");
 
-    if (!item.completion.result && !item.endConfirmation) {
+    if (item.program.status === "ended") {
+      return item.program.result;
+    }
+
+    if (!item.cleanup) {
       this.recording(target);
     }
 
@@ -230,16 +256,16 @@ export class Sessions {
     };
   }
 
-  private settleEnd(item: Managed, result: TerminalEndedResult): TerminalEndedResult {
-    if (item.completion.result) {
-      return item.completion.result;
+  private settleEnd(item: Managed, result: TerminalEndedResult): void {
+    if (item.program.status === "ended") {
+      return;
     }
 
-    item.completion.result = result;
-    item.completion.resolve(result);
-    item.recordingInterrupted.abort();
+    const waiting: ProgramState = item.program;
 
-    return result;
+    item.program = { status: "ended", result };
+    waiting.resolve(result);
+    item.recordingInterrupted.abort();
   }
 
   private async observe<T extends Exclude<SnapshotResult | ScreenWaitResult, TerminalEndedResult>>(
@@ -255,13 +281,14 @@ export class Sessions {
 
     const item = target;
 
-    if (item.completion.result) {
-      return this.projectEnded(item.completion.result, options);
-    }
-
     try {
-      if (item.endConfirmation) {
-        const ended = await this.waitForEnd(item, item.endConfirmation.failed, signal, deadline);
+      if (item.cleanup) {
+        const ended: TerminalEndedResult = await this.waitForEnd(
+          item,
+          item.cleanup.confirmationFailed,
+          signal,
+          deadline,
+        );
 
         return this.projectEnded(ended, options);
       }
@@ -280,8 +307,8 @@ export class Sessions {
         return observed;
       }
 
-      if (item.completion.result) {
-        return this.projectEnded(item.completion.result, options);
+      if (item.program.status === "ended") {
+        return this.projectEnded(item.program.result, options);
       }
 
       if (observed.reason === "ended") {
@@ -290,12 +317,14 @@ export class Sessions {
 
       return observed;
     } catch (error) {
-      if (item.endConfirmation) {
-        await this.waitForEnd(item, item.endConfirmation.failed, signal, deadline).catch(() => {});
+      if (item.cleanup) {
+        await this.waitForEnd(item, item.cleanup.confirmationFailed, signal, deadline).catch(
+          () => {},
+        );
       }
 
-      if (item.completion.result) {
-        return this.projectEnded(item.completion.result, options);
+      if (item.program.status === "ended") {
+        return this.projectEnded(item.program.result, options);
       }
 
       throw error;
@@ -308,8 +337,8 @@ export class Sessions {
     signal?: AbortSignal,
     deadline?: number,
   ): Promise<TerminalEndedResult> {
-    if (item.completion.result) {
-      return item.completion.result;
+    if (item.program.status === "ended") {
+      return item.program.result;
     }
 
     const expired = new AbortController();
@@ -333,7 +362,7 @@ export class Sessions {
     ]);
 
     try {
-      return await waitFor(item.completion.settled, interrupted);
+      return await waitFor(item.program.settled, interrupted);
     } finally {
       clearTimeout(timer);
     }
@@ -360,7 +389,7 @@ export class Sessions {
       !item.cleanup &&
       !item.ending &&
       item.session.webStatus === "available" &&
-      !item.completion.result;
+      item.program.status === "awaiting-end";
 
     const unavailable = async (): Promise<never> => {
       for (;;) {
@@ -463,7 +492,7 @@ export class Sessions {
   }
 
   channelOpenStatus(target: SessionTarget) {
-    const item = this.get(target);
+    const item: Managed = this.get(target);
 
     if (item.session.state !== "running") {
       throw new AppError("busy", "Terminal is still being created");
@@ -473,7 +502,7 @@ export class Sessions {
   }
 
   channelStartTarget(id: string) {
-    const item = this.get({ sessionId: id });
+    const item: Managed = this.get({ sessionId: id });
 
     return {
       socket: item.socket,
@@ -591,7 +620,7 @@ export class Sessions {
         const settled = new Promise<TerminalEndedResult>((resolve) => (resolveEnd = resolve));
 
         const item: Managed = {
-          completion: { settled, resolve: resolveEnd },
+          program: { status: "awaiting-end", settled, resolve: resolveEnd },
           recordingInterrupted: new AbortController(),
           session: {
             id,
@@ -652,7 +681,7 @@ export class Sessions {
       }
 
       item.creationMayArrive = false;
-      if (item.completion.result) {
+      if (item.program.status === "ended") {
         return { ...item.session, state: "running" };
       }
 
@@ -690,7 +719,7 @@ export class Sessions {
     if (error instanceof AppError && error.code === recorderStartupCheckFailed) {
       item.creationMayArrive = false;
       try {
-        await this.remove(item, { reason: "startup-failed" });
+        await this.cleanupOrThrow(item, { reason: "startup-failed" });
       } catch (cleanupError) {
         throw new OperationError(
           "unsupported",
@@ -728,13 +757,13 @@ export class Sessions {
 
     if (facts?.kind === "pane" && facts.alive) {
       item.session.state = "running";
-      this.unavailable(item, asError(error).message);
+      this.recordingFailed(item, asError(error).message);
 
       return { ...item.session };
     }
 
     if (facts && !item.creationMayArrive) {
-      await this.remove(item, { pane: facts });
+      await this.cleanupOrThrow(item, { pane: facts });
       throw error;
     }
 
@@ -749,7 +778,7 @@ export class Sessions {
   }
 
   rename(target: SessionTarget, name: string) {
-    const item = this.get(target);
+    const item: Managed = this.get(target);
 
     item.session.name = name;
     this.events.changed(item.session.workspaceId);
@@ -758,14 +787,22 @@ export class Sessions {
   }
 
   async end(target: { sessionId: string; workspaceId?: string }): Promise<{ ended: true }> {
-    const item = this.get(target);
+    const item: Managed = this.get(target, "include-ended");
 
     item.ending = true;
     item.recordingInterrupted.abort();
     try {
       await item.creation?.catch(() => {});
       await item.recovery;
-      await this.remove(item, { reason: "end" });
+      const outcome: EndOutcome = await this.startOrJoinCleanup(item, { reason: "end" });
+
+      if (outcome.kind === "retained") {
+        throw OperationError.from(outcome.error, "partial", { ended: true });
+      }
+
+      if ("error" in outcome) {
+        throw outcome.error;
+      }
 
       return { ended: true };
     } finally {
@@ -774,7 +811,7 @@ export class Sessions {
   }
 
   recover(target: SessionTarget): Session {
-    const item = this.get(target);
+    const item: Managed = this.get(target);
     const { id, workspaceId } = item.session;
 
     if (this.closing || item.ending) {
@@ -800,7 +837,13 @@ export class Sessions {
           const facts = await this.refreshPaneFacts(item);
 
           if (facts.kind === "missing" || !facts.alive) {
-            await this.remove(item, { pane: facts });
+            const outcome: EndOutcome = await this.startOrJoinCleanup(item, { pane: facts });
+
+            if (outcome.kind === "unconfirmed") {
+              this.recordingFailed(item, asError(outcome.error).message);
+            } else if (outcome.kind === "released" && "error" in outcome) {
+              console.error(outcome.error);
+            }
 
             return;
           }
@@ -820,9 +863,7 @@ export class Sessions {
             this.events.changed(workspaceId);
           }
         } catch (error) {
-          if (this.records.get(id) === item && !item.cleanup) {
-            this.unavailable(item, asError(error).message);
-          }
+          this.recordingFailed(item, asError(error).message);
         } finally {
           item.recovery = undefined;
         }
@@ -840,9 +881,17 @@ export class Sessions {
     return { ...session };
   }
 
-  private unavailable(item: Managed, reason: string): void {
-    item.session.webStatus = "unavailable";
+  private recordingFailed(item: Managed, reason: string): void {
+    if (item.program.status === "ended") {
+      return;
+    }
+
     item.session.historyGap = true;
+    this.markUnavailable(item, reason);
+  }
+
+  private markUnavailable(item: Managed, reason: string): void {
+    item.session.webStatus = "unavailable";
     item.session.webReason = reason;
     item.recordingInterrupted.abort();
     this.events.changed(item.session.workspaceId);
@@ -880,13 +929,13 @@ export class Sessions {
       const item = this.records.get(message.sessionId);
 
       if (item) {
-        this.unavailable(item, message.error.message);
+        this.recordingFailed(item, message.error.message);
       }
     } else if (message.type === "ended") {
       const item = this.records.get(message.sessionId);
 
       if (item) {
-        void this.track(this.remove(item, { recorderEnded: message.result })).catch(
+        void this.track(this.cleanupOrThrow(item, { recorderEnded: message.result })).catch(
           (error: unknown) => console.error(error),
         );
       }
@@ -970,7 +1019,7 @@ export class Sessions {
           item.session.state = "running";
           this.events.changed(item.session.workspaceId);
         } else if (facts && (facts.kind === "missing" || !facts.alive) && !item.creationMayArrive) {
-          await this.remove(item, { pane: facts });
+          await this.cleanupOrThrow(item, { pane: facts }).catch(console.error);
         }
       }
     } finally {
@@ -978,180 +1027,248 @@ export class Sessions {
     }
   }
 
-  private remove(item: Managed, evidence: RemovalEvidence = {}): Promise<void> {
+  private async cleanupOrThrow(item: Managed, evidence: RemovalEvidence): Promise<void> {
+    const outcome: EndOutcome = await this.startOrJoinCleanup(item, evidence);
+
+    if ("error" in outcome) {
+      throw outcome.error;
+    }
+  }
+
+  private startOrJoinCleanup(item: Managed, evidence: RemovalEvidence): Promise<EndOutcome> {
     if (evidence.recorderEnded) {
       this.settleEnd(item, evidence.recorderEnded);
     }
 
     if (item.cleanup) {
-      return item.cleanup;
+      return item.cleanup.outcome;
     }
 
-    if (this.records.get(item.session.id) !== item) {
-      return Promise.resolve();
-    }
+    const confirmationFailed: AbortController = new AbortController();
 
-    const reason = evidence.reason ?? "cleanup";
-    const confirmationFailed = new AbortController();
-
-    item.endConfirmation = { failed: confirmationFailed.signal };
     item.recordingInterrupted.abort();
 
-    item.cleanup = (async () => {
-      let termination: TerminalTermination | undefined;
-
-      const stopProgram = (): TerminalTermination =>
-        (termination ??= this.stopTerminal(item, reason, evidence.pane));
-
-      try {
-        if (!item.completion.result && reason !== "startup-failed") {
-          const terminateOnTimeout =
-            process.platform === "win32" && reason === "end"
-              ? async (): Promise<void> => {
-                  await stopProgram().confirmed;
-                }
-              : undefined;
-
-          try {
-            await this.recorder.endSession(item.session.id, {
-              terminateProgram: terminateOnTimeout,
-            });
-          } catch (error) {
-            if (!item.completion.result) {
-              throw error;
-            }
-          }
-        }
-
-        const stopped = await stopProgram().confirmed;
-
-        this.settleEnd(item, {
-          reason: "ended",
-          exitCode: stopped.exitCode,
-          explicit: reason === "end" && stopped.explicit,
-        });
-      } catch (error) {
-        if (!item.completion.result) {
-          confirmationFailed.abort(error);
-        }
-
-        throw error;
-      } finally {
-        item.endConfirmation = undefined;
+    const outcome: Promise<EndOutcome> = this.stopAndRelease(
+      item,
+      evidence,
+      confirmationFailed,
+    ).then((result: EndOutcome): EndOutcome => {
+      // An end waiting on creation or recovery still needs the directory error after release.
+      if (result.kind !== "released") {
+        item.cleanup = undefined;
       }
 
-      await stopProgram().closed;
-      this.records.delete(item.session.id);
+      return result;
+    });
 
+    item.cleanup = { confirmationFailed: confirmationFailed.signal, outcome };
+
+    return outcome;
+  }
+
+  private async stopAndRelease(
+    item: Managed,
+    { reason, pane }: RemovalEvidence,
+    confirmationFailed: AbortController,
+  ): Promise<EndOutcome> {
+    let termination: TerminalTermination | undefined;
+
+    const stopProgram = (): TerminalTermination =>
+      (termination ??= this.stopTerminal(item, reason, pane));
+
+    try {
+      if (item.program.status === "awaiting-end" && reason !== "startup-failed") {
+        const terminateOnTimeout: (() => Promise<void>) | undefined =
+          process.platform === "win32" && reason === "end"
+            ? async (): Promise<void> => {
+                await stopProgram().confirmed;
+              }
+            : undefined;
+
+        try {
+          await this.recorder.endSession(item.session.id, {
+            terminateProgram: terminateOnTimeout,
+          });
+        } catch (error) {
+          if (item.program.status === "awaiting-end") {
+            throw error;
+          }
+        }
+      }
+
+      const stopping: TerminalTermination = stopProgram();
+      const stopped: TerminationEvidence = await stopping.confirmed;
+
+      this.settleEnd(item, {
+        reason: "ended",
+        exitCode: stopped.exitCode,
+        explicit: reason === "end" && stopped.explicit,
+      });
+
+      await stopping.closed;
+    } catch (error) {
+      if (item.program.status === "awaiting-end") {
+        confirmationFailed.abort(error);
+
+        return { kind: "unconfirmed", error };
+      }
+
+      const failure: KitelineError = asError(error);
+      const message: string = `The terminal program ended but tmux cleanup failed: ${failure.message}`;
+
+      this.markUnavailable(item, message);
+
+      return { kind: "retained", error: new AppError(failure.code, message, failure.details) };
+    }
+
+    this.records.delete(item.session.id);
+
+    if (item.program.status === "ended") {
       this.ended.set(item.session.id, {
         workspaceId: item.session.workspaceId,
-        completion: item.completion,
+        result: item.program.result,
       });
 
       if (this.ended.size > retainedEndedSessions) {
-        const oldestSessionId = this.ended.keys().next().value;
+        const oldestSessionId: string | undefined = this.ended.keys().next().value;
 
         if (oldestSessionId !== undefined) {
           this.ended.delete(oldestSessionId);
         }
       }
+    }
 
-      this.events.changed(item.session.workspaceId);
+    this.events.changed(item.session.workspaceId);
+    try {
       await rm(dirname(item.socket), { recursive: true, force: true });
-    })().finally(() => {
-      item.cleanup = undefined;
-    });
+    } catch (error) {
+      return { kind: "released", error };
+    }
 
-    return item.cleanup;
+    return { kind: "released" };
+  }
+
+  private async probeServerWithClientExitGrace(item: Managed): Promise<TerminalFacts> {
+    try {
+      return await this.refreshPaneFacts(item);
+    } catch (error) {
+      if (!(error instanceof AppError) || error.code !== "command_failed") {
+        throw error;
+      }
+
+      // During shutdown tmux refuses new clients while waiting for attached clients to exit.
+      await delay(tmuxClientExitGraceMs);
+
+      return this.refreshPaneFacts(item);
+    }
+  }
+
+  private async recheckFailedTermination(
+    item: Managed,
+    terminationError: unknown,
+    confirm: (result: TerminationEvidence) => void,
+  ): Promise<void> {
+    let facts: TerminalFacts;
+
+    try {
+      facts = await this.probeServerWithClientExitGrace(item);
+    } catch (probeError) {
+      // An interrupted kill-server may still execute after the client has exited.
+      if (terminationError instanceof OperationError && terminationError.outcome === "unknown") {
+        throw terminationError;
+      }
+
+      throw probeError;
+    }
+
+    if (facts.kind === "missing") {
+      confirm({ exitCode: null, explicit: false });
+
+      return;
+    }
+
+    // A dead pane proves the program exited, but the responding server still owns the socket.
+    if (!facts.alive) {
+      confirm({ exitCode: facts.exitCode, explicit: false });
+    }
+
+    throw terminationError;
   }
 
   private stopTerminal(
     item: Managed,
-    reason: "cleanup" | "end" | "startup-failed",
+    reason: RemovalEvidence["reason"],
     observedPane?: TerminalFacts,
   ): TerminalTermination {
-    type TerminationEvidence = Pick<TerminalEndedResult, "exitCode" | "explicit">;
-
     let confirm!: (result: TerminationEvidence) => void;
     let fail!: (error: unknown) => void;
 
-    const confirmed = new Promise<TerminationEvidence>((resolve, reject) => {
-      confirm = resolve;
-      fail = reject;
-    });
+    const confirmed: Promise<TerminationEvidence> = new Promise(
+      (resolve: typeof confirm, reject: typeof fail): void => {
+        confirm = resolve;
+        fail = reject;
+      },
+    );
 
-    const server = item.server;
-    let jobStopping: Promise<void> | undefined;
+    const server: Managed["server"] = item.server;
 
-    const stopJob = (): Promise<void> =>
-      server ? (jobStopping ??= server.job.stop()) : Promise.resolve();
+    if (!server && observedPane?.kind === "pane" && !observedPane.alive) {
+      confirm({ exitCode: observedPane.exitCode, explicit: false });
+    }
 
-    const closed = (async (): Promise<void> => {
-      let result: TerminationEvidence = { exitCode: null, explicit: false };
-
+    const closed: Promise<void> = (async (): Promise<void> => {
       try {
-        try {
-          result = await killTerminalServer(
-            item.socket,
-            AbortSignal.timeout(this.config.limits.rpcTimeout),
-          );
+        const result: TerminationEvidence = await killTerminalServer(
+          item.socket,
+          AbortSignal.timeout(this.config.limits.rpcTimeout),
+        );
 
-          confirm(result);
-        } catch (error) {
-          if (!server) {
-            const facts = await this.refreshPaneFacts(item);
+        confirm(result);
+      } catch (error) {
+        if (!server) {
+          return this.recheckFailedTermination(item, error, confirm);
+        }
 
-            if (facts.kind === "pane" && facts.alive) {
-              throw error;
-            }
+        let facts: TerminalFacts | undefined = observedPane;
 
-            const pane = facts.kind === "pane" ? facts : observedPane;
-
-            result = {
-              exitCode: pane?.kind === "pane" ? pane.exitCode : null,
-              explicit: false,
-            };
-
-            confirm(result);
-          } else {
-            let facts = observedPane;
-
-            if (reason === "end" && !item.completion.result) {
-              try {
-                facts = await this.refreshPaneFacts(item);
-              } catch (inspectionError) {
-                console.error(
-                  "Could not determine the terminal state before ending it:",
-                  inspectionError,
-                );
-              }
-            }
-
-            if (facts?.kind === "pane") {
-              result = { exitCode: facts.exitCode, explicit: facts.alive };
-            }
-
-            if (facts?.kind === "pane" && !facts.alive) {
-              confirm(result);
-            } else {
-              // Without a verified dead pane, stopping the Job is the termination proof.
-              await stopJob();
-              confirm(result);
-            }
+        if (reason === "end" && item.program.status === "awaiting-end") {
+          try {
+            facts = await this.refreshPaneFacts(item);
+          } catch (inspectionError) {
+            console.error(
+              "Could not determine the terminal state before ending it:",
+              inspectionError,
+            );
           }
         }
-      } catch (error) {
-        fail(error);
-        throw error;
+
+        if (facts?.kind !== "pane" || facts.alive) {
+          // Without a verified dead pane, stopping the Job is the termination proof.
+          await server.job.stop();
+        }
+
+        if (facts?.kind === "pane") {
+          confirm({ exitCode: facts.exitCode, explicit: facts.alive });
+        } else {
+          confirm({ exitCode: null, explicit: false });
+        }
       } finally {
         if (server) {
-          await stopJob();
+          await server.job.stop();
           await server.drained;
+        }
+      }
+
+      if (process.platform !== "win32") {
+        const facts: TerminalFacts = await this.probeServerWithClientExitGrace(item);
+
+        if (facts.kind !== "missing") {
+          throw new AppError("command_failed", "tmux server is still running after kill-server");
         }
       }
     })();
 
-    void closed.catch(() => {});
+    void closed.catch(fail);
 
     return { confirmed, closed };
   }
@@ -1178,7 +1295,7 @@ export class Sessions {
     }
 
     const results = await Promise.allSettled(
-      [...this.records.values()].map((item) => this.remove(item, { reason: "end" })),
+      [...this.records.values()].map((item) => this.cleanupOrThrow(item, { reason: "end" })),
     );
 
     const errors = results

@@ -1,4 +1,4 @@
-import { afterEach, expect, test, vi, type Mock } from "vitest";
+import { afterEach, assert, expect, test, vi, type Mock } from "vitest";
 import { access, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { once } from "node:events";
@@ -11,6 +11,7 @@ import {
   limits,
   type AgentEvent,
   type Reply,
+  type Session,
   type Workspace,
 } from "@kiteline/shared/protocol";
 import { sessionFiles, tmux, shellWords } from "@kiteline/shared/terminal/node";
@@ -1399,6 +1400,38 @@ test.skipIf(process.platform === "win32")(
     }
   },
   15000,
+);
+
+test.skipIf(process.platform === "win32")(
+  "end without a recorder stays unconfirmed if both the tmux command and inspection time out",
+  async (): Promise<void> => {
+    const tmuxTimeoutMs: number = 300;
+    const { agent, workspace, dataDir, signal } = await fixture({ rpcTimeout: tmuxTimeoutMs });
+    const session: Session = await agent.sessions.create({ workspaceId: workspace.id }, signal);
+    const { socket } = await paneIdentity(dataDir, session.id);
+    const serverPid: number = Number(await tmux(socket, ["display-message", "-p", "#{pid}"]));
+    const recorderPid: number | undefined = agent.sessions.recorder.pid;
+
+    assert(recorderPid !== undefined);
+    process.kill(recorderPid, "SIGKILL");
+
+    await expect
+      .poll((): number | undefined => agent.sessions.recorder.pid, pollOptions)
+      .toBeUndefined();
+
+    expect(serverPid).toBeGreaterThan(0);
+    process.kill(serverPid, "SIGSTOP");
+    try {
+      await expect(agent.sessions.end({ sessionId: session.id })).rejects.toMatchObject({
+        code: "timeout",
+        outcome: "unknown",
+      });
+
+      expect(agent.sessions.list().sessions).toMatchObject([{ id: session.id }]);
+    } finally {
+      process.kill(serverPid, "SIGCONT");
+    }
+  },
 );
 
 // This fixture uses SIGSTOP/SIGCONT on the POSIX tmux server PID.

@@ -4,12 +4,21 @@ import { delimiter, join, resolve } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { expect, onTestFinished, test, vi } from "vitest";
-import { AppError, limits, record, type Session } from "@kiteline/shared/protocol";
+import {
+  AppError,
+  limits,
+  record,
+  type Session,
+  type SnapshotResult,
+} from "@kiteline/shared/protocol";
 import { tmux, tmuxServerMissing } from "@kiteline/shared/terminal/node";
 import { powershellQuote, shellQuote } from "@kiteline/shared/template";
 import { Agent } from "../src/agent.js";
+import { agentLimits } from "../src/limits.js";
 import { LocalServer } from "../src/local.js";
+import { TtyBridge } from "../src/terminal/tty.js";
 import { testConfig } from "./support/config.js";
+import { observeProcess } from "./support/control-process.js";
 import { RecorderPipes, type RecorderPacket } from "./support/recorder-pipes.js";
 import {
   finishingNodeCommand,
@@ -1602,18 +1611,18 @@ test("an end rejected by the real IPC backlog preserves the live program and its
 
 test.each(["succeeded", "failed"] as const)(
   "ending without a recorder preserves the natural exit when termination %s",
-  async (outcome) => {
-    const context = await fixture();
+  async (outcome: "succeeded" | "failed"): Promise<void> => {
+    const context: Fixture = await fixture();
 
-    const session = await context.agent.sessions.create(
+    const session: Session = await context.agent.sessions.create(
       { workspaceId: context.workspaceId },
       context.signal,
     );
 
-    const target = { workspaceId: context.workspaceId, sessionId: session.id };
-    const socket = join(context.directory, "run", session.id, "tmux.sock");
+    const target: Target = { workspaceId: context.workspaceId, sessionId: session.id };
+    const socket: string = join(context.directory, "run", session.id, "tmux.sock");
 
-    const serverPid =
+    const serverPid: number | undefined =
       process.platform === "win32"
         ? undefined
         : Number((await tmux(socket, ["display-message", "-p", "#{pid}"])).trim());
@@ -1629,27 +1638,163 @@ test.each(["succeeded", "failed"] as const)(
       fail: outcome === "failed",
     };
 
-    try {
-      await context.agent.sessions.end(target);
+    if (outcome === "failed" && serverPid !== undefined) {
+      const serverAlive: () => Promise<boolean> = await observeProcess(serverPid);
 
-      expect(await context.agent.sessions.snapshot(target)).toMatchObject({
-        reason: "ended",
-        exitCode: 7,
-        explicit: false,
+      await expect(context.agent.sessions.end(target)).rejects.toMatchObject({
+        outcome: "partial",
+        code: "command_failed",
+        message: expect.stringContaining("Controlled termination failure after natural exit"),
+        result: { ended: true },
       });
 
-      expect(context.agent.sessions.list().sessions).toEqual([]);
-      if (outcome === "failed" && serverPid !== undefined) {
-        // Existing Linux cleanup removes the socket directory while this dead-pane server survives.
-        expect(() => process.kill(serverPid, 0)).not.toThrow();
+      const result: SnapshotResult = await context.agent.sessions.snapshot({ ...target });
+
+      expect(result).toMatchObject({ reason: "ended", exitCode: 7, explicit: false });
+      expect(await context.agent.sessions.wait({ ...target })).toEqual(result);
+
+      expect(context.agent.sessions.list().sessions).toMatchObject([
+        { id: session.id, webStatus: "unavailable" },
+      ]);
+
+      const pane: string = await tmux(socket, ["list-panes", "-F", "#{pid} #{pane_dead}"]);
+
+      expect(pane.trim()).toBe(`${serverPid} 1`);
+      transport.exitBeforeTermination = undefined;
+      await context.agent.sessions.end(target);
+      await expect.poll(serverAlive, polling).toBe(false);
+    } else {
+      await context.agent.sessions.end(target);
+    }
+
+    expect(context.agent.sessions.list().sessions).toEqual([]);
+
+    expect(await context.agent.sessions.snapshot({ ...target })).toMatchObject({
+      reason: "ended",
+      exitCode: 7,
+      explicit: false,
+    });
+  },
+);
+
+test.skipIf(process.platform === "win32").each(["natural exit", "end without a recorder"] as const)(
+  "a suspended TTY client keeps tmux cleanup pending after %s",
+  async (ending: "natural exit" | "end without a recorder"): Promise<void> => {
+    const context: Fixture = await fixture();
+    const target: Target = await createEnding(context);
+    const socket: string = join(context.directory, "run", target.sessionId, "tmux.sock");
+    const serverPid: number = Number(await tmux(socket, ["display-message", "-p", "#{pid}"]));
+    const serverAlive: () => Promise<boolean> = await observeProcess(serverPid);
+    const sessions: Agent["sessions"] = context.agent.sessions;
+
+    const bridge: TtyBridge = await TtyBridge.start(
+      socket,
+      {
+        cols: agentLimits.terminalInitialCols,
+        rows: agentLimits.terminalInitialRows,
+        term: "xterm-256color",
+      },
+      () => {},
+      () => {},
+      () => {},
+    );
+
+    onTestFinished((): Promise<void> => bridge.stop());
+
+    const clientPid: number = await vi.waitUntil(async (): Promise<number | undefined> => {
+      const client: string = await tmux(socket, [
+        "list-clients",
+        "-F",
+        "#{?client_control_mode,,#{client_pid}}",
+      ]);
+
+      return client.trim() ? Number(client.trim()) : undefined;
+    }, polling);
+
+    let result: SnapshotResult;
+
+    process.kill(clientPid, "SIGSTOP");
+    try {
+      if (ending === "natural exit") {
+        await writeFile(join(context.directory, "go"), "go");
+        await unavailable(context, target);
+      } else {
+        process.kill(recorderPid(context.agent), "SIGKILL");
+        await unavailable(context, target);
+
+        await expect(sessions.end(target)).rejects.toMatchObject({
+          outcome: "partial",
+          result: { ended: true },
+        });
+      }
+
+      expect(await serverAlive()).toBe(true);
+
+      expect(sessions.list().sessions).toMatchObject([
+        { id: target.sessionId, webStatus: "unavailable" },
+      ]);
+
+      expect((await filesystem.stat(socket)).isSocket()).toBe(true);
+
+      result = await sessions.snapshot({ ...target, attrs: true });
+      if (ending === "natural exit") {
+        expect(result).toMatchObject({ reason: "ended", explicit: false, exitCode: 7 });
+        expect(JSON.stringify(result)).toContain("LAST-中文");
+      } else {
+        expect(result).toMatchObject({ reason: "ended", explicit: true, exitCode: null });
       }
     } finally {
-      transport.exitBeforeTermination = undefined;
-      if (outcome === "failed" && serverPid !== undefined) {
-        process.kill(serverPid, "SIGTERM");
-      }
+      process.kill(clientPid, "SIGCONT");
     }
+
+    await expect.poll(serverAlive, polling).toBe(false);
+    await expect.poll(() => sessions.list().sessions, polling).toEqual([]);
+    expect(await sessions.wait({ ...target, attrs: true })).toEqual(result);
   },
+  polling.timeout * 2,
+);
+
+test.skipIf(process.platform === "win32")(
+  "failed tmux cleanup keeps the recorded final screen through automatic server cleanup",
+  async (): Promise<void> => {
+    const context: Fixture = await fixture();
+    const target: Target = await createEnding(context);
+    const socket: string = join(context.directory, "run", target.sessionId, "tmux.sock");
+    const serverPid: number = Number(await tmux(socket, ["display-message", "-p", "#{pid}"]));
+    const serverAlive: () => Promise<boolean> = await observeProcess(serverPid);
+
+    transport.failedSocket = socket;
+    await writeFile(join(context.directory, "go"), "go");
+    await unavailable(context, target);
+
+    expect(context.agent.sessions.list().sessions).toMatchObject([
+      { id: target.sessionId, webStatus: "unavailable", historyGap: false },
+    ]);
+
+    expect(await serverAlive()).toBe(true);
+
+    const pending: ReturnType<typeof expect.objectContaining> = expect.objectContaining({
+      code: "busy",
+    });
+
+    expect(() => context.agent.sessions.recover(target)).toThrow(pending);
+    expect(() => context.agent.sessions.channelOpenStatus(target)).toThrow(pending);
+    expect(() => context.agent.sessions.channelStartTarget(target.sessionId)).toThrow(pending);
+    expect(() => context.agent.sessions.rename(target, "Renamed")).toThrow(pending);
+
+    const result: SnapshotResult = await context.agent.sessions.snapshot({
+      ...target,
+      attrs: true,
+    });
+
+    expect(result).toMatchObject({ reason: "ended", exitCode: 7, explicit: false });
+    expect(JSON.stringify(result)).toContain("LAST-中文");
+    transport.failedSocket = undefined;
+    await expect.poll(() => context.agent.sessions.list().sessions, polling).toEqual([]);
+    await expect.poll(serverAlive, polling).toBe(false);
+    expect(await context.agent.sessions.wait({ ...target, attrs: true })).toEqual(result);
+  },
+  polling.timeout * 2,
 );
 
 test.skipIf(process.platform !== "win32")(

@@ -80,19 +80,21 @@ Linux 和 macOS 的命令入口是 `/usr/local/bin/kiteline-agent`；用 `sudo` 
 
 ### 终端与工作区
 
-- `workspace list` 列出工作区 ID、名称和路径。`workspace add [PATH]` 登记已有目录，省略路径时使用当前目录；`workspace remove --workspace ID` 撤销登记，保留文件。有会话时返回 `busy`。
+- `workspace list` 列出工作区 ID、名称和路径。`workspace add [PATH]` 登记已有目录，省略路径时使用当前目录；`workspace remove --workspace ID` 撤销登记，保留文件。工作区的会话列表非空时返回 `busy`。
 - `targets` 列出本机设备 ID 及工作区。`shortcuts list` 列出快捷方式 ID、名称和命令；新设备预置 `claude`、`codex` 和 `opencode`。
-- `terminal list` 列出会话与工作区 ID、名称、进程和记录状态，以及程序上报的状态。本机不带 `--workspace` 时列出全部工作区。没有上报时文本明确写 `no status reported`，JSON 为 `programStatus: null`。
+- `terminal list` 列出会话与工作区 ID、名称、登记和录制状态，以及程序上报的状态。本机不带 `--workspace` 时列出全部工作区。没有上报时文本明确写 `no status reported`，JSON 为 `programStatus: null`。
 - `terminal create` 创建会话，不要求交互终端。`--command STRING` 将字符串原样交给配置的登录 Shell，与 `--shortcut` 互斥。使用目标 agent 的环境，不传递调用方变量；登录脚本输出与命令输出在同一屏。
 - `terminal create --wait` 建好会话后采用不带筛选条件的 `terminal wait`。会话 ID 会立即以 `sessionId=ID` 写到 stderr，文本和 JSON 都写；stdout 只放最后一份结果，合并 stderr 后不能当 JSON 解析。结束结果保留 sessionId 与真实退出信息，不附创建时的旧会话状态；超时和 `partial` 仍附已确认的会话信息。创建已确认、尚未确认结束时，观察失败返回 `partial`、ID、原始错误和核查命令，不要重新创建同一命令。
 - `terminal wait` 不带 `--mode`、`--state`、`--contains` 时等到程序退出，默认总时限 60 秒；`--timeout-ms` 可指定更长的正安全整数毫秒值。程序报告状态、位置 reset/gap 都不结束等待；recorder 不可用时继续等自然退出，到时限仍不可用才报 `recording_unavailable`。超时返回当前画面、程序状态和核查命令。核查命令位于 JSON 信封顶层 `verification`，文本以 `Verification command:` 写到 stderr；原样执行会保留等待种类、调用选项与目标。
 - 安静等待要显式写 `--mode quiet`，它和 `--mode change` 默认总时限仍为 1 秒；`--state`、`--contains` 的默认总时限为 60 秒。安静、状态或文字匹配都不能证明程序退出。
-- `terminal end --workspace W --session S` 不经确认直接结束指定会话及其中的程序。两个入口的 send/end 均要求显式 `--session`。
+- `terminal end --workspace W --session S` 不经确认直接结束指定会话及其中的程序。两个入口的 send/end 均要求显式 `--session`。返回 `partial` 和 `ended: true` 表示程序已经退出，tmux 清理失败。
 - `guide` 打印与二进制同版本的英文 agent 工作流指南，远程 CLI 也可使用。
+
+只要登记仍在列表中，就会占用名额并阻止移除工作区。程序已退出但清理未完成时，列表可能仍显示 `starting` 或 `running`。此时只能用 `terminal snapshot` 或 `terminal wait` 读取结束结果，或再次执行 `terminal end`。agent 也会重试清理。
 
 Kiteline 终端带有 `KITELINE_WORKSPACE_ID` 和 `KITELINE_SESSION_ID`，显式选项优先。本机 create 和会话操作默认使用工作区，snapshot/wait 还默认使用会话；远程 `kiteline` 从当前目录 `.kiteline.json` 读取默认目标，见 [CLI 指南](cli.md#选择目标)。
 
-会话已确认结束后，wait/snapshot 可返回 `ended`，包含 `exitCode`（未知时为 null）、`explicit`，以及可选的终屏和 `snapshotError` 诊断。显式结束的终屏可能缺少录制停止后写出的最后输出；正常显式结束不带 `snapshotError`。若结束前无法确认已读完录制输出，已有画面也会附带 `snapshotError`，提示末尾可能不全。`explicit=true` 表示程序仍在运行时被明确结束，`false` 表示未确认是运行中被明确结束，包括自然退出和结束原因未知；不能根据退出码是否为空推断。没有终屏时文本在 stderr 标记 `snapshot=unavailable`。agent 在内存保留最多 64 条结果，没有期限，重启丢失；每条 UTF-8 JSON 上限为 512 KiB。画面过大时从顶部丢弃整行，以 `screenOmitted` 表示行数。只保留终屏，不保留滚屏；有效 `--tail` 不改变结果，`--attrs` 请求保留的样式。终屏按同一份带样式结果的大小裁剪，不带 `--attrs` 也只返回已保留的行。要完整输出，请让命令写入工作区文件。`not_found` 不证明底层程序已经退出。
+会话已确认结束后，wait/snapshot 可返回 `ended`，包含 `exitCode`（未知时为 null）、`explicit`，以及可选的终屏和 `snapshotError` 诊断。显式结束的终屏可能缺少录制停止后写出的最后输出；正常显式结束不带 `snapshotError`。若结束前无法确认已读完录制输出，已有画面也会附带 `snapshotError`，提示末尾可能不全。`explicit=true` 表示程序仍在运行时被明确结束，`false` 表示未确认是运行中被明确结束，包括自然退出和结束原因未知；不能根据退出码是否为空推断。没有终屏时文本在 stderr 标记 `snapshot=unavailable`。agent 按会话移出列表的顺序在内存保留最近 64 条结束结果，没有期限，重启丢失。每条 UTF-8 JSON 上限为 512 KiB。画面过大时从顶部丢弃整行，以 `screenOmitted` 表示行数。只保留终屏，不保留滚屏；有效 `--tail` 不改变结果，`--attrs` 请求保留的样式。终屏按同一份带样式结果的大小裁剪，不带 `--attrs` 也只返回已保留的行。要完整输出，请让命令写入工作区文件。`not_found` 不证明底层程序已经退出。
 
 管理调用成功退出 0，设备端失败（包括 `invalid_argument`）和部分结果退出 1，本地用法或配置错误退出 2，结果未确认退出 3。子命令的 `exitCode` 是结果数据，不是 CLI 的退出码。`--json` 在 stdout 输出 `{outcome,result}` 或 `{outcome,error,result?}`；文本错误在 stderr 使用 `outcome [code] message`。server 明确报告设备离线时，`terminal` 的读取和等待命令返回 `failed [offline]`、退出 1，并附核查命令。本机 IPC 连接失败也按 `offline` 报告。远程 CLI 与 server 之间的网络 I/O 故障保留原 I/O 错误；写请求已经发出但失去回执时仍返回 `unknown`、退出 3。创建已确认后的观察失败仍返回 `partial` 和会话信息。未确认结果附核查命令，先观察再决定是否重复。`recording_unavailable` 的处理见[记录不可用时](cli.md#记录不可用时)。
 
@@ -358,7 +360,7 @@ Linux 和 macOS 上，新建的数据目录权限为 `0700`，已有目录保留
 | `SESSION_ID/tmux.conf` | 该终端会话的 tmux 配置                            |
 | `SESSION_ID/pane.json` | 该终端会话的启动参数和环境变量（Windows）         |
 
-会话结束时 agent 删除它的 `SESSION_ID/` 目录。
+agent 在释放会话登记后删除对应的 `SESSION_ID/` 目录。
 
 ### server
 
