@@ -45,7 +45,12 @@ export async function startTerminalServer(options: CreateTerminal, timeout: numb
   const server = await spawnJob(
     tmuxBinary,
     ["-D", "-S", msysPath(options.socket), "-f", msysPath(config), "-u"],
-    { cwd: options.workspacePath, env: tmuxEnvironment(), stdio: ["ignore", "pipe", "pipe"] },
+    {
+      cwd: options.workspacePath,
+      env: tmuxEnvironment(),
+      stdio: ["ignore", "pipe", "pipe"],
+      privateConsole: true,
+    },
   );
 
   server.stdout!.resume();

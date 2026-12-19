@@ -79,6 +79,7 @@ agent 和 recorder 在 Windows 上启动的每个进程（tmux server 和每次 
 
 ### 终端
 
+- recorder 和每个 tmux server 分别使用隐藏的独立控制台。这样，停止 agent 的 Ctrl-C 或 Ctrl-Break 不会在录制器读取最后的退出通知、排空结束事件前中断它们。各自的 Job 仍负责强制终止和进程回收。见 [recorder 停止顺序](protocol.md#recorder-ipc)。
 - agent 先在独立 Job 中启动空的 tmux server，工作目录为工作区目录；确认 server 可以应答后才让 recorder 创建会话。
 - recorder 用私有的 `script` 提供 PTY，在原始模式下运行 tmux control 客户端。所有 tmux 客户端都带 `-N`，不启动新的 server。
 - pane 中运行原生 Node 的 `shared/dist/terminal/pane.js`，从会话目录的 `pane.json` 读取启动信息，以参数数组和继承的标准输入输出启动配置的 PowerShell。PowerShell 退出后将 32 位退出码发布到 tmux pane；启动失败、被信号结束或发布失败时退出码为空。启动脚本忽略 Ctrl-C 和 Ctrl-Break，由 PowerShell 处理。

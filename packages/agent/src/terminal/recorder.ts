@@ -123,7 +123,11 @@ export class Recorder {
     let stopProcessGroup: () => Promise<void>;
 
     if (process.platform === "win32") {
-      const job = await spawnJob(process.execPath, args, { env: internalNodeEnvironment() });
+      // The agent closes stdin after handling Ctrl+C. A shared console would kill the recorder first.
+      const job = await spawnJob(process.execPath, args, {
+        env: internalNodeEnvironment(),
+        privateConsole: true,
+      });
 
       instance.job = job;
       stdin = job.stdin!;

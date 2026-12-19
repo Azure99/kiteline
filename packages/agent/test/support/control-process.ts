@@ -10,19 +10,19 @@ const execute = promisify(execFile);
 
 type ProcessIdentity = () => Promise<string>;
 
-async function windowsControlPid(pid: string): Promise<number> {
+export async function readWindowsPid(msysPid: string): Promise<number> {
   // The tmux PID is an MSYS identity; only /proc/<pid>/winpid identifies the native process.
   const { stdout } = await execute(join(msysDirectory, "usr/bin/bash.exe"), [
     "--noprofile",
     "--norc",
     msysPath(fileURLToPath(new URL("./control-winpid.sh", import.meta.url))),
-    pid,
+    msysPid,
   ]);
 
   const nativePid = Number(stdout.trim());
 
   if (!Number.isSafeInteger(nativePid) || nativePid <= 0) {
-    throw new Error("Invalid native control PID");
+    throw new Error("Invalid native tmux PID");
   }
 
   return nativePid;
@@ -65,6 +65,21 @@ async function macosIdentity(pid: number): Promise<string> {
   return "";
 }
 
+export async function readConsoleProcessIds(pid: number): Promise<number[]> {
+  const { stdout } = await execute(powershellPath(), [
+    "-NoProfile",
+    "-NonInteractive",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-File",
+    fileURLToPath(new URL("./console-processes.ps1", import.meta.url)),
+    "-TargetPid",
+    String(pid),
+  ]);
+
+  return stdout.trim().split(/\s+/).map(Number);
+}
+
 async function windowsIdentity(pid: number): Promise<string> {
   const { stdout } = await execute(powershellPath(), [
     "-NoProfile",
@@ -94,7 +109,7 @@ export async function controlProcessPid(socket: string): Promise<number> {
     throw new Error("Expected one tmux control client");
   }
 
-  return process.platform === "win32" ? windowsControlPid(client) : Number(client);
+  return process.platform === "win32" ? readWindowsPid(client) : Number(client);
 }
 
 export async function observeControlProcess(socket: string): Promise<() => Promise<boolean>> {

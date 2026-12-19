@@ -20,7 +20,11 @@ import { agentLimits } from "../src/limits.js";
 import { LocalServer } from "../src/local.js";
 import { TtyBridge } from "../src/terminal/tty.js";
 import { testConfig } from "./support/config.js";
-import { observeProcess } from "./support/control-process.js";
+import {
+  observeProcess,
+  readConsoleProcessIds,
+  readWindowsPid,
+} from "./support/control-process.js";
 import { RecorderPipes, type RecorderPacket } from "./support/recorder-pipes.js";
 import {
   finishingNodeCommand,
@@ -1955,6 +1959,29 @@ test.skipIf(process.platform === "win32")(
     await expect.poll(() => context.agent.sessions.list().sessions, polling).toEqual([]);
     await expect.poll(serverAlive, polling).toBe(false);
     expect(await context.agent.sessions.wait({ ...target, attrs: true })).toEqual(result);
+  },
+  polling.timeout * 2,
+);
+
+test.skipIf(process.platform !== "win32")(
+  "the Windows recorder and tmux server are isolated from agent console interrupts",
+  async (): Promise<void> => {
+    const context: Fixture = await fixture();
+    const target: Target = await createEnding(context);
+    const recorderProcessId: number = recorderPid(context.agent);
+    const socket: string = join(context.directory, "run", target.sessionId, "tmux.sock");
+    const msysPid: string = await tmux(socket, ["display-message", "-p", "#{pid}"]);
+    const serverProcessId: number = await readWindowsPid(msysPid.trim());
+
+    for (const pid of [recorderProcessId, serverProcessId]) {
+      const members: number[] = await readConsoleProcessIds(pid);
+
+      expect(members).toContain(pid);
+      expect.soft(members).not.toContain(process.pid);
+    }
+
+    await context.agent.sessions.end(target);
+    expect(recorderPid(context.agent)).toBe(recorderProcessId);
   },
   polling.timeout * 2,
 );
