@@ -678,7 +678,6 @@ export function Workspace({
       <TerminalArea
         deviceSessions={deviceSessions}
         onFocusTerminal={focusTerminal}
-        offlineNotice={<DeviceOfflineNotice device={device} />}
         memory={memory}
         {...{
           device,

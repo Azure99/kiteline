@@ -1,4 +1,5 @@
 import { useTranslation } from "react-i18next";
+import { DeviceOfflineNotice } from "../devices/agent-release-notice";
 import {
   SessionListError,
   SessionListErrorSlot,
@@ -69,7 +70,6 @@ import type { DeviceSessions } from "../devices/workspace-status";
 import type { PaneOperation } from "./terminal-activation";
 
 export function TerminalArea({
-  offlineNotice,
   memory,
   device,
   workspace,
@@ -87,7 +87,6 @@ export function TerminalArea({
   sessionListErrors,
   onFocusTerminal,
 }: {
-  offlineNotice: ReactNode;
   memory: WorkspaceRecord;
   device: Device;
   workspace: Workspace;
@@ -709,6 +708,8 @@ export function TerminalArea({
       : t(($) => $.terminal.targetUnknown);
   }
 
+  const deviceNotice: ReactElement = <DeviceOfflineNotice device={device} />;
+
   const sessionNotice = (
     <>
       <SessionListErrorSlot
@@ -838,7 +839,7 @@ export function TerminalArea({
             </div>
           </div>
         </div>
-        {visibleIds.length === 0 && offlineNotice}
+        {visible && visibleIds.length === 0 && deviceNotice}
         {targetPending && (
           <div className="flex min-h-0 flex-1 flex-col items-start gap-3 overflow-auto p-4 text-sm">
             <p role="status">{pendingTargetMessage()}</p>
@@ -857,7 +858,7 @@ export function TerminalArea({
             paneNotice={
               <>
                 {sessionNotice}
-                {offlineNotice}
+                {deviceNotice}
               </>
             }
             retained={memory.terminalScreens}

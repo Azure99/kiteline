@@ -1,7 +1,9 @@
-import { afterAll, beforeAll, expect, test, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, test, vi, type MockInstance } from "vitest";
 import { createElement, type ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { Session } from "@kiteline/shared/protocol";
+import type { Device, Session } from "@kiteline/shared/protocol";
+import { browserConnection, type BrowserConnectionSnapshot } from "../src/lib/browser-connection";
+import { AgentReleaseNotice, DeviceOfflineNotice } from "../src/devices/agent-release-notice";
 import type { DeviceSessions } from "../src/devices/workspace-status";
 import { TerminalActivations } from "../src/terminal/terminal-activation";
 import { TerminalArea } from "../src/terminal/terminal-area";
@@ -36,6 +38,10 @@ beforeAll(async () => {
   await setLanguagePreference("en");
 });
 
+afterEach((): void => {
+  vi.restoreAllMocks();
+});
+
 afterAll(() => vi.unstubAllGlobals());
 
 const known: Session = {
@@ -55,7 +61,6 @@ async function ignoreAsync(): Promise<void> {}
 
 function terminalEntryProps(sessions: DeviceSessions): ComponentProps<typeof TerminalArea> {
   return {
-    offlineNotice: null,
     memory: { terminalScreens: new Map(), browsing: new Map() },
     device: { id: "device", name: "Device", status: "online", lastSeenAt: null },
     workspace: { id: "workspace", name: "Workspace", path: "/workspace" },
@@ -130,4 +135,93 @@ test.each([
 
   expect(markup).toContain(expected);
   expect(markup).not.toContain('class="terminal-member ');
+});
+
+test.each([
+  { deviceStatus: "online", connection: "disconnected", expected: "Status unknown" },
+  { deviceStatus: "offline", connection: "disconnected", expected: "Status unknown" },
+  { deviceStatus: "offline", connection: "connected", expected: "Offline" },
+] satisfies {
+  deviceStatus: Device["status"];
+  connection: BrowserConnectionSnapshot["status"];
+  expected: string;
+}[])(
+  "the device notice and empty terminal show $expected once (device $deviceStatus, events $connection)",
+  ({ deviceStatus, connection, expected }): void => {
+    browser.location.search = "";
+
+    const props: ComponentProps<typeof TerminalArea> = terminalEntryProps({
+      sessions: [],
+      loaded: false,
+      valid: false,
+      usableAsCurrent: false,
+    });
+
+    const device: Device = { ...props.device, status: deviceStatus };
+
+    vi.spyOn(browserConnection, "snapshot").mockReturnValue({
+      status: connection,
+      devices: [device],
+    });
+
+    const notice: string = renderToStaticMarkup(createElement(DeviceOfflineNotice, { device }));
+
+    const terminal: string = renderToStaticMarkup(
+      createElement(TerminalArea, { ...props, device }),
+    );
+
+    for (const markup of [notice, terminal]) {
+      const text: string = markup.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+
+      expect(text).toContain(`${device.name} · ${expected}`);
+      expect(text.match(/Status unknown|Offline/g)).toEqual([expected]);
+
+      if (connection === "disconnected") {
+        expect(text).not.toContain("kiteline-agent run");
+      } else {
+        expect(text).toContain("kiteline-agent run");
+      }
+    }
+
+    const detailBanner: string = renderToStaticMarkup(
+      createElement(AgentReleaseNotice, { device }),
+    );
+
+    if (connection === "disconnected") {
+      expect(detailBanner).toBe("");
+    } else {
+      expect(detailBanner).toContain("kiteline-agent run");
+    }
+  },
+);
+
+test("the offline notice stays hidden for an online device and a known version mismatch", (): void => {
+  const online: Device = { id: "device", name: "Desk", status: "online", lastSeenAt: null };
+
+  const incompatible: Device = {
+    ...online,
+    status: "offline",
+    release: { agentVersion: "old", serverVersion: "new", observedAt: "2026-12-18T00:00:00Z" },
+  };
+
+  const snapshot: MockInstance<typeof browserConnection.snapshot> = vi.spyOn(
+    browserConnection,
+    "snapshot",
+  );
+
+  snapshot.mockReturnValue({ status: "connected", devices: [online] });
+  expect(renderToStaticMarkup(createElement(DeviceOfflineNotice, { device: online }))).toBe("");
+
+  snapshot.mockReturnValue({ status: "disconnected", devices: [incompatible] });
+
+  expect(renderToStaticMarkup(createElement(DeviceOfflineNotice, { device: incompatible }))).toBe(
+    "",
+  );
+
+  const upgrade: string = renderToStaticMarkup(
+    createElement(AgentReleaseNotice, { device: incompatible }),
+  );
+
+  expect(upgrade).toContain("Upgrade agent");
+  expect(upgrade).not.toContain("kiteline-agent run");
 });

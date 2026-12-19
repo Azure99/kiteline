@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Download } from "lucide-react";
 import type { Device } from "@kiteline/shared/protocol";
 import { Button } from "../components/ui/button";
+import type { DeviceDisplayState } from "./device-display-state";
 import { UpgradeDialog } from "./upgrade-dialog";
 import { useDeviceDisplayStates } from "./use-device-connection-status";
 
@@ -14,10 +15,12 @@ export function AgentReleaseNotice({
   showOffline?: boolean;
 }): ReactNode {
   const { t, i18n } = useTranslation();
-  const displayState = useDeviceDisplayStates();
+  const state: DeviceDisplayState = useDeviceDisplayStates()(device);
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
-  const release = displayState(device).status === "versionMismatch" ? device.release : undefined;
+
+  const release: Device["release"] =
+    state.status === "versionMismatch" ? device.release : undefined;
 
   let notice: ReactNode = null;
 
@@ -37,7 +40,7 @@ export function AgentReleaseNotice({
             <span className="min-w-0 truncate" title={device.name}>
               {device.name}
             </span>
-            <span className="shrink-0">· {t(($) => $.common[displayState(device).text])}</span>
+            <span className="shrink-0">· {t(($) => $.common[state.text])}</span>
           </p>
           <p className="break-words">
             {t(($) => $.devices.releaseVersions, {
@@ -52,7 +55,7 @@ export function AgentReleaseNotice({
         </Button>
       </div>
     );
-  } else if (showOffline) {
+  } else if (showOffline && state.status === "offline") {
     notice = <DeviceOfflineNotice device={device} />;
   }
 
@@ -73,10 +76,9 @@ export function AgentReleaseNotice({
 
 export function DeviceOfflineNotice({ device }: { device: Device }): ReactNode {
   const { t } = useTranslation();
-  const displayState = useDeviceDisplayStates();
-  const state = displayState(device);
+  const state: DeviceDisplayState = useDeviceDisplayStates()(device);
 
-  if (state.operable || state.status === "versionMismatch") {
+  if (state.status === "online" || state.status === "versionMismatch") {
     return null;
   }
 
@@ -91,7 +93,9 @@ export function DeviceOfflineNotice({ device }: { device: Device }): ReactNode {
         </span>
         <span className="shrink-0">· {t(($) => $.common[state.text])}</span>
       </p>
-      <p className="break-words">{t(($) => $.devices.offlineHint)}</p>
+      {state.status === "offline" && (
+        <p className="break-words">{t(($) => $.devices.offlineHint)}</p>
+      )}
     </div>
   );
 }

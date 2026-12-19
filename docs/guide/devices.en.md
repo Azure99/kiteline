@@ -41,7 +41,7 @@ The command downloads the agent release matching the server, verifies SHA-256, a
 - Linux and macOS: installation uses sudo to write to `/opt/kiteline-agent`, with the public launcher at `/usr/local/bin/kiteline-agent`. Root installs directly.
 - Windows: after you confirm the UAC prompt, a new administrator PowerShell window installs to `C:\Program Files\kiteline-agent` and adds `kiteline-agent` to the system PATH. Binding and running still happen in the original window. The command relaxes PowerShell execution policy temporarily for this process only. You can use `kiteline-agent` in the current window; reopen other existing windows from the Start menu to use it there.
 
-After binding, the page distinguishes a registered device whose connection is not yet confirmed from one that is online. Start the agent if it is not online; once online, you can add a workspace directly from the binding dialog.
+If the device still appears as registered after binding, check whether the setup command is still running. You can add a workspace once the device is online.
 
 For a foreground agent, Ctrl-C stops the agent and ends its terminal sessions and active scheduled-task runs. Closing the terminal also does this on Linux and macOS. On Windows, closing the PowerShell window directly or signing out forcibly ends the agent without cleanup: active scheduled-task runs require review at the next startup (see [Review after an agent restart](scheduled-tasks.en.md#review-after-an-agent-restart)). Remove leftover session directories as described in [Clean up leftover terminal sessions](reference.en.md#clean-up-leftover-terminal-sessions).
 

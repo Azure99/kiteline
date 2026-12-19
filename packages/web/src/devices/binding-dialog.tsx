@@ -1,4 +1,5 @@
 import { useRead } from "../lib/use-read";
+import type { DeviceDisplayState } from "./device-display-state";
 import { useDeviceDisplayStates } from "./use-device-connection-status";
 import { ErrorNotice } from "../components/error-notice";
 import { useTranslation } from "react-i18next";
@@ -56,9 +57,11 @@ export function BindingDialog({
   const [creating, setCreating] = useState(true);
   const [pollingStopped, setPollingStopped] = useState(false);
 
-  const boundDevicePresent = result?.deviceId
-    ? devices.some((device) => device.id === result.deviceId)
-    : undefined;
+  const device: Device | undefined = devices.find(
+    (entry: Device): boolean => entry.id === result?.deviceId,
+  );
+
+  const boundDevicePresent: boolean | undefined = result?.deviceId ? !!device : undefined;
 
   const create = useCallback(async () => {
     failures.current = 0;
@@ -162,16 +165,16 @@ export function BindingDialog({
       ? copyError.error
       : undefined;
 
-  const device = devices.find((entry) => entry.id === result?.deviceId);
-  const online = !!device && displayState(device).operable;
+  const state: DeviceDisplayState | undefined = device && displayState(device);
   let statusMessage: string;
 
   if (unavailable) {
     statusMessage = t(($) => $.devices.bindingUnavailable);
   } else if (result?.status === "consumed") {
-    statusMessage = device
-      ? `${device.name} · ${t(($) => $.common[displayState(device).text])}`
-      : t(($) => $.devices.registeredOffline);
+    statusMessage =
+      device && state
+        ? `${device.name} · ${t(($) => $.common[state.text])}`
+        : t(($) => $.devices.registered);
   } else if (result?.status === "expired") {
     statusMessage = t(($) => $.devices.bindingExpired);
   } else {
@@ -221,7 +224,7 @@ export function BindingDialog({
                   <CircleCheck
                     size={18}
                     className={
-                      device && displayState(device).status === "online"
+                      state?.status === "online"
                         ? "shrink-0 text-primary"
                         : "shrink-0 text-muted-foreground"
                     }
@@ -289,8 +292,8 @@ export function BindingDialog({
                 </p>
               </details>
             )}
-            {result?.status === "consumed" && !unavailable && !online && (
-              <p className="text-sm text-muted-foreground">{t(($) => $.devices.waitingRun)}</p>
+            {result?.status === "consumed" && !unavailable && state?.status === "offline" && (
+              <p className="text-sm text-muted-foreground">{t(($) => $.devices.offlineHint)}</p>
             )}
           </>
         )}
@@ -304,13 +307,13 @@ export function BindingDialog({
         <DialogClose render={<Button variant="outline" />}>{t(($) => $.common.close)}</DialogClose>
         {result?.deviceId && !unavailable && (
           <Button
-            variant={online ? "outline" : "default"}
+            variant={state?.operable ? "outline" : "default"}
             onClick={() => onDevice(result.deviceId!)}
           >
             {t(($) => $.devices.viewDevice)}
           </Button>
         )}
-        {online && device && !unavailable && (
+        {state?.operable && device && !unavailable && (
           <Button onClick={() => onAddWorkspace(device)}>
             <FolderPlus />
             {t(($) => $.devices.addWorkspace)}

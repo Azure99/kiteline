@@ -41,7 +41,7 @@ Windows 上通过 WinSW 后台运行时，服务必须使用安装时记录的�
 - Linux 和 macOS：用 sudo 安装到 `/opt/kiteline-agent`，命令入口为 `/usr/local/bin/kiteline-agent`。以 root 执行时直接安装。
 - Windows：确认 UAC 提示后，由一个新的管理员 PowerShell 窗口安装到 `C:\Program Files\kiteline-agent`，并把 `kiteline-agent` 加入系统 PATH；绑定和运行仍在原窗口中进行。命令只为本次进程临时放宽 PowerShell 执行策略。当前窗口可以直接使用 `kiteline-agent`，其他已打开的窗口要从开始菜单重新打开才能使用。
 
-绑定完成后，网页会区分已登记但尚未确认在线与已在线。尚未在线时需要启动 agent；在线后可在绑定对话框中直接添加工作区。
+绑定后如果网页只显示“已登记”，先检查接入命令是否仍在运行。设备在线后就可以添加工作区。
 
 agent 在前台运行时，按 Ctrl-C 会停止 agent，同时结束它管理的终端会话和正在执行的定时任务运行；Linux 和 macOS 上关闭终端也是如此。Windows 上直接关闭 PowerShell 窗口或注销会强制结束 agent，不做清理：正在执行的定时任务运行在下次启动时需要[核查](scheduled-tasks.md#agent-重启后的核查)，留下的会话目录按[清理遗留的终端会话](reference.md#清理遗留的终端会话)删除。
 
