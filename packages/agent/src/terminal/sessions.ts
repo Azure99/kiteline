@@ -36,6 +36,7 @@ import type {
 } from "@kiteline/shared/protocol/ipc";
 import {
   killTerminalServer,
+  writePendingTerminalConfig,
   readPaneLife,
   sessionFiles,
   tmux,
@@ -668,6 +669,8 @@ export class Sessions {
     try {
       if (process.platform === "win32") {
         item.server = await startTerminalServer(options, limits.interactionTimeout);
+      } else {
+        await writePendingTerminalConfig(options);
       }
 
       if (this.closing) {

@@ -354,14 +354,15 @@ On Linux and macOS, new data directories have permissions `0700`; existing direc
 
 ### Runtime directory
 
-| File                   | Content                                                          |
-| ---------------------- | ---------------------------------------------------------------- |
-| `agent.sock`           | Socket used by local commands to reach the agent (Linux/macOS)   |
-| `agent.sock.lock`      | Lock allowing only one agent per runtime directory (Linux/macOS) |
-| `agent.lock`           | Lock allowing only one agent per runtime directory (Windows)     |
-| `SESSION_ID/tmux.sock` | Session's tmux socket                                            |
-| `SESSION_ID/tmux.conf` | Session's tmux configuration                                     |
-| `SESSION_ID/pane.json` | Session startup arguments and environment variables (Windows)    |
+| File                           | Content                                                          |
+| ------------------------------ | ---------------------------------------------------------------- |
+| `agent.sock`                   | Socket used by local commands to reach the agent (Linux/macOS)   |
+| `agent.sock.lock`              | Lock allowing only one agent per runtime directory (Linux/macOS) |
+| `agent.lock`                   | Lock allowing only one agent per runtime directory (Windows)     |
+| `SESSION_ID/tmux.sock`         | Session's tmux socket                                            |
+| `SESSION_ID/tmux.conf.pending` | tmux configuration awaiting recorder startup (Linux and macOS)   |
+| `SESSION_ID/tmux.conf`         | Session's tmux configuration                                     |
+| `SESSION_ID/pane.json`         | Session startup arguments and environment variables (Windows)    |
 
 The agent deletes the `SESSION_ID/` directory after releasing the registration.
 

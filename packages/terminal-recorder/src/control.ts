@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { writeFile } from "node:fs/promises";
+import { rename } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { finished } from "node:stream/promises";
 import type { Readable, Writable } from "node:stream";
@@ -12,7 +12,6 @@ import {
   readPaneLife,
   sessionFiles,
   shellWords,
-  terminalPreset,
   terminalIdentityEnvironment,
   tmuxBinary,
   tmuxEnvironment,
@@ -205,10 +204,11 @@ export class Control {
   private async initialize(): Promise<TerminalIdentity> {
     const o = this.options;
     const creating = o.type === "create";
-    const { config } = sessionFiles(dirname(o.socket));
+    const { config, pendingConfig } = sessionFiles(dirname(o.socket));
 
     if (creating && process.platform !== "win32") {
-      await writeFile(config, terminalPreset(o), { mode: 0o600 });
+      // Claim the config before spawning tmux so the agent can check an interrupted handoff.
+      await rename(pendingConfig, config);
     }
 
     if (this.disposed) {

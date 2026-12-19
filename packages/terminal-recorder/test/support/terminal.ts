@@ -8,7 +8,7 @@ import { TestRunner } from "vitest";
 import type { CreateTerminal } from "@kiteline/shared/protocol/ipc";
 import { powershellQuote, shellQuote } from "@kiteline/shared/template";
 import { createNodeCommand, powershellPath } from "../../../../scripts/test-support/terminal.ts";
-import { shellWords } from "@kiteline/shared/terminal/node";
+import { writePendingTerminalConfig, shellWords } from "@kiteline/shared/terminal/node";
 import { startTerminalServer } from "@kiteline/shared/terminal/windows";
 import { windowsNative } from "@kiteline/shared/windows/native";
 
@@ -133,14 +133,15 @@ export const finishingNodeCommand = createNodeCommand(
 );
 
 export async function prepareTerminal(options: CreateTerminal): Promise<() => Promise<void>> {
-  const server =
-    process.platform === "win32" ? await startTerminalServer(options, 5000) : undefined;
+  if (process.platform !== "win32") {
+    await writePendingTerminalConfig(options);
 
-  return async () => {
-    if (!server) {
-      return;
-    }
+    return async (): Promise<void> => {};
+  }
 
+  const server = await startTerminalServer(options, 5000);
+
+  return async (): Promise<void> => {
     await server.job.stop();
     await server.drained;
   };

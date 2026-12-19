@@ -354,14 +354,15 @@ Linux 和 macOS 上，新建的数据目录权限为 `0700`，已有目录保留
 
 ### 运行目录
 
-| 文件                   | 内容                                              |
-| ---------------------- | ------------------------------------------------- |
-| `agent.sock`           | 本机命令连接 agent 的 socket（Linux、macOS）      |
-| `agent.sock.lock`      | 同一运行目录只允许一个 agent 的锁（Linux、macOS） |
-| `agent.lock`           | 同一运行目录只允许一个 agent 的锁（Windows）      |
-| `SESSION_ID/tmux.sock` | 该终端会话的 tmux socket                          |
-| `SESSION_ID/tmux.conf` | 该终端会话的 tmux 配置                            |
-| `SESSION_ID/pane.json` | 该终端会话的启动参数和环境变量（Windows）         |
+| 文件                           | 内容                                              |
+| ------------------------------ | ------------------------------------------------- |
+| `agent.sock`                   | 本机命令连接 agent 的 socket（Linux、macOS）      |
+| `agent.sock.lock`              | 同一运行目录只允许一个 agent 的锁（Linux、macOS） |
+| `agent.lock`                   | 同一运行目录只允许一个 agent 的锁（Windows）      |
+| `SESSION_ID/tmux.sock`         | 该终端会话的 tmux socket                          |
+| `SESSION_ID/tmux.conf.pending` | 交给 recorder 前的 tmux 配置（Linux、macOS）      |
+| `SESSION_ID/tmux.conf`         | 该终端会话的 tmux 配置                            |
+| `SESSION_ID/pane.json`         | 该终端会话的启动参数和环境变量（Windows）         |
 
 agent 在释放会话登记后删除对应的 `SESSION_ID/` 目录。
 

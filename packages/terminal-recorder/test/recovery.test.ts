@@ -11,7 +11,7 @@ import {
   type RecoverTerminal,
   type TerminalEvent,
 } from "@kiteline/shared/protocol/ipc";
-import { shellWords, tmux } from "@kiteline/shared/terminal/node";
+import { writePendingTerminalConfig, shellWords, tmux } from "@kiteline/shared/terminal/node";
 import { RecordedSession } from "../src/session.js";
 import { Control } from "../src/control.js";
 import { terminalDirectory, removeTerminalDirectory } from "./support/terminal.js";
@@ -169,6 +169,7 @@ async function fixture(buffer: "normal" | "alternate"): Promise<{
     }
   }, 30000);
 
+  await writePendingTerminalConfig(options);
   const identity = await original.start();
 
   await expect.poll(() => readFile(join(directory, "ready"), "utf8")).toMatch(/^\d+$/);

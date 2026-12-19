@@ -1,8 +1,9 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { onTestFinished, expect, test, vi } from "vitest";
-import { shellWords, tmux } from "@kiteline/shared/terminal/node";
+import { writePendingTerminalConfig, shellWords, tmux } from "@kiteline/shared/terminal/node";
 import { terminalKeys } from "@kiteline/shared/protocol";
+import type { TerminalSource } from "@kiteline/shared/protocol/ipc";
 import { modelLimits } from "../src/model.js";
 import { RecordedSession } from "../src/session.js";
 import { terminalDirectory, removeTerminalDirectory } from "./support/terminal.js";
@@ -24,26 +25,30 @@ async function receiver({
   const directory = await terminalDirectory();
   const program = resolve(import.meta.dirname, "support/send-bytes-receiver.mjs");
 
+  const options: TerminalSource = {
+    type: "create",
+    sessionId: "bytes",
+    socket: directory + "/tmux.sock",
+    workspaceId: "workspace",
+    workspacePath: directory,
+    shell: "/bin/bash",
+    command:
+      "stty raw -echo; exec " +
+      shellWords([
+        process.execPath,
+        program,
+        directory,
+        JSON.stringify({ bracketedPaste, applicationCursorKeys }),
+      ]),
+    cols: 100,
+    rows: 5,
+    historyLines: 100,
+  };
+
+  await writePendingTerminalConfig(options);
+
   const session = new RecordedSession(
-    {
-      type: "create",
-      sessionId: "bytes",
-      socket: directory + "/tmux.sock",
-      workspaceId: "workspace",
-      workspacePath: directory,
-      shell: "/bin/bash",
-      command:
-        "stty raw -echo; exec " +
-        shellWords([
-          process.execPath,
-          program,
-          directory,
-          JSON.stringify({ bracketedPaste, applicationCursorKeys }),
-        ]),
-      cols: 100,
-      rows: 5,
-      historyLines: 100,
-    },
+    options,
     { terminalInputBytes },
     () => true,
     () => {},

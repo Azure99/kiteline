@@ -4,7 +4,8 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { tmux } from "@kiteline/shared/terminal/node";
+import type { TerminalSource } from "@kiteline/shared/protocol/ipc";
+import { writePendingTerminalConfig, tmux } from "@kiteline/shared/terminal/node";
 import { BytePrefix } from "@kiteline/shared/node/buffers";
 import { Control } from "../src/control.js";
 import {
@@ -169,19 +170,21 @@ test.skipIf(process.platform === "win32").each([
   let end!: (code: number | null) => void;
   const ended = new Promise<number | null>((resolve) => (end = resolve));
 
+  const options: TerminalSource = {
+    type: "create",
+    sessionId: "shortcut",
+    workspaceId: "workspace",
+    socket,
+    workspacePath,
+    shell,
+    command: `pwd > cwd.txt; exec > result.txt; ${command}`,
+    cols: 200,
+    rows: 24,
+    historyLines: 100,
+  };
+
   const control = new Control(
-    {
-      type: "create",
-      sessionId: "shortcut",
-      workspaceId: "workspace",
-      socket,
-      workspacePath,
-      shell,
-      command: `pwd > cwd.txt; exec > result.txt; ${command}`,
-      cols: 200,
-      rows: 24,
-      historyLines: 100,
-    },
+    options,
     {
       output: () => {},
       resize: () => {},
@@ -200,6 +203,7 @@ test.skipIf(process.platform === "win32").each([
 
   await mkdir(workspacePath);
   await symlink("/bin/bash", shell);
+  await writePendingTerminalConfig(options);
   await control.start();
   expect(await ended).toBe(0);
   expect(await readFile(join(workspacePath, "cwd.txt"), "utf8")).toBe(`${workspacePath}\n`);
@@ -222,19 +226,21 @@ test.skipIf(process.platform === "win32").each([undefined, "printf 'done;'; exit
     let end!: (code: number | null) => void;
     const ended = new Promise<number | null>((resolve) => (end = resolve));
 
+    const options: TerminalSource = {
+      type: "create",
+      sessionId: "argv",
+      workspaceId: "workspace",
+      socket,
+      workspacePath: root,
+      shell,
+      command,
+      cols: 80,
+      rows: 24,
+      historyLines: 100,
+    };
+
     const control = new Control(
-      {
-        type: "create",
-        sessionId: "argv",
-        workspaceId: "workspace",
-        socket,
-        workspacePath: root,
-        shell,
-        command,
-        cols: 80,
-        rows: 24,
-        historyLines: 100,
-      },
+      options,
       { output: () => {}, resize: () => {}, restore: () => {}, dead: end, fault: () => {} },
       3000,
     );
@@ -245,6 +251,7 @@ test.skipIf(process.platform === "win32").each([undefined, "printf 'done;'; exit
       await removeTerminalDirectory(root);
     }, 30000);
 
+    await writePendingTerminalConfig(options);
     await control.start();
 
     await expect

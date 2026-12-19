@@ -3,6 +3,7 @@ import { PassThrough, Writable } from "node:stream";
 import { join } from "node:path";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { recorderStartupCheckFailed, type TerminalSource } from "@kiteline/shared/protocol/ipc";
+import { writePendingTerminalConfig } from "@kiteline/shared/terminal/node";
 import { Control } from "../src/control.js";
 import { removeTerminalDirectory, terminalDirectory } from "./support/terminal.js";
 
@@ -124,6 +125,10 @@ async function fixture(chunks: readonly [string, ...string[]]): Promise<Control>
     rows: 24,
     historyLines: 100,
   };
+
+  if (process.platform !== "win32") {
+    await writePendingTerminalConfig(options);
+  }
 
   const control = new Control(
     options,

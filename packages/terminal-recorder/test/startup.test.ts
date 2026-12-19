@@ -85,6 +85,11 @@ async function fixture(): Promise<{
   };
 
   const stopServer = await prepareTerminal(options);
+
+  if (process.platform !== "win32" && config.extra) {
+    await writeFile(sessionFiles(directory).pendingConfig, terminalPreset(options));
+  }
+
   const controls: Control[] = [];
   let foregroundServer: ReturnType<typeof spawn> | undefined;
   let serverClosed: Promise<void> | undefined;

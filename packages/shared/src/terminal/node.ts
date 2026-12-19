@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { finished } from "node:stream/promises";
 import { AppError, OperationError, limits, type TerminalEndedResult } from "../protocol/index.js";
@@ -27,6 +28,7 @@ export const terminfoDirectory =
 export function sessionFiles(directory: string) {
   return {
     socket: join(directory, "tmux.sock"),
+    pendingConfig: join(directory, "tmux.conf.pending"),
     config: join(directory, "tmux.conf"),
     paneLaunch: join(directory, "pane.json"),
     paneExit: join(directory, "pane.exit"),
@@ -157,6 +159,12 @@ export function terminalPreset(options: CreateTerminal) {
     "unbind-key -T root M-MouseDown3Pane",
     "",
   ].join("\n");
+}
+
+export async function writePendingTerminalConfig(options: CreateTerminal): Promise<void> {
+  const { pendingConfig } = sessionFiles(dirname(options.socket));
+
+  await writeFile(pendingConfig, terminalPreset(options), { mode: 0o600, flag: "wx" });
 }
 
 export function tmuxServerMissing(error: unknown) {

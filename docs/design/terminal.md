@@ -25,6 +25,8 @@ tmux 使用会话目录下的私有配置，不加载用户的 tmux 配置或插
 - 以 `0700` 独占新建会话目录，已存在的目录从不复用。
 - 启动 tmux 之前以 `starting` 状态登记会话及创建时的 `historyLines`；确认创建成功后才变为 `running`、记录可用。
 
+Linux 和 macOS 上，agent 发送 `create` 前在私有目录内写入待使用的 tmux 配置。recorder 必须先在同一目录将它原子改名为正式配置，才能启动 tmux。这依赖双方独占会话目录，移交后不得重建同名待使用文件。
+
 Shell 的选择和执行参数见 [agent 配置文件](../guide/reference.md#agent-配置文件)；Windows 由 agent 先启动空的 tmux server，见[平台实现](platforms.md#windows)。
 
 ### 创建结果不确定时
