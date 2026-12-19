@@ -676,7 +676,15 @@ export class Control {
     this.child?.kill("SIGTERM");
   }
 
-  async close() {
+  forceClose(error: Error): void {
+    // SIGTERM waits for the server, which also holds the other end of the control output pipe.
+    this.child?.kill("SIGKILL");
+    this.child?.stdout.destroy();
+    this.child?.stderr.destroy();
+    this.dispose(error);
+  }
+
+  async close(): Promise<void> {
     this.dispose();
     await this.starting?.catch(() => {});
     await this.stopped;

@@ -11,6 +11,7 @@ import type {
   CreateTerminal,
   RecorderMessage,
   RecorderRequest,
+  TerminalIdentity,
 } from "@kiteline/shared/protocol/ipc";
 import {
   terminalDirectory,
@@ -703,6 +704,96 @@ test(
       },
       { type: "reply", reply: { id: end.id, outcome: "succeeded" } },
     ]);
+  },
+  recorderTestTimeoutMs,
+);
+
+test.skipIf(process.platform === "win32")(
+  "recorder shutdown rejects an end before issuing kill-server when recovery is still waiting for tmux",
+  async (): Promise<void> => {
+    const recorder: RunningRecorder = await startRecorderWithLargeScreens([]);
+
+    const source: CreateRequest = await recorder.prepareSource(
+      "recovering",
+      nodeCommand("process.stdin.resume()"),
+    );
+
+    const original: RecordedSession = new RecordedSession(
+      source,
+      { terminalInputBytes: 65536 },
+      (): boolean => true,
+      (): void => {},
+    );
+
+    onTestFinished((): Promise<void> => original.close());
+    const identity: TerminalIdentity = await original.start();
+
+    await original.close();
+
+    const serverPid: number = Number(
+      await tmux(source.socket, ["display-message", "-p", "#{pid}"]),
+    );
+
+    expect(serverPid).toBeGreaterThan(0);
+    process.kill(serverPid, "SIGSTOP");
+
+    try {
+      const sessionId: string = source.sessionId;
+
+      const recovery: Promise<Reply> = recorder.request({
+        type: "recover",
+        id: "recover",
+        sessionId,
+        ...identity,
+        cols: source.cols,
+        rows: source.rows,
+        historyLines: source.historyLines,
+      });
+
+      // Wait for recovery to register this session before sending the end request.
+      await expect
+        .poll(
+          (): Promise<Reply> =>
+            recorder.request({
+              type: "snapshot",
+              id: "check-admission",
+              sessionId,
+              historyGap: true,
+              options: {},
+            }),
+          { timeout: readinessTimeoutMs },
+        )
+        .toMatchObject({ reply: { outcome: "succeeded" } });
+
+      const end: RecorderRequest = { type: "end", id: "end", sessionId };
+
+      recorder.child.stdin.end(JSON.stringify(end) + "\n");
+
+      await expect
+        .poll((): number | null => recorder.child.exitCode, {
+          timeout: limits.interactionTimeout,
+        })
+        .toBe(0);
+
+      await recorder.closed;
+
+      expect(await recovery).toMatchObject({
+        reply: { outcome: "failed", error: { code: "timeout" } },
+      });
+
+      expect(recorder.messages).toContainEqual(
+        expect.objectContaining({
+          type: "reply",
+          reply: expect.objectContaining({
+            id: end.id,
+            outcome: "failed",
+            error: expect.objectContaining({ code: "timeout" }),
+          }),
+        }),
+      );
+    } finally {
+      process.kill(serverPid, "SIGCONT");
+    }
   },
   recorderTestTimeoutMs,
 );

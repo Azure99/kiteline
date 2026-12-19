@@ -60,17 +60,14 @@ async function paneFailureState(
   const [markerState, life] = await Promise.all([
     queryFailureState(async (signal) => ({
       marker,
-      present: (await tmux(socket, ["capture-pane", "-p", "-S", "-"], undefined, signal)).includes(
-        marker,
-      ),
+      present: (
+        await tmux(socket, ["capture-pane", "-p", "-S", "-"], { deadline: signal })
+      ).includes(marker),
     })),
     queryFailureState((signal) =>
-      tmux(
-        socket,
-        ["display-message", "-p", "#{pane_dead} #{pane_dead_status}"],
-        undefined,
-        signal,
-      ),
+      tmux(socket, ["display-message", "-p", "#{pane_dead} #{pane_dead_status}"], {
+        deadline: signal,
+      }),
     ),
   ]);
 

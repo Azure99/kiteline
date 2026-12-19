@@ -4,13 +4,14 @@ import type {
   InputPosition,
   SessionInput,
 } from "@kiteline/shared/protocol";
-import { AppError, OperationError, asError, limits } from "@kiteline/shared/protocol";
+import { AppError, OperationError, asError } from "@kiteline/shared/protocol";
 import { setTimeout as delay } from "node:timers/promises";
 import { normalizePaste } from "@kiteline/shared/terminal";
 import { tmux } from "@kiteline/shared/terminal/node";
 import type { RecorderConfig, TerminalFrame } from "@kiteline/shared/protocol/ipc";
 import type { Control } from "./control.js";
 import type { Model } from "./model.js";
+import type { RecorderShutdown } from "./shutdown.js";
 
 export const webInputBuffer = "kiteline-web-input";
 export function isMissingInputBuffer(error: unknown) {
@@ -96,6 +97,7 @@ export class InputQueue {
     private control: Control,
     private model: Model,
     private config: RecorderConfig,
+    private shutdown: RecorderShutdown,
     private report: (id: string, frame: TerminalFrame) => void,
   ) {}
 
@@ -239,16 +241,12 @@ export class InputQueue {
           "-t",
           identity.paneId,
         ],
-        data,
-        AbortSignal.any([signal, AbortSignal.timeout(limits.interactionTimeout)]),
+        { input: data, cancelInput: signal, deadline: this.shutdown.commandDeadline() },
       );
     } catch (error) {
-      await tmux(
-        identity.socket,
-        ["delete-buffer", "-b", webInputBuffer],
-        undefined,
-        AbortSignal.timeout(limits.interactionTimeout),
-      ).catch((cleanupError: unknown) => {
+      await tmux(identity.socket, ["delete-buffer", "-b", webInputBuffer], {
+        deadline: this.shutdown.commandDeadline(),
+      }).catch((cleanupError: unknown) => {
         if (!isMissingInputBuffer(cleanupError)) {
           console.error(
             `Could not delete input buffer ${webInputBuffer} on ${identity.socket}: ${asError(cleanupError).message}`,

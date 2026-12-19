@@ -77,12 +77,9 @@ export async function startTerminalServer(options: CreateTerminal, timeout: numb
         // The first client loads the preset; -D keeps an empty server alive.
         if (
           (
-            await tmux(
-              options.socket,
-              ["show-options", "-s", "-v", "exit-empty"],
-              undefined,
-              signal,
-            )
+            await tmux(options.socket, ["show-options", "-s", "-v", "exit-empty"], {
+              deadline: signal,
+            })
           ).trim() === "off"
         ) {
           break;

@@ -4,8 +4,9 @@ import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, test } from "vitest";
-import { tmux } from "@kiteline/shared/terminal/node";
+import { assert, expect, test, vi } from "vitest";
+import { errorReply } from "@kiteline/shared/protocol";
+import { killTerminalServer, tmux } from "@kiteline/shared/terminal/node";
 
 interface Message {
   id: string;
@@ -14,6 +15,107 @@ interface Message {
   pending?: boolean;
   error?: { code: string; message: string; outcome: string };
 }
+
+async function readTmuxClientPid(
+  parent: number,
+  socket: string,
+  command: string,
+): Promise<number | undefined> {
+  const ids: string[] = (await readFile(`/proc/${parent}/task/${parent}/children`, "utf8"))
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+
+  for (const id of ids) {
+    const args: string = await readFile(`/proc/${id}/cmdline`, "utf8").catch(
+      (error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") {
+          throw error;
+        }
+
+        return "";
+      },
+    );
+
+    const argv: string[] = args.split("\0");
+
+    if (argv.includes(socket) && argv.includes(command)) {
+      return Number(id);
+    }
+  }
+}
+
+interface StalledCommand {
+  command: "list-panes" | "kill-server";
+  interruption: "SIGSTOP" | "SIGKILL";
+}
+
+test.skipIf(process.platform !== "linux").each<StalledCommand>([
+  { command: "list-panes", interruption: "SIGSTOP" },
+  { command: "list-panes", interruption: "SIGKILL" },
+  { command: "kill-server", interruption: "SIGKILL" },
+])(
+  "a stalled $command client reports $interruption before its server resumes",
+  async ({ command, interruption }: StalledCommand): Promise<void> => {
+    const directory: string = await mkdtemp(join(tmpdir(), "kt-command-"));
+    const socket: string = join(directory, "tmux.sock");
+    const controller: AbortController = new AbortController();
+    let serverPid: number | undefined;
+
+    try {
+      await tmux(socket, ["new-session", "-d", "/bin/sh"]);
+      serverPid = Number(await tmux(socket, ["display-message", "-p", "#{pid}"]));
+      expect(serverPid).toBeGreaterThan(0);
+      process.kill(serverPid, "SIGSTOP");
+
+      const polling: { interval: number; timeout: number } = { interval: 10, timeout: 2_000 };
+      let failure: unknown;
+
+      const request: Promise<unknown> =
+        command === "kill-server"
+          ? killTerminalServer(socket, controller.signal)
+          : tmux(socket, [command], { deadline: controller.signal });
+
+      const settled: Promise<unknown> = request.catch((error: unknown): void => {
+        failure = error;
+      });
+
+      const clientPid: number = await vi.waitUntil(
+        (): Promise<number | undefined> => readTmuxClientPid(process.pid, socket, command),
+        polling,
+      );
+
+      process.kill(clientPid, interruption);
+      if (interruption === "SIGSTOP") {
+        controller.abort();
+        await expect.poll((): unknown => failure, polling).toMatchObject({ name: "AbortError" });
+      } else {
+        await expect
+          .poll((): unknown => failure, polling)
+          .toMatchObject({
+            code: "command_failed",
+            message: "tmux exited with signal SIGKILL",
+          });
+      }
+
+      await settled;
+
+      const expectedOutcome: "unknown" | "failed" =
+        command === "kill-server" ? "unknown" : "failed";
+
+      expect(errorReply("interrupted", failure).outcome).toBe(expectedOutcome);
+
+      expect(await readTmuxClientPid(process.pid, socket, command)).toBeUndefined();
+    } finally {
+      controller.abort();
+      if (serverPid) {
+        process.kill(serverPid, "SIGKILL");
+      }
+
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);
 
 test.skipIf(process.platform !== "linux")(
   "a late cleanup failure reaches Agent stderr without replacing a later recorder exit reason",
@@ -32,24 +134,25 @@ test.skipIf(process.platform !== "linux")(
 
     child.on("message", (message: Message) => messages.push(message));
     child.stderr!.on("data", (data: Buffer) => (stderr += data.toString()));
-    let serverPid: number | undefined;
-    let serverStopped = false;
-    let recorderPid: number | undefined;
-    let recorderStopped = false;
-    const polling = { timeout: 5000, interval: 20 };
+    let stoppedServer: number | undefined;
+    let stoppedRecorder: number | undefined;
+    const polling: { interval: number; timeout: number } = { timeout: 5000, interval: 20 };
 
     try {
-      await expect
-        .poll(() => messages.find((message) => message.id === "ready"), polling)
-        .toBeDefined();
+      const ready: Message = await vi.waitUntil(
+        (): Message | undefined =>
+          messages.find((message: Message): boolean => message.id === "ready"),
+        polling,
+      );
 
-      const ready = messages.find((message) => message.id === "ready")!;
-      const socket = ready.socket!;
+      const { socket, recorderPid } = ready;
 
-      recorderPid = ready.recorderPid!;
-      serverPid = Number((await tmux(socket, ["display-message", "-p", "#{pid}"])).trim());
+      assert(socket !== undefined && recorderPid !== undefined);
+      const serverPid: number = Number(await tmux(socket, ["display-message", "-p", "#{pid}"]));
+
+      expect(serverPid).toBeGreaterThan(0);
       process.kill(serverPid, "SIGSTOP");
-      serverStopped = true;
+      stoppedServer = serverPid;
 
       child.send({
         type: "send",
@@ -58,32 +161,15 @@ test.skipIf(process.platform !== "linux")(
         timeoutMs: 1500,
       });
 
-      async function inputClientPid() {
-        const ids = (await readFile(`/proc/${recorderPid}/task/${recorderPid}/children`, "utf8"))
-          .trim()
-          .split(/\s+/)
-          .filter(Boolean);
-
-        for (const id of ids) {
-          const args = await readFile(`/proc/${id}/cmdline`, "utf8").catch(
-            (error: NodeJS.ErrnoException) => {
-              if (error.code !== "ENOENT") {
-                throw error;
-              }
-
-              return "";
-            },
-          );
-
-          const argv = args.split("\0");
-
-          if (argv.includes(socket) && argv.includes("load-buffer")) {
-            return Number(id);
-          }
-        }
-      }
-
-      await expect.poll(() => inputClientPid(), { timeout: 1000, interval: 10 }).toBeDefined();
+      await expect
+        .poll(
+          (): Promise<number | undefined> => readTmuxClientPid(recorderPid, socket, "load-buffer"),
+          {
+            timeout: 1000,
+            interval: 10,
+          },
+        )
+        .toBeDefined();
 
       await expect
         .poll(() => messages.find((message) => message.id === "timed-out-send"), polling)
@@ -92,12 +178,23 @@ test.skipIf(process.platform !== "linux")(
         });
 
       process.kill(serverPid, "SIGKILL");
-      serverStopped = false;
-      const diagnostic = `Could not delete input buffer kiteline-web-input on ${socket}: no server running`;
+      stoppedServer = undefined;
+      const diagnostic: string = `Could not delete input buffer kiteline-web-input on ${socket}: `;
 
-      await expect.poll(() => stderr, polling).toContain(diagnostic);
+      // The delete-buffer client can connect just before SIGKILL or find the server already gone.
+      await expect
+        .poll(
+          (): string | undefined =>
+            stderr.split("\n").find((line: string): boolean => line.startsWith(diagnostic)),
+          polling,
+        )
+        .toBeOneOf([
+          `${diagnostic}no server running on ${socket}`,
+          `${diagnostic}server exited unexpectedly`,
+        ]);
+
       expect(child.exitCode).toBe(null);
-      expect(() => process.kill(recorderPid!, 0)).not.toThrow();
+      expect((): boolean => process.kill(recorderPid, 0)).not.toThrow();
 
       expect(messages.filter((message) => message.id === "timed-out-send")).toEqual([
         expect.objectContaining({
@@ -106,7 +203,7 @@ test.skipIf(process.platform !== "linux")(
       ]);
 
       process.kill(recorderPid, "SIGSTOP");
-      recorderStopped = true;
+      stoppedRecorder = recorderPid;
       child.send({ type: "pending-end", id: "killed-recorder" });
 
       await expect
@@ -114,7 +211,7 @@ test.skipIf(process.platform !== "linux")(
         .toMatchObject({ pending: true });
 
       process.kill(recorderPid, "SIGKILL");
-      recorderStopped = false;
+      stoppedRecorder = undefined;
 
       await expect
         .poll(
@@ -129,12 +226,12 @@ test.skipIf(process.platform !== "linux")(
           },
         });
     } finally {
-      if (serverStopped) {
-        process.kill(serverPid!, "SIGCONT");
+      if (stoppedServer !== undefined) {
+        process.kill(stoppedServer, "SIGCONT");
       }
 
-      if (recorderStopped) {
-        process.kill(recorderPid!, "SIGCONT");
+      if (stoppedRecorder !== undefined) {
+        process.kill(stoppedRecorder, "SIGCONT");
       }
 
       if (child.connected) {

@@ -915,8 +915,7 @@ export class Sessions {
           "-F",
           "#{pane_id} #{window_id} #{pane_dead} #{pane_width} #{pane_height} #{pane_dead_status}",
         ],
-        undefined,
-        AbortSignal.timeout(this.config.limits.rpcTimeout),
+        { deadline: AbortSignal.timeout(this.config.limits.rpcTimeout) },
       );
 
       if (process.platform === "win32" && !output.trim()) {

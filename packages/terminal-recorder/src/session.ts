@@ -17,6 +17,7 @@ import { Control } from "./control.js";
 import { Model, modelLimits } from "./model.js";
 import { Attachment } from "./attachment.js";
 import { InputQueue, isMissingInputBuffer, webInputBuffer } from "./input.js";
+import { RecorderShutdown } from "./shutdown.js";
 
 interface Display {
   attachment: Attachment;
@@ -40,6 +41,7 @@ export class RecordedSession {
     readonly config: RecorderConfig,
     private emit: (message: RecorderMessage, owner?: string) => boolean,
     private release: () => void,
+    private readonly shutdown: RecorderShutdown = new RecorderShutdown(),
   ) {
     this.initialized = options.type === "create";
 
@@ -78,9 +80,15 @@ export class RecordedSession {
       limits.interactionTimeout,
     );
 
-    this.input = new InputQueue(this.control, this.model, config, (id, frame) => {
-      this.frame(id, frame);
-    });
+    this.input = new InputQueue(
+      this.control,
+      this.model,
+      config,
+      shutdown,
+      (id: string, frame: TerminalFrame): void => {
+        this.frame(id, frame);
+      },
+    );
   }
 
   start() {
@@ -340,9 +348,9 @@ export class RecordedSession {
     await this.starting?.catch(() => {});
     await this.control.close();
     try {
-      const result = await killTerminalServer(
+      const result: Pick<TerminalEndedResult, "exitCode" | "explicit"> = await killTerminalServer(
         this.options.socket,
-        AbortSignal.timeout(limits.interactionTimeout),
+        this.shutdown.commandDeadline(),
       );
 
       await this.finish(result);

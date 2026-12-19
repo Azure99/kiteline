@@ -1,8 +1,8 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { finished } from "node:stream/promises";
-import { AppError, limits, type TerminalEndedResult } from "../protocol/index.js";
+import { AppError, OperationError, limits, type TerminalEndedResult } from "../protocol/index.js";
 import type { CreateTerminal } from "../protocol/ipc.js";
 import { nativeDirectory } from "../node/paths.js";
 import { shellQuote } from "../template.js";
@@ -166,17 +166,75 @@ export function tmuxServerMissing(error: unknown) {
   );
 }
 
+class TmuxClientInterrupted extends AppError {
+  constructor(signal: NodeJS.Signals) {
+    super("command_failed", `tmux exited with signal ${signal}`);
+  }
+}
+
+type TmuxCommand =
+  | { deadline?: AbortSignal; input?: undefined }
+  | { deadline: AbortSignal; input: Uint8Array; cancelInput: AbortSignal };
+
+function waitForTmuxClient(
+  child: ChildProcessWithoutNullStreams,
+  options: TmuxCommand,
+): Promise<number | null> {
+  return new Promise<number | null>((resolve, reject) => {
+    let failure: Error | undefined;
+
+    // A stopped input client cannot act on SIGTERM. Its own deadline still bounds the wait.
+    const forceExit = (): void => {
+      child.kill("SIGKILL");
+    };
+
+    if (options.input) {
+      options.deadline.addEventListener("abort", forceExit, { once: true });
+    }
+
+    child.once("error", (error: Error): void => {
+      failure = error;
+    });
+
+    child.once("exit", (_code: number | null, signal: NodeJS.Signals | null): void => {
+      if (signal) {
+        failure ??= new TmuxClientInterrupted(signal);
+      }
+
+      if (failure) {
+        // tmux passes these pipes to its server, which can keep them open after the client exits.
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }
+    });
+
+    // Abort can emit error before the client exits. Input capacity stays in use until close.
+    child.once("close", (code: number | null): void => {
+      options.deadline?.removeEventListener("abort", forceExit);
+      if (failure) {
+        reject(failure);
+      } else {
+        resolve(code);
+      }
+    });
+
+    child.stdin.end(options.input);
+  });
+}
+
 export async function tmux(
   socket: string,
   args: string[],
-  input?: Uint8Array,
-  signal?: AbortSignal,
+  options: TmuxCommand = {},
 ): Promise<string> {
   let child;
 
-  if (process.platform === "win32") {
-    signal?.throwIfAborted();
+  const signal: AbortSignal | undefined = options.input
+    ? AbortSignal.any([options.cancelInput, options.deadline])
+    : options.deadline;
 
+  signal?.throwIfAborted();
+  if (process.platform === "win32") {
     child = await spawnJob(tmuxBinary, ["-N", "-S", msysPath(socket), ...args], {
       env: tmuxEnvironment(),
     });
@@ -185,6 +243,7 @@ export async function tmux(
       env: { ...tmuxEnvironment(), LC_ALL: "C.UTF-8" },
       stdio: "pipe",
       signal,
+      killSignal: options.input ? "SIGTERM" : "SIGKILL",
     });
   }
 
@@ -222,7 +281,7 @@ export async function tmux(
       stop();
     }
 
-    job.stdin!.end(input ?? Buffer.alloc(0));
+    job.stdin!.end(options.input ?? Buffer.alloc(0));
     try {
       ({ code } = await job.exited);
     } finally {
@@ -233,25 +292,7 @@ export async function tmux(
 
     signal?.throwIfAborted();
   } else {
-    const exited = new Promise<number | null>((resolve, reject) => {
-      let failure: Error | undefined;
-
-      child.once("error", (error) => {
-        failure = error;
-      });
-
-      // Abort can emit error before the client exits; callers share tmux input buffers.
-      child.once("close", (code) => {
-        if (failure) {
-          reject(failure);
-        } else {
-          resolve(code);
-        }
-      });
-    });
-
-    child.stdin!.end(input);
-    code = await exited;
+    code = await waitForTmuxClient(child, options);
   }
 
   if (outputBytes > limits.controlMessageBytes) {
@@ -304,12 +345,34 @@ export async function killTerminalServer(
   socket: string,
   signal: AbortSignal,
 ): Promise<Pick<TerminalEndedResult, "exitCode" | "explicit">> {
-  const output = await tmux(
-    socket,
-    ["list-panes", "-a", "-F", "#{pane_dead} #{pane_dead_status}", ";", "kill-server"],
-    undefined,
-    signal,
-  );
+  let output: string;
+
+  if (signal.aborted) {
+    throw new AppError("timeout", "The deadline expired before tmux termination could start");
+  }
+
+  try {
+    output = await tmux(
+      socket,
+      ["list-panes", "-a", "-F", "#{pane_dead} #{pane_dead_status}", ";", "kill-server"],
+      { deadline: signal },
+    );
+  } catch (error) {
+    // tmux can execute a queued kill-server after its client has gone away.
+    if (error instanceof TmuxClientInterrupted) {
+      throw OperationError.from(error, "unknown");
+    }
+
+    if (signal.aborted) {
+      throw new OperationError(
+        "timeout",
+        "Could not confirm tmux termination before the deadline",
+        "unknown",
+      );
+    }
+
+    throw error;
+  }
 
   const state = readPaneLife(socket, output);
 

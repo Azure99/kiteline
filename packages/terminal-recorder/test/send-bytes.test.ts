@@ -405,16 +405,19 @@ test.skipIf(process.platform !== "linux")(
     let first: Promise<unknown> | undefined = undefined;
 
     onTestFinished(async () => {
-      if (serverStopped) {
-        process.kill(serverPid!, "SIGCONT");
-      }
+      try {
+        if (serverStopped) {
+          process.kill(serverPid!, "SIGCONT");
+        }
 
-      if (clientStopped) {
-        process.kill(clientPid!, "SIGCONT");
-      }
+        if (clientStopped) {
+          process.kill(clientPid!, "SIGCONT");
+        }
 
-      await first?.catch(() => {});
-      await fixture.close();
+        await first?.catch(() => {});
+      } finally {
+        await fixture.close();
+      }
     }, 30000);
 
     await fixture.ready();

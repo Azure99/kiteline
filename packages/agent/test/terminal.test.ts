@@ -1410,10 +1410,9 @@ test.skipIf(process.platform === "win32")(
     const { socket } = await paneIdentity(dataDir, session.id);
     const serverPid = Number((await tmux(socket, ["display-message", "-p", "#{pid}"])).trim());
 
-    const pane = () =>
-      actualTmux(socket, ["display-message", "-p", "#{pane_id} #{pane_pid} #{pane_dead}"]);
+    const pane = (): Promise<string> =>
+      tmux(socket, ["display-message", "-p", "#{pane_id} #{pane_pid} #{pane_dead}"]);
 
-    const actualTmux = terminalNode.tmux;
     const before = await pane();
 
     process.kill(agent.sessions.recorder.pid!, "SIGKILL");
@@ -1429,7 +1428,6 @@ test.skipIf(process.platform === "win32")(
     let paused = false;
     let held = false;
     let killFailure: unknown;
-    let inspectionFailure: unknown;
     const actualKill = terminalNode.killTerminalServer;
 
     const killInjection = vi
@@ -1456,30 +1454,12 @@ test.skipIf(process.platform === "win32")(
         }
       });
 
-    const injection = vi.spyOn(terminalNode, "tmux").mockImplementation(async (...args) => {
-      if (args[0] !== socket) {
-        return actualTmux(...args);
+    const resumeServer = (): void => {
+      if (paused) {
+        process.kill(serverPid, "SIGCONT");
+        paused = false;
       }
-
-      const resumeServer = () => {
-        if (paused) {
-          process.kill(serverPid, "SIGCONT");
-          paused = false;
-        }
-      };
-
-      // Resume the stopped server on the actual query abort so its client can finish exiting.
-      args[3]?.addEventListener("abort", resumeServer, { once: true });
-      try {
-        return await actualTmux(...args);
-      } catch (error) {
-        inspectionFailure = error;
-        throw error;
-      } finally {
-        args[3]?.removeEventListener("abort", resumeServer);
-        resumeServer();
-      }
-    });
+    };
 
     try {
       const liveFailure = await agent.sessions
@@ -1492,21 +1472,26 @@ test.skipIf(process.platform === "win32")(
       expect(agent.sessions.list().sessions.some((item) => item.id === session.id)).toBe(true);
       pauseInspection = true;
 
-      const unknownFailure = await agent.sessions
-        .end({ workspaceId: workspace.id, sessionId: session.id })
-        .catch((error: unknown) => error);
+      // A stalled inspection must settle without the server releasing its copy of the pipes.
+      const rescue: NodeJS.Timeout = setTimeout(resumeServer, pollOptions.timeout);
 
-      expect(unknownFailure).toBe(inspectionFailure);
-      expect(unknownFailure).toMatchObject({ name: "AbortError" });
-      expect(terminalNode.tmuxServerMissing(unknownFailure)).toBe(false);
+      try {
+        const inspectionFailure: unknown = await agent.sessions
+          .end({ workspaceId: workspace.id, sessionId: session.id })
+          .catch((error: unknown): unknown => error);
+
+        expect(inspectionFailure).toMatchObject({ name: "AbortError" });
+        expect(terminalNode.tmuxServerMissing(inspectionFailure)).toBe(false);
+        expect(paused).toBe(true);
+      } finally {
+        clearTimeout(rescue);
+        resumeServer();
+      }
+
       expect(await pane()).toBe(before);
       expect(agent.sessions.list().sessions.some((item) => item.id === session.id)).toBe(true);
     } finally {
-      injection.mockRestore();
       killInjection.mockRestore();
-      if (paused) {
-        process.kill(serverPid, "SIGCONT");
-      }
 
       if (held) {
         await rename(socket + ".held", socket);

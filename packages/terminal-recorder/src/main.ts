@@ -147,15 +147,32 @@ async function main(): Promise<void> {
 
         const session =
           existing ??
-          new RecordedSession(message, config, emit, () => {
-            void retire(session);
-          });
+          new RecordedSession(
+            message,
+            config,
+            emit,
+            () => {
+              void retire(session);
+            },
+            shutdown,
+          );
 
         sessions.set(message.sessionId, session);
         if (creation) {
           creation.session = session;
         }
 
+        // An accepted end waits for the entire startup, including capture and redraw on recovery.
+        const interruptStartup = (): void => {
+          session.control.forceClose(
+            new AppError(
+              "timeout",
+              "Terminal recording startup timed out during recorder shutdown",
+            ),
+          );
+        };
+
+        shutdown.startupDeadline.addEventListener("abort", interruptStartup);
         try {
           result = await session.start();
         } catch (error) {
@@ -178,6 +195,8 @@ async function main(): Promise<void> {
           }
 
           throw error;
+        } finally {
+          shutdown.startupDeadline.removeEventListener("abort", interruptStartup);
         }
       } else {
         const session = sessions.get(message.sessionId);

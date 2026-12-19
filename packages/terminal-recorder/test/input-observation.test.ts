@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import { Control } from "../src/control.js";
 import { Model } from "../src/model.js";
 import { InputQueue } from "../src/input.js";
+import { RecorderShutdown } from "../src/shutdown.js";
 import type { TerminalFrame } from "@kiteline/shared/protocol/ipc";
 
 test("Web admission, detach, competing conditions and queued expiry share one input sequence", async () => {
@@ -35,8 +36,14 @@ test("Web admission, detach, competing conditions and queued expiry share one in
   control.setPaused(true);
   const errors: TerminalFrame[] = [];
 
-  const queue = new InputQueue(control, model, { terminalInputBytes: 64 }, (_, frame) =>
-    errors.push(frame),
+  const queue: InputQueue = new InputQueue(
+    control,
+    model,
+    { terminalInputBytes: 64 },
+    new RecorderShutdown(),
+    (_id: string, frame: TerminalFrame): void => {
+      errors.push(frame);
+    },
   );
 
   const send = (ifInput = model.inputState(), text = "x") =>
