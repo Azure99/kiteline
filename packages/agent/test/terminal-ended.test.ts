@@ -2029,6 +2029,92 @@ test.skipIf(process.platform === "win32").each(["inspection", "end"] as const)(
   polling.timeout * 2,
 );
 
+const windowsServerStates = ["before launch", "after pane removal", "after server exit"] as const;
+
+test.runIf(process.platform === "win32").each(windowsServerStates)(
+  "Windows keeps a creation with no recorder reply until the server stops (%s)",
+  async (state: (typeof windowsServerStates)[number]): Promise<void> => {
+    const context: Fixture = await fixture();
+    const { agent, pipes, workspaceId, directory } = context;
+    const sessions: Agent["sessions"] = agent.sessions;
+
+    const held: Promise<RecorderPacket> =
+      state === "before launch" ? holdCreateRequest(pipes) : holdReply(pipes, "create");
+
+    const creation: Promise<Session | Reply> = sessions
+      .create({ workspaceId, command: endingCommand(17) }, context.signal)
+      .catch((error: unknown): Reply => errorReply("create", error));
+
+    const packet: RecorderPacket = await held;
+    const sessionId: string = string(packet.sessionId);
+    const socket: string = sessionFiles(join(agent.config.runDir, sessionId)).socket;
+
+    if (state !== "before launch") {
+      await expect
+        .poll((): Promise<string> => readFile(join(directory, "ready"), "utf8"), polling)
+        .toBe("ready");
+    }
+
+    process.kill(recorderPid(agent), "SIGKILL");
+    if (state !== "before launch") {
+      // Holding the original reply keeps the agent from inspecting the server until it drains.
+      await expect.poll((): boolean => sessions.recorder.available, polling).toBe(false);
+      await tmux(socket, [state === "after pane removal" ? "kill-session" : "kill-server"]);
+    }
+
+    packet.discard();
+
+    expect(await creation).toMatchObject({
+      outcome: "unknown",
+      error: { code: "recording_unavailable" },
+      result: { sessionId },
+    });
+
+    if (state === "after server exit") {
+      await expect.poll((): Session[] => sessions.list().sessions, polling).toEqual([]);
+
+      expect(await sessions.snapshot({ workspaceId, sessionId })).toMatchObject({
+        reason: "ended",
+      });
+
+      return;
+    }
+
+    const exitEmpty: string = await tmux(socket, ["show-options", "-s", "-v", "exit-empty"]);
+
+    expect(exitEmpty.trim()).toBe("off");
+    await expect(tmux(socket, ["list-panes", "-a"])).rejects.toThrow();
+    expect(sessions.list().sessions).toMatchObject([{ id: sessionId, state: "starting" }]);
+    await sessions.end({ workspaceId, sessionId });
+    expect(sessions.list().sessions).toEqual([]);
+  },
+  polling.timeout * 2,
+);
+
+test.runIf(process.platform === "win32")(
+  "Windows recovery preserves a live program when its server socket has moved",
+  async (): Promise<void> => {
+    const context: Fixture = await fixture();
+    const target: Target = await createEnding(context);
+    const sessions: Agent["sessions"] = context.agent.sessions;
+    const directory: string = join(context.agent.config.runDir, target.sessionId);
+    const moved: string = join(directory, "moved.sock");
+
+    await rename(sessionFiles(directory).socket, moved);
+    process.kill(recorderPid(context.agent), "SIGKILL");
+    await unavailable(context, target);
+    expect(sessions.recover(target).webStatus).toBe("recovering");
+    await unavailable(context, target);
+
+    const dead: string = await tmux(moved, ["list-panes", "-a", "-F", "#{pane_dead}"]);
+
+    expect(dead.trim()).toBe("0");
+    await sessions.end(target);
+    expect(sessions.list().sessions).toEqual([]);
+  },
+  polling.timeout * 2,
+);
+
 test.runIf(process.platform === "win32")(
   "a pre-launch failure received during cancellation releases the empty Windows server",
   async (): Promise<void> => {

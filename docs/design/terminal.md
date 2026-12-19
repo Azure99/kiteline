@@ -31,7 +31,7 @@ Linux 和 macOS 上，agent 发送 `create` 前在私有目录内写入待使用
 
 agent 按答复前已取得的证据结算。确认从未启动时返回 `failed`，保留原错误码并附上 recorder 提供的失败原因，不产生程序结束结果。已交付的结果不随迟到的回执改变。
 
-Shell 的选择和执行参数见 [agent 配置文件](../guide/reference.md#agent-配置文件)；Windows 由 agent 先启动空的 tmux server，见[平台实现](platforms.md#windows)。
+Windows 预先启动的私有 tmux server 既可能还未创建窗格，也可能已清空。查不到窗格或原 socket 时，以 server 进程退出为停止依据。若能确认创建未提交或程序未启动，则直接清理预启动的 Job。见[平台实现](platforms.md#windows)和 [Shell 的选择与执行参数](../guide/reference.md#agent-配置文件)。
 
 ### 创建结果不确定时
 

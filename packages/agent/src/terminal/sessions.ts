@@ -1107,10 +1107,6 @@ export class Sessions {
         { deadline: AbortSignal.timeout(this.config.limits.rpcTimeout) },
       );
 
-      if (process.platform === "win32" && !output.trim()) {
-        return { kind: "missing" };
-      }
-
       const result = /^(%\d+) (@\d+) (\S+) (\d+) (\d+)(?: ([^\r\n]*))?\s*$/.exec(output);
       const state = result && readPaneLife(socket, `${result[3]} ${result[6] ?? ""}`);
 
@@ -1129,6 +1125,15 @@ export class Sessions {
         exitCode: state.exitCode,
       };
     } catch (error) {
+      if (item.server) {
+        // An empty Windows server fails list-panes both before launch and after losing its pane.
+        if (item.server.exited) {
+          return { kind: "missing" };
+        }
+
+        throw error;
+      }
+
       const unclaimed: boolean = item.paneStartup.kind === "unclaimed-config";
 
       if (tmuxServerMissing(error, { socketExpected: !unclaimed })) {

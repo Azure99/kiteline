@@ -99,7 +99,13 @@ export async function startTerminalServer(options: CreateTerminal, timeout: numb
       await delay(20, undefined, { signal });
     }
 
-    return { job: server, drained };
+    return {
+      job: server,
+      drained,
+      get exited(): boolean {
+        return exited;
+      },
+    };
   } catch (error) {
     await server.stop();
     await drained;
