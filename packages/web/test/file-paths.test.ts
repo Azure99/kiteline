@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import { uploadTargetLabel } from "../src/files/format";
 import { deviceAbsolutePath } from "../src/files/paths";
 
 test.each([
@@ -14,3 +15,12 @@ test.each([
     expect(deviceAbsolutePath(root, relative)).toBe(expected);
   },
 );
+
+test.each([
+  { targetName: "Shell", path: "/work", label: "Device · Shell · /work" },
+  { targetName: "Shell", path: "C:\\work", label: "Device · Shell · C:\\work" },
+  { targetName: "Project", path: ".", label: "Device · Project" },
+  { targetName: "Project", path: "docs/images", label: "Device · Project · docs/images" },
+])("upload destination for $targetName in $path", ({ targetName, path, label }) => {
+  expect(uploadTargetLabel({ deviceName: "Device", targetName, path })).toBe(label);
+});

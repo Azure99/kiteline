@@ -91,6 +91,7 @@ import { DraftStore, isDirty } from "./files/drafts";
 import { DraftView } from "./files/draft-view";
 import { OpenFiles } from "./files/open-files";
 import { Uploads, uploadSummary } from "./files/uploads";
+import { uploadTargetLabel } from "./files/format";
 import { UploadDialog } from "./files/upload-dialog";
 import { attachmentResultLabel } from "./files/attachment-status";
 import { ComposeProvider } from "./terminal/compose";
@@ -856,7 +857,11 @@ function SignedInWorkbench({
                   deviceId: device.id,
                   workspaceId: workspace.id,
                   files,
-                  label: `${device.name} / ${workspace.name} / ${folder}`,
+                  label: uploadTargetLabel({
+                    deviceName: device.name,
+                    targetName: workspace.name,
+                    path: folder,
+                  }),
                 },
                 { purpose: "upload", folder },
               );

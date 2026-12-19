@@ -16,6 +16,7 @@ import { ArrowDown, ClipboardPaste, Copy, PenLine, TextSelect, X } from "lucide-
 import { ComposePanel, isComposeShortcut, useComposeDraft } from "./compose";
 import { droppedFiles, hasFiles, pastedFiles } from "../files/input";
 import { startComposeUpload } from "./compose-files";
+import { uploadTargetLabel } from "../files/format";
 import { attachmentResultLabel } from "../files/attachment-status";
 import { appModifier } from "../lib/app-modifier";
 import {
@@ -181,7 +182,7 @@ export function TerminalView({
       uploads,
       workspacePath,
       files,
-      label: `${deviceName} / ${sessionName} / ${workspacePath}`,
+      label: uploadTargetLabel({ deviceName, targetName: sessionName, path: workspacePath }),
     });
   }
 

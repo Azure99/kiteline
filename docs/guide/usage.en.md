@@ -249,7 +249,7 @@ Results match case-sensitive name text as complete words, without resolving whic
 
 ### Upload and download
 
-Choose files from the toolbar or a folder's context menu, or drop them onto Files to upload; the confirmation dialog shows the device, workspace and starting directory, and lets you change destination paths. A drop containing any directory is rejected in full. To upload to another workspace, start a new upload from that workspace. When leaving or refreshing during an upload, choose to stay in the browser's confirmation to continue; after leaving, select the files again.
+Choose files from the toolbar or a folder's context menu, or drop them onto Files to upload. Before confirming, you can change the destination paths, which are relative to the workspace root. A drop containing any directory is rejected in full. To upload to another workspace, start a new upload from that workspace. When leaving or refreshing during an upload, choose to stay in the browser's confirmation to continue; after leaving, select the files again.
 
 Downloads use the browser's download manager; directories cannot be downloaded. Batch downloads start one at a time: keep the page open until all have started, and allow multiple downloads in the browser. If blocked, enable them in the browser's site settings. Error notices include the device, workspace and path, so you can retry individual files from their menus. See [Limits](reference.en.md#limits) for size limits.
 
