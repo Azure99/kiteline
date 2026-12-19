@@ -20,7 +20,11 @@
 
   /** @returns {import("../src/lib/appearance").Theme} */
   function getTheme() {
-    return preference === "system" ? (system.matches ? "dark" : "light") : preference;
+    if (preference === "system") {
+      return system.matches ? "dark" : "light";
+    }
+
+    return preference;
   }
 
   function syncThemeColor() {

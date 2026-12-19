@@ -192,15 +192,15 @@ export function BindingDialog({
         <DialogTitle>{t(($) => $.devices.bind)}</DialogTitle>
       </DialogHeader>
       <div className="space-y-4 overflow-auto p-5">
-        {!binding ? (
-          creating ? (
+        {!binding &&
+          (creating ? (
             <p role="status" className="text-sm text-muted-foreground">
               {t(($) => $.devices.generating)}
             </p>
           ) : (
-            <Button onClick={() => void create()}>{t(($) => $.common.retry)}</Button>
-          )
-        ) : (
+            <Button onClick={create}>{t(($) => $.common.retry)}</Button>
+          ))}
+        {binding && (
           <>
             {pending && (
               <>

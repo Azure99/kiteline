@@ -443,31 +443,37 @@ export function TerminalView({
     attachmentResultLabel(t, attachment) ??
     t(($) => $.files.attaching, { count: attachment.pending });
 
-  const attachmentNotice = directoryDrop ? (
-    <div role="status">
+  let attachmentNotice: ReactNode;
+
+  if (directoryDrop) {
+    attachmentNotice = (
+      <div role="status">
+        <button
+          type="button"
+          className="block w-full whitespace-nowrap text-left text-xs text-destructive"
+          aria-label={t(($) => $.files.dismissDirectoryDrop)}
+          onClick={() => setDirectoryDrop(false)}
+        >
+          {t(($) => $.files.directoryDropUnsupported)}
+        </button>
+      </div>
+    );
+  } else if (noticeBatch && (hasAttachmentProblem || attachment.pending > 0)) {
+    attachmentNotice = (
       <button
         type="button"
-        className="block w-full whitespace-nowrap text-left text-xs text-destructive"
-        aria-label={t(($) => $.files.dismissDirectoryDrop)}
-        onClick={() => setDirectoryDrop(false)}
+        className={cn(
+          "block w-full text-left text-xs",
+          hasAttachmentProblem ? "whitespace-normal break-words" : "whitespace-nowrap",
+          hasAttachmentProblem ? "text-destructive" : "text-muted-foreground",
+        )}
+        onClick={() => uploads.show(noticeBatch.id)}
+        title={attachmentLabel}
       >
-        {t(($) => $.files.directoryDropUnsupported)}
+        {attachmentLabel}
       </button>
-    </div>
-  ) : noticeBatch && (hasAttachmentProblem || attachment.pending > 0) ? (
-    <button
-      type="button"
-      className={cn(
-        "block w-full text-left text-xs",
-        hasAttachmentProblem ? "whitespace-normal break-words" : "whitespace-nowrap",
-        hasAttachmentProblem ? "text-destructive" : "text-muted-foreground",
-      )}
-      onClick={() => uploads.show(noticeBatch.id)}
-      title={attachmentLabel}
-    >
-      {attachmentLabel}
-    </button>
-  ) : undefined;
+    );
+  }
 
   return (
     <section

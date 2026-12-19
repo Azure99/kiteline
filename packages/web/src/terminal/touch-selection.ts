@@ -292,8 +292,16 @@ export class TouchSelection {
 
       const rect = this.bounds();
 
-      const direction =
-        this.drag.point.y < rect.top + 20 ? -1 : this.drag.point.y > rect.bottom - 20 ? 1 : 0;
+      const edgeThreshold: number = 20;
+      let direction: -1 | 0 | 1;
+
+      if (this.drag.point.y < rect.top + edgeThreshold) {
+        direction = -1;
+      } else if (this.drag.point.y > rect.bottom - edgeThreshold) {
+        direction = 1;
+      } else {
+        direction = 0;
+      }
 
       if (direction) {
         const drag = this.drag;

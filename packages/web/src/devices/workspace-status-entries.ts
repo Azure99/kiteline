@@ -96,12 +96,13 @@ export function statusEntries(
 
   const lead = entries[0];
 
-  const text =
-    lead?.type === "program"
-      ? lead.record.msg
-      : lead?.type === "report"
-        ? lead.report.notice.body
-        : undefined;
+  let text: string | undefined;
+
+  if (lead?.type === "program") {
+    text = lead.record.msg;
+  } else if (lead?.type === "report") {
+    text = lead.report.notice.body;
+  }
 
   let preview: { text: string; notification?: ReceivedReport } | undefined = text
     ? { text }

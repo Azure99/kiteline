@@ -103,6 +103,16 @@ export function TerminalNotice({
     message = t(($) => $.terminal.historyLimited);
   }
 
+  function recoveryLabel(): string {
+    if (recovering) {
+      return t(($) => $.terminal.recovering);
+    }
+
+    return code === "recording_unavailable"
+      ? t(($) => $.terminal.recover)
+      : t(($) => $.terminal.reconnect);
+  }
+
   return (
     <div
       className="terminal-notice flex flex-wrap items-start gap-2 px-3 py-1 text-xs"
@@ -127,11 +137,7 @@ export function TerminalNotice({
             }
           >
             <RefreshCw />
-            {recovering
-              ? t(($) => $.terminal.recovering)
-              : code === "recording_unavailable"
-                ? t(($) => $.terminal.recover)
-                : t(($) => $.terminal.reconnect)}
+            {recoveryLabel()}
           </Button>
           {screenRetry && (
             <Button

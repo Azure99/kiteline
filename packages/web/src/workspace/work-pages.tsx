@@ -71,8 +71,13 @@ export function WorkPages({
         {pages.items.map((page) => {
           const draft = pages.draftFor(page);
 
-          const path =
-            page.kind === "file" ? (draft ? draftLabel(draft) : page.path) : page.target.path;
+          let path: string;
+
+          if (page.kind === "file") {
+            path = draft ? draftLabel(draft) : page.path;
+          } else {
+            path = page.target.path;
+          }
 
           const source =
             page.kind === "file" ? t(($) => $.common.files) : diffSourceLabel(t, page.target);

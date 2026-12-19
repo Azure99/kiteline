@@ -100,6 +100,18 @@ export function DeviceActionDialog({
     }
   }
 
+  function submitLabel(): string {
+    if (busy) {
+      return t(($) => $.common.processing);
+    }
+
+    if (renaming) {
+      return t(($) => $.common.save);
+    }
+
+    return action.type === "delete" ? t(($) => $.common.delete) : t(($) => $.devices.remove);
+  }
+
   return (
     <Dialog
       open
@@ -196,13 +208,7 @@ export function DeviceActionDialog({
                 </Button>
               )}
               <Button type="submit" variant={renaming ? "default" : "destructive"} disabled={busy}>
-                {busy
-                  ? t(($) => $.common.processing)
-                  : renaming
-                    ? t(($) => $.common.save)
-                    : action.type === "delete"
-                      ? t(($) => $.common.delete)
-                      : t(($) => $.devices.remove)}
+                {submitLabel()}
               </Button>
             </DialogFooter>
           </form>

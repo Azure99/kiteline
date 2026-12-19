@@ -144,21 +144,24 @@ export function deferredView<P extends object>(
       return null;
     }
 
-    const content =
-      result.kind === "ready" ? (
-        <result.View {...props} />
-      ) : visible ? (
-        result.kind === "failed" ? (
-          <Failure
-            error={result.error}
-            releaseNotice={options.releaseNotice}
-            loadingFailure
-            onRetry={() => setAttempt((value) => value + 1)}
-          />
-        ) : (
-          <Loading />
-        )
-      ) : null;
+    let content: ReactElement | null;
+
+    if (result.kind === "ready") {
+      content = <result.View {...props} />;
+    } else if (!visible) {
+      content = null;
+    } else if (result.kind === "failed") {
+      content = (
+        <Failure
+          error={result.error}
+          releaseNotice={options.releaseNotice}
+          loadingFailure
+          onRetry={() => setAttempt((value) => value + 1)}
+        />
+      );
+    } else {
+      content = <Loading />;
+    }
 
     return (
       <ViewBoundary active={visible} releaseNotice={options.releaseNotice}>

@@ -428,9 +428,15 @@ test.each([
   await Promise.all([earlier, next]);
   expect(reads()[0]).toBe("read . first");
 
-  expect(shown()).toEqual(
-    action === "forget" ? names(2) : action === "append" ? names(5) : names(4),
-  );
+  function expectedNames(): string[] {
+    if (action === "forget") {
+      return names(2);
+    }
+
+    return action === "append" ? names(5) : names(4);
+  }
+
+  expect(shown()).toEqual(expectedNames());
 });
 
 test("More while a continuation is in flight shows contiguous pages after another event loop turn", async () => {

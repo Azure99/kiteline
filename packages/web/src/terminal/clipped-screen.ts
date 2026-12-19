@@ -86,12 +86,15 @@ export function listenTerminalScroll(
       return;
     }
 
-    const unit =
-      event.deltaMode === 1
-        ? terminal.dimensions!.css.cell.height
-        : event.deltaMode === 2
-          ? container.clientHeight
-          : 1;
+    let unit: number;
+
+    if (event.deltaMode === WheelEvent.DOM_DELTA_LINE) {
+      unit = terminal.dimensions!.css.cell.height;
+    } else if (event.deltaMode === WheelEvent.DOM_DELTA_PAGE) {
+      unit = container.clientHeight;
+    } else {
+      unit = 1;
+    }
 
     if (!scroll(event.deltaX * unit, event.deltaY * unit)) {
       return;

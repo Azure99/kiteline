@@ -127,13 +127,17 @@ export class AuxiliaryInput {
     if (modifiers.shiftKey && !event.shiftKey) {
       const pair = punctuation.find((entry) => entry[1] === event.keyCode)?.[0];
 
-      merged.key =
-        pair?.[1] ??
-        (event.keyCode >= 48 && event.keyCode <= 57
-          ? ")!@#$%^&*("[event.keyCode - 48]!
-          : event.key.length === 1
-            ? event.key.toUpperCase()
-            : event.key);
+      const shiftedPunctuation: string | undefined = pair?.[1];
+      const zeroKeyCode: number = 48;
+      const nineKeyCode: number = 57;
+
+      if (shiftedPunctuation != null) {
+        merged.key = shiftedPunctuation;
+      } else if (event.keyCode >= zeroKeyCode && event.keyCode <= nineKeyCode) {
+        merged.key = ")!@#$%^&*("[event.keyCode - zeroKeyCode]!;
+      } else {
+        merged.key = event.key.length === 1 ? event.key.toUpperCase() : event.key;
+      }
     }
 
     // Match typed keys, including application cursor mode; isMac=false makes virtual Alt Meta.

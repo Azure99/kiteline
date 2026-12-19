@@ -89,6 +89,16 @@ export function SessionPicker({
     );
   }
 
+  let trigger: ReactElement;
+
+  if (variant === "label") {
+    trigger = <Button variant="outline" aria-label={label} />;
+  } else if (variant === "current") {
+    trigger = <Button variant="ghost" className="min-w-0 max-w-[45%] shrink" aria-label={label} />;
+  } else {
+    trigger = <IconButton label={label} className="relative" />;
+  }
+
   return (
     <Menu
       onOpenChange={(open) => {
@@ -102,17 +112,7 @@ export function SessionPicker({
         }
       }}
     >
-      <MenuTrigger
-        render={
-          variant === "label" ? (
-            <Button variant="outline" aria-label={label} />
-          ) : variant === "current" ? (
-            <Button variant="ghost" className="min-w-0 max-w-[45%] shrink" aria-label={label} />
-          ) : (
-            <IconButton label={label} className="relative" />
-          )
-        }
-      >
+      <MenuTrigger render={trigger}>
         <SquareTerminal />
         {elsewhere && variant === "icon" && (
           <span className="absolute top-1 right-1 flex">

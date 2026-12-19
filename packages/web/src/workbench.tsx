@@ -272,12 +272,13 @@ export function Workbench({
     }
   }
 
-  const title =
-    session && route.valid && device && workspace && route.tool
-      ? `${workspace.name} · ${t(($) => $.common[route.tool!])} · ${device.name} · Kiteline`
-      : session
-        ? `${contextTitle} · Kiteline`
-        : "Kiteline";
+  let title: string;
+
+  if (session && route.valid && device && workspace && route.tool) {
+    title = `${workspace.name} · ${t(($) => $.common[route.tool!])} · ${device.name} · Kiteline`;
+  } else {
+    title = session ? `${contextTitle} · Kiteline` : "Kiteline";
+  }
 
   const terminalFocus = useTerminalFocus(
     session &&

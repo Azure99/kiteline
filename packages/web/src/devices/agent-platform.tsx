@@ -2,6 +2,14 @@ import { useTranslation } from "react-i18next";
 
 export type AgentPlatform = "linux" | "windows" | "macos";
 
+function platformLabel(platform: AgentPlatform): string {
+  if (platform === "linux") {
+    return "Linux";
+  }
+
+  return platform === "macos" ? "macOS" : "Windows (PowerShell)";
+}
+
 export function AgentPlatformChoice({
   value,
   onChange,
@@ -24,7 +32,7 @@ export function AgentPlatformChoice({
             onChange={() => onChange(platform)}
             className="size-4 accent-primary"
           />
-          {platform === "linux" ? "Linux" : platform === "macos" ? "macOS" : "Windows (PowerShell)"}
+          {platformLabel(platform)}
         </label>
       ))}
     </fieldset>

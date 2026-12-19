@@ -485,9 +485,15 @@ test.each(["edited", "external", "noedit"])(
         kind: mode === "external" ? "conflict" : "saved",
       });
 
-      expect(await readFile(file, "utf8")).toBe(
-        mode === "edited" ? "base A B" : mode === "external" ? "third party" : "base A",
-      );
+      function expectedFileContents(): string {
+        if (mode === "edited") {
+          return "base A B";
+        }
+
+        return mode === "external" ? "third party" : "base A";
+      }
+
+      expect(await readFile(file, "utf8")).toBe(expectedFileContents());
 
       expect(draft.state!.doc.toString()).toBe(mode === "noedit" ? "base A" : "base A B");
       expect(isDirty(draft)).toBe(mode === "external");

@@ -56,6 +56,14 @@ export function Auth({
     }
   }
 
+  function submitLabel(): string {
+    if (busy) {
+      return t(($) => $.common.processing);
+    }
+
+    return initialized ? t(($) => $.auth.login) : t(($) => $.auth.initialize);
+  }
+
   return (
     <main className="flex min-h-[var(--viewport-height)] items-center justify-center bg-muted px-6 py-12">
       <div className="w-full max-w-80">
@@ -116,11 +124,7 @@ export function Auth({
             </div>
           )}
           <Button type="submit" disabled={busy} className="w-full">
-            {busy
-              ? t(($) => $.common.processing)
-              : initialized
-                ? t(($) => $.auth.login)
-                : t(($) => $.auth.initialize)}
+            {submitLabel()}
             <ArrowRight />
           </Button>
         </form>

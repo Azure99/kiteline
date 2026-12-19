@@ -200,14 +200,17 @@ export function TerminalArea({
     };
   }, []);
 
-  const confirmedTarget =
-    pageVisible && visible
-      ? routeSession && targetMissing && device.status === "online"
-        ? routeSession
-        : !targetPending && selected && (find(selected) || opened.has(selected))
-          ? selected
-          : undefined
-      : undefined;
+  let confirmedTarget: string | undefined;
+
+  if (pageVisible && visible) {
+    if (routeSession && targetMissing && device.status === "online") {
+      confirmedTarget = routeSession;
+    } else if (!targetPending && selected) {
+      if (find(selected) || opened.has(selected)) {
+        confirmedTarget = selected;
+      }
+    }
+  }
 
   useLayoutEffect(() => {
     if (!viewRequest) {
@@ -696,6 +699,16 @@ export function TerminalArea({
     );
   }
 
+  function pendingTargetMessage(): string {
+    if (targetMissing) {
+      return t(($) => $.terminal.missing);
+    }
+
+    return targetKnown || remote.refreshing
+      ? t(($) => $.terminal.checkingTarget)
+      : t(($) => $.terminal.targetUnknown);
+  }
+
   const sessionNotice = (
     <>
       <SessionListErrorSlot
@@ -828,13 +841,7 @@ export function TerminalArea({
         {visibleIds.length === 0 && offlineNotice}
         {targetPending && (
           <div className="flex min-h-0 flex-1 flex-col items-start gap-3 overflow-auto p-4 text-sm">
-            <p role="status">
-              {targetMissing
-                ? t(($) => $.terminal.missing)
-                : targetKnown || remote.refreshing
-                  ? t(($) => $.terminal.checkingTarget)
-                  : t(($) => $.terminal.targetUnknown)}
-            </p>
+            <p role="status">{pendingTargetMessage()}</p>
             <p className="break-all font-mono text-xs">{routeSession}</p>
             <Button
               variant="outline"

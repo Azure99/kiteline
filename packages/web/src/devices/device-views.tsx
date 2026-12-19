@@ -48,6 +48,51 @@ export function Home({
     return device && workspace ? [{ entry, device, workspace }] : [];
   });
 
+  function renderDeviceList(): ReactElement {
+    if (!loaded) {
+      return (
+        <p className="py-8 text-center text-muted-foreground">
+          {status === "disconnected" ? t(($) => $.common.disconnected) : t(($) => $.common.loading)}
+        </p>
+      );
+    }
+
+    if (devices.length === 0) {
+      return (
+        <div className="py-16 text-center text-muted-foreground">
+          <Monitor size={30} className="mx-auto mb-3" />
+          <p>{t(($) => $.devices.noDevices)}</p>
+          <Button className="mt-4" onClick={onBind}>
+            {t(($) => $.devices.bind)}
+          </Button>
+        </div>
+      );
+    }
+
+    return (
+      <div className="divide-y divide-border border-y border-border">
+        {devices.map((device) => (
+          <button
+            key={device.id}
+            className="flex w-full flex-wrap items-center gap-3 py-4 text-left hover:bg-muted"
+            onClick={() => onNavigate(devicePath(device.id))}
+          >
+            <Server size={20} className="shrink-0 text-muted-foreground" />
+            <span className="min-w-0 flex-1 basis-32 truncate font-medium">{device.name}</span>
+            <span className="flex items-center gap-2 text-xs text-muted-foreground">
+              <span className="status-dot" data-status={displayState(device).status} />
+              {t(($) => $.common[displayState(device).text])}
+            </span>
+            <span className="text-xs text-muted-foreground">
+              {t(($) => $.devices.workspaces, { count: device.snapshot?.workspaces.length ?? 0 })}
+            </span>
+            <ChevronRight size={15} />
+          </button>
+        ))}
+      </div>
+    );
+  }
+
   return (
     <section className="scroll-area overflow-auto p-5">
       {recentTargets.length > 0 && (
@@ -93,40 +138,7 @@ export function Home({
         </section>
       )}
       <h2 className="mb-3 text-sm font-semibold">{t(($) => $.common.devices)}</h2>
-      {!loaded ? (
-        <p className="py-8 text-center text-muted-foreground">
-          {status === "disconnected" ? t(($) => $.common.disconnected) : t(($) => $.common.loading)}
-        </p>
-      ) : devices.length === 0 ? (
-        <div className="py-16 text-center text-muted-foreground">
-          <Monitor size={30} className="mx-auto mb-3" />
-          <p>{t(($) => $.devices.noDevices)}</p>
-          <Button className="mt-4" onClick={onBind}>
-            {t(($) => $.devices.bind)}
-          </Button>
-        </div>
-      ) : (
-        <div className="divide-y divide-border border-y border-border">
-          {devices.map((d) => (
-            <button
-              key={d.id}
-              className="flex w-full flex-wrap items-center gap-3 py-4 text-left hover:bg-muted"
-              onClick={() => onNavigate(devicePath(d.id))}
-            >
-              <Server size={20} className="shrink-0 text-muted-foreground" />
-              <span className="min-w-0 flex-1 basis-32 truncate font-medium">{d.name}</span>
-              <span className="flex items-center gap-2 text-xs text-muted-foreground">
-                <span className="status-dot" data-status={displayState(d).status} />
-                {t(($) => $.common[displayState(d).text])}
-              </span>
-              <span className="text-xs text-muted-foreground">
-                {t(($) => $.devices.workspaces, { count: d.snapshot?.workspaces.length ?? 0 })}
-              </span>
-              <ChevronRight size={15} />
-            </button>
-          ))}
-        </div>
-      )}
+      {renderDeviceList()}
     </section>
   );
 }

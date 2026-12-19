@@ -131,13 +131,13 @@ export function CliDialog({
               device={device}
               shell={platform === "windows-amd64" ? "powershell" : "unix"}
               onShell={(shell) =>
-                setPlatform((old) =>
-                  shell === "powershell"
-                    ? "windows-amd64"
-                    : old === "windows-amd64"
-                      ? "linux-amd64"
-                      : old,
-                )
+                setPlatform((old: CliTarget): CliTarget => {
+                  if (shell === "powershell") {
+                    return "windows-amd64";
+                  }
+
+                  return old === "windows-amd64" ? "linux-amd64" : old;
+                })
               }
               onSetup={() => setStep("setup")}
             />

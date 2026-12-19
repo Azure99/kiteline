@@ -53,12 +53,13 @@ export function useTerminalFocus(context: string | undefined, workspaceScope: st
     document.fullscreenEnabled === true &&
     typeof document.documentElement.requestFullscreen === "function";
 
-  const next: "enterFocus" | "enterFullscreen" | "exitFocus" =
-    fullscreen || (active && !canFullscreen)
-      ? "exitFocus"
-      : active
-        ? "enterFullscreen"
-        : "enterFocus";
+  let next: "enterFocus" | "enterFullscreen" | "exitFocus";
+
+  if (fullscreen || (active && !canFullscreen)) {
+    next = "exitFocus";
+  } else {
+    next = active ? "enterFullscreen" : "enterFocus";
+  }
 
   async function toggleFullscreen() {
     if (pending.current) {

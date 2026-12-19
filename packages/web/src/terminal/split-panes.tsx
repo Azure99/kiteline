@@ -214,6 +214,14 @@ export function SplitPanes({
     );
   }
 
+  function renderLayout(): ReactNode {
+    if (single) {
+      return <div className="h-full w-full" data-layout-session={active} />;
+    }
+
+    return group ? skeleton(group.root) : null;
+  }
+
   return (
     <div className={active ? "scroll-area min-h-0 flex-1 overflow-auto" : "hidden"}>
       <div
@@ -221,12 +229,7 @@ export function SplitPanes({
         className="relative h-full min-h-full"
         style={{ minWidth: minimum.width, minHeight: minimum.height }}
       >
-        {active &&
-          (single ? (
-            <div className="h-full w-full" data-layout-session={active} />
-          ) : group ? (
-            skeleton(group.root)
-          ) : null)}
+        {active && renderLayout()}
         {/* Display siblings stay in opening order; only the empty layout skeleton is reparented. */}
         {[...opened].map((id) => {
           const owner = groups.find((item) => members(item).includes(id));

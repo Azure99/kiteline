@@ -458,10 +458,19 @@ export function Workspace({
 
   const vertical = presentation.position === "top" || presentation.position === "bottom";
   const terminalFirst = presentation.position === "top" || presentation.position === "left";
-  const nextMode = visibleMode === "work" ? "both" : visibleMode === "both" ? "terminal" : "work";
+  let nextMode: ContentMode;
+  let ModeIcon: typeof FilesIcon;
 
-  const ModeIcon =
-    visibleMode === "work" ? FilesIcon : visibleMode === "both" ? PanelsTopLeft : Terminal;
+  if (visibleMode === "work") {
+    nextMode = "both";
+    ModeIcon = FilesIcon;
+  } else if (visibleMode === "both") {
+    nextMode = "terminal";
+    ModeIcon = PanelsTopLeft;
+  } else {
+    nextMode = "work";
+    ModeIcon = Terminal;
+  }
 
   const nextPosition =
     terminalPositions[
@@ -470,22 +479,28 @@ export function Workspace({
 
   const PositionIcon = terminalPositionIcons[presentation.position];
 
-  function modeLabel(mode: ContentMode) {
-    return t(($) =>
-      mode === "work" ? $.shell.workPages : mode === "both" ? $.shell.cooperate : $.common.terminal,
-    );
+  function modeLabel(mode: ContentMode): string {
+    return t(($) => {
+      if (mode === "work") {
+        return $.shell.workPages;
+      }
+
+      return mode === "both" ? $.shell.cooperate : $.common.terminal;
+    });
   }
 
-  function positionLabel(position: TerminalPosition) {
-    return t(($) =>
-      position === "top"
-        ? $.shell.terminalTop
-        : position === "right"
-          ? $.shell.terminalRight
-          : position === "bottom"
-            ? $.shell.terminalBottom
-            : $.shell.terminalLeft,
-    );
+  function positionLabel(position: TerminalPosition): string {
+    return t(($) => {
+      if (position === "top") {
+        return $.shell.terminalTop;
+      }
+
+      if (position === "right") {
+        return $.shell.terminalRight;
+      }
+
+      return position === "bottom" ? $.shell.terminalBottom : $.shell.terminalLeft;
+    });
   }
 
   const controls = (

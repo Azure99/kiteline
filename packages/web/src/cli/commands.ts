@@ -35,8 +35,13 @@ export function cliDownload(version: string, target: CliTarget) {
 export function cliGuide(version: string, target: CliTarget, language: string) {
   const chinese = language.startsWith("zh");
 
-  const section =
-    target === "windows-amd64" ? "windows" : chinese ? "linux-和-macos" : "linux-and-macos";
+  let section: string;
+
+  if (target === "windows-amd64") {
+    section = "windows";
+  } else {
+    section = chinese ? "linux-和-macos" : "linux-and-macos";
+  }
 
   return `https://github.com/Azure99/kiteline/blob/v${version}/docs/guide/cli${chinese ? "" : ".en"}.md#${section}`;
 }

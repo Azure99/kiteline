@@ -115,15 +115,17 @@ export function useSystemNotifications(
       title: workspace ? `${workspace.name} · ${report.name}` : report.name,
       body:
         body ||
-        i18n.t(($) =>
-          report.notice.state === "blocked"
-            ? $.reports.blocked
-            : report.notice.state === "done"
-              ? $.reports.done
-              : report.notice.state === "error"
-                ? $.reports.error
-                : $.reports.notification,
-        ),
+        i18n.t(($) => {
+          if (report.notice.state === "blocked") {
+            return $.reports.blocked;
+          }
+
+          if (report.notice.state === "done") {
+            return $.reports.done;
+          }
+
+          return report.notice.state === "error" ? $.reports.error : $.reports.notification;
+        }),
     };
   });
 
