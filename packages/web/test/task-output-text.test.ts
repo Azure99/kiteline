@@ -1,5 +1,22 @@
 import { expect, test } from "vitest";
-import { mergeOutput, outputText, type StreamOutput } from "../src/tasks/output-text";
+import { createElement, type ComponentProps } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import {
+  taskOutputReadBytes,
+  type Device,
+  type TaskOutput,
+  type TaskRun,
+} from "@kiteline/shared/protocol";
+import { deviceDisplayState } from "../src/devices/device-display-state";
+import { setLanguagePreference } from "../src/i18n";
+import {
+  emptyOutput,
+  mergeOutput,
+  outputText,
+  retainOutput,
+  type StreamOutput,
+} from "../src/tasks/output-text";
+import { OutputText, type RunOutputs } from "../src/tasks/run-detail";
 
 function readPiece(
   text: string,
@@ -16,10 +33,6 @@ function readPiece(
     truncated: false,
     finished,
   };
-}
-
-function emptyOutput(): StreamOutput {
-  return { chunks: [], nextOffset: 0, carry: "" };
 }
 
 test("plain text preserves Unicode, newlines, carriage returns and tabs", () => {
@@ -124,7 +137,7 @@ test("reset replaces only one stream's chunks and carry, including an empty repl
   const empty = mergeOutput(replacement.output, readPiece("", 0, { finished: true }));
 
   expect(empty.reset).toBe(true);
-  expect(empty.output).toEqual(emptyOutput());
+  expect(empty.output).toEqual({ chunks: [], nextOffset: 0, carry: "" });
 
   const errorEnd = mergeOutput(
     stderr,
@@ -178,4 +191,101 @@ test("a stopped stream is final only after all stored bytes have been read", () 
   expect(final.final).toBe(true);
   expect(final.hasUnreadBytes).toBe(false);
   expect(final.output.chunks).toEqual([{ offset: 3, text: "text!" }]);
+});
+
+function disconnectedPanel(
+  props: Pick<ComponentProps<typeof OutputText>, "stream" | "retained" | "outputs">,
+): string {
+  const lastSeen: Device = { id: "device", name: "Desk", status: "online", lastSeenAt: null };
+
+  return renderToStaticMarkup(
+    createElement(OutputText, {
+      ...props,
+      displayState: deviceDisplayState(lastSeen, "disconnected"),
+      hidden: false,
+      onViewStderr(): void {},
+    }),
+  );
+}
+
+test("a known empty stream is distinct from unread output after disconnection", async (): Promise<void> => {
+  await setLanguagePreference("zh-CN");
+
+  const retained: TaskRun["output"] = {
+    stdoutBytes: 0,
+    stderrBytes: Buffer.byteLength("error"),
+    truncated: false,
+  };
+
+  const outputs: RunOutputs = {
+    stdout: emptyOutput(),
+    stderr: emptyOutput(),
+  };
+
+  expect(disconnectedPanel({ stream: "stdout", retained, outputs })).toContain(
+    "stdout 暂无可显示文本",
+  );
+
+  expect(disconnectedPanel({ stream: "stderr", retained, outputs })).toContain("无法确认");
+});
+
+test("a shorter run snapshot invalidates only that stream before new output arrives", async (): Promise<void> => {
+  await setLanguagePreference("zh-CN");
+  const old: TaskOutput = readPiece("old\x1b[", 0);
+  const error: TaskOutput = readPiece("warning", 0);
+
+  const retained: TaskRun["output"] = {
+    stdoutBytes: 0,
+    stderrBytes: error.storedBytes,
+    truncated: false,
+  };
+
+  const previous: StreamOutput = mergeOutput(emptyOutput(), old).output;
+  const warning: StreamOutput = mergeOutput(emptyOutput(), error).output;
+
+  const outputs: RunOutputs = {
+    stdout: retainOutput(previous, retained.stdoutBytes).output,
+    stderr: retainOutput(warning, retained.stderrBytes).output,
+  };
+
+  const stdout: string = disconnectedPanel({ stream: "stdout", retained, outputs });
+
+  expect(stdout).toContain("stdout 暂无可显示文本");
+  expect(stdout).toContain("查看 stderr");
+  expect(disconnectedPanel({ stream: "stderr", retained, outputs })).toContain("warning");
+
+  const current: TaskOutput = readPiece("fresh", outputs.stdout.nextOffset, { finished: true });
+  const reloaded: StreamOutput = mergeOutput(outputs.stdout, current).output;
+
+  expect(reloaded.chunks).toEqual([{ offset: 0, text: "fresh" }]);
+});
+
+test("a filtered page with unread bytes still needs a connection, unlike a fully read stream", async (): Promise<void> => {
+  await setLanguagePreference("zh-CN");
+  const resetColor: string = "\x1b[0m";
+  const page: string = resetColor.repeat(taskOutputReadBytes / Buffer.byteLength(resetColor));
+
+  const stdout: TaskOutput = readPiece(page, 0, {
+    finished: true,
+    storedBytes: Buffer.byteLength(page + "pending"),
+  });
+
+  const stderr: TaskOutput = readPiece(resetColor, 0, { finished: true });
+
+  const retained: TaskRun["output"] = {
+    stdoutBytes: stdout.storedBytes,
+    stderrBytes: stderr.storedBytes,
+    truncated: false,
+  };
+
+  const outputs: RunOutputs = {
+    stdout: mergeOutput(emptyOutput(), stdout).output,
+    stderr: mergeOutput(emptyOutput(), stderr).output,
+  };
+
+  expect(disconnectedPanel({ stream: "stdout", retained, outputs })).toContain("无法确认");
+
+  expect(disconnectedPanel({ stream: "stderr", retained, outputs })).toContain(
+    "stderr 暂无可显示文本",
+  );
 });

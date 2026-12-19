@@ -113,7 +113,7 @@ export const en = {
     viewStderr: "View stderr",
     retainedOutputBytes: "{{bytes}} retained bytes",
     noOutput: "No displayable {{stream}} text",
-    outputChanged: "Retained output was shortened. The current content has been reloaded.",
+    outputChanged: "Retained output was shortened.",
     runParameters: "Command and environment",
     manual: "Manual",
     scheduled: "Scheduled",

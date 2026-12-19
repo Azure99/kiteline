@@ -10,7 +10,8 @@ import { FileBrowser } from "../src/files/file-browser";
 import * as directoryReads from "../src/files/use-browser";
 import { setLanguagePreference } from "../src/i18n";
 import { ApiError } from "../src/lib/api";
-import { browserConnection } from "../src/lib/browser-connection";
+import { browserConnection, type BrowserConnectionSnapshot } from "../src/lib/browser-connection";
+import { RunDetail } from "../src/tasks/run-detail";
 
 vi.hoisted(() => {
   vi.stubGlobal("matchMedia", () => ({ matches: true }));
@@ -49,6 +50,45 @@ afterAll((): void => {
 });
 
 const online: Device = { id: "device", name: "Device", status: "online", lastSeenAt: null };
+const offline: Device = { ...online, status: "offline" };
+
+const incompatible: Device = {
+  ...offline,
+  release: { agentVersion: "old", serverVersion: "new", observedAt: "2026-12-08T00:00:00Z" },
+};
+
+test.each([
+  { device: offline, connection: "connected", expected: "Offline" },
+  { device: online, connection: "disconnected", expected: "Status unknown" },
+  { device: incompatible, connection: "disconnected", expected: "Version mismatch" },
+  { device: online, connection: "connected", expected: "No displayable" },
+] satisfies {
+  device: Device;
+  connection: BrowserConnectionSnapshot["status"];
+  expected: string;
+}[])("empty stdout and stderr both show $expected", ({ device, connection, expected }): void => {
+  vi.spyOn(browserConnection, "snapshot").mockReturnValue({
+    status: connection,
+    devices: [device],
+  });
+
+  const markup: string = renderToStaticMarkup(
+    createElement(
+      TooltipProvider,
+      null,
+      createElement(RunDetail, {
+        deviceId: device.id,
+        taskId: "task",
+        runId: "run",
+        online: device.status === "online",
+      }),
+    ),
+  );
+
+  const outputs: string[] = markup.split('role="tabpanel"').slice(1);
+
+  expect(outputs).toEqual([expect.stringContaining(expected), expect.stringContaining(expected)]);
+});
 
 test("a directory refresh error identifies its folder outside the retained file list", (): void => {
   const workspace: Workspace = { id: "workspace", name: "Workspace", path: "/workspace" };

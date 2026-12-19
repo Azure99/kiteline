@@ -1,27 +1,34 @@
 import { useRead } from "../lib/use-read";
+import type { ReadIO } from "../lib/read-controller";
+import type { DeviceDisplayState } from "../devices/device-display-state";
 import { useDeviceDisplayStates } from "../devices/use-device-connection-status";
-import {
-  type ReactNode,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type ReactElement,
-} from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { Tabs } from "@base-ui/react/tabs";
 import { Copy, RefreshCw, Square } from "lucide-react";
-import { taskRunActive, type TaskRun } from "@kiteline/shared/protocol";
+import { taskRunActive, type TaskOutput, type TaskRun } from "@kiteline/shared/protocol";
 import { ApiError, rpc } from "../lib/api";
 import { copyText } from "../lib/clipboard";
 import { Button } from "../components/ui/button";
 import { IconButton } from "../components/icon-button";
 import { ErrorNotice } from "../components/error-notice";
 import { taskTime } from "./form";
-import { mergeOutput, type StreamOutput } from "./output-text";
+import {
+  emptyOutput,
+  mergeOutput,
+  retainOutput,
+  type OutputUpdate,
+  type StreamOutput,
+} from "./output-text";
 import { taskResource } from "./read-resource";
 
-type Stream = "stdout" | "stderr";
+const streams = ["stdout", "stderr"] as const;
+
+type Stream = (typeof streams)[number];
+
+export type RunOutputs = Record<Stream, StreamOutput>;
+
+const byteFields = { stdout: "stdoutBytes", stderr: "stderrBytes" } as const;
 
 export function RunDetail({
   deviceId,
@@ -35,7 +42,7 @@ export function RunDetail({
   online: boolean;
 }): ReactElement {
   const { t, i18n } = useTranslation();
-  const displayState = useDeviceDisplayStates()(deviceId);
+  const displayState: DeviceDisplayState = useDeviceDisplayStates()(deviceId);
   const [run, setRun] = useState<TaskRun>();
   const [actionError, setActionError] = useState<unknown>();
   const [busy, setBusy] = useState(false);
@@ -44,12 +51,12 @@ export function RunDetail({
   const [copied, setCopied] = useState<Stream>();
   const [outputChanged, setOutputChanged] = useState(false);
 
-  const outputs = useRef<Record<Stream, StreamOutput>>({
-    stdout: { chunks: [], nextOffset: 0, carry: "" },
-    stderr: { chunks: [], nextOffset: 0, carry: "" },
+  const latestOutputs = useRef<RunOutputs>({
+    stdout: emptyOutput(),
+    stderr: emptyOutput(),
   });
 
-  const [output, setOutput] = useState(outputs.current);
+  const [output, setOutput] = useState(latestOutputs.current);
   const pollTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   function cancelPoll(): void {
@@ -62,55 +69,79 @@ export function RunDetail({
     pollTimer.current = setTimeout(() => handle.queueRefresh(), delay);
   }
 
+  function updateOutput(name: Stream, update: OutputUpdate): void {
+    if (update.reset) {
+      setOutputChanged(true);
+    }
+
+    if (update.output !== latestOutputs.current[name]) {
+      latestOutputs.current = { ...latestOutputs.current, [name]: update.output };
+      setOutput(latestOutputs.current);
+    }
+  }
+
+  function receiveRun(nextRun: TaskRun): void {
+    setRun(nextRun);
+
+    // A refresh may stop after runs.get, before either output read can reset a stale offset.
+    for (const name of streams) {
+      const storedBytes: number = nextRun.output[byteFields[name]];
+
+      updateOutput(name, retainOutput(latestOutputs.current[name], storedBytes));
+    }
+  }
+
   const { error, handle, refresh } = useRead({
     enabled: online,
     resource: taskResource({ deviceId, taskId }),
     dependencies: [deviceId, taskId, runId],
     cancelled: cancelPoll,
-    read: async ({ signal, commit }) => {
+    read: async ({ signal, commit }: ReadIO): Promise<void> => {
       cancelPoll();
       let moreOutput = false;
 
       try {
-        const nextRun = await rpc(deviceId, "runs.get", { runId }, signal);
+        let nextRun: TaskRun = await rpc(deviceId, "runs.get", { runId }, signal);
 
         if (nextRun.taskId !== taskId) {
           throw new ApiError("not_found", "Run does not belong to this task");
         }
 
-        if (!commit(() => setRun(nextRun))) {
+        if (!commit((): void => receiveRun(nextRun))) {
           return;
         }
 
         let complete = true;
 
-        for (const name of ["stdout", "stderr"] as const) {
-          const previous = outputs.current[name];
-          const storedBytes = nextRun.output[name === "stdout" ? "stdoutBytes" : "stderrBytes"];
+        for (const name of streams) {
+          const previous: StreamOutput = latestOutputs.current[name];
+          const byteField: keyof TaskRun["output"] = byteFields[name];
 
-          const piece = await rpc(
+          const piece: TaskOutput = await rpc(
             deviceId,
             "runs.output",
             {
               runId,
               stream: name,
-              offset: storedBytes < previous.nextOffset ? 0 : previous.nextOffset,
+              offset: previous.nextOffset,
             },
             signal,
           );
 
-          const merged = mergeOutput(previous, piece);
+          const merged: ReturnType<typeof mergeOutput> = mergeOutput(previous, piece);
 
           if (
-            !commit(() => {
-              if (merged.reset) {
-                setOutputChanged(true);
+            !commit((): void => {
+              if (piece.storedBytes !== nextRun.output[byteField]) {
+                nextRun = {
+                  ...nextRun,
+                  output: { ...nextRun.output, [byteField]: piece.storedBytes },
+                };
+
+                setRun(nextRun);
               }
 
-              if (merged.output !== previous) {
-                outputs.current = { ...outputs.current, [name]: merged.output };
-                setOutput(outputs.current);
-              }
+              updateOutput(name, merged);
             })
           ) {
             return;
@@ -174,6 +205,11 @@ export function RunDetail({
     } catch (cause) {
       setActionError(cause);
     }
+  }
+
+  function viewStderr(): void {
+    setStream("stderr");
+    stderrTab.current?.focus();
   }
 
   const notStarted = run?.state === "skipped" || run?.reasonCode === "start_failed";
@@ -278,37 +314,35 @@ export function RunDetail({
             {t(($) => $.schedules.outputChanged)}
           </p>
         )}
-        {!run && !error && (
-          <p className="text-sm text-muted-foreground">
-            {displayState.status === "online"
-              ? t(($) => $.common.loading)
-              : t(($) => $.common[displayState.text])}
-          </p>
+        {!run && !error && displayState.status === "online" && (
+          <p className="text-sm text-muted-foreground">{t(($) => $.common.loading)}</p>
         )}
       </div>
       {!notStarted && (
         <>
           <div className="flex shrink-0 items-center gap-1 border-b border-border px-3">
             <Tabs.List className="flex gap-1" aria-label={t(($) => $.schedules.runs)}>
-              {(["stdout", "stderr"] as const).map((name) => (
-                <Tabs.Tab
-                  key={name}
-                  ref={name === "stderr" ? stderrTab : undefined}
-                  value={name}
-                  render={<Button variant={stream === name ? "outline" : "ghost"} />}
-                >
-                  <span className="flex flex-col items-start">
-                    <span>{name}</span>
-                    {run && (
-                      <span className="text-xs font-normal text-muted-foreground">
-                        {t(($) => $.schedules.retainedOutputBytes, {
-                          bytes: run.output[name === "stdout" ? "stdoutBytes" : "stderrBytes"],
-                        })}
-                      </span>
-                    )}
-                  </span>
-                </Tabs.Tab>
-              ))}
+              {streams.map(
+                (name: Stream): ReactElement => (
+                  <Tabs.Tab
+                    key={name}
+                    ref={name === "stderr" ? stderrTab : undefined}
+                    value={name}
+                    render={<Button variant={stream === name ? "outline" : "ghost"} />}
+                  >
+                    <span className="flex flex-col items-start">
+                      <span>{name}</span>
+                      {run && (
+                        <span className="text-xs font-normal text-muted-foreground">
+                          {t(($) => $.schedules.retainedOutputBytes, {
+                            bytes: run.output[byteFields[name]],
+                          })}
+                        </span>
+                      )}
+                    </span>
+                  </Tabs.Tab>
+                ),
+              )}
             </Tabs.List>
             <span className="flex-1" />
             <span role="status" className="text-xs text-muted-foreground">
@@ -323,61 +357,60 @@ export function RunDetail({
               <Copy />
             </IconButton>
           </div>
-          {(["stdout", "stderr"] as const).map((name) => (
-            <Tabs.Panel
-              key={name}
-              value={name}
-              keepMounted
-              tabIndex={-1}
-              className={stream === name ? "flex min-h-0 flex-1 flex-col" : "hidden"}
-            >
-              <OutputText
-                hidden={stream !== name}
-                chunks={output[name].chunks}
-                truncated={run?.output.truncated === true && !run.output.error}
-                empty={
-                  <>
-                    {t(($) => $.schedules.noOutput, { stream: name })}
-                    {name === "stdout" && output.stderr.chunks.length > 0 && (
-                      <>
-                        <br />
-                        <Button
-                          variant="outline"
-                          className="mt-3 font-sans"
-                          onClick={() => {
-                            setStream("stderr");
-                            stderrTab.current?.focus();
-                          }}
-                        >
-                          {t(($) => $.schedules.viewStderr)}
-                        </Button>
-                      </>
-                    )}
-                  </>
-                }
-              />
-            </Tabs.Panel>
-          ))}
+          {streams.map(
+            (name: Stream): ReactElement => (
+              <Tabs.Panel
+                key={name}
+                value={name}
+                keepMounted
+                tabIndex={-1}
+                className={stream === name ? "flex min-h-0 flex-1 flex-col" : "hidden"}
+              >
+                <OutputText
+                  hidden={stream !== name}
+                  stream={name}
+                  outputs={output}
+                  retained={run?.output}
+                  displayState={displayState}
+                  onViewStderr={viewStderr}
+                />
+              </Tabs.Panel>
+            ),
+          )}
         </>
       )}
     </Tabs.Root>
   );
 }
 
-function OutputText({
-  chunks,
-  hidden,
-  empty,
-  truncated,
-}: {
-  chunks: StreamOutput["chunks"];
+interface OutputTextProps {
+  stream: Stream;
+  outputs: RunOutputs;
+  retained: TaskRun["output"] | undefined;
+  displayState: DeviceDisplayState;
   hidden: boolean;
-  empty: ReactNode;
-  truncated: boolean;
-}) {
+  onViewStderr(): void;
+}
+
+export function OutputText({
+  stream,
+  outputs,
+  retained,
+  displayState,
+  hidden,
+  onViewStderr,
+}: OutputTextProps): ReactElement {
   const { t } = useTranslation();
   const element = useRef<HTMLPreElement>(null);
   const [following, setFollowing] = useState(true);
+  const { chunks, nextOffset }: StreamOutput = outputs[stream];
+  const readToEnd: boolean = retained?.[byteFields[stream]] === nextOffset;
+  const truncated: boolean = retained?.truncated === true && !retained.error;
+
+  const emptyMessage: string =
+    displayState.status === "online" || readToEnd
+      ? t(($) => $.schedules.noOutput, { stream })
+      : t(($) => $.common[displayState.text]);
 
   useLayoutEffect(() => {
     if (!hidden && following && window.getSelection()?.isCollapsed !== false && element.current) {
@@ -404,7 +437,17 @@ function OutputText({
         {chunks.length ? (
           chunks.map((chunk) => <span key={chunk.offset}>{chunk.text}</span>)
         ) : (
-          <span className="text-muted-foreground">{empty}</span>
+          <span className="text-muted-foreground">
+            {emptyMessage}
+            {stream === "stdout" && outputs.stderr.chunks.length > 0 && (
+              <>
+                <br />
+                <Button variant="outline" className="mt-3 font-sans" onClick={onViewStderr}>
+                  {t(($) => $.schedules.viewStderr)}
+                </Button>
+              </>
+            )}
+          </span>
         )}
         {truncated && (
           <span className="block pt-4 font-sans text-xs text-muted-foreground">

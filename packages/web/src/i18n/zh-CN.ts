@@ -112,7 +112,7 @@ export const zhCN = {
     viewStderr: "查看 stderr",
     retainedOutputBytes: "保留 {{bytes}} 字节",
     noOutput: "{{stream}} 暂无可显示文本",
-    outputChanged: "保留输出已缩短，已重新读取当前内容。",
+    outputChanged: "保留输出已缩短。",
     runParameters: "命令与执行环境",
     manual: "手动",
     scheduled: "定时",

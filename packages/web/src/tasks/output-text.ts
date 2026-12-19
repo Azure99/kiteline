@@ -28,18 +28,36 @@ export type StreamOutput = {
   carry: string;
 };
 
-export function mergeOutput(previous: StreamOutput, piece: TaskOutput) {
+export function emptyOutput(): StreamOutput {
+  return { chunks: [], nextOffset: 0, carry: "" };
+}
+
+export interface OutputUpdate {
+  output: StreamOutput;
+  reset: boolean;
+}
+
+export function retainOutput(previous: StreamOutput, storedBytes: number): OutputUpdate {
+  const reset: boolean = storedBytes < previous.nextOffset;
+
+  return { output: reset ? emptyOutput() : previous, reset };
+}
+
+export function mergeOutput(
+  previous: StreamOutput,
+  piece: TaskOutput,
+): OutputUpdate & { final: boolean; hasUnreadBytes: boolean } {
   // The agent restarts at offset 0 when the stored file shrank or is gone, so drop the old text.
   const reset = piece.offset !== previous.nextOffset;
   const final = piece.finished && piece.nextOffset >= piece.storedBytes;
-  let output = previous;
+  let output: StreamOutput = reset ? emptyOutput() : previous;
 
-  if (piece.text || reset || (final && previous.carry)) {
-    const clean = outputText(reset ? "" : previous.carry, piece.text, final);
+  if (piece.text || (final && output.carry)) {
+    const clean: ReturnType<typeof outputText> = outputText(output.carry, piece.text, final);
 
     output = {
       chunks: [
-        ...(reset ? [] : previous.chunks),
+        ...output.chunks,
         ...(clean.text ? [{ offset: piece.offset, text: clean.text }] : []),
       ],
       nextOffset: piece.nextOffset,
