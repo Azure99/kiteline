@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { mkdir, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { appendFile, mkdir, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { Writable } from "node:stream";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { setTimeout as delay } from "node:timers/promises";
@@ -574,6 +574,50 @@ function requestRecorderStop(child: ChildProcessWithoutNullStreams): void {
     child.kill("SIGTERM");
   }
 }
+
+test.skipIf(process.platform === "win32")(
+  "create reports failure when the missing workspace prevents spawning tmux",
+  async (): Promise<void> => {
+    const recorder: RunningRecorder = await startRecorderWithLargeScreens([]);
+    const source: CreateRequest = await recorder.prepareSource("missing", "read input");
+
+    const response: Reply = await recorder.request({
+      ...source,
+      workspacePath: join(source.workspacePath, "absent"),
+      id: "create-missing",
+    });
+
+    expect(response.reply).toMatchObject({ outcome: "failed", error: { code: "not_found" } });
+    await expect(tmux(source.socket, ["list-panes"])).rejects.toSatisfy(tmuxServerMissing);
+  },
+);
+
+test("create reports an unknown outcome when the control client disconnects with a live pane", async (): Promise<void> => {
+  const recorder: RunningRecorder = await startRecorderWithLargeScreens([]);
+
+  const source: CreateRequest = await recorder.prepareSource(
+    "detached",
+    nodeCommand("process.stdin.resume()"),
+  );
+
+  if (process.platform === "win32") {
+    await tmux(source.socket, ["set-hook", "-g", "after-new-session", "detach-client"]);
+  } else {
+    const { pendingConfig } = terminalNode.sessionFiles(dirname(source.socket));
+
+    await appendFile(pendingConfig, "set-hook -g after-new-session 'detach-client'\n");
+  }
+
+  const response: Reply = await recorder.request({ ...source, id: "create-detached" });
+
+  expect(response.reply).toMatchObject({
+    outcome: "unknown",
+    error: { code: "io_error" },
+    result: { sessionId: source.sessionId },
+  });
+
+  expect(await tmux(source.socket, ["display-message", "-p", "#{pane_dead}"])).toBe("0\n");
+});
 
 test(
   "recorder shutdown delivers every full end event when reading resumes",

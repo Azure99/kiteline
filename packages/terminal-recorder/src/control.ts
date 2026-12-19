@@ -123,6 +123,10 @@ export class Control {
     return this.abort.signal;
   }
 
+  get spawnedControlClient(): boolean {
+    return this.child?.pid !== undefined || this.job !== undefined;
+  }
+
   schedule = (run: () => void) => {
     const deadline = {
       run,

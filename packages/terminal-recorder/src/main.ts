@@ -6,6 +6,7 @@ import {
   type RecorderConfig,
   type RecorderMessage,
   type RecorderRequest,
+  type TerminalIdentity,
 } from "@kiteline/shared/protocol/ipc";
 import { JsonWriter, readLines } from "@kiteline/shared/protocol/stdio";
 import { RecordedSession, type SessionCloseReason } from "./session.js";
@@ -97,6 +98,32 @@ async function main(): Promise<void> {
     await stopped;
   }
 
+  async function startCreation(session: RecordedSession): Promise<TerminalIdentity> {
+    const { sessionId } = session.options;
+
+    try {
+      return await session.start();
+    } catch (error) {
+      if (error instanceof AppError && error.code === recorderStartupCheckFailed) {
+        try {
+          await retire(session);
+        } catch (cleanupError) {
+          throw new OperationError(
+            recorderStartupCheckFailed,
+            `${error.message}; recording cleanup failed: ${asError(cleanupError).message}`,
+            "unknown",
+            { sessionId },
+          );
+        }
+      } else if (session.control.spawnedControlClient) {
+        // A control client can lose its connection after starting the pane.
+        throw OperationError.from(asError(error), "unknown", { sessionId });
+      }
+
+      throw error;
+    }
+  }
+
   async function request(message: RecorderRequest): Promise<void> {
     if (shutdown.started) {
       return;
@@ -174,26 +201,7 @@ async function main(): Promise<void> {
 
         shutdown.startupDeadline.addEventListener("abort", interruptStartup);
         try {
-          result = await session.start();
-        } catch (error) {
-          if (
-            message.type === "create" &&
-            error instanceof AppError &&
-            error.code === recorderStartupCheckFailed
-          ) {
-            try {
-              await retire(session);
-            } catch (cleanupError) {
-              throw new OperationError(
-                recorderStartupCheckFailed,
-                `${error.message}; recording cleanup failed: ${asError(cleanupError).message}`,
-                "unknown",
-                { sessionId: message.sessionId },
-              );
-            }
-          }
-
-          throw error;
+          result = message.type === "create" ? await startCreation(session) : await session.start();
         } finally {
           shutdown.startupDeadline.removeEventListener("abort", interruptStartup);
         }
