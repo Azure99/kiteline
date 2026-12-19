@@ -585,6 +585,10 @@ test.each(["create", "recover"] as const)(
         await acknowledged;
       }
 
+      expect(agent.sessions.list().sessions).toMatchObject([
+        { id: sessionId, webStatus: "available" },
+      ]);
+
       const recorderPid = recorder.pid!;
       const { socket } = await paneIdentity(dataDir, sessionId);
       let closed = false;

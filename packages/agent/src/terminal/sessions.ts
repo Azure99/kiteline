@@ -755,6 +755,15 @@ export class Sessions {
         },
         onReply: (reply: Reply): void => {
           this.applyCreationReply(item, reply, "on-time");
+
+          // A recording fault can precede the successful creation reply.
+          if (
+            reply.outcome === "succeeded" &&
+            item.program.status === "awaiting-end" &&
+            item.session.webReason === undefined
+          ) {
+            item.session.webStatus = "available";
+          }
         },
         onRecorderExit: (): void => this.checkConfigAfterRecorderExit(item),
         afterTimeout:
@@ -779,7 +788,6 @@ export class Sessions {
       }
 
       item.session.state = "running";
-      item.session.webStatus = "available";
       this.events.changed(workspaceId);
 
       return { ...item.session };
@@ -868,7 +876,12 @@ export class Sessions {
     ) {
       if (evidence.pane?.kind === "pane" && evidence.pane.alive) {
         item.session.state = "running";
-        this.recordingFailed(item, failure.message);
+        if (item.session.webReason === undefined) {
+          this.recordingFailed(item, failure.message);
+        } else {
+          // The fault was already published while the session was still starting.
+          this.events.changed(item.session.workspaceId);
+        }
 
         return { ...item.session };
       }
@@ -913,6 +926,10 @@ export class Sessions {
       return { ended: true };
     } finally {
       item.ending = false;
+      // After awaiting recovery, only a deferred success can still need publication.
+      if (item.session.webStatus === "recovering") {
+        this.finishRecovery(item);
+      }
     }
   }
 
@@ -954,20 +971,23 @@ export class Sessions {
             return;
           }
 
-          await this.recorder.request({
-            type: "recover",
-            sessionId: id,
-            ...facts.identity,
-            cols: facts.cols,
-            rows: facts.rows,
-            historyLines: item.session.historyLines,
-          });
-
-          if (this.records.get(id) === item && !item.cleanup && !item.ending) {
-            item.session.webStatus = "available";
-            delete item.session.webReason;
-            this.events.changed(workspaceId);
-          }
+          await this.recorder.request(
+            {
+              type: "recover",
+              sessionId: id,
+              ...facts.identity,
+              cols: facts.cols,
+              rows: facts.rows,
+              historyLines: item.session.historyLines,
+            },
+            {
+              onReply: (reply: Reply): void => {
+                if (reply.outcome === "succeeded") {
+                  this.finishRecovery(item);
+                }
+              },
+            },
+          );
         } catch (error) {
           this.recordingFailed(item, asError(error).message);
         } finally {
@@ -977,6 +997,23 @@ export class Sessions {
     );
 
     return { ...item.session };
+  }
+
+  private finishRecovery(item: Managed): void {
+    if (item.program.status === "ended") {
+      return;
+    }
+
+    // The previous recorder can finish exiting while its replacement starts.
+    delete item.session.webReason;
+    if (item.ending) {
+      item.session.webStatus = "recovering";
+
+      return;
+    }
+
+    item.session.webStatus = "available";
+    this.events.changed(item.session.workspaceId);
   }
 
   async redraw(target: SessionTarget) {
@@ -997,6 +1034,10 @@ export class Sessions {
   }
 
   private markUnavailable(item: Managed, reason: string): void {
+    if (item.session.webStatus === "unavailable" && item.session.webReason === reason) {
+      return;
+    }
+
     item.session.webStatus = "unavailable";
     item.session.webReason = reason;
     item.recordingInterrupted.abort();

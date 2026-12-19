@@ -20,16 +20,18 @@ import {
   unconfirmedTerminalCreation,
   type ApiError,
 } from "@kiteline/shared/protocol/client";
-import { recorderStartupCheckFailed } from "@kiteline/shared/protocol/ipc";
+import { recorderStartupCheckFailed, type RecorderMessage } from "@kiteline/shared/protocol/ipc";
 import { sessionFiles, tmux, tmuxServerMissing } from "@kiteline/shared/terminal/node";
 import * as terminalNode from "@kiteline/shared/terminal/node";
 import { powershellQuote, shellQuote } from "@kiteline/shared/template";
 import { Agent } from "../src/agent.js";
 import { agentLimits } from "../src/limits.js";
 import { LocalServer } from "../src/local.js";
+import { Sessions } from "../src/terminal/sessions.js";
 import { TtyBridge } from "../src/terminal/tty.js";
 import { testConfig } from "./support/config.js";
 import {
+  controlProcessPid,
   observeProcess,
   readConsoleProcessIds,
   readWindowsPid,
@@ -2640,6 +2642,228 @@ test("recovery in flight is retired by normal agent shutdown without replacing i
     explicit: true,
   });
 });
+
+test("an end rejected by the IPC backlog leaves a concurrent recovery usable", async (): Promise<void> => {
+  const context: Fixture = await fixture();
+  const sessions: Agent["sessions"] = context.agent.sessions;
+  const target: Target = await createEnding(context);
+
+  process.kill(recorderPid(context.agent), "SIGKILL");
+  await unavailable(context, target);
+  const confirmation: Promise<RecorderPacket> = holdReply(context.pipes, "recover");
+
+  expect(sessions.recover(target)).toMatchObject({ webStatus: "recovering" });
+  const reply: RecorderPacket = await confirmation;
+
+  expect(reply.value.reply).toMatchObject({ outcome: "succeeded" });
+  const resume: () => Promise<void> = await fillRecorderBacklog(context, target);
+
+  try {
+    const ending: Promise<{ ended: true }> = sessions.end(target);
+
+    reply.forward();
+    await expect(ending).rejects.toMatchObject({ code: "limit_exceeded" });
+  } finally {
+    await resume();
+  }
+
+  expect(sessions.list().sessions).toMatchObject([
+    { id: target.sessionId, webStatus: "available", historyGap: true },
+  ]);
+
+  expect(await sessions.snapshot({ ...target })).toMatchObject({ reason: "full" });
+});
+
+test.each(["with a prior fault", "without a prior fault"] as const)(
+  "a live pane confirmed after a creation timeout is published once %s",
+  async (scenario: "with a prior fault" | "without a prior fault"): Promise<void> => {
+    const { agent, workspaceId, pipes, signal } = await fixture();
+    const published: Session[] = [];
+    const fault: ReturnType<typeof gate> = gate();
+    let diagnostic: string | undefined;
+
+    const sessions: Sessions = new Sessions(agent.config, agent.metadata, {
+      changed(changedWorkspace: string): void {
+        for (const session of sessions.list(changedWorkspace).sessions) {
+          if (session.state === "running") {
+            published.push({ ...session });
+          }
+        }
+      },
+      frame(message: RecorderMessage): void {
+        if (message.type === "fault") {
+          diagnostic ??= message.error.message;
+          fault.release();
+        }
+      },
+      notice(): void {},
+      recorderExited(): void {},
+    });
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const confirmation: Promise<RecorderPacket> = holdReply(pipes, "create");
+      const creating: Promise<Session> = sessions.create({ workspaceId }, signal);
+      const reply: RecorderPacket = await confirmation;
+      const sessionId: string = string(reply.sessionId);
+
+      expect(reply.value.reply).toMatchObject({ outcome: "succeeded" });
+      if (scenario === "with a prior fault") {
+        const socket: string = sessionFiles(join(agent.config.runDir, sessionId)).socket;
+
+        process.kill(await controlProcessPid(socket), "SIGKILL");
+        await fault.waiting;
+      } else {
+        expect(diagnostic).toBeUndefined();
+      }
+
+      await vi.advanceTimersByTimeAsync(limits.interactionTimeout);
+      const created: Session = await creating;
+
+      expect(created).toMatchObject({
+        id: sessionId,
+        state: "running",
+        webStatus: "unavailable",
+        webReason: diagnostic ?? "Recorder did not acknowledge the operation",
+        historyGap: true,
+      });
+
+      expect(published).toEqual([created]);
+      reply.forward();
+      expect(published).toHaveLength(1);
+      expect(sessions.list(workspaceId).sessions).toEqual([created]);
+    } finally {
+      vi.useRealTimers();
+      pipes.release();
+      await sessions.close();
+    }
+  },
+  polling.timeout * 2,
+);
+
+test(
+  "a recording fault before a successful create reply stays visible until the program exits",
+  async (): Promise<void> => {
+    const context: Fixture = await fixture();
+    const sessions: Agent["sessions"] = context.agent.sessions;
+    const exitCode: number = 17;
+
+    const { creating, reply, sessionId, directory } = await holdSuccessfulCreation(
+      context,
+      endingCommand(exitCode),
+    );
+
+    const failure: ReturnType<typeof packetEvent> = packetEvent();
+
+    context.pipes.output = (packet: RecorderPacket): void => {
+      packet.forward();
+      if (packet.type === "fault") {
+        failure.receive(packet);
+      }
+    };
+
+    process.kill(await controlProcessPid(sessionFiles(directory).socket), "SIGKILL");
+    const fault: RecorderPacket = await failure.received;
+
+    reply.forward();
+
+    const recording: Pick<Session, "id" | "state" | "webStatus" | "historyGap" | "webReason"> = {
+      id: sessionId,
+      state: "running",
+      webStatus: "unavailable",
+      historyGap: true,
+      webReason: string(record(fault.value.error).message),
+    };
+
+    await expect(creating).resolves.toMatchObject(recording);
+    expect(sessions.list().sessions).toMatchObject([recording]);
+    await writeFile(join(context.directory, "go"), "go");
+    await expect.poll((): Session[] => sessions.list().sessions, polling).toEqual([]);
+
+    expect(await sessions.snapshot({ workspaceId: context.workspaceId, sessionId })).toMatchObject({
+      reason: "ended",
+      exitCode,
+      explicit: false,
+    });
+  },
+  polling.timeout * 2,
+);
+
+test.each(["create", "recover"] as const)(
+  "a fault in the same batch as a successful %s reply stays visible after a rejected end",
+  async (action: "create" | "recover"): Promise<void> => {
+    const context: Fixture = await fixture();
+    const sessions: Agent["sessions"] = context.agent.sessions;
+    let creating: Promise<Session> | undefined;
+    let reply: RecorderPacket;
+
+    if (action === "create") {
+      const confirmation: Promise<RecorderPacket> = holdReply(context.pipes, action);
+
+      creating = sessions.create({ workspaceId: context.workspaceId }, context.signal);
+      reply = await confirmation;
+    } else {
+      const target: Target = await createEnding(context);
+
+      process.kill(recorderPid(context.agent), "SIGKILL");
+      await unavailable(context, target);
+      const confirmation: Promise<RecorderPacket> = holdReply(context.pipes, action);
+
+      sessions.recover(target);
+      reply = await confirmation;
+    }
+
+    expect(reply.value.reply).toMatchObject({ outcome: "succeeded" });
+    if (!reply.sessionId) {
+      throw new Error("Expected the recording identity");
+    }
+
+    const target: Target = { workspaceId: context.workspaceId, sessionId: reply.sessionId };
+    const socket: string = join(context.directory, "run", target.sessionId, "tmux.sock");
+    const failure: ReturnType<typeof packetEvent> = packetEvent();
+
+    context.pipes.output = (packet: RecorderPacket): void => {
+      if (packet.type === "fault") {
+        failure.receive(packet);
+      } else {
+        packet.forward();
+      }
+    };
+
+    process.kill(await controlProcessPid(socket), "SIGKILL");
+    const fault: RecorderPacket = await failure.received;
+    const resume: () => Promise<void> = await fillRecorderBacklog(context, target);
+
+    try {
+      const ending: Promise<{ ended: true }> = sessions.end(target);
+
+      reply.forward();
+      fault.forward();
+      await expect(ending).rejects.toMatchObject({ code: "limit_exceeded" });
+    } finally {
+      await resume();
+    }
+
+    const unavailableRecording: Pick<Session, "id" | "webStatus" | "webReason"> = {
+      id: target.sessionId,
+      webStatus: "unavailable",
+      webReason: string(record(fault.value.error).message),
+    };
+
+    if (creating) {
+      await expect(creating).resolves.toMatchObject(unavailableRecording);
+    }
+
+    expect(sessions.list().sessions).toMatchObject([unavailableRecording]);
+    expect(sessions.recover(target).webStatus).toBe("recovering");
+
+    await expect
+      .poll((): Session[] => sessions.list().sessions, polling)
+      .toMatchObject([{ webStatus: "available" }]);
+
+    expect(await sessions.snapshot({ ...target })).toMatchObject({ reason: "full" });
+  },
+);
 
 test("a creation rejected by the recorder backlog releases its unsubmitted registration", async (): Promise<void> => {
   const context: Fixture = await fixture();
