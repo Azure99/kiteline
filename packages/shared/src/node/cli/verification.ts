@@ -67,7 +67,7 @@ export function waitContinuation(
   entry: Transport,
   target: SelectedTarget,
   params: WaitParameters,
-  json: boolean | undefined,
+  { json }: { json?: boolean },
 ): string {
   const options = targetOptions(target);
 
@@ -127,6 +127,12 @@ export function commandVerification(
     args = ["workspace", "list"];
     options = targetOptions({ deviceId: target.deviceId });
   } else if (target.sessionId) {
+    if (plan.command === "terminal create" && plan.wait) {
+      const wait: WaitParameters = { mode: "exit", ...plan.observation };
+
+      return { verification: waitContinuation(entry, target, wait, { json: true }) };
+    }
+
     args = ["terminal", "snapshot"];
     options = targetOptions(target);
   } else if (

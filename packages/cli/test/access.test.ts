@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
-import { appVersion, limits, type Device } from "@kiteline/shared/protocol";
+import { appVersion, limits, type Device, type KitelineError } from "@kiteline/shared/protocol";
 import { waitReplyGraceMs } from "@kiteline/shared/node/cli";
 import { ptyBridgeBinary } from "@kiteline/shared/terminal/node";
 import { terminalScreen } from "./support/terminal-screen.js";
@@ -1677,6 +1677,152 @@ test("literal text has one send RPC and unknown input is never retried", async (
       input: { type: "text", text: "Enter", enter: true },
       ifInput: { epoch: "e", inputSeq: 2 },
     },
+  });
+});
+
+const remoteDefaultWaitVerification: string = `${remoteLauncher} terminal wait --device d --workspace w --session created --timeout-ms 60000 --json`;
+
+test.each([
+  {
+    error: { code: "timeout", message: "Create confirmation lost" },
+    options: ["--wait"],
+    sessionVerification: remoteDefaultWaitVerification,
+  },
+  {
+    error: {
+      code: "unsupported",
+      message: "tmux configuration failed; terminal cleanup failed: Permission denied",
+    },
+    options: ["--wait"],
+    sessionVerification: remoteDefaultWaitVerification,
+    verificationNote: "The program may have run. Check the results before trying again.",
+  },
+  {
+    error: { code: "recording_unavailable", message: "Terminal recorder exited" },
+    options: ["--wait", "--timeout-ms", "30000", "--tail", "40", "--attrs"],
+    sessionVerification: `${remoteLauncher} terminal wait --device d --workspace w --session created --timeout-ms 30000 --tail 40 --attrs --json`,
+  },
+  {
+    error: { code: "io_error", message: "Create confirmation lost" },
+    options: [],
+    sessionVerification: `${remoteLauncher} terminal snapshot --device d --workspace w --session created --json`,
+  },
+] as const)(
+  "unconfirmed remote terminal creation with $error.code verifies the returned session and ignores the saved one",
+  async ({
+    error,
+    options,
+    sessionVerification,
+    verificationNote,
+  }: {
+    error: KitelineError;
+    options: readonly string[];
+    sessionVerification: string;
+    verificationNote?: string;
+  }): Promise<void> => {
+    const root: string = await directory();
+
+    await writeFile(
+      join(root, ".kiteline.json"),
+      JSON.stringify({ device: "d", workspace: "w", session: "old" }),
+    );
+
+    const result: { sessionId: string } = { sessionId: "created" };
+
+    const server: Awaited<ReturnType<typeof fixture>> = await fixture(
+      (_request: Request, response: ServerResponse): void => {
+        json(response, { outcome: "unknown", error, result });
+      },
+    );
+
+    await save(root, server.url);
+    const args: string[] = ["terminal", "create", ...options];
+    const list: string = `${remoteLauncher} terminal list --device d --workspace w --json`;
+    const structured: Awaited<ReturnType<typeof cli>> = await cli(root, [...args, "--json"]);
+
+    expect(structured).toMatchObject({ code: 3, stderr: "" });
+
+    expect(JSON.parse(structured.stdout)).toEqual({
+      outcome: "unknown",
+      error,
+      result,
+      verification: list,
+      sessionVerification,
+      ...(verificationNote ? { verificationNote } : {}),
+    });
+
+    const text: Awaited<ReturnType<typeof cli>> = await cli(root, args);
+
+    const lines: string[] = [
+      `unknown [${error.code}] ${error.message}`,
+      `result=${JSON.stringify(result)}`,
+      `Verification command: ${list}`,
+      `Session verification command: ${sessionVerification}`,
+    ];
+
+    if (verificationNote) {
+      lines.push(verificationNote);
+    }
+
+    expect(text).toMatchObject({ code: 3, stdout: "", stderr: lines.join("\n") + "\n" });
+  },
+);
+
+test.each([
+  { code: "unsupported", message: "Unsupported operation" },
+  { code: "recording_unavailable", message: "Terminal recorder exited" },
+] as const)(
+  "a failed creation with $code does not point to a saved session",
+  async (error: KitelineError): Promise<void> => {
+    const root: string = await directory();
+
+    await writeFile(
+      join(root, ".kiteline.json"),
+      JSON.stringify({ device: "d", workspace: "w", session: "old" }),
+    );
+
+    const server: Awaited<ReturnType<typeof fixture>> = await fixture(
+      (_request: Request, response: ServerResponse): void => {
+        json(response, { outcome: "failed", error });
+      },
+    );
+
+    await save(root, server.url);
+
+    const reply: Awaited<ReturnType<typeof cli>> = await cli(root, [
+      "terminal",
+      "create",
+      "--json",
+    ]);
+
+    expect(reply).toMatchObject({ code: 1, stderr: "" });
+    expect(JSON.parse(reply.stdout)).toEqual({ outcome: "failed", error });
+  },
+);
+
+test("a lost create reply verifies only the workspace even with a saved session", async (): Promise<void> => {
+  const root: string = await directory();
+
+  await writeFile(
+    join(root, ".kiteline.json"),
+    JSON.stringify({ device: "d", workspace: "w", session: "old" }),
+  );
+
+  const server: Awaited<ReturnType<typeof fixture>> = await fixture(
+    (_request: Request, response: ServerResponse): void => {
+      response.destroy();
+    },
+  );
+
+  await save(root, server.url);
+  const reply: Awaited<ReturnType<typeof cli>> = await cli(root, ["terminal", "create", "--json"]);
+
+  expect(reply).toMatchObject({ code: 3, stderr: "" });
+
+  expect(JSON.parse(reply.stdout)).toEqual({
+    outcome: "unknown",
+    error: { code: "io_error", message: "No operation result was received" },
+    verification: `${remoteLauncher} terminal list --device d --workspace w --json`,
   });
 });
 

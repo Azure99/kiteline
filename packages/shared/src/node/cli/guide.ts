@@ -24,11 +24,15 @@ The remote entry requires a device; use full IDs from targets. Local session rea
 can default to KITELINE_WORKSPACE_ID and KITELINE_SESSION_ID. Send/end always need
 an explicit --session. Use --json and inspect outcome and result.reason.
 
-CLI exit 0 means accepted or observed; read the child exitCode for command success. On exit 3,
-the operation may have happened: run the printed verification command before deciding
-to repeat. On partial creation, retain the sessionId and observe it; do not create
-another copy. not_found means the agent has no matching registration or retained
-result. It never proves that the underlying program exited.
+CLI exit 0 means accepted or observed. Read the child exitCode for command success.
+On exit 3, the operation may have happened. Even if terminal create reports
+unknown [unsupported] after a failed startup check, the program may have run.
+Run all printed verification commands before deciding to repeat. If an unconfirmed
+creation includes a session ID, run the second check even if terminal list is empty. It uses
+terminal wait if you requested --wait and terminal snapshot otherwise. On partial
+creation, keep the sessionId and observe it without creating another copy. not_found
+means the agent has no matching registration or retained result. It never proves
+that the underlying program exited or that it never ran.
 
 ## Start work and verify its receipt
 
@@ -50,8 +54,9 @@ In PowerShell, use the packaged entry and pass the command string directly:
 Read result.exitCode and the final screen. --wait and terminal wait without filters
 wait for actual session exit, with a default total timeout of 60 seconds. On timeout,
 execute the printed verification command unchanged until result.reason is ended.
-Longer waits accept --timeout-ms. --wait immediately writes sessionId=ID to stderr;
-keep stderr separate from JSON stdout. If interrupted, use that ID to continue waiting.
+Use --timeout-ms for longer waits. As soon as creation is confirmed, --wait writes
+sessionId=ID to stderr. Keep stderr separate from JSON stdout. If interrupted, use
+that ID to continue waiting.
 Only the final screen is retained after exit; --tail cannot recover history. Write
 full output to a workspace file when you need every line. End any still-running session
 created solely for your command when you have finished, without ending other sessions.

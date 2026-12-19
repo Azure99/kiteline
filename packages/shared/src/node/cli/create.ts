@@ -36,7 +36,7 @@ export async function createTerminalCommand(
       mode: "exit",
       ...plan.observation,
     },
-    plan.json,
+    plan,
   );
 
   let reply: ScreenWaitResult;

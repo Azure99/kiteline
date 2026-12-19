@@ -73,7 +73,7 @@ test.each([
       "remote",
       { deviceId: "-device", workspaceId: "--workspace", sessionId: "--session" },
       { mode: "contains", contains, timeoutMs: 50, tail: 2, attrs: true },
-      true,
+      { json: true },
     );
 
     expect(await execute(command)).toMatchObject({

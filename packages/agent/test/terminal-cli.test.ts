@@ -12,6 +12,7 @@ import {
   parseScreenOptions,
   parseScreenWait,
   parseTerminalTimeoutMs,
+  type KitelineError,
   type Session,
   type TerminalEndedResult,
 } from "@kiteline/shared/protocol";
@@ -78,6 +79,7 @@ test.each([
   ["terminal", "snapshot", "--workspace", "w", "--session", "s"],
   ["terminal", "wait", "--workspace", "w", "--session", "s"],
   ["terminal", "list", "--workspace", "w"],
+  ["terminal", "create", "--workspace", "w"],
   ["targets"],
   ["workspace", "list"],
   ["shortcuts", "list"],
@@ -377,26 +379,118 @@ test("local contains accepts a long total budget without overflowing its initial
   expect(reply.stderr).toBe("");
 });
 
-test("local outputs share structured errors, actual management exits and verification commands", async () => {
-  const root = await ipc(async (method) => {
-    if (method === "sessions.create") {
-      throw new OperationError("io_error", "Create confirmation lost", "unknown", {
-        sessionId: "created",
-      });
+const localSnapshotVerification: string = `${localLauncher} terminal snapshot --workspace w --session created --json`;
+
+test.each([
+  {
+    error: { code: "io_error", message: "Create confirmation lost" },
+    options: [],
+    sessionVerification: localSnapshotVerification,
+  },
+  {
+    error: { code: "unsupported", message: "tmux configuration failed" },
+    options: [],
+    sessionVerification: localSnapshotVerification,
+    verificationNote: "The program may have run. Check the results before trying again.",
+  },
+  {
+    error: { code: "recording_unavailable", message: "Terminal recorder exited" },
+    options: ["--wait", "--timeout-ms", "30000", "--tail", "40", "--attrs"],
+    sessionVerification: `${localLauncher} terminal wait --workspace w --session created --timeout-ms 30000 --tail 40 --attrs --json`,
+  },
+] as const)(
+  "unconfirmed local terminal creation with $error.code and a session ID prints both checks",
+  async ({
+    error,
+    options,
+    sessionVerification,
+    verificationNote,
+  }: {
+    error: KitelineError;
+    options: readonly string[];
+    sessionVerification: string;
+    verificationNote?: string;
+  }): Promise<void> => {
+    const result: { sessionId: string } = { sessionId: "created" };
+
+    const root: string = await ipc(async (): Promise<never> => {
+      throw OperationError.from(error, "unknown", result);
+    });
+
+    const args: string[] = ["terminal", "create", "--workspace", "w", ...options];
+    const list: string = `${localLauncher} terminal list --workspace w --json`;
+
+    const failure: unknown = await cli(root, ...args, "--json").catch(
+      (error: unknown): unknown => error,
+    );
+
+    if (!(failure instanceof Error) || !("stdout" in failure)) {
+      throw failure;
     }
 
-    throw new OperationError("invalid_argument", "Rejected by device", "failed");
+    expect(failure).toMatchObject({ code: 3, stderr: "" });
+
+    expect(JSON.parse(String(failure.stdout))).toEqual({
+      outcome: "unknown",
+      error,
+      result,
+      verification: list,
+      sessionVerification,
+      ...(verificationNote ? { verificationNote } : {}),
+    });
+
+    const lines: string[] = [
+      `unknown [${error.code}] ${error.message}`,
+      `result=${JSON.stringify(result)}`,
+      `Verification command: ${list}`,
+      `Session verification command: ${sessionVerification}`,
+    ];
+
+    if (verificationNote) {
+      lines.push(verificationNote);
+    }
+
+    await expect(cli(root, ...args)).rejects.toMatchObject({
+      code: 3,
+      stdout: "",
+      stderr: lines.join("\n") + "\n",
+    });
+  },
+);
+
+test("failed local requests with unavailable recording offer verification only for an existing session", async (): Promise<void> => {
+  const error: KitelineError = {
+    code: "recording_unavailable",
+    message: "Terminal recorder exited",
+  };
+
+  const root: string = await ipc(async (): Promise<never> => {
+    throw OperationError.from(error, "failed");
   });
 
-  await expect(cli(root, "terminal", "create", "--workspace", "w", "--json")).rejects.toMatchObject(
-    {
-      code: 3,
-      stdout: expect.stringContaining(
-        `"verification":"${localLauncher} terminal list --workspace w --json"`,
-      ),
-      stderr: "",
-    },
-  );
+  const args: string[] = ["terminal", "create", "--workspace", "w", "--wait"];
+
+  await expect(cli(root, ...args)).rejects.toMatchObject({
+    code: 1,
+    stdout: "",
+    stderr: `failed [${error.code}] ${error.message}\n`,
+  });
+
+  const snapshot: string[] = ["terminal", "snapshot", "--workspace", "w", "--session", "existing"];
+
+  await expect(cli(root, ...snapshot)).rejects.toMatchObject({
+    code: 1,
+    stdout: "",
+    stderr: expect.stringContaining(
+      `Verification command: ${localLauncher} terminal snapshot --workspace w --session existing --json`,
+    ),
+  });
+});
+
+test("a local workspace error preserves the device error code", async (): Promise<void> => {
+  const root: string = await ipc(async (): Promise<never> => {
+    throw new OperationError("invalid_argument", "Rejected by device", "failed");
+  });
 
   await expect(cli(root, "workspace", "list", "--json")).rejects.toMatchObject({
     code: 1,

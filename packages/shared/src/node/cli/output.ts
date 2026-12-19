@@ -2,6 +2,7 @@ import {
   OperationError,
   AppError,
   asError,
+  type Outcome,
   type ScreenLine,
   type ScreenOptions,
   type Session,
@@ -21,6 +22,7 @@ export interface OutputOptions {
 export interface FailureOptions<T> extends OutputOptions {
   continuation?: string;
   result?: T;
+  sessionVerification?: string;
 }
 export class CliInputError extends AppError {
   static from(error: unknown): CliInputError {
@@ -48,12 +50,16 @@ export function cliRequestFailure(error: unknown, responseLoss: "read-error" | "
   );
 }
 
-function nextCommandLines(options: OutputOptions): string[] {
+function nextCommandLines(options: OutputOptions & { sessionVerification?: string }): string[] {
   if (!options.verification) {
     return [];
   }
 
   const lines = [`Verification command: ${options.verification}`];
+
+  if (options.sessionVerification) {
+    lines.push(`Session verification command: ${options.sessionVerification}`);
+  }
 
   if (options.verificationNote) {
     lines.push(options.verificationNote);
@@ -97,38 +103,48 @@ export function writeResult<T>(value: T, text: string, options: OutputOptions): 
   }
 }
 
+export interface CliFailure {
+  outcome: Outcome;
+  detail: Pick<ApiError, "code" | "message" | "details">;
+  result?: unknown;
+}
+
+export function describeFailure(error: unknown): CliFailure {
+  if (error instanceof OperationError || error instanceof ApiError) {
+    return {
+      outcome: error.outcome ?? "failed",
+      detail: { code: error.code, message: error.message, details: error.details },
+      result: error.result,
+    };
+  }
+
+  return { outcome: "failed", detail: asError(error) };
+}
+
 export function reportFailure<T>(error: unknown, options: FailureOptions<T>): void {
-  const operation = error instanceof OperationError || error instanceof ApiError;
-  const outcome = operation ? (error.outcome ?? "failed") : "failed";
-
-  const detail =
-    error instanceof ApiError
-      ? { code: error.code, message: error.message, details: error.details }
-      : asError(error);
-
-  const partial = operation && error.result !== undefined ? error.result : options.result;
+  const { outcome, detail, result }: CliFailure = describeFailure(error);
+  const partial: unknown = result !== undefined ? result : options.result;
+  const { sessionVerification } = options;
 
   let verification: string | undefined = options.continuation;
 
-  if (
-    outcome === "unknown" ||
-    outcome === "partial" ||
-    detail.code === "recording_unavailable" ||
-    detail.code === "offline"
-  ) {
+  const checkOutcome: boolean = outcome === "unknown" || outcome === "partial";
+
+  if (checkOutcome || detail.code === "offline" || detail.code === "recording_unavailable") {
     verification ??= options.verification;
   }
 
-  const verificationNote = verification ? options.verificationNote : undefined;
+  const verificationNote: string | undefined = verification ? options.verificationNote : undefined;
 
   if (options.json) {
     process.stdout.write(
       JSON.stringify({
         outcome,
         error: detail,
-        ...(partial === undefined ? {} : { result: partial }),
-        ...(verification ? { verification } : {}),
-        ...(verificationNote ? { verificationNote } : {}),
+        result: partial,
+        verification,
+        sessionVerification,
+        verificationNote,
       }) + "\n",
     );
   } else {
@@ -142,13 +158,13 @@ export function reportFailure<T>(error: unknown, options: FailureOptions<T>): vo
       lines.push(`result=${JSON.stringify(partial)}`);
     }
 
-    lines.push(...nextCommandLines({ verification, verificationNote }));
+    lines.push(...nextCommandLines({ verification, sessionVerification, verificationNote }));
     process.stderr.write(lines.join("\n") + "\n");
   }
 
   if (outcome === "unknown") {
     process.exitCode = 3;
-  } else if (!operation && error instanceof CliInputError) {
+  } else if (error instanceof CliInputError) {
     process.exitCode = 2;
   } else {
     process.exitCode = 1;

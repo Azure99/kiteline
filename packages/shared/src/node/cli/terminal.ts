@@ -1,9 +1,25 @@
 import type { RpcArguments, RpcParams, RpcResult } from "../../protocol/index.js";
+import {
+  unconfirmedTerminalCreation,
+  type UnconfirmedTerminalCreation,
+} from "../../protocol/client.js";
 import type { TerminalPlan, Transport, WorkspaceSelection, SessionSelection } from "./options.js";
-import { writeResult, sessionResult, sessionLines, reportFailure } from "./output.js";
+import {
+  writeResult,
+  sessionResult,
+  sessionLines,
+  describeFailure,
+  reportFailure,
+  type CliFailure,
+} from "./output.js";
 import { createTerminalCommand } from "./create.js";
 import { observeTerminalCommand, type TerminalObserverRpc } from "./terminal-observe.js";
-import { commandVerification, waitContinuation, type SelectedTarget } from "./verification.js";
+import {
+  commandVerification,
+  waitContinuation,
+  type SelectedTarget,
+  type Verification,
+} from "./verification.js";
 
 type TerminalMethod =
   | "sessions.list"
@@ -75,9 +91,32 @@ export async function executeTerminalCommand(
         { entry: access.entry, target: selected },
       );
     } catch (error) {
+      const { outcome, detail }: CliFailure = describeFailure(error);
+
+      if (outcome === "failed" && detail.code === "recording_unavailable") {
+        return reportFailure(error, { json: plan.json });
+      }
+
+      const creation: UnconfirmedTerminalCreation | undefined = unconfirmedTerminalCreation(error);
+      const list: Verification = commandVerification(access.entry, plan, selected);
+      let sessionVerification: string | undefined;
+
+      if (creation) {
+        sessionVerification = commandVerification(access.entry, plan, {
+          ...selected,
+          sessionId: creation.sessionId,
+        }).verification;
+
+        if (creation.startupRejected) {
+          list.verificationNote =
+            "The program may have run. Check the results before trying again.";
+        }
+      }
+
       return reportFailure(error, {
         json: plan.json,
-        ...commandVerification(access.entry, plan, selected),
+        ...list,
+        sessionVerification,
       });
     }
   }
@@ -87,7 +126,7 @@ export async function executeTerminalCommand(
 
   const continuation =
     plan.command === "terminal wait"
-      ? waitContinuation(access.entry, selected, plan.params, plan.json)
+      ? waitContinuation(access.entry, selected, plan.params, plan)
       : undefined;
 
   try {

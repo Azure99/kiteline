@@ -450,11 +450,15 @@ the screen with command output. Quote STRING for your caller's shell.
 Its total timeout defaults to ${defaultCliObservationTimeoutMs}ms and accepts any positive safe integer in ms;
 underlying waits are at most ${maxTerminalTimeoutMs}ms. A timeout prints a verification
 command; execute it unchanged until ended. Read the child's exitCode in the result.
-After creation, --wait immediately writes sessionId=ID to stderr in text and JSON.
+After confirmed creation, --wait writes sessionId=ID to stderr immediately in text and JSON.
 stdout contains only the final result; merging stderr into JSON stdout breaks parsing.
 Before exit is confirmed, an observation failure after creation returns partial
 with the session ID and actual error. Execute its verification command; creating again
 would start another command.
+If creation returns unknown, the program may have run. Check terminal list before
+retrying. If you received a session ID, run the second verification command even
+when the list is empty. It uses terminal wait if you requested --wait and terminal
+snapshot otherwise.
 Ended results contain only the retained final screen; --tail does not add history.
 `,
     parameters: parseCreate,
