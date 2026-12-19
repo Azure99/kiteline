@@ -429,7 +429,7 @@ test.each(["two matches", "oversized history"])(
           return reply;
         },
         undefined,
-        maxTerminalTimeoutMs + 1000,
+        { entry: "remote", timeoutMs: maxTerminalTimeoutMs + 1000 },
       );
 
       expect(result).toMatchObject({

@@ -19,6 +19,7 @@ export interface OutputOptions {
   verificationNote?: string;
 }
 export interface FailureOptions<T> extends OutputOptions {
+  continuation?: string;
   result?: T;
 }
 export class CliInputError extends AppError {
@@ -107,13 +108,16 @@ export function reportFailure<T>(error: unknown, options: FailureOptions<T>): vo
 
   const partial = operation && error.result !== undefined ? error.result : options.result;
 
-  const verification =
+  let verification: string | undefined = options.continuation;
+
+  if (
     outcome === "unknown" ||
     outcome === "partial" ||
     detail.code === "recording_unavailable" ||
     detail.code === "offline"
-      ? options.verification
-      : undefined;
+  ) {
+    verification ??= options.verification;
+  }
 
   const verificationNote = verification ? options.verificationNote : undefined;
 

@@ -157,12 +157,12 @@ To wait for a reported completion, waiting for input, or error after an observed
 kiteline terminal wait --state blocked,done,error,idle --after EPOCH:SEQ --timeout-ms 60000 --json
 ```
 
-Build `EPOCH:SEQ` from `result.position` in a previous JSON snapshot reply, or `result.before` in a send reply. Without `--after`, the wait checks current reports first and waits for new reports if none match.
+Build `EPOCH:SEQ` from `result.position` in a previous JSON snapshot reply, or `result.before` in a send reply. Without `--after`, the wait checks current reports first and waits for new reports if none match. To catch short-lived reports, pass `--after` from the start.
 
 Read `result.reason` to decide what to do next:
 
 - `matched`: the matching report is in `result.record`. Read the terminal output to judge the result; a reported done state does not prove task success.
-- `timeout`: no report matched within the timeout. To continue, execute the printed [verification command](reference.en.md#terminals-and-workspaces) unchanged.
+- `timeout`: the CLI received no matching report before the deadline. To continue, execute the printed [verification command](reference.en.md#terminals-and-workspaces) unchanged.
 - `ended`: the session ended. Inspect `exitCode` and the retained end result. See [retained results](reference.en.md#terminals-and-workspaces).
 - `gap`: some report history after the starting position is no longer retained.
 - `reset`: terminal recording has reset. For `gap` or `reset`, inspect the returned screen before deciding whether to continue from the new position.

@@ -294,7 +294,9 @@ Program done is a reported state, not proof of task success. No reported status 
 Without --mode, --state or --contains, wait for actual terminal exit, even after
 blocked/done reports, resets or gaps. The total defaults to 60000ms; recording_unavailable
 continues waiting, then reports the error if recording is still unavailable at timeout.
-Timeout returns the current screen/status and a verification command. Execute it unchanged.
+On timeout, reason=timeout includes the current screen and status. Without a reply,
+wait fails with error code timeout. An offline device fails immediately.
+Timeouts and observation failures print a verification command to continue waiting.
 Explicit quiet/change/state/contains waits report recording_unavailable immediately;
 remote kiteline terminal recover restores recording for those screen observations.
 quiet defaults to 300ms within a total 1000ms; quiet: 1..10000ms,
@@ -306,6 +308,7 @@ A quiet terminal does not confirm program or command completion.
 --state accepts comma-separated states: idle, working, done, blocked, error. With --after it returns
 the latest retained matching appearance after that position. Without --after it checks
 current records first, then waits for new appearances using the same history rule.
+Use --after from the start to catch short-lived reports.
 State wait matches the root record. Snapshot shows all current records.
 The latest 256 appearances are retained in recorder memory; clear keeps that history.
 Another epoch returns reset. With no retained match, a position before retained history
@@ -544,7 +547,9 @@ Program done is a reported state, not proof of task success. No reported status 
 Without --mode, --state or --contains, wait for actual terminal exit, even after
 blocked/done reports, resets or gaps. The total defaults to 60000ms; recording_unavailable
 continues waiting, then reports the error if recording is still unavailable at timeout.
-Timeout returns the current screen/status and a verification command. Execute it unchanged.
+On timeout, reason=timeout includes the current screen and status. Without a reply,
+wait fails with error code timeout. An offline device fails immediately.
+Timeouts and observation failures print a verification command to continue waiting.
 Explicit quiet/change/state/contains waits report recording_unavailable immediately;
 remote kiteline terminal recover restores recording for those screen observations.
 quiet defaults to 300ms within a total 1000ms; quiet: 1..10000ms,
@@ -556,6 +561,7 @@ A quiet terminal does not confirm program or command completion.
 --state accepts comma-separated states: idle, working, done, blocked, error. With --after it returns
 the latest retained matching appearance after that position. Without --after it checks
 current records first, then waits for new appearances using the same history rule.
+Use --after from the start to catch short-lived reports.
 State wait matches the root record. Snapshot shows all current records.
 The latest 256 appearances are retained in recorder memory; clear keeps that history.
 Another epoch returns reset. With no retained match, a position before retained history

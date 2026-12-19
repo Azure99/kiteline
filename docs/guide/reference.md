@@ -85,7 +85,8 @@ Linux 和 macOS 的命令入口是 `/usr/local/bin/kiteline-agent`；用 `sudo` 
 - `terminal list` 列出会话与工作区 ID、名称、登记和录制状态，以及程序上报的状态。本机不带 `--workspace` 时列出全部工作区。没有上报时文本明确写 `no status reported`，JSON 为 `programStatus: null`。
 - `terminal create` 创建会话，不要求交互终端。`--command STRING` 将字符串原样交给配置的登录 Shell，与 `--shortcut` 互斥。使用目标 agent 的环境，不传递调用方变量；登录脚本输出与命令输出在同一屏。
 - `terminal create --wait` 建好会话后采用不带筛选条件的 `terminal wait`。会话 ID 会立即以 `sessionId=ID` 写到 stderr，文本和 JSON 都写；stdout 只放最后一份结果，合并 stderr 后不能当 JSON 解析。结束结果保留 sessionId 与真实退出信息，不附创建时的旧会话状态；超时和 `partial` 仍附已确认的会话信息。创建已确认、尚未确认结束时，观察失败返回 `partial`、ID、原始错误和核查命令，不要重新创建同一命令。
-- `terminal wait` 不带 `--mode`、`--state`、`--contains` 时等到程序退出，默认总时限 60 秒；`--timeout-ms` 可指定更长的正安全整数毫秒值。程序报告状态、位置 reset/gap 都不结束等待；recorder 不可用时继续等自然退出，到时限仍不可用才报 `recording_unavailable`。超时返回当前画面、程序状态和核查命令。核查命令位于 JSON 信封顶层 `verification`，文本以 `Verification command:` 写到 stderr；原样执行会保留等待种类、调用选项与目标。
+- `terminal wait` 不带 `--mode`、`--state`、`--contains` 时等到程序退出，默认总时限 60 秒；`--timeout-ms` 可指定任意正安全整数毫秒值。程序报告状态、位置 reset/gap 都不结束等待；recorder 不可用时继续等自然退出，到时限仍不可用才报 `recording_unavailable`。
+- `terminal wait` 的各模式都按调用方指定的总时限等待。为接收等待结果，远程 `kiteline` 在总时限后最多再等 5 秒，本机 `kiteline-agent` 最多再等 250 毫秒。收到超时画面时，返回 `reason=timeout`、画面和程序状态。设备始终不应答时，返回 `failed [timeout]`，退出 1。等待超时或选定会话后观察失败，都会提供续等的核查命令。核查命令位于 JSON 信封顶层 `verification`，文本以 `Verification command:` 写到 stderr；原样执行会保留等待种类、调用选项与目标。
 - 安静等待要显式写 `--mode quiet`，它和 `--mode change` 默认总时限仍为 1 秒；`--state`、`--contains` 的默认总时限为 60 秒。安静、状态或文字匹配都不能证明程序退出。
 - `terminal end --workspace W --session S` 不经确认直接结束指定会话及其中的程序。两个入口的 send/end 均要求显式 `--session`。返回 `partial` 和 `ended: true` 表示程序已经退出，tmux 清理失败。
 - `guide` 打印与二进制同版本的英文 agent 工作流指南，远程 CLI 也可使用。

@@ -42,7 +42,7 @@ export async function createTerminalCommand(
   let reply: ScreenWaitResult;
 
   try {
-    reply = await waitForTerminalEnd(target, rpc, plan.observation);
+    reply = await waitForTerminalEnd(target, rpc, { entry: context.entry, ...plan.observation });
   } catch (error) {
     const detail =
       error instanceof ApiError

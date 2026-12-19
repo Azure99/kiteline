@@ -157,12 +157,12 @@ kiteline web url
 kiteline terminal wait --state blocked,done,error,idle --after EPOCH:SEQ --timeout-ms 60000 --json
 ```
 
-用先前 snapshot 的 JSON 结果 `result.position`，或 send 的 `result.before`，按 `epoch:seq` 拼出 `EPOCH:SEQ`。不带 `--after` 时先检查当前报告，没有匹配才等待新报告。
+用先前 snapshot 的 JSON 结果 `result.position`，或 send 的 `result.before`，按 `epoch:seq` 拼出 `EPOCH:SEQ`。不带 `--after` 时先检查当前报告，没有匹配才等待新报告。要查找短暂出现过的状态，请从一开始就传入 `--after`。
 
 根据 `result.reason` 判断下一步：
 
 - `matched`：匹配报告在 `result.record` 中。结合终端输出判断结果，程序报告 done 不证明任务成功。
-- `timeout`：期限内没有匹配报告，需要继续时，原样执行打印的[核查命令](reference.md#终端与工作区)。
+- `timeout`：CLI 在期限内未收到匹配报告。需要继续时，原样执行打印的[核查命令](reference.md#终端与工作区)。
 - `ended`：会话已结束。检查 `exitCode` 和结束结果，见[结束结果保留规则](reference.md#终端与工作区)。
 - `gap`：起点之后的部分报告历史已不在保留范围内。
 - `reset`：终端记录已重置。遇到 `gap` 或 `reset` 时，先查看返回的画面，再决定是否从新位置继续。

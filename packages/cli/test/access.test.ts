@@ -1,5 +1,5 @@
 import { tmpdir } from "node:os";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, test } from "vitest";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
@@ -8,11 +8,9 @@ import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
 import { appVersion, limits, type Device } from "@kiteline/shared/protocol";
+import { waitReplyGraceMs } from "@kiteline/shared/node/cli";
 import { ptyBridgeBinary } from "@kiteline/shared/terminal/node";
 import { terminalScreen } from "./support/terminal-screen.js";
-import { parse } from "@kiteline/shared/node/cli";
-import { client } from "../src/client.js";
-import { terminal } from "../src/terminal.js";
 
 const remoteLauncher = process.platform === "win32" ? "kiteline.ps1" : "kiteline";
 
@@ -84,6 +82,8 @@ function json(response: ServerResponse, value: unknown, status = 200) {
   response.end(JSON.stringify(value));
 }
 
+const defaultProcessTimeoutMs: number = 3_000;
+
 function cli(
   root: string,
   args: string[],
@@ -95,6 +95,7 @@ function cli(
     tty?: boolean;
     closedOutput?: boolean;
     closedStderr?: boolean;
+    processTimeoutMs?: number;
   } = {},
 ) {
   const env = { ...process.env };
@@ -125,7 +126,7 @@ function cli(
         ...options.env,
       },
       stdio: ["pipe", "pipe", "pipe"],
-      timeout: 3_000,
+      timeout: options.processTimeoutMs ?? defaultProcessTimeoutMs,
       killSignal: options.tty ? "SIGTERM" : "SIGKILL",
     },
   );
@@ -1273,44 +1274,82 @@ test("wait preserves omitted defaults and maps quiet options with a session over
   ]);
 });
 
-test("contains bounds its initial remote snapshot without claiming a recording failure", async () => {
-  const root = await directory();
-  let disconnected = false;
+type HttpFixture = Awaited<ReturnType<typeof fixture>>;
 
-  const server = await fixture((_request, response) => {
-    response.once("close", () => {
-      disconnected = true;
+type CliReply = Awaited<ReturnType<typeof cli>>;
+
+const startupAllowanceMs: number = 3_000;
+const cleanupAllowanceMs: number = 5_000;
+const waitProcessAllowanceMs: number = startupAllowanceMs + waitReplyGraceMs.remote;
+const shortWaitMs: number = 500;
+const shortWaitProcessMs: number = shortWaitMs + waitProcessAllowanceMs;
+
+test.each([
+  { options: [], stalled: "sessions.wait" },
+  { options: ["--mode", "quiet"], stalled: "sessions.wait" },
+  { options: ["--mode", "change", "--after", "epoch:1"], stalled: "sessions.wait" },
+  { options: ["--state", "done"], stalled: "sessions.wait" },
+  { options: ["--contains", "MATCH"], stalled: "sessions.snapshot" },
+  { options: ["--contains", "MATCH"], stalled: "sessions.wait" },
+])(
+  "remote wait $options cancels an unanswered $stalled at the caller's deadline",
+  async ({ options, stalled }: { options: string[]; stalled: string }): Promise<void> => {
+    const root: string = await directory();
+    let disconnected: boolean = false;
+
+    const server: HttpFixture = await fixture(
+      (request: Request, response: ServerResponse): void => {
+        const { method }: { method: string } = JSON.parse(request.body);
+
+        if (method === stalled) {
+          response.once("close", (): void => {
+            disconnected = !response.writableEnded;
+          });
+
+          return;
+        }
+
+        json(response, { outcome: "succeeded", result: { reason: "full", ...terminalScreen(1) } });
+      },
+    );
+
+    await save(root, server.url);
+
+    const args: string[] = [
+      "terminal",
+      "wait",
+      "--device",
+      "d",
+      "--workspace",
+      "w",
+      "--session",
+      "s",
+      ...options,
+      "--timeout-ms",
+      String(shortWaitMs),
+      "--json",
+    ];
+
+    const startedAt: number = performance.now();
+
+    const reply: CliReply = await cli(root, args, {
+      processTimeoutMs: stalled === "sessions.wait" ? shortWaitProcessMs : undefined,
     });
-  });
 
-  await save(root, server.url);
+    expect(reply.signal).toBeNull();
+    expect(reply.code, reply.stdout + reply.stderr).toBe(1);
+    expect(performance.now() - startedAt).toBeGreaterThanOrEqual(shortWaitMs);
 
-  const reply = await cli(root, [
-    "terminal",
-    "wait",
-    "--device",
-    "d",
-    "--workspace",
-    "w",
-    "--session",
-    "s",
-    "--contains",
-    "MATCH",
-    "--timeout-ms",
-    "500",
-    "--json",
-  ]);
+    expect(JSON.parse(reply.stdout)).toMatchObject({
+      outcome: "failed",
+      error: { code: "timeout" },
+      verification: `${remoteLauncher} ${args.join(" ")}`,
+    });
 
-  expect(reply.code, reply.stdout + reply.stderr).toBe(1);
-  expect(reply.signal).toBeNull();
-  const value = JSON.parse(reply.stdout);
-
-  expect(value).toMatchObject({ outcome: "failed", error: { code: "io_error" } });
-  expect(value).not.toHaveProperty("verification");
-  expect(server.requests).toHaveLength(1);
-  expect(JSON.parse(server.requests[0]!.body).method).toBe("sessions.snapshot");
-  await expect.poll(() => disconnected).toBe(true);
-});
+    await expect.poll(() => disconnected).toBe(true);
+  },
+  shortWaitProcessMs + cleanupAllowanceMs,
+);
 
 test("remote contains accepts a long total budget without overflowing its initial request", async () => {
   const timeoutMs = Number.MAX_SAFE_INTEGER;
@@ -1358,26 +1397,38 @@ test("remote contains accepts a long total budget without overflowing its initia
   expect(reply.stderr).toBe("");
 });
 
+const extraWaitMs: number = 2_000;
+const remoteWaitMs: number = limits.interactionTimeout + extraWaitMs;
+const remoteWaitProcessMs: number = remoteWaitMs + waitProcessAllowanceMs;
+
 test(
-  "a long contains budget preserves the existing request deadline",
-  async () => {
-    let disconnected = false;
+  "remote waits outlive a single request and can recover an unanswered initial snapshot",
+  async (): Promise<void> => {
+    const root: string = await directory();
+    let snapshots: number = 0;
 
-    const server = await fixture((request, response) => {
-      if (request.path === "/ready") {
-        return json(response, { ready: true });
-      }
+    const server: HttpFixture = await fixture(
+      (request: Request, response: ServerResponse): void => {
+        const { method }: { method: string } = JSON.parse(request.body);
 
-      response.once("close", () => {
-        disconnected = !response.writableEnded;
-      });
-    });
+        if (method === "sessions.snapshot") {
+          snapshots++;
+          if (snapshots > 1) {
+            json(response, {
+              outcome: "succeeded",
+              result: {
+                reason: "full",
+                ...terminalScreen(1, { screen: [{ text: "MATCH", wrapped: false }] }),
+              },
+            });
+          }
+        }
+      },
+    );
 
-    const api = client({ server: server.url, token: "request-deadline-test" });
+    await save(root, server.url);
 
-    await api.api("/ready");
-
-    const plan = parse([
+    const args: string[] = [
       "terminal",
       "wait",
       "--device",
@@ -1386,42 +1437,80 @@ test(
       "w",
       "--session",
       "s",
-      "--contains",
-      "MATCH",
       "--timeout-ms",
-      String(Number.MAX_SAFE_INTEGER),
+      String(remoteWaitMs),
       "--json",
-    ]);
+    ];
 
-    if (plan.command !== "terminal wait") {
-      throw new Error("Expected a terminal wait plan");
-    }
+    const startedAt: number = performance.now();
+    const exiting: Promise<CliReply> = cli(root, args, { processTimeoutMs: remoteWaitProcessMs });
 
-    const originalExitCode = process.exitCode;
-    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    const matching: Promise<CliReply> = cli(root, [...args, "--contains", "MATCH"], {
+      processTimeoutMs: remoteWaitProcessMs,
+    });
 
-    try {
-      await terminal(plan, api);
-      expect(process.exitCode).toBe(1);
+    const exitReply: CliReply = await exiting;
 
-      expect(JSON.parse(String(output.mock.calls[0]?.[0]))).toMatchObject({
-        outcome: "failed",
-        error: { code: "io_error" },
-      });
+    expect(exitReply.code).toBe(1);
+    expect(performance.now() - startedAt).toBeGreaterThanOrEqual(remoteWaitMs);
 
-      await expect.poll(() => disconnected).toBe(true);
+    expect(JSON.parse(exitReply.stdout)).toMatchObject({
+      outcome: "failed",
+      error: { code: "timeout" },
+      verification: `${remoteLauncher} ${args.join(" ")}`,
+    });
 
-      expect(server.requests.map((request) => request.path)).toEqual([
-        "/ready",
-        "/api/devices/d/rpc",
-      ]);
-    } finally {
-      process.exitCode = originalExitCode;
-      output.mockRestore();
-    }
+    const matchReply: CliReply = await matching;
+
+    expect(matchReply.code, matchReply.stdout + matchReply.stderr).toBe(0);
+
+    expect(JSON.parse(matchReply.stdout)).toMatchObject({
+      outcome: "succeeded",
+      result: { reason: "matched" },
+    });
   },
-  limits.interactionTimeout + 5000,
+  remoteWaitProcessMs + cleanupAllowanceMs,
 );
+
+test("a recorder timeout during a read reports a failed wait with the original detail", async (): Promise<void> => {
+  const root: string = await directory();
+
+  const error: { code: string; message: string } = {
+    code: "timeout",
+    message: "Recorder did not acknowledge the operation",
+  };
+
+  const server: HttpFixture = await fixture((_request: Request, response: ServerResponse): void => {
+    json(response, { outcome: "unknown", error });
+  });
+
+  await save(root, server.url);
+  const timeoutMs: number = 500;
+
+  const args: string[] = [
+    "terminal",
+    "wait",
+    "--device",
+    "d",
+    "--workspace",
+    "w",
+    "--session",
+    "s",
+    "--timeout-ms",
+    String(timeoutMs),
+    "--json",
+  ];
+
+  const reply: CliReply = await cli(root, args);
+
+  expect(reply.code).toBe(1);
+
+  expect(JSON.parse(reply.stdout)).toMatchObject({
+    outcome: "failed",
+    error,
+    verification: `${remoteLauncher} ${args.join(" ")}`,
+  });
+});
 
 test.each(["rejected", "disconnected"])(
   "contains preserves an initial remote snapshot failure when it is %s",
@@ -1465,7 +1554,10 @@ test.each(["rejected", "disconnected"])(
       error: { code: failure === "disconnected" ? "io_error" : "permission_denied" },
     });
 
-    expect(value).not.toHaveProperty("verification");
+    expect(value.verification).toBe(
+      `${remoteLauncher} terminal wait --device d --workspace w --session s --contains MATCH --timeout-ms 1000 --json`,
+    );
+
     expect(server.requests).toHaveLength(1);
   },
 );

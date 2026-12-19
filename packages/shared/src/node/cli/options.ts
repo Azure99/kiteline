@@ -221,7 +221,6 @@ export const cliEntries = {
     description: "local access through the running agent's IPC",
     versionAlone: true,
     rootHelpAlias: "-h",
-    snapshotTimeoutMs: undefined,
     help: `No command starts the agent except run.
 Terminal list includes all local terminals unless --workspace is given.
 Workspace defaults to KITELINE_WORKSPACE_ID for create and session operations.
@@ -234,7 +233,6 @@ Local IPC authenticates the OS user; environment IDs are not credentials.`,
     description: "remote access to shared workspaces",
     versionAlone: false,
     rootHelpAlias: undefined,
-    snapshotTimeoutMs: limits.interactionTimeout,
     help: `Use targets to find authorized device and workspace IDs, including offline devices.
 Only cwd .kiteline.json supplies defaults: {"device":"D","workspace":"W","session":"S"}.
 Explicit options override this call.
@@ -523,7 +521,9 @@ terminal wait --contains TEXT [--timeout-ms N] [--tail N] [--attrs]`,
     details: `${observationHelp}${observationBoundaries}Without --mode, --state or --contains, wait for actual terminal exit, even after
 blocked/done reports, resets or gaps. The total defaults to ${defaultCliObservationTimeoutMs}ms; recording_unavailable
 continues waiting, then reports the error if recording is still unavailable at timeout.
-Timeout returns the current screen/status and a verification command. Execute it unchanged.
+On timeout, reason=timeout includes the current screen and status. Without a reply,
+wait fails with error code timeout. An offline device fails immediately.
+Timeouts and observation failures print a verification command to continue waiting.
 Explicit quiet/change/state/contains waits report recording_unavailable immediately;
 remote kiteline terminal recover restores recording for those screen observations.
 quiet defaults to ${defaultTerminalQuietMs}ms within a total ${defaultTerminalWaitTimeoutMs}ms; quiet: 1..${maxTerminalQuietMs}ms,
@@ -535,6 +535,7 @@ A quiet terminal does not confirm program or command completion.
 --state accepts comma-separated states: ${programStates.join(", ")}. With --after it returns
 the latest retained matching appearance after that position. Without --after it checks
 current records first, then waits for new appearances using the same history rule.
+Use --after from the start to catch short-lived reports.
 State wait matches the root record. Snapshot shows all current records.
 The latest ${limits.terminalStateHistoryAppearances} appearances are retained in recorder memory; clear keeps that history.
 Another epoch returns reset. With no retained match, a position before retained history

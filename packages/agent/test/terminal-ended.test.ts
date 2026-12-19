@@ -749,51 +749,34 @@ test.each(["exit", "contains"] as const)(
 
       expect(failure).toMatchObject({
         outcome: "failed",
-        error: { code: mode === "exit" ? "recording_unavailable" : "cancelled" },
+        error: { code: mode === "exit" ? "recording_unavailable" : "timeout" },
       });
 
       expect(completed).toBe(false);
       held.deliverEnd();
-      let continued: { stdout: string };
+      const continuation: unknown = failure.verification;
 
-      if (mode === "exit") {
-        const continuation = failure.verification;
-
-        if (typeof continuation !== "string") {
-          throw new Error("Expected a verification command");
-        }
-
-        for (const option of ["--timeout-ms 1000", "--tail 2", "--attrs", "--json"]) {
-          expect(continuation).toContain(option);
-        }
-
-        continued =
-          process.platform === "win32"
-            ? await execute(
-                "powershell.exe",
-                ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", continuation],
-                { env, timeout: 10000 },
-              )
-            : await execute("/bin/sh", ["-c", continuation], { env, timeout: 10000 });
-      } else {
-        expect(failure).not.toHaveProperty("verification");
-
-        continued = await execute(
-          process.execPath,
-          [
-            main,
-            "terminal",
-            "snapshot",
-            "--workspace",
-            workspaceId,
-            "--session",
-            target.sessionId,
-            "--attrs",
-            "--json",
-          ],
-          { env, timeout: 10000 },
-        );
+      if (typeof continuation !== "string") {
+        throw new Error("Expected a verification command");
       }
+
+      for (const option of ["--timeout-ms 1000", "--tail 2", "--attrs", "--json"]) {
+        expect(continuation).toContain(option);
+      }
+
+      if (mode === "contains") {
+        expect(continuation).toContain("--contains");
+        expect(continuation).toContain("LAST-中文");
+      }
+
+      const continued: { stdout: string } =
+        process.platform === "win32"
+          ? await execute(
+              "powershell.exe",
+              ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", continuation],
+              { env, timeout: 10000 },
+            )
+          : await execute("/bin/sh", ["-c", continuation], { env, timeout: 10000 });
 
       expect(JSON.parse(continued.stdout)).toMatchObject({
         outcome: "succeeded",

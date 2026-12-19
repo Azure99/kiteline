@@ -70,7 +70,7 @@ export async function executeTerminalCommand(
         selected.workspaceId,
         {
           create: (params) => access.request(selected, "sessions.create", params),
-          wait: (params) => access.request(selected, "sessions.wait", params),
+          wait: (params, signal) => access.request(selected, "sessions.wait", params, signal),
         },
         { entry: access.entry, target: selected },
       );
@@ -105,7 +105,7 @@ export async function executeTerminalCommand(
           snapshot: (params, signal) =>
             access.request(selected, "sessions.snapshot", params, signal),
           send: (params) => access.request(selected, "sessions.send", params),
-          wait: (params) => access.request(selected, "sessions.wait", params),
+          wait: (params, signal) => access.request(selected, "sessions.wait", params, signal),
         };
 
         return await observeTerminalCommand(plan, target, rpc, {
@@ -136,9 +136,7 @@ export async function executeTerminalCommand(
   } catch (error) {
     return reportFailure(error, {
       json: plan.json,
-      ...(continuation
-        ? { verification: continuation }
-        : commandVerification(access.entry, plan, selected)),
+      ...(continuation ? { continuation } : commandVerification(access.entry, plan, selected)),
     });
   }
 }

@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { mkdir, writeFile } from "node:fs/promises";
 import { delimiter, join, resolve } from "node:path";
 import { promisify } from "node:util";
+import { setTimeout as delay } from "node:timers/promises";
 import { shellQuote, powershellQuote } from "@kiteline/shared/template";
 import { afterEach, expect, test } from "vitest";
 import {
@@ -11,6 +12,8 @@ import {
   parseScreenOptions,
   parseScreenWait,
   parseTerminalTimeoutMs,
+  type Session,
+  type TerminalEndedResult,
 } from "@kiteline/shared/protocol";
 import { serverFixture } from "../../server/test/fixture.js";
 import { terminalScreen } from "../../cli/test/support/terminal-screen.js";
@@ -400,6 +403,115 @@ test("local outputs share structured errors, actual management exits and verific
     stdout: expect.stringContaining('"code":"invalid_argument"'),
     stderr: "",
   });
+});
+
+test.each(["wait", "create"])(
+  "local %s stops waiting without a screen and prints a continuation",
+  async (command: string): Promise<void> => {
+    const sessionId: string = "pending";
+    const timeoutMs: number = 500;
+    const lateReplyMs: number = 2_000;
+    const calls: string[] = [];
+
+    const created: Pick<Session, "id" | "workspaceId" | "state" | "webStatus"> = {
+      id: sessionId,
+      workspaceId: "w",
+      state: "running",
+      webStatus: "available",
+    };
+
+    const root: string = await ipc(
+      async (
+        method: string,
+        _params: Record<string, unknown>,
+        signal: AbortSignal,
+      ): Promise<typeof created | TerminalEndedResult> => {
+        calls.push(method);
+        if (method === "sessions.create") {
+          return created;
+        }
+
+        await delay(lateReplyMs, undefined, { signal });
+
+        return { reason: "ended", exitCode: 0, explicit: false };
+      },
+    );
+
+    const options: string[] = command === "create" ? ["--wait"] : ["--session", sessionId];
+
+    const failure: unknown = await cli(
+      root,
+      "terminal",
+      command,
+      "--workspace",
+      "w",
+      ...options,
+      "--timeout-ms",
+      String(timeoutMs),
+    ).catch((error: unknown) => error);
+
+    if (!(failure instanceof Error) || !("stderr" in failure)) {
+      throw failure;
+    }
+
+    const outcome: string = command === "create" ? "partial" : "failed";
+
+    expect(failure).toMatchObject({ code: 1, stdout: "" });
+    expect(failure.stderr).toContain(`${outcome} [timeout]`);
+
+    expect(failure.stderr).toContain(
+      `Verification command: ${localLauncher} terminal wait --workspace w --session ${sessionId} --timeout-ms ${timeoutMs}`,
+    );
+
+    if (command === "create") {
+      expect(failure.stderr).toContain(`sessionId=${sessionId}`);
+      expect(calls).toEqual(["sessions.create", "sessions.wait"]);
+    }
+  },
+);
+
+test("local exit wait can outlive a shorter configured IPC request timeout", async (): Promise<void> => {
+  let attempts: number = 0;
+  const timeoutMs: number = 3_000;
+
+  const root: string = await ipc(
+    async (
+      _method: string,
+      _params: Record<string, unknown>,
+      signal: AbortSignal,
+    ): Promise<TerminalEndedResult> => {
+      attempts++;
+      if (attempts === 1) {
+        await delay(timeoutMs, undefined, { signal });
+      }
+
+      return { reason: "ended", exitCode: 7, explicit: false };
+    },
+  );
+
+  const rpcTimeout: number = 100;
+
+  await writeFile(join(root, "config.json"), JSON.stringify({ limits: { rpcTimeout } }));
+
+  const reply: Awaited<ReturnType<typeof cli>> = await cli(
+    root,
+    "terminal",
+    "wait",
+    "--workspace",
+    "w",
+    "--session",
+    "s",
+    "--timeout-ms",
+    String(timeoutMs),
+    "--json",
+  );
+
+  expect(JSON.parse(reply.stdout)).toMatchObject({
+    outcome: "succeeded",
+    result: { reason: "ended", exitCode: 7 },
+  });
+
+  expect(attempts).toBe(2);
 });
 
 test("confirmed create retains its ID when observation fails", async () => {
