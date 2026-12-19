@@ -1,11 +1,11 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { Writable } from "node:stream";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { setTimeout as delay } from "node:timers/promises";
 import * as terminalNode from "@kiteline/shared/terminal/node";
-import { terminalEndedResultBytes, limits } from "@kiteline/shared/protocol";
+import { terminalEndedResultBytes, limits, type TerminalScreen } from "@kiteline/shared/protocol";
 import { tmux, tmuxServerMissing } from "@kiteline/shared/terminal/node";
 import type {
   CreateTerminal,
@@ -318,152 +318,427 @@ test("multiple full end events retain independent budgets and FIFO ordering", as
   }
 });
 
+type CreateRequest = CreateTerminal & { type: "create" };
+
+type Reply = Extract<RecorderMessage, { type: "reply" }>;
+
+type EndEvent = Extract<RecorderMessage, { type: "ended" }>;
+
+interface LargeProgram {
+  sessionId: string;
+  marker: string;
+  naturalExitCode: number | null;
+}
+
+interface PreparedProgram extends LargeProgram {
+  options: CreateRequest;
+  exitGate: string;
+}
+
+interface RunningRecorder {
+  child: ChildProcessWithoutNullStreams;
+  closed: Promise<void>;
+  stderr(): string;
+  messages: RecorderMessage[];
+  large: PreparedProgram[];
+  request(message: RecorderRequest & { id: string }): Promise<Reply>;
+  prepareSource(sessionId: string, command: string): Promise<CreateRequest>;
+}
+
+const screenCols: number = 500;
+const screenRows: number = 200;
+const readinessTimeoutMs: number = 10_000;
+const shutdownTimeoutMs: number = 10_000;
+const recorderTestTimeoutMs: number = 60_000;
+const pipePauseMs: number = 3_500;
+const singleProgram: LargeProgram = { sessionId: "large-0", marker: "LAST-0", naturalExitCode: 7 };
+
+const naturalPrograms: LargeProgram[] = [
+  singleProgram,
+  { sessionId: "large-1", marker: "LAST-1", naturalExitCode: 8 },
+  { sessionId: "large-2", marker: "LAST-2", naturalExitCode: 9 },
+];
+
+async function startRecorderWithLargeScreens(
+  largePrograms: LargeProgram[],
+): Promise<RunningRecorder> {
+  const directory: string = await terminalDirectory();
+
+  onTestFinished((): Promise<void> => removeTerminalDirectory(directory));
+
+  const child: ChildProcessWithoutNullStreams = spawn(
+    process.execPath,
+    [
+      resolve("packages/terminal-recorder/dist/main.js"),
+      "--agent",
+      JSON.stringify({ terminalInputBytes: 65536 }),
+    ],
+    { stdio: "pipe" },
+  );
+
+  const closed: Promise<void> = new Promise<void>((resolve): void => {
+    child.on("close", (): void => resolve());
+  });
+
+  onTestFinished(async (): Promise<void> => {
+    child.stdout.resume();
+    child.kill("SIGKILL");
+    await closed;
+  });
+
+  const messages: RecorderMessage[] = [];
+
+  const callbacks: Map<
+    string,
+    { resolve: (message: Reply) => void; reject: (error: Error) => void }
+  > = new Map();
+
+  let stderr: string = "";
+
+  child.stderr.on("data", (data: Buffer): void => {
+    stderr += data.toString();
+  });
+
+  child.on("close", (): void => {
+    for (const callback of callbacks.values()) {
+      callback.reject(new Error(`Recorder closed: ${stderr}`));
+    }
+
+    callbacks.clear();
+  });
+
+  readLines(
+    child.stdout,
+    (line: Buffer): void => {
+      const message: RecorderMessage = JSON.parse(line.toString());
+
+      messages.push(message);
+      if (message.type === "reply") {
+        callbacks.get(message.reply.id)?.resolve(message);
+        callbacks.delete(message.reply.id);
+      }
+    },
+    (error: Error): void => {
+      throw error;
+    },
+  );
+
+  const request: RunningRecorder["request"] = (
+    message: RecorderRequest & { id: string },
+  ): Promise<Reply> =>
+    new Promise<Reply>((resolve, reject): void => {
+      callbacks.set(message.id, { resolve, reject });
+      child.stdin.write(JSON.stringify(message) + "\n");
+    });
+
+  const prepareSource: RunningRecorder["prepareSource"] = async (
+    sessionId: string,
+    command: string,
+  ): Promise<CreateRequest> => {
+    const root: string = join(directory, sessionId);
+
+    await mkdir(root);
+
+    const options: CreateRequest = {
+      type: "create",
+      sessionId,
+      workspaceId: "workspace",
+      socket: join(root, "tmux.sock"),
+      workspacePath: root,
+      shell: terminalShell,
+      command,
+      cols: screenCols,
+      rows: screenRows,
+      historyLines: 100,
+    };
+
+    const stop: () => Promise<void> = await prepareTerminal(options);
+
+    onTestFinished(stop);
+
+    onTestFinished(async (): Promise<void> => {
+      try {
+        await tmux(options.socket, ["kill-server"]);
+      } catch (error) {
+        if (!tmuxServerMissing(error)) {
+          throw error;
+        }
+      }
+    });
+
+    return options;
+  };
+
+  const producer: string = resolve(import.meta.dirname, "support/large-end-screen-producer.mjs");
+
+  const large: PreparedProgram[] = await Promise.all(
+    largePrograms.map(async (program: LargeProgram): Promise<PreparedProgram> => {
+      const exitGate: string = join(directory, program.sessionId, "exit");
+
+      const options: CreateRequest = await prepareSource(
+        program.sessionId,
+        terminalCommand([
+          process.execPath,
+          producer,
+          JSON.stringify({
+            marker: program.marker,
+            naturalExitCode: program.naturalExitCode,
+            exitGate,
+            cols: screenCols,
+            rows: screenRows,
+          }),
+        ]),
+      );
+
+      return { ...program, exitGate, options };
+    }),
+  );
+
+  for (const { options } of large) {
+    expect(await request({ ...options, id: `create-${options.sessionId}` })).toMatchObject({
+      reply: { outcome: "succeeded" },
+    });
+  }
+
+  await Promise.all(
+    large.map(async (program: PreparedProgram): Promise<void> => {
+      let snapshotSequence: number = 0;
+
+      await expect
+        .poll(
+          () =>
+            request({
+              type: "snapshot",
+              sessionId: program.sessionId,
+              id: `recorded-${program.sessionId}-${snapshotSequence++}`,
+              options: {},
+              historyGap: false,
+            }),
+          { timeout: readinessTimeoutMs },
+        )
+        .toMatchObject({
+          reply: {
+            outcome: "succeeded",
+            result: {
+              reason: "full",
+              screen: expect.arrayContaining([
+                expect.objectContaining({ text: expect.stringContaining(program.marker) }),
+              ]),
+            },
+          },
+        });
+    }),
+  );
+
+  return { child, closed, stderr: (): string => stderr, messages, large, request, prepareSource };
+}
+
+async function readPaneAndClientState(program: PreparedProgram): Promise<string> {
+  const state: string = await tmux(program.options.socket, [
+    "display-message",
+    "-p",
+    "paneDead=#{pane_dead} attachedClients=#{session_attached}",
+  ]);
+
+  return state.trim();
+}
+
+async function pauseOutputAndWaitForNaturalExits(recorder: RunningRecorder): Promise<void> {
+  const { child, large }: RunningRecorder = recorder;
+
+  child.stdout.pause();
+
+  for (const program of large) {
+    if (program.naturalExitCode === null) {
+      continue;
+    }
+
+    await writeFile(program.exitGate, "exit");
+
+    // The pane is dead and the recorder has detached its control client.
+    await expect
+      .poll((): Promise<string> => readPaneAndClientState(program), { timeout: readinessTimeoutMs })
+      .toBe("paneDead=1 attachedClients=0");
+  }
+
+  await expect
+    .poll((): number => child.stdout.readableLength, { timeout: readinessTimeoutMs })
+    .toBeGreaterThanOrEqual(child.stdout.readableHighWaterMark);
+}
+
+function requestRecorderStop(child: ChildProcessWithoutNullStreams): void {
+  if (process.platform === "win32") {
+    child.stdin.end();
+  } else {
+    child.kill("SIGTERM");
+  }
+}
+
+test(
+  "recorder shutdown delivers every full end event when reading resumes",
+  async (): Promise<void> => {
+    const recorder: RunningRecorder = await startRecorderWithLargeScreens([
+      ...naturalPrograms,
+      { sessionId: "large-3", marker: "LAST-3", naturalExitCode: 10 },
+    ]);
+
+    await pauseOutputAndWaitForNaturalExits(recorder);
+    requestRecorderStop(recorder.child);
+    await delay(pipePauseMs);
+
+    if (process.platform !== "win32") {
+      // A repeated stop signal must not interrupt an in-progress drain.
+      expect(recorder.child.kill("SIGTERM")).toBe(true);
+    }
+
+    recorder.child.stdout.resume();
+    await recorder.closed;
+
+    expect(recorder.child.exitCode, recorder.stderr()).toBe(0);
+
+    const endings: EndEvent[] = recorder.messages.filter(
+      (message: RecorderMessage): message is EndEvent => message.type === "ended",
+    );
+
+    expect(endings.map((event: EndEvent): string => event.sessionId)).toEqual(
+      recorder.large.map((program: PreparedProgram): string => program.sessionId),
+    );
+
+    for (const program of recorder.large) {
+      const ending: EndEvent | undefined = endings.find(
+        (event: EndEvent): boolean => event.sessionId === program.sessionId,
+      );
+
+      if (!ending) {
+        throw new Error(`Missing final event for ${program.sessionId}`);
+      }
+
+      const snapshot: TerminalScreen | undefined = ending.result.snapshot;
+
+      if (!snapshot || snapshot.screenOmitted === undefined) {
+        throw new Error(`Missing final screen for ${program.sessionId}`);
+      }
+
+      expect(ending.result).toMatchObject({
+        reason: "ended",
+        exitCode: program.naturalExitCode,
+        explicit: false,
+      });
+
+      expect(snapshot.screenOmitted).toBeGreaterThan(0);
+      expect(snapshot.screenOmitted + snapshot.screen.length).toBe(screenRows);
+      expect(snapshot.screen.at(-1)?.text).toContain(program.marker);
+      expect(snapshot.screen.at(0)?.attrs).toHaveLength(screenCols);
+    }
+  },
+  recorderTestTimeoutMs,
+);
+
+test(
+  "recorder shutdown finishes an accepted end request before closing its output",
+  async (): Promise<void> => {
+    const target: LargeProgram = {
+      sessionId: "end-target",
+      marker: "TARGET",
+      naturalExitCode: null,
+    };
+
+    const other: LargeProgram = { sessionId: "unaffected", marker: "OTHER", naturalExitCode: null };
+
+    const recorder: RunningRecorder = await startRecorderWithLargeScreens([
+      singleProgram,
+      target,
+      other,
+    ]);
+
+    await pauseOutputAndWaitForNaturalExits(recorder);
+    const end: RecorderRequest = { type: "end", id: "end-target", sessionId: target.sessionId };
+
+    recorder.child.stdin.end(JSON.stringify(end) + "\n");
+
+    const unaffected: PreparedProgram | undefined = recorder.large.find(
+      (program: PreparedProgram): boolean => program.sessionId === other.sessionId,
+    );
+
+    if (!unaffected) {
+      throw new Error("Missing the live session");
+    }
+
+    // Wait for the other control client to detach so that EOF was handled under backpressure.
+    await expect
+      .poll((): Promise<string> => readPaneAndClientState(unaffected), {
+        timeout: readinessTimeoutMs,
+      })
+      .toBe("paneDead=0 attachedClients=0");
+
+    recorder.child.stdout.resume();
+    await recorder.closed;
+    expect(recorder.child.exitCode, recorder.stderr()).toBe(0);
+
+    const finalMessages: RecorderMessage[] = recorder.messages.filter(
+      (message: RecorderMessage): boolean =>
+        message.type === "ended" || (message.type === "reply" && message.reply.id === end.id),
+    );
+
+    expect(finalMessages.map((message: RecorderMessage): string => message.type)).toEqual([
+      "ended",
+      "ended",
+      "reply",
+    ]);
+
+    expect(finalMessages).toMatchObject([
+      { type: "ended", sessionId: singleProgram.sessionId },
+      {
+        type: "ended",
+        sessionId: target.sessionId,
+        result: {
+          exitCode: null,
+          explicit: true,
+          snapshot: {
+            screen: expect.arrayContaining([
+              expect.objectContaining({ text: expect.stringContaining(target.marker) }),
+            ]),
+          },
+        },
+      },
+      { type: "reply", reply: { id: end.id, outcome: "succeeded" } },
+    ]);
+  },
+  recorderTestTimeoutMs,
+);
+
+test(
+  "recorder shutdown reports failure and exits when reading never resumes",
+  async (): Promise<void> => {
+    const recorder: RunningRecorder = await startRecorderWithLargeScreens([singleProgram]);
+
+    await pauseOutputAndWaitForNaturalExits(recorder);
+    requestRecorderStop(recorder.child);
+
+    await expect
+      .poll((): number | null => recorder.child.exitCode, { timeout: shutdownTimeoutMs })
+      .toBe(1);
+
+    recorder.child.stdout.resume();
+    await recorder.closed;
+    expect(recorder.stderr()).toContain("Could not deliver terminal recorder output: timed out");
+  },
+  recorderTestTimeoutMs,
+);
+
 test.each([
   { reading: "normally", pauseMs: 0 },
-  { reading: "after a 3.5-second pipe pause", pauseMs: 3500 },
+  { reading: "after a 3.5-second pipe pause", pauseMs: pipePauseMs },
 ])(
   "the real recorder delivers several full end events $reading and keeps live input usable",
   async ({ pauseMs }) => {
-    const screenCols = 500;
-    const screenRows = 200;
-    const directory = await terminalDirectory();
+    const { child, messages, large, request, prepareSource, stderr }: RunningRecorder =
+      await startRecorderWithLargeScreens([
+        ...naturalPrograms,
+        { sessionId: "large-3", marker: "LAST-3", naturalExitCode: null },
+      ]);
 
-    onTestFinished(() => removeTerminalDirectory(directory));
-
-    const child = spawn(
-      process.execPath,
-      [
-        resolve("packages/terminal-recorder/dist/main.js"),
-        "--agent",
-        JSON.stringify({ terminalInputBytes: 65536 }),
-      ],
-      { stdio: "pipe" },
-    );
-
-    const closed = new Promise<void>((resolve) => child.on("close", () => resolve()));
-
-    onTestFinished(async () => {
-      child.stdout.resume();
-      child.kill("SIGKILL");
-      await closed;
-    });
-
-    const messages: RecorderMessage[] = [];
-
-    type Reply = Extract<RecorderMessage, { type: "reply" }>;
-
-    const callbacks = new Map<
-      string,
-      { resolve: (message: Reply) => void; reject: (error: Error) => void }
-    >();
-
-    let stderr = "";
-
-    child.stderr.on("data", (data: Buffer) => {
-      stderr += data.toString();
-    });
-
-    child.on("close", () => {
-      for (const callback of callbacks.values()) {
-        callback.reject(new Error(`Recorder closed: ${stderr}`));
-      }
-
-      callbacks.clear();
-    });
-
-    readLines(
-      child.stdout,
-      (line) => {
-        const message = JSON.parse(line.toString()) as RecorderMessage;
-
-        messages.push(message);
-        if (message.type === "reply") {
-          callbacks.get(message.reply.id)?.resolve(message);
-          callbacks.delete(message.reply.id);
-        }
-      },
-      (error) => {
-        throw error;
-      },
-    );
-
-    const request = (message: RecorderRequest & { id: string }): Promise<Reply> =>
-      new Promise<Reply>((resolve, reject) => {
-        callbacks.set(message.id, { resolve, reject });
-        child.stdin.write(JSON.stringify(message) + "\n");
-      });
-
-    const source = async (
-      sessionId: string,
-      command: string,
-    ): Promise<CreateTerminal & { type: "create" }> => {
-      const root = join(directory, sessionId);
-
-      await mkdir(root);
-
-      const options = {
-        type: "create" as const,
-        sessionId,
-        workspaceId: "workspace",
-        socket: join(root, "tmux.sock"),
-        workspacePath: root,
-        shell: terminalShell,
-        command,
-        cols: screenCols,
-        rows: screenRows,
-        historyLines: 100,
-      };
-
-      const stop = await prepareTerminal(options);
-
-      onTestFinished(stop);
-
-      onTestFinished(async () => {
-        try {
-          await tmux(options.socket, ["kill-server"]);
-        } catch (error) {
-          if (!tmuxServerMissing(error)) {
-            throw error;
-          }
-        }
-      });
-
-      return options;
-    };
-
-    const producer = resolve(import.meta.dirname, "support/large-end-screen-producer.mjs");
-
-    const largePrograms = [
-      { sessionId: "large-0", marker: "LAST-0", naturalExitCode: 7 },
-      { sessionId: "large-1", marker: "LAST-1", naturalExitCode: 8 },
-      { sessionId: "large-2", marker: "LAST-2", naturalExitCode: 9 },
-      { sessionId: "large-3", marker: "LAST-3", naturalExitCode: null },
-    ];
-
-    const large = await Promise.all(
-      largePrograms.map(async (program) => {
-        const exitGate = join(directory, program.sessionId, "exit");
-
-        const options = await source(
-          program.sessionId,
-          terminalCommand([
-            process.execPath,
-            producer,
-            JSON.stringify({
-              marker: program.marker,
-              naturalExitCode: program.naturalExitCode,
-              exitGate,
-              cols: screenCols,
-              rows: screenRows,
-            }),
-          ]),
-        );
-
-        return { ...program, exitGate, options };
-      }),
-    );
-
-    const other = await source(
+    const other: CreateRequest = await prepareSource(
       "other",
       nodeCommand(`
     process.stdout.write("OTHER READY");
@@ -473,13 +748,10 @@ test.each([
   `),
     );
 
-    for (const options of [...large.map((program) => program.options), other]) {
-      expect(await request({ ...options, id: `create-${options.sessionId}` })).toMatchObject({
-        reply: { outcome: "succeeded" },
-      });
-    }
+    expect(await request({ ...other, id: "create-other" })).toMatchObject({
+      reply: { outcome: "succeeded" },
+    });
 
-    const readinessTimeoutMs = 10000;
     let readySnapshotSequence = 0;
 
     await expect
@@ -499,37 +771,7 @@ test.each([
       )
       .toContain("OTHER READY");
 
-    await Promise.all(
-      large.map(async (program) => {
-        let snapshotSequence = 0;
-
-        await expect
-          .poll(
-            () =>
-              request({
-                type: "snapshot",
-                sessionId: program.sessionId,
-                id: `recorded-${program.sessionId}-${snapshotSequence++}`,
-                options: {},
-                historyGap: false,
-              }),
-            { timeout: readinessTimeoutMs },
-          )
-          .toMatchObject({
-            reply: {
-              outcome: "succeeded",
-              result: {
-                reason: "full",
-                screen: expect.arrayContaining([
-                  expect.objectContaining({ text: expect.stringContaining(program.marker) }),
-                ]),
-              },
-            },
-          });
-      }),
-    );
-
-    const during = await source(
+    const during: CreateRequest = await prepareSource(
       "during",
       nodeCommand("process.stdout.write('DURING'); setInterval(() => {}, 60000)"),
     );
@@ -602,7 +844,7 @@ test.each([
 
       expect(elapsedMs).toBeGreaterThanOrEqual(3000);
       expect(elapsedMs).toBeLessThanOrEqual(maximumPauseDurationMs);
-      expect(child.exitCode, stderr).toBeNull();
+      expect(child.exitCode, stderr()).toBeNull();
       child.stdout.resume();
 
       console.info("terminal-ended-pipe-pause", {
@@ -704,9 +946,9 @@ test.each([
       }),
     ).toMatchObject({ reply: { outcome: "succeeded", result: { reason: "quiet" } } });
 
-    const later = await Promise.all(
+    const later: CreateRequest[] = await Promise.all(
       ["later-1", "later-2"].map((sessionId) =>
-        source(
+        prepareSource(
           sessionId,
           nodeCommand("process.stdout.write('AFTER'); setInterval(() => {}, 60000)"),
         ),
@@ -737,7 +979,7 @@ test.each([
       reply: { outcome: "succeeded" },
     });
 
-    expect(child.exitCode, stderr).toBeNull();
+    expect(child.exitCode, stderr()).toBeNull();
   },
-  60000,
+  recorderTestTimeoutMs,
 );

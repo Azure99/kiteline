@@ -10,6 +10,16 @@ import { peerErrorCode } from "./validation.js";
 
 export const recorderStartupCheckFailed = peerErrorCode("recorder_startup_check_failed");
 
+const recorderShutdownMs: number = 25_000;
+const agentKillGraceMs: number = 5_000;
+
+export const recorderShutdown = {
+  totalMs: recorderShutdownMs,
+  controlCloseMs: 5_000,
+  outputDrainMs: 5_000,
+  agentForceKillMs: recorderShutdownMs + agentKillGraceMs,
+};
+
 export interface LocalMetadata {
   device: { id: string };
   snapshot: Metadata;

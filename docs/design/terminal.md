@@ -204,7 +204,7 @@ CLI 的 state 长等待仅在分段 `timeout` 后以结果的 `snapshot.position
 
 可信结束后，recorder 在销毁 model 前沿有序 IPC 只发送一份带样式的终屏，每份结束事件使用独立 owner 的已有待写预算，仍与应答共用同一 FIFO，进行中的观察请求只回复小的结束指示。agent 为这些请求和晚到的 snapshot/wait 投影同一结果；已经匹配的状态等待仍可先返回 matched。终屏仅含活动屏幕，没有滚屏历史。完整 ended JSON 受独立预算约束，直接从顶部丢弃完整物理行并以 `screenOmitted` 计数，尺寸与光标保持原坐标；不先套用活会话观察上限。非行元数据超限或投影失败保留结束事实，以 `snapshotError` 代替快照。结果字段及预算见 [观察类型](../../packages/shared/src/protocol/terminal-observation.ts)。
 
-删除登记前，对仍有录制的会话，agent 等待现有 recorder 的 `end` 应答，确认同一 FIFO 中此前的结束事件已交付；若 recorder 已在停止，则等待其标准输出排空后的退出完成，不为清理启动新 recorder。 Windows 明确结束请求到达既有时限时，先独立清理底层 tmux Job，但保留同一次请求的确认通路，直到应答或 recorder 排空；底层程序已停止不等于终屏已交付。Windows 停止 agent 时先完成创建取消和进行中的创建或恢复，再并行关闭 recorder 与等待清理任务，避免清理任务等待排空、关闭操作又等待清理任务的互等。
+删除登记前，对仍有录制的会话，agent 等待现有 recorder 的 `end` 应答，确认同一 FIFO 中此前的结束事件已交付；若 recorder 已在停止，则等待其标准输出排空后的退出完成，不为清理启动新 recorder。Windows 明确结束请求到达既有时限时，先独立清理底层 tmux Job，但保留同一次请求的确认通路，直到应答或 recorder 排空；底层程序已停止不等于终屏已交付。Windows 停止 agent 时先完成创建取消和进行中的创建或恢复，再并行关闭 recorder 与等待清理任务，避免清理任务等待排空、关闭操作又等待清理任务的互等。
 
 Sessions 为每个会话持有唯一结束结果和唯一结算入口：首个可信结果到达即结算，不等后续资源释放；所有读取只投影这一份结果，等待只等同一个结算，加本次请求的期限或取消。已经发出的 recorder 读回执为 matched 时仍优先返回 matched；其他回执或失败先检查已结算结果。健康 wait 由 recorder 在原动作期限给出带屏 timeout；生命周期中断后 agent 才按同一期限保护在途观察。snapshot 没有自身动作期限。若取得可信结果的确认动作失败而仍没有结果，只取消这次动作关联的等待，已有读错误的观察保留原错误；目录删除等后续资源错误不唤醒等待，也不覆盖结果。
 

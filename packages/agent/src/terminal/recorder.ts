@@ -5,13 +5,14 @@ import { resolve } from "node:path";
 import { finished } from "node:stream/promises";
 import type { Readable, Writable } from "node:stream";
 import { AppError, OperationError, asError } from "@kiteline/shared/protocol";
-import type {
-  CreateTerminal,
-  RecorderCall,
-  RecorderConfig,
-  RecorderMessage,
-  RecorderRequest,
-  TerminalIdentity,
+import {
+  recorderShutdown,
+  type CreateTerminal,
+  type RecorderCall,
+  type RecorderConfig,
+  type RecorderMessage,
+  type RecorderRequest,
+  type TerminalIdentity,
 } from "@kiteline/shared/protocol/ipc";
 import { JsonWriter, readLines } from "@kiteline/shared/protocol/stdio";
 import { internalNodeEnvironment } from "@kiteline/shared/terminal/node";
@@ -497,7 +498,10 @@ export class Recorder {
         return;
       }
 
-      const deadline = setTimeout(() => this.terminate(instance), limits.interactionTimeout);
+      const deadline: NodeJS.Timeout = setTimeout(
+        (): void => this.terminate(instance),
+        recorderShutdown.agentForceKillMs,
+      );
 
       instance.writer?.close();
       if (force) {

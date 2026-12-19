@@ -1,3 +1,5 @@
+import { createWriteStream } from "node:fs";
+import type { Writable } from "node:stream";
 import { asError, errorReply, AppError, OperationError } from "@kiteline/shared/protocol";
 import {
   recorderStartupCheckFailed,
@@ -7,6 +9,7 @@ import {
 } from "@kiteline/shared/protocol/ipc";
 import { JsonWriter, readLines } from "@kiteline/shared/protocol/stdio";
 import { RecordedSession } from "./session.js";
+import { RecorderShutdown } from "./shutdown.js";
 
 interface Creation {
   sessionId: string;
@@ -22,11 +25,20 @@ async function main(): Promise<void> {
   }
 
   const config = JSON.parse(process.argv[3]) as RecorderConfig;
-  const writer = new JsonWriter(process.stdout);
+
+  // Node writes to Windows stdout pipes synchronously, blocking stdin EOF and the drain timer.
+  const output: Writable =
+    process.platform === "win32"
+      ? createWriteStream("", { fd: process.stdout.fd, autoClose: false })
+      : process.stdout;
+
+  const writer: JsonWriter = new JsonWriter(output);
   const sessions = new Map<string, RecordedSession>();
   const creations = new Map<string, Creation>();
   const retiring = new Map<string, Promise<void>>();
-  let closing = false;
+  const shutdown: RecorderShutdown = new RecorderShutdown();
+  const endRequests: Set<Promise<void>> = new Set();
+  let outputError: Error | undefined;
 
   function retire(session: RecordedSession) {
     const id = session.options.sessionId;
@@ -86,7 +98,7 @@ async function main(): Promise<void> {
   }
 
   async function request(message: RecorderRequest): Promise<void> {
-    if (closing) {
+    if (shutdown.started) {
       return;
     }
 
@@ -123,7 +135,7 @@ async function main(): Promise<void> {
         result = {};
       } else if (message.type === "create" || message.type === "recover") {
         await retiring.get(message.sessionId);
-        if (closing || creation?.cancelled) {
+        if (shutdown.started || creation?.cancelled) {
           throw new AppError("cancelled", "Terminal creation interrupted");
         }
 
@@ -273,15 +285,18 @@ async function main(): Promise<void> {
     }
   }
 
-  async function close() {
-    if (closing) {
+  async function close(): Promise<void> {
+    if (shutdown.started) {
       return;
     }
 
-    closing = true;
+    shutdown.begin();
     for (const creation of creations.values()) {
       creation.cancelled = true;
     }
+
+    // An accepted end can still be reading the exit status and preparing its final screen.
+    const endings: PromiseSettledResult<void>[] = await Promise.allSettled(endRequests);
 
     const results = await Promise.allSettled(
       [
@@ -297,21 +312,46 @@ async function main(): Promise<void> {
     await Promise.all([...creations.values()].map((creation) => creation.settled));
     const cleanup = await Promise.allSettled([...retiring.values()]);
 
-    for (const result of [...results, ...cleanup]) {
+    for (const result of [...endings, ...results, ...cleanup]) {
       if (result.status === "rejected") {
         console.error(result.reason);
         process.exitCode = 1;
       }
     }
 
-    writer.close();
     process.stdin.destroy();
+
+    try {
+      if (outputError) {
+        throw outputError;
+      }
+
+      await writer.drainAndClose(shutdown.outputDrainTimeoutMs());
+    } catch (error) {
+      console.error(`Could not deliver terminal recorder output: ${asError(error).message}`);
+
+      if (process.platform === "win32") {
+        // Normal Node shutdown can wait for a blocked file write on a worker thread.
+        process.kill(process.pid, "SIGKILL");
+      }
+
+      process.exit(1);
+    }
   }
 
   readLines(
     process.stdin,
-    (line) => {
-      void request(JSON.parse(line.toString()) as RecorderRequest);
+    (line: Buffer): void => {
+      const message: RecorderRequest = JSON.parse(line.toString());
+      const handled: Promise<void> = request(message);
+
+      if (message.type === "end") {
+        endRequests.add(handled);
+
+        void handled.finally((): void => {
+          endRequests.delete(handled);
+        });
+      }
     },
     (error) => {
       console.error(error.message);
@@ -320,8 +360,14 @@ async function main(): Promise<void> {
   );
 
   process.stdin.on("end", () => void close());
-  process.stdout.on("error", () => void close());
-  process.once("SIGTERM", () => void close());
+
+  output.on("error", (error: Error): void => {
+    outputError = error;
+    writer.close();
+    void close();
+  });
+
+  process.on("SIGTERM", () => void close());
 }
 
 main().catch((error: unknown) => {

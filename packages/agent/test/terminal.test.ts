@@ -17,6 +17,7 @@ import { sessionFiles, tmux, shellWords } from "@kiteline/shared/terminal/node";
 import * as terminalNode from "@kiteline/shared/terminal/node";
 import {
   terminalOutputCost,
+  recorderShutdown,
   recorderStartupCheckFailed,
   type RecorderCall,
   type RecorderMessage,
@@ -1089,7 +1090,6 @@ test.skipIf(process.platform === "win32")(
     const { agent, workspace, signal } = await fixture();
 
     await agent.sessions.create({ workspaceId: workspace.id }, signal);
-    // This budget also bounds shutdown's wait before killing the stopped recorder.
     Object.assign(limits, interactionTimeoutOverrides.stalled);
     process.kill(agent.sessions.recorder.pid!, "SIGSTOP");
 
@@ -1114,7 +1114,14 @@ test.skipIf(process.platform === "win32")(
       .catch((error: unknown) => error);
 
     await new Promise<void>((resolve) => setImmediate(resolve));
-    await agent.close();
+    const originalForceKillMs: number = recorderShutdown.agentForceKillMs;
+
+    recorderShutdown.agentForceKillMs = interactionTimeoutOverrides.stalled.interactionTimeout;
+    try {
+      await agent.close();
+    } finally {
+      recorderShutdown.agentForceKillMs = originalForceKillMs;
+    }
 
     expect(await redraw).toMatchObject({
       code: "recording_unavailable",

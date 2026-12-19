@@ -1,4 +1,5 @@
 import type { Readable, Writable } from "node:stream";
+import { finished } from "node:stream/promises";
 import { AppError, limits } from "./index.js";
 
 export function readLines(
@@ -47,12 +48,12 @@ export class JsonWriter {
   private queue: { owner: string; data: string; bytes: number }[] = [];
   private bytes = new Map<string, number>();
   private blocked = false;
-  private closed = false;
+  private accepting: boolean = true;
   constructor(private stream: Writable) {
     stream.on("drain", this.drain);
   }
 
-  send(message: unknown, owner = "") {
+  send(message: unknown, owner = ""): boolean {
     const data = JSON.stringify(message) + "\n";
     const bytes = Buffer.byteLength(data);
 
@@ -60,7 +61,7 @@ export class JsonWriter {
       throw new AppError("limit_exceeded", "IPC message exceeds the size limit");
     }
 
-    if (this.closed || this.stream.destroyed) {
+    if (!this.accepting || this.stream.destroyed) {
       return false;
     }
 
@@ -87,8 +88,8 @@ export class JsonWriter {
     this.flush();
   };
 
-  private flush() {
-    while (!this.closed && !this.blocked && this.queue.length) {
+  private flush(): void {
+    while (!this.blocked && this.queue.length) {
       const item = this.queue.shift()!;
       const remaining = this.bytes.get(item.owner)! - item.bytes;
 
@@ -100,10 +101,32 @@ export class JsonWriter {
 
       this.blocked = !this.stream.write(item.data);
     }
+
+    if (!this.accepting && !this.queue.length) {
+      this.stream.end();
+    }
   }
 
-  close() {
-    this.closed = true;
+  async drainAndClose(timeoutMs: number): Promise<void> {
+    this.accepting = false;
+    const signal: AbortSignal = AbortSignal.timeout(timeoutMs);
+
+    try {
+      this.flush();
+      await finished(this.stream, { readable: false, cleanup: true, signal });
+    } catch (error) {
+      if (signal.aborted) {
+        throw new AppError("timeout", `timed out after ${timeoutMs} ms draining IPC output`);
+      }
+
+      throw error;
+    } finally {
+      this.close();
+    }
+  }
+
+  close(): void {
+    this.accepting = false;
     this.stream.off("drain", this.drain);
     this.queue = [];
     this.bytes.clear();
