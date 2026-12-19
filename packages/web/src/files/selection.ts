@@ -25,12 +25,13 @@ export function reconcileFileSelection(selected: Map<string, Entry>, listing: Fi
       continue;
     }
 
-    const relative =
-      listing.path === "."
-        ? path
-        : path.startsWith(listing.path + "/")
-          ? path.slice(listing.path.length + 1)
-          : undefined;
+    let relative: string | undefined;
+
+    if (listing.path === ".") {
+      relative = path;
+    } else if (path.startsWith(listing.path + "/")) {
+      relative = path.slice(listing.path.length + 1);
+    }
 
     if (relative === undefined) {
       continue;

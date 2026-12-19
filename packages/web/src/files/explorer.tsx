@@ -183,11 +183,32 @@ export function FileExplorer({
     );
   }
 
+  function entryDescription(entry: Entry): string {
+    if (entry.unavailableReason) {
+      return unavailableEntryLabel(entry.unavailableReason);
+    }
+
+    if (entry.kind === "other") {
+      return t(($) => $.files.specialFile);
+    }
+
+    return formatBytes(entry.size);
+  }
+
   return (
     <div aria-busy={busy}>
       {page?.listing?.entries.items.map((entry, index) => {
         const folder = entry.kind === "directory";
-        const Icon = folder ? Folder : entry.kind === "symlink" ? Link : File;
+        let Icon: typeof File;
+
+        if (folder) {
+          Icon = Folder;
+        } else if (entry.kind === "symlink") {
+          Icon = Link;
+        } else {
+          Icon = File;
+        }
+
         const open = !!entry.path && expanded.has(entry.path);
 
         return (
@@ -268,11 +289,7 @@ export function FileExplorer({
                         entry.kind === "file" ||
                         entry.kind === "other") && (
                         <span className="shrink-0 text-[11px] text-muted-foreground">
-                          {entry.unavailableReason
-                            ? unavailableEntryLabel(entry.unavailableReason)
-                            : entry.kind === "other"
-                              ? t(($) => $.files.specialFile)
-                              : formatBytes(entry.size)}
+                          {entryDescription(entry)}
                         </span>
                       )}
                       {mobile && folder && (
@@ -346,15 +363,15 @@ export function FileExplorer({
         {({ payload }) => {
           const entry = page?.listing?.entries.items.find((item) => item.path === payload);
 
-          return (
-            <MenuContent>
-              {entry?.path ? (
-                menuItems(entry)
-              ) : payload ? (
-                <CloseMissingMenu handle={menuHandle} />
-              ) : null}
-            </MenuContent>
-          );
+          let content: ReactElement | null = null;
+
+          if (entry?.path) {
+            content = menuItems(entry);
+          } else if (payload) {
+            content = <CloseMissingMenu handle={menuHandle} />;
+          }
+
+          return <MenuContent>{content}</MenuContent>;
         }}
       </Menu>
     </div>

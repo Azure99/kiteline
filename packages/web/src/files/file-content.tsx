@@ -58,14 +58,9 @@ export function FileContent({
 
   const reload = () => void refresh();
 
-  return (
-    <>
-      {!!error && (
-        <div role="alert" className="break-words px-3 py-2 text-sm text-destructive">
-          <ErrorNotice error={error} />
-        </div>
-      )}
-      {image ? (
+  function renderFileBody(): ReactElement {
+    if (image) {
+      return (
         <ImagePreview
           image={image}
           target={target}
@@ -73,36 +68,49 @@ export function FileContent({
           reloading={busy}
           onReload={reload}
         />
-      ) : deviceState.status !== "online" ? (
+      );
+    }
+
+    if (deviceState.status !== "online") {
+      return (
         <p role="status" className="p-4 text-sm text-muted-foreground">
           {t(($) => $.common[deviceState.text])}
         </p>
-      ) : (
-        <>
-          <div className="flex min-h-10 shrink-0 items-center gap-1 border-b border-border px-3">
-            <span className="min-w-0 flex-1 truncate text-xs" title={path}>
-              {path}
-            </span>
-            <IconButton
-              label={t(($) => $.common.retry)}
-              disabled={!active || busy}
-              onClick={reload}
-            >
-              <RefreshCw />
-            </IconButton>
-            <IconButton
-              label={t(($) => $.files.downloadFile)}
-              disabled={!active}
-              onClick={() => downloadFile(target)}
-            >
-              <Download />
-            </IconButton>
-          </div>
-          <p role="status" className="p-4 text-sm text-muted-foreground">
-            {busy ? t(($) => $.common.reading) : t(($) => $.files.noText)}
-          </p>
-        </>
+      );
+    }
+
+    return (
+      <>
+        <div className="flex min-h-10 shrink-0 items-center gap-1 border-b border-border px-3">
+          <span className="min-w-0 flex-1 truncate text-xs" title={path}>
+            {path}
+          </span>
+          <IconButton label={t(($) => $.common.retry)} disabled={!active || busy} onClick={reload}>
+            <RefreshCw />
+          </IconButton>
+          <IconButton
+            label={t(($) => $.files.downloadFile)}
+            disabled={!active}
+            onClick={() => downloadFile(target)}
+          >
+            <Download />
+          </IconButton>
+        </div>
+        <p role="status" className="p-4 text-sm text-muted-foreground">
+          {busy ? t(($) => $.common.reading) : t(($) => $.files.noText)}
+        </p>
+      </>
+    );
+  }
+
+  return (
+    <>
+      {!!error && (
+        <div role="alert" className="break-words px-3 py-2 text-sm text-destructive">
+          <ErrorNotice error={error} />
+        </div>
       )}
+      {renderFileBody()}
     </>
   );
 }

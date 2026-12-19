@@ -157,6 +157,14 @@ function LocalImage({
     [url],
   );
 
+  function renderImagePlaceholder(): ReactElement {
+    if (deviceState.status !== "online") {
+      return <span role="status">{t(($) => $.common[deviceState.text])}</span>;
+    }
+
+    return <span>{alt || path}…</span>;
+  }
+
   return (
     <>
       {!!error && (
@@ -170,10 +178,8 @@ function LocalImage({
           alt={alt}
           onError={() => setDecodeError(new Error(t(($) => $.files.imageDecodeFailed)))}
         />
-      ) : deviceState.status !== "online" ? (
-        <span role="status">{t(($) => $.common[deviceState.text])}</span>
       ) : (
-        <span>{alt || path}…</span>
+        renderImagePlaceholder()
       )}
     </>
   );

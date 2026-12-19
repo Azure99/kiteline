@@ -280,6 +280,30 @@ export function FileSearch({
     );
   }
 
+  let searchMessage: string | ReactElement | undefined;
+
+  if (busy) {
+    searchMessage = t(($) => $.files.searching);
+  } else if (status?.kind === "error") {
+    searchMessage = <ErrorNotice error={status.error} />;
+  } else if (status?.kind === "cancelled") {
+    searchMessage = t(($) => $.common.cancelled);
+  } else if (navigation) {
+    if (result?.truncated) {
+      searchMessage = t(($) => $.files.navigationPartialMatches, { count: entries.length });
+    }
+  } else if (result) {
+    const count: number = result.matches.length;
+
+    if (result.truncated) {
+      searchMessage = t(($) => $.files.partialMatches, { count });
+    } else if (count) {
+      searchMessage = t(($) => $.files.matches, { count });
+    } else {
+      searchMessage = t(($) => $.files.noMatches);
+    }
+  }
+
   const navigationBody = navigation && peekVisible && selected && (
     <NavigationPeek
       deviceId={deviceId}
@@ -445,19 +469,7 @@ export function FileSearch({
                 {originLocation?.unmapped && (
                   <div role="status">{t(($) => $.files.navigationOriginMissing)}</div>
                 )}
-                {(busy || status || result?.truncated) && (
-                  <div role="status">
-                    {busy ? (
-                      t(($) => $.files.searching)
-                    ) : status?.kind === "error" ? (
-                      <ErrorNotice error={status.error} />
-                    ) : status?.kind === "cancelled" ? (
-                      t(($) => $.common.cancelled)
-                    ) : (
-                      t(($) => $.files.navigationPartialMatches, { count: entries.length })
-                    )}
-                  </div>
-                )}
+                {searchMessage && <div role="status">{searchMessage}</div>}
               </div>
               {busy ? (
                 <IconButton
@@ -501,24 +513,12 @@ export function FileSearch({
           tabIndex={-1}
           className="scroll-area min-h-0 flex-1 overflow-auto outline-none max-desk:flex-none max-desk:overflow-visible"
         >
-          {!navigation && (busy || status || result) && (
+          {!navigation && searchMessage && (
             <div
               role="status"
               className="border-b border-border px-4 py-2 text-xs text-muted-foreground"
             >
-              {busy ? (
-                t(($) => $.files.searching)
-              ) : status?.kind === "error" ? (
-                <ErrorNotice error={status.error} />
-              ) : status?.kind === "cancelled" ? (
-                t(($) => $.common.cancelled)
-              ) : result?.truncated ? (
-                t(($) => $.files.partialMatches, { count: result.matches.length })
-              ) : result?.matches.length ? (
-                t(($) => $.files.matches, { count: result.matches.length })
-              ) : (
-                t(($) => $.files.noMatches)
-              )}
+              {searchMessage}
             </div>
           )}
           {navigation

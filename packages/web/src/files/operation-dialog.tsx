@@ -281,7 +281,15 @@ export function FileOperationDialog({
     "items" in error.result &&
     Array.isArray(error.result.items);
 
-  const Icon = action.kind === "copy" ? Copy : action.kind === "move" ? FolderInput : Trash2;
+  let Icon: typeof Copy;
+
+  if (action.kind === "copy") {
+    Icon = Copy;
+  } else if (action.kind === "move") {
+    Icon = FolderInput;
+  } else {
+    Icon = Trash2;
+  }
 
   return (
     <>
@@ -297,12 +305,17 @@ export function FileOperationDialog({
           <DialogHeader>
             <DialogTitle>
               {t(
-                ($) =>
-                  action.kind === "copy"
-                    ? $.files.copyCount
-                    : action.kind === "move"
-                      ? $.files.moveCount
-                      : $.files.deleteCount,
+                ($) => {
+                  if (action.kind === "copy") {
+                    return $.files.copyCount;
+                  }
+
+                  if (action.kind === "move") {
+                    return $.files.moveCount;
+                  }
+
+                  return $.files.deleteCount;
+                },
                 { count: rows.length },
               )}
             </DialogTitle>

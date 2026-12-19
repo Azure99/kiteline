@@ -221,6 +221,24 @@ function DiskPreview(
     },
   });
 
+  function renderDiskContent(): ReactElement | null {
+    if (loaded) {
+      return <PreviewText {...props} text={loaded.text} raw={loaded.raw} />;
+    }
+
+    if (!error) {
+      return (
+        <div role="status" className="flex min-h-0 flex-1 items-center justify-center text-sm">
+          {deviceState.status === "online"
+            ? t(($) => $.common.loading)
+            : t(($) => $.common[deviceState.text])}
+        </div>
+      );
+    }
+
+    return null;
+  }
+
   return (
     <>
       {!!error && (
@@ -228,15 +246,7 @@ function DiskPreview(
           <ErrorNotice error={error} />
         </div>
       )}
-      {loaded ? (
-        <PreviewText {...props} text={loaded.text} raw={loaded.raw} />
-      ) : !error ? (
-        <div role="status" className="flex min-h-0 flex-1 items-center justify-center text-sm">
-          {deviceState.status === "online"
-            ? t(($) => $.common.loading)
-            : t(($) => $.common[deviceState.text])}
-        </div>
-      ) : null}
+      {renderDiskContent()}
     </>
   );
 }
@@ -259,15 +269,16 @@ function PreviewText({
   const { t } = useTranslation();
 
   const location = useMemo(() => {
-    const found =
-      target.source === "draft"
-        ? { line: target.line, column: target.column }
-        : raw === undefined
-          ? undefined
-          : searchPosition(raw, target.line, query, target.range?.[0], {
-              byteColumn: target.byteColumn,
-              wholeWord: true,
-            });
+    let found: Pick<TextLocation, "line" | "column"> | undefined;
+
+    if (target.source === "draft") {
+      found = { line: target.line, column: target.column };
+    } else if (raw !== undefined) {
+      found = searchPosition(raw, target.line, query, target.range?.[0], {
+        byteColumn: target.byteColumn,
+        wholeWord: true,
+      });
+    }
 
     return {
       line: found?.line ?? 1,

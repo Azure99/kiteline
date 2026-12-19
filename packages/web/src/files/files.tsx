@@ -248,6 +248,32 @@ export function Files({
     );
   }
 
+  function renderPageWithoutDraft(): ReactElement {
+    if (page?.path && !page.draftId) {
+      return (
+        <FileContent
+          key={`${page.id}:${page.path}`}
+          onResolvePath={resolvePath}
+          target={{
+            ...target,
+            path: page.path,
+            deviceName: device.name,
+            workspaceName: workspace.name,
+          }}
+          store={store}
+          active={contentVisible && enabled}
+        />
+      );
+    }
+
+    return (
+      <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
+        {!drafts.some((item) => item.deviceId === device.id && item.workspaceId === workspace.id) &&
+          t(($) => $.files.selectFiles)}
+      </div>
+    );
+  }
+
   return (
     <FileBrowser
       memory={memory}
@@ -359,25 +385,8 @@ export function Files({
             }}
             unavailable={!enabled ? t(($) => $.common[displayState(device).text]) : undefined}
           />
-        ) : page?.path && !page.draftId ? (
-          <FileContent
-            key={`${page.id}:${page.path}`}
-            onResolvePath={resolvePath}
-            target={{
-              ...target,
-              path: page.path,
-              deviceName: device.name,
-              workspaceName: workspace.name,
-            }}
-            store={store}
-            active={contentVisible && enabled}
-          />
         ) : (
-          <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
-            {!drafts.some(
-              (item) => item.deviceId === device.id && item.workspaceId === workspace.id,
-            ) && t(($) => $.files.selectFiles)}
-          </div>
+          renderPageWithoutDraft()
         )}
         <div ref={setNavigationHost} className="contents" />
       </section>

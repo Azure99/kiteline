@@ -182,8 +182,17 @@ export function compareNavigationMatches(
     );
   }
 
-  const priority = (reason: NavigationMatchReason) =>
-    reason === "syntax-definition" ? 0 : reason === "possible-definition" ? 1 : 2;
+  const priority = (reason: NavigationMatchReason): 0 | 1 | 2 => {
+    if (reason === "syntax-definition") {
+      return 0;
+    }
+
+    if (reason === "possible-definition") {
+      return 1;
+    }
+
+    return 2;
+  };
 
   const evidence = priority(a.reason) - priority(b.reason);
 
@@ -193,8 +202,18 @@ export function compareNavigationMatches(
 
   const originFile = Number(b.match.path === originPath) - Number(a.match.path === originPath);
 
+  let pathOrder: -1 | 0 | 1;
+
+  if (a.match.path < b.match.path) {
+    pathOrder = -1;
+  } else if (a.match.path > b.match.path) {
+    pathOrder = 1;
+  } else {
+    pathOrder = 0;
+  }
+
   const location =
-    (a.match.path < b.match.path ? -1 : a.match.path > b.match.path ? 1 : 0) ||
+    pathOrder ||
     (a.match.line ?? 0) - (b.match.line ?? 0) ||
     (a.match.ranges?.[0]?.[0] ?? a.match.byteColumn ?? 0) -
       (b.match.ranges?.[0]?.[0] ?? b.match.byteColumn ?? 0);

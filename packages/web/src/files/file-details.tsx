@@ -21,14 +21,17 @@ export function FileDetails({
   const { copy, copied, error } = useCopyFeedback();
   const path = deviceAbsolutePath(root, entry.path!);
 
-  const kind =
-    entry.kind === "directory"
-      ? t(($) => $.common.directory)
-      : entry.kind === "file"
-        ? t(($) => $.files.regularFile)
-        : entry.kind === "symlink"
-          ? t(($) => $.files.symbolicLink)
-          : t(($) => $.files.specialFile);
+  let kind: string;
+
+  if (entry.kind === "directory") {
+    kind = t(($) => $.common.directory);
+  } else if (entry.kind === "file") {
+    kind = t(($) => $.files.regularFile);
+  } else if (entry.kind === "symlink") {
+    kind = t(($) => $.files.symbolicLink);
+  } else {
+    kind = t(($) => $.files.specialFile);
+  }
 
   return (
     <Dialog

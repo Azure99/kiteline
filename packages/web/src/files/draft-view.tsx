@@ -152,11 +152,13 @@ export function DraftView({
 
   const problem = draftProblem(draft) ?? readError;
 
-  const previewType = /\.html?$/i.test(draft.path)
-    ? "html"
-    : /\.(md|markdown)$/i.test(draft.path)
-      ? "markdown"
-      : undefined;
+  let previewType: "html" | "markdown" | undefined;
+
+  if (/\.html?$/i.test(draft.path)) {
+    previewType = "html";
+  } else if (/\.(md|markdown)$/i.test(draft.path)) {
+    previewType = "markdown";
+  }
 
   const [htmlPreview, setHtmlPreview] = useState(false);
 
@@ -164,12 +166,13 @@ export function DraftView({
     setHtmlPreview(false);
   }
 
-  const preview =
-    previewType === "markdown" && draft.view.markdownPreview
-      ? "markdown"
-      : previewType === "html" && htmlPreview
-        ? "html"
-        : undefined;
+  let preview: typeof previewType;
+
+  if (previewType === "markdown" && draft.view.markdownPreview) {
+    preview = "markdown";
+  } else if (previewType === "html" && htmlPreview) {
+    preview = "html";
+  }
 
   const currentFontSize = fileFontSize(mobile, fontPreference);
 
@@ -233,6 +236,104 @@ export function DraftView({
     return <div className="p-4 text-sm text-muted-foreground">{t(($) => $.files.closed)}</div>;
   }
 
+  function previewToggleLabel(): string {
+    if (preview) {
+      return t(($) => $.files.editSource);
+    }
+
+    if (previewType === "html") {
+      return t(($) => $.files.previewHtml);
+    }
+
+    return t(($) => $.files.previewMarkdown);
+  }
+
+  function renderDraftContent(): ReactElement | false {
+    if (draft.state && preview === "html") {
+      return (
+        htmlPreviewVisible && (
+          <iframe
+            title={t(($) => $.files.previewHtml)}
+            className="min-h-0 w-full flex-1 border-0 bg-white"
+            sandbox="allow-scripts"
+            srcDoc={'<!doctype html><base href="about:srcdoc">' + draft.state.doc.toString()}
+          />
+        )
+      );
+    }
+
+    if (draft.state && preview === "markdown") {
+      return (
+        <MarkdownPreview
+          target={draft}
+          text={draft.state.doc.toString()}
+          ref={markdown}
+          view={draft.view}
+          visible={editorVisible && !editorLocation}
+        />
+      );
+    }
+
+    if (draft.state) {
+      return (
+        editorVisible && (
+          <TextEditor
+            onReadingLocation={onReadingLocation}
+            ref={editor}
+            key={draft.id}
+            {...{ draft, store }}
+            location={editorLocation}
+            onLocationFinished={(applied, focusEditor) => {
+              setSourceLocation((current) => (current === applied ? undefined : current));
+              if (location === applied) {
+                onLocationFinished?.(applied, focusEditor);
+              }
+            }}
+            wrap={previewType === "markdown"}
+            onSave={() => {
+              if (!unavailable) {
+                save();
+              }
+            }}
+            onNavigateName={unavailable ? undefined : onNavigateName}
+          />
+        )
+      );
+    }
+
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center gap-3 p-4 text-sm text-muted-foreground">
+        {busy ? t(($) => $.common.reading) : t(($) => $.files.noText)}
+        {!busy && (
+          <Button variant="outline" disabled={!!unavailable || !onRetryRead} onClick={onRetryRead}>
+            <RefreshCw />
+            {t(($) => $.common.retry)}
+          </Button>
+        )}
+      </div>
+    );
+  }
+
+  function saveStatus(): string {
+    if (busy === "saving") {
+      return t(($) => $.files.saving);
+    }
+
+    if (busy === "checking") {
+      return t(($) => $.files.checking);
+    }
+
+    if (isDirty(draft)) {
+      return t(($) => $.files.unsaved);
+    }
+
+    if (draft.state && draft.path) {
+      return t(($) => $.common.saved);
+    }
+
+    return "";
+  }
+
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {showTabs && <DraftTabs store={store} tabs={tabs} draft={draft} hidden={focusMode?.active} />}
@@ -245,16 +346,7 @@ export function DraftView({
         </span>
         <div className="ml-auto flex max-w-full flex-wrap justify-end">
           {previewType && (
-            <IconButton
-              label={
-                preview
-                  ? t(($) => $.files.editSource)
-                  : previewType === "html"
-                    ? t(($) => $.files.previewHtml)
-                    : t(($) => $.files.previewMarkdown)
-              }
-              onClick={togglePreview}
-            >
+            <IconButton label={previewToggleLabel()} onClick={togglePreview}>
               {preview ? <Code /> : <Eye />}
             </IconButton>
           )}
@@ -468,74 +560,10 @@ export function DraftView({
           )}
         </div>
       )}
-      {draft.state && preview === "html" ? (
-        htmlPreviewVisible && (
-          <iframe
-            title={t(($) => $.files.previewHtml)}
-            className="min-h-0 w-full flex-1 border-0 bg-white"
-            sandbox="allow-scripts"
-            srcDoc={'<!doctype html><base href="about:srcdoc">' + draft.state.doc.toString()}
-          />
-        )
-      ) : draft.state && preview === "markdown" ? (
-        <MarkdownPreview
-          target={draft}
-          text={draft.state.doc.toString()}
-          ref={markdown}
-          view={draft.view}
-          visible={editorVisible && !editorLocation}
-        />
-      ) : draft.state ? (
-        editorVisible && (
-          <TextEditor
-            onReadingLocation={onReadingLocation}
-            ref={editor}
-            key={draft.id}
-            {...{ draft, store }}
-            location={editorLocation}
-            onLocationFinished={(applied, focusEditor) => {
-              setSourceLocation((current) => (current === applied ? undefined : current));
-              if (location === applied) {
-                onLocationFinished?.(applied, focusEditor);
-              }
-            }}
-            wrap={previewType === "markdown"}
-            onSave={() => {
-              if (!unavailable) {
-                save();
-              }
-            }}
-            onNavigateName={unavailable ? undefined : onNavigateName}
-          />
-        )
-      ) : (
-        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-4 text-sm text-muted-foreground">
-          {busy ? t(($) => $.common.reading) : t(($) => $.files.noText)}
-          {!busy && (
-            <Button
-              variant="outline"
-              disabled={!!unavailable || !onRetryRead}
-              onClick={onRetryRead}
-            >
-              <RefreshCw />
-              {t(($) => $.common.retry)}
-            </Button>
-          )}
-        </div>
-      )}
+      {renderDraftContent()}
       <div className="flex min-h-6 shrink-0 flex-wrap items-center justify-between gap-x-3 border-t border-border px-3 text-[11px] text-muted-foreground">
         <span className="flex gap-3">
-          <span>
-            {busy === "saving"
-              ? t(($) => $.files.saving)
-              : busy === "checking"
-                ? t(($) => $.files.checking)
-                : isDirty(draft)
-                  ? t(($) => $.files.unsaved)
-                  : draft.state && draft.path
-                    ? t(($) => $.common.saved)
-                    : ""}
-          </span>
+          <span>{saveStatus()}</span>
           <span role="status">{copied === draft.id ? t(($) => $.common.copied) : ""}</span>
         </span>
         {draft.state && (
