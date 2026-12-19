@@ -325,7 +325,7 @@ export function DiffView({
   );
 }
 
-function Patch({
+export function Patch({
   value,
   viewType,
   onOpenLine,
@@ -464,6 +464,26 @@ function Patch({
     rows: diffCommentRows(file, referencePaths, viewType),
   }));
 
+  // A type change has two blocks for the same path, but only one owns the anchor.
+  let selectedBlock: { file: FileData; row: DiffCommentRow } | undefined;
+
+  if (comments.selected && mappedFiles) {
+    for (const { file, rows } of mappedFiles) {
+      const row: DiffCommentRow | undefined = findDiffCommentRow(rows, comments.selected);
+
+      if (row) {
+        selectedBlock = { file, row };
+        break;
+      }
+    }
+  }
+
+  useLayoutEffect((): void => {
+    if (comments.selected && !selectedBlock) {
+      comments.updateAnchor(undefined);
+    }
+  });
+
   const widgetExists = mappedFiles?.some(({ rows }) =>
     findDiffCommentRow(rows, comments.widget?.line),
   );
@@ -527,6 +547,7 @@ function Patch({
             selectedLine={selectedLine}
             comments={comments}
             commentRows={rows}
+            selectedCommentRow={file === selectedBlock?.file ? selectedBlock.row : undefined}
             referencePaths={referencePaths}
           />
         ))
@@ -547,6 +568,7 @@ function DiffBlock({
   comments,
   referencePaths,
   commentRows,
+  selectedCommentRow,
 }: {
   file: FileData;
   viewType: ViewType;
@@ -558,6 +580,7 @@ function DiffBlock({
   comments: DiffCommentControls;
   referencePaths: Pick<FileData, "oldPath" | "newPath">;
   commentRows: DiffCommentRow[];
+  selectedCommentRow?: DiffCommentRow;
 }): ReactElement {
   const { t } = useTranslation();
   const resourceRetry = useResourceRetry();
@@ -567,21 +590,12 @@ function DiffBlock({
     undefined,
   );
 
-  const selectedCommentRow = findDiffCommentRow(commentRows, comments.selected);
   const selectedCommentChange = selectedCommentRow?.line.change;
 
-  useLayoutEffect(() => {
-    const selected = comments.selected;
-
-    if (!selected) {
-      return;
+  useLayoutEffect((): void => {
+    if (selectedCommentRow) {
+      comments.updateAnchor(diffCommentCell(block.current, selectedCommentRow));
     }
-
-    if (selected.path !== referencePaths.newPath && selected.path !== referencePaths.oldPath) {
-      return;
-    }
-
-    comments.updateAnchor(diffCommentCell(block.current, selectedCommentRow));
   });
 
   const widget = comments.widget;
@@ -664,12 +678,15 @@ function DiffBlock({
                 selectedLine,
           );
 
+  const displayPath: string =
+    file.type === "delete" ? referencePaths.oldPath : referencePaths.newPath;
+
   return (
     <div
       ref={block}
       data-diff-block=""
       tabIndex={0}
-      aria-label={`${t(($) => $.git.diffRegion)}: ${file.newPath}`}
+      aria-label={`${t(($) => $.git.diffRegion)}: ${displayPath}`}
       style={{ "--kiteline-diff-gutter-width": gutterWidth } as CSSProperties}
       className="outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring max-desk:[&_.diff-gutter]:relative"
       onKeyDown={(event) => {
