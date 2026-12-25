@@ -106,20 +106,20 @@ server 不保存文件内容、diff、终端输出、定时任务的命令和输
 
 ## 技术选择
 
-| 部分          | 选择                                            | 理由与代价                                                                                   |
-| ------------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| 语言与运行时  | TypeScript（strict、ESM），Node.js              | 各程序共用 `shared` 中的类型，消息在编译时检查。agent 发布包要携带 Node。                    |
-| server HTTP   | `node:http`、`ws`，不用 Web 框架                | 文件和开发服务直接按流转发。                                                                 |
-| server 存储   | `node:sqlite`（`DatabaseSync`，WAL）            | 随 Node 提供，无需编译。调用是同步的，所以事务都很短，内容数据不进数据库。                   |
-| 密码          | `bcryptjs`，cost 12                             | 纯 JavaScript。bcrypt 只使用前 72 字节，所以密码上限为 72 字节。                             |
-| 进程锁        | `proper-lockfile`、Windows 原生锁               | server 和 Linux/macOS agent 使用 proper-lockfile；Windows agent 使用 LockFileEx 和命名管道。 |
-| agent 出站    | `undici`、`https-proxy-agent`、`proxy-from-env` | 按 `http_proxy`、`no_proxy` 等环境变量走 HTTP 或 HTTPS 代理。                                |
-| 终端          | tmux、`@xterm/headless`、xterm.js               | 程序不依赖浏览器连接，可远程接续，重连能恢复画面。需随包携带打过补丁的 tmux。                |
-| 文件改名      | `rename-noreplace`、Windows addon               | Node 没有原子的不覆盖改名。Linux 和 macOS 上每次不覆盖改名要启动一个进程。                   |
-| 搜索          | 随包 ripgrep，`stream-json` 解析 `rg --json`    | 遵守忽略规则；结果逐条解析，不整份读入内存。                                                 |
-| 文件监听      | Node fs.watchFile                               | 只观察可见路径和相关 Git 元数据，事件用于提示刷新，见[变化监听](files.md#变化监听)。         |
-| 定时任务      | Croner，Node 子进程                             | 计划在 agent 内计算，与连接无关；agent 未运行时不触发。                                      |
-| 编辑器与 diff | CodeMirror；react-diff-view、gitdiff-parser     | diff 直接显示 Git 原生 patch；gitdiff-parser 版本由 pnpm `overrides` 固定。                  |
+| 部分          | 选择                                            | 理由与代价                                                                                                                   |
+| ------------- | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| 语言与运行时  | TypeScript（strict、ESM），Node.js              | 各程序共用 `shared` 中的类型，消息在编译时检查。agent 发布包要携带 Node。                                                    |
+| server HTTP   | `node:http`、`ws`，不用 Web 框架                | 文件和开发服务直接按流转发。                                                                                                 |
+| server 存储   | `node:sqlite`（`DatabaseSync`，WAL）            | 随 Node 提供，无需编译。调用是同步的，所以事务都很短，内容数据不进数据库。                                                   |
+| 密码          | `bcryptjs`，cost 12                             | 纯 JavaScript。bcrypt 只使用前 72 字节，所以密码上限为 72 字节。                                                             |
+| 进程锁        | SQLite 独占模式、flock、LockFileEx              | server 在迁移或签发凭据前取得数据库独占锁。agent 的状态与运行目录各由系统文件锁保护，见[安装与运行](agent-lifecycle.md#锁)。 |
+| agent 出站    | `undici`、`https-proxy-agent`、`proxy-from-env` | 按 `http_proxy`、`no_proxy` 等环境变量走 HTTP 或 HTTPS 代理。                                                                |
+| 终端          | tmux、`@xterm/headless`、xterm.js               | 程序不依赖浏览器连接，可远程接续，重连能恢复画面。需随包携带打过补丁的 tmux。                                                |
+| 文件改名      | `rename-noreplace`、Windows addon               | Node 没有原子的不覆盖改名。Linux 和 macOS 上每次不覆盖改名要启动一个进程。                                                   |
+| 搜索          | 随包 ripgrep，`stream-json` 解析 `rg --json`    | 遵守忽略规则；结果逐条解析，不整份读入内存。                                                                                 |
+| 文件监听      | Node fs.watchFile                               | 只观察可见路径和相关 Git 元数据，事件用于提示刷新，见[变化监听](files.md#变化监听)。                                         |
+| 定时任务      | Croner，Node 子进程                             | 计划在 agent 内计算，与连接无关；agent 未运行时不触发。                                                                      |
+| 编辑器与 diff | CodeMirror；react-diff-view、gitdiff-parser     | diff 直接显示 Git 原生 patch；gitdiff-parser 版本由 pnpm `overrides` 固定。                                                  |
 
 agent 的出站代理规则见[出站代理与证书](../guide/devices-advanced.md#出站代理与证书)。依赖的确切版本见各 `package.json` 和 `pnpm-lock.yaml`，随包组件（Node、tmux、ripgrep）的版本见 [release/README.md](../../release/README.md)。
 

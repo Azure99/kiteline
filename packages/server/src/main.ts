@@ -2,7 +2,6 @@ import { chmod, mkdir } from "node:fs/promises";
 import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
 import { parseArgs } from "node:util";
-import lockfile from "proper-lockfile";
 import { appVersion, string } from "@kiteline/shared/protocol";
 import { serverConfig } from "./config.js";
 import { Store } from "./store.js";
@@ -41,15 +40,9 @@ async function main() {
   await mkdir(config.dataDir, { recursive: true, mode: 0o700 });
   await chmod(config.dataDir, 0o700);
 
-  const release = await lockfile.lock(config.dataDir, {
-    lockfilePath: config.dataDir + "/process.lock",
-    realpath: false,
-  });
-
-  let store: Store | undefined;
+  const store = new Store(config.dataDir);
 
   try {
-    store = new Store(config.dataDir);
     if (command !== "serve") {
       if (command === "setup-token") {
         console.log(store.newSetupToken());
@@ -106,18 +99,17 @@ async function main() {
 
       const host = config.hostname.includes(":") ? `[${config.hostname}]` : config.hostname;
 
-      console.log(`Kiteline listening on http://${host}:${config.port}`);
-
       await new Promise<void>((resolve) => {
         process.once("SIGINT", resolve);
         process.once("SIGTERM", resolve);
+
+        console.log(`Kiteline listening on http://${host}:${config.port}`);
       });
     } finally {
       await app.close();
     }
   } finally {
-    store?.close();
-    await release();
+    store.close();
   }
 }
 

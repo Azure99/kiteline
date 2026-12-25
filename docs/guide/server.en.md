@@ -238,7 +238,7 @@ For symptoms of proxy misconfiguration, such as `Origin mismatch`, `Invalid X-Fo
 
 ## Reset the setup token or password
 
-Both recovery commands must run with the server stopped and with the same data directory. Running them while the server is active produces `Lock file is already being held`.
+Both recovery commands must run with the server stopped and with the same data directory. Running them while the server is active produces `database is locked`.
 
 - `setup-token` generates a new setup token, replacing the previous one, with the same lifetime as the first token. It can only be used before owner setup; afterward it reports `Already initialized`.
 - `reset-password`: set a new owner password. Success invalidates every browser login session and CLI operation token. Sign in with the new password and issue replacement tokens. Device bindings are unaffected. It works only after owner setup; before that it reports `Not initialized`.

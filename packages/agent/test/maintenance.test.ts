@@ -49,7 +49,7 @@ vi.mock("../src/install/paths.js", async (importOriginal) => {
       // The public shell's inherited fd is outside this action-level fixture.
       const file = await open(boundary.layout.managementFile, "a");
 
-      await actual.lockFileDescriptor(file.fd);
+      await actual.lockFileDescriptor(file.fd, "Management lock is busy");
 
       return file;
     },
@@ -181,6 +181,7 @@ test.skipIf(process.platform === "win32").each([
   ["install", ["--yes"], "Unknown option '--yes'"],
   ["upgrade", [], "Usage: kiteline-agent upgrade"],
   ["upgrade", ["--purge"], "Unknown option '--purge'"],
+  ["uninstall", ["--purge"], "Unknown option '--purge'"],
   ["uninstall", ["--archive", "file"], "Unknown option '--archive'"],
 ] as const)(
   "%s validates its own arguments before acquiring management",

@@ -23,7 +23,7 @@ kiteline-server --version
 
 - `serve` 收到 `SIGINT` 或 `SIGTERM` 后停止。
 - `reset-password` 提示 `New password: `，在终端中输入不回显；也可以从标准输入传入一行密码。
-- 除 `--version` 外，每个命令都占用数据目录中的 `process.lock`，所以 `setup-token` 和 `reset-password` 必须在 server 停止后执行。使用条件和 Docker、原生部署的步骤见[重置初始化 token 与密码](server.md#重置初始化-token-与密码)。
+- 除 `--version` 外，每个命令都独占 SQLite 数据库。运行 `setup-token`、`reset-password` 或用外部工具直接读取数据库前先停止 server。使用条件和 Docker、原生部署的步骤见[重置初始化 token 与密码](server.md#重置初始化-token-与密码)。
 
 Docker 镜像的 `ENTRYPOINT` 是 `kiteline-server`，默认参数是 `serve`，所以 `docker compose run` 之后直接写子命令。在 `compose.yaml` 所在目录执行，并使用与启动时相同的 `KITELINE_VERSION` 和 `KITELINE_IMAGE` 配置。
 
@@ -47,7 +47,7 @@ Linux 和 macOS 的命令入口是 `/usr/local/bin/kiteline-agent`；用 `sudo` 
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------- | ------------ |
 | `install`                    | `--user PROJECT_USER`；Windows 另有 `--data-dir PATH`、`--run-dir PATH`                                                                                                  | root 或管理员 | 无关         |
 | `upgrade`                    | `--archive FILE`（必填）、`--yes`                                                                                                                                        | root 或管理员 | 必须全部停止 |
-| `uninstall`                  | `--purge`、`--yes`                                                                                                                                                       | root 或管理员 | 必须全部停止 |
+| `uninstall`                  | `--yes`                                                                                                                                                                  | root 或管理员 | 必须全部停止 |
 | `check`                      | `--help`, `--json`                                                                                                                                                       | 项目用户      | 无关         |
 | `bind`                       | `--server URL`（必填）、`--if-unbound`                                                                                                                                   | 项目用户      | 必须停止     |
 | `run`                        | `--help`                                                                                                                                                                 | 项目用户      | 由它启动     |
@@ -377,13 +377,12 @@ agent 在释放会话登记后删除对应的 `SESSION_ID/` 目录。
 
 ### server
 
-| 路径                                       | 内容                                             |
-| ------------------------------------------ | ------------------------------------------------ |
-| `/opt/kiteline-server/`                    | 原生包的程序目录                                 |
-| `/opt/kiteline-server/bin/kiteline-server` | 原生包的命令入口                                 |
-| `/etc/kiteline-server.env`                 | 原生部署的环境变量文件                           |
-| `/var/lib/kiteline/kiteline.sqlite`        | 数据库，WAL 模式，运行时另有 `-wal`、`-shm` 文件 |
-| `/var/lib/kiteline/process.lock`           | server 和维护命令运行时持有的锁                  |
+| 路径                                       | 内容                                     |
+| ------------------------------------------ | ---------------------------------------- |
+| `/opt/kiteline-server/`                    | 原生包的程序目录                         |
+| `/opt/kiteline-server/bin/kiteline-server` | 原生包的命令入口                         |
+| `/etc/kiteline-server.env`                 | 原生部署的环境变量文件                   |
+| `/var/lib/kiteline/kiteline.sqlite`        | 数据库，WAL 模式，备份请复制整个停机目录 |
 
 Docker 部署中，server 数据目录是容器内的 `/var/lib/kiteline`，对应 Compose 卷 `kiteline_server-data`。备份方法见[备份与恢复](server.md#备份与恢复)。
 
@@ -393,40 +392,40 @@ agent 正在运行时，`kiteline-agent doctor` 会显示 server 连接状态和
 
 报错原文是英文；表中引用的是其中的关键部分。
 
-| 现象或报错                                                                           | 原因                                                                            | 处理                                                                                           |
-| ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| 设备显示“版本不匹配”；agent 日志 `HTTP 426. agent version … does not match server …` | agent 与 server 版本不同                                                        | [升级 agent](devices.md#升级-agent)                                                            |
-| 网页提示“Web … / Server …：远程操作已暂停。”                                         | server 升级后，打开中的页面还是旧版本                                           | 复制未保存的内容后点“刷新页面”                                                                 |
-| 初始化或登录时提示“该请求未获允许。” `[forbidden] Origin mismatch`                   | 未设置 `KITELINE_TRUST_PROXY_PROTO=1`，或反向代理改写了 `Host`                  | 改正后重启 server，见 [HTTPS 与反向代理](server.md#https-与反向代理)                           |
-| 400 `Invalid X-Forwarded-Proto`                                                      | 反向代理追加而非覆盖该头，或值不是单个 `http` 或 `https`                        | 让反向代理用 `https` 覆盖该头，见 [HTTPS 与反向代理](server.md#https-与反向代理)               |
-| 网页能打开，但终端无法连接、设备一直离线                                             | 反向代理没有转发 WebSocket Upgrade                                              | 开启 WebSocket 转发，见 [HTTPS 与反向代理](server.md#https-与反向代理)                         |
-| 下载或开发服务页面长时间无响应、大文件上传失败                                       | 反向代理缓冲了响应或请求，或限制了上传大小                                      | 关闭缓冲、放开上传大小，见 [HTTPS 与反向代理](server.md#https-与反向代理)                      |
-| 400 `Invalid Host header`                                                            | 请求有多个 Host 头，或 Host 含非法字符                                          | 检查反向代理的 Host 设置                                                                       |
-| `Setup credentials are invalid or expired`                                           | token 输错或已过期                                                              | 生成新 token，见[重置初始化 token 与密码](server.md#重置初始化-token-与密码)                   |
-| `Already initialized`                                                                | 已设置拥有者密码，`setup-token` 只能在此之前使用                                | 用 `reset-password`                                                                            |
-| `Lock file is already being held`                                                    | 同一数据目录上已有 server 或 agent 在运行                                       | 先停止正在运行的进程                                                                           |
-| `Agent … directory is already locked`（Windows）                                     | 同一数据目录或运行目录上已有 agent 在运行                                       | 先停止正在运行的进程                                                                           |
-| 429 `Too many attempts; try again later`                                             | 一分钟内尝试次数超限                                                            | 等待一分钟后重试                                                                               |
-| 400 `Expected one valid X-Real-IP from the trusted proxy`                            | 可信直接代理没有覆盖一个有效的客户端 IP                                         | 按[反代配置](server.md#https-与反向代理)覆盖 `X-Real-IP`                                       |
-| `Binding code is invalid, expired, or already used`                                  | 绑定码已过期或已被使用                                                          | 在网页重新生成命令，见[用网页命令接入](devices.md#用网页命令接入)                              |
-| `This installation is already bound`                                                 | 接入命令带 `--if-unbound`，而设备已经绑定                                       | 直接 `kiteline-agent run`；要重新绑定见[重新绑定](devices.md#重新绑定)                         |
-| `Binding result is unknown`                                                          | 绑定请求发出后连接中断                                                          | 在网页核对设备列表，见[重新绑定](devices.md#重新绑定)                                          |
-| `Device is not bound; run kiteline-agent bind`                                       | agent 数据目录中没有 `connection.json`                                          | 绑定，或检查 `KITELINE_AGENT_HOME` 是否指向原目录                                              |
-| agent 日志 `HTTP 401. Invalid device credentials`，随后 `Remote connection stopped`  | 设备已在网页删除，或凭据属于另一个 server                                       | [重新绑定](devices.md#重新绑定)                                                                |
-| `Remote connection stopped: … (4003: device_deleted)`                                | 设备在网页中被删除                                                              | [重新绑定](devices.md#重新绑定)                                                                |
-| `Remote connection stopped: … (4001: connection_replaced)`                           | 另一个使用相同凭据的 agent 连上了 server，常见于复制了数据目录的机器或容器      | 见[重新绑定](devices.md#重新绑定)                                                              |
-| `UTF-8 locale: Character map is …`                                                   | 启动环境的 locale 不是 UTF-8                                                    | 设置已安装的 UTF-8 locale，见[支持的系统与准备](devices.md#支持的系统与准备)                   |
-| `git: spawn git ENOENT`                                                              | 启动环境的 `PATH` 中没有 Git                                                    | 安装 Git 或修正 `PATH`，见[支持的系统与准备](devices.md#支持的系统与准备)                      |
-| `git: Native executable not found in the current PATH: git`                          | Windows 上启动环境的 `PATH` 中没有 Git                                          | 安装 Git 或修正 `PATH`                                                                         |
-| `Agent installation is busy`；Windows 上为 `Installation is busy`                    | 升级或卸载时仍有 `kiteline-agent` 进程在使用这份安装                            | 停止 `run` 和服务，等待其他命令结束后重试，见[升级 agent](devices.md#升级-agent)               |
-| `Agent installation is being changed`                                                | 这份安装正在升级或卸载                                                          | 等维护命令结束后重试                                                                           |
-| `Another installation operation is running`                                          | 另一条安装、升级或卸载命令正在运行                                              | 等它结束后重试                                                                                 |
-| `Installation lock changed; invoke the current launcher again`                       | 命令启动期间这份安装被完整卸载或重装                                            | 重新执行命令                                                                                   |
-| `… uses the installation configuration`                                              | 执行接入命令的 Shell 中设置了 `KITELINE_AGENT_HOME` 或 `KITELINE_AGENT_RUN_DIR` | 取消这两个变量；自定义目录的设置方法见 [agent 环境变量](#agent-环境变量)                       |
-| 本机读取命令报 `failed [offline]`                                                    | 本机 agent 连接不可用，可能未运行或用户、运行目录不一致                         | 核对用户和[目录](#agent-环境变量)，未运行时启动 agent；输出含义见[终端与工作区](#终端与工作区) |
-| `Device channel limit reached`                                                       | 该设备上同时打开的终端显示、文件传输和开发服务请求达到上限                      | 关闭不用的终端显示和页面                                                                       |
-| agent 异常退出后留下终端会话                                                         | agent 被强制结束或崩溃时不清理终端会话                                          | 见[清理遗留的终端会话](#清理遗留的终端会话)                                                    |
-| “此设备的任务存储不可用。”                                                           | agent 无法读取 `tasks/` 中的文件                                                | 见 [agent 重启后的核查](scheduled-tasks.md#agent-重启后的核查)                                 |
+| 现象或报错                                                                                                                          | 原因                                                                            | 处理                                                                                           |
+| ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| 设备显示“版本不匹配”；agent 日志 `HTTP 426. agent version … does not match server …`                                                | agent 与 server 版本不同                                                        | [升级 agent](devices.md#升级-agent)                                                            |
+| 网页提示“Web … / Server …：远程操作已暂停。”                                                                                        | server 升级后，打开中的页面还是旧版本                                           | 复制未保存的内容后点“刷新页面”                                                                 |
+| 初始化或登录时提示“该请求未获允许。” `[forbidden] Origin mismatch`                                                                  | 未设置 `KITELINE_TRUST_PROXY_PROTO=1`，或反向代理改写了 `Host`                  | 改正后重启 server，见 [HTTPS 与反向代理](server.md#https-与反向代理)                           |
+| 400 `Invalid X-Forwarded-Proto`                                                                                                     | 反向代理追加而非覆盖该头，或值不是单个 `http` 或 `https`                        | 让反向代理用 `https` 覆盖该头，见 [HTTPS 与反向代理](server.md#https-与反向代理)               |
+| 网页能打开，但终端无法连接、设备一直离线                                                                                            | 反向代理没有转发 WebSocket Upgrade                                              | 开启 WebSocket 转发，见 [HTTPS 与反向代理](server.md#https-与反向代理)                         |
+| 下载或开发服务页面长时间无响应、大文件上传失败                                                                                      | 反向代理缓冲了响应或请求，或限制了上传大小                                      | 关闭缓冲、放开上传大小，见 [HTTPS 与反向代理](server.md#https-与反向代理)                      |
+| 400 `Invalid Host header`                                                                                                           | 请求有多个 Host 头，或 Host 含非法字符                                          | 检查反向代理的 Host 设置                                                                       |
+| `Setup credentials are invalid or expired`                                                                                          | token 输错或已过期                                                              | 生成新 token，见[重置初始化 token 与密码](server.md#重置初始化-token-与密码)                   |
+| `Already initialized`                                                                                                               | 已设置拥有者密码，`setup-token` 只能在此之前使用                                | 用 `reset-password`                                                                            |
+| `database is locked`                                                                                                                | 已有进程占用 server 数据库                                                      | 先停止正在运行的进程                                                                           |
+| `Agent directory is already locked`，Windows 为 `Agent data directory is already locked` 或 `Agent run directory is already locked` | 同一数据目录或运行目录上已有 agent 在运行                                       | 先停止正在运行的进程                                                                           |
+| 429 `Too many attempts; try again later`                                                                                            | 一分钟内尝试次数超限                                                            | 等待一分钟后重试                                                                               |
+| 400 `Expected one valid X-Real-IP from the trusted proxy`                                                                           | 可信直接代理没有覆盖一个有效的客户端 IP                                         | 按[反代配置](server.md#https-与反向代理)覆盖 `X-Real-IP`                                       |
+| `Binding code is invalid, expired, or already used`                                                                                 | 绑定码已过期或已被使用                                                          | 在网页重新生成命令，见[用网页命令接入](devices.md#用网页命令接入)                              |
+| `This installation is already bound`                                                                                                | 接入命令带 `--if-unbound`，而设备已经绑定                                       | 直接 `kiteline-agent run`；要重新绑定见[重新绑定](devices.md#重新绑定)                         |
+| `Binding result is unknown`                                                                                                         | 绑定请求发出后连接中断                                                          | 在网页核对设备列表，见[重新绑定](devices.md#重新绑定)                                          |
+| `Device is not bound; run kiteline-agent bind`                                                                                      | agent 数据目录中没有 `connection.json`                                          | 绑定，或检查 `KITELINE_AGENT_HOME` 是否指向原目录                                              |
+| agent 日志 `HTTP 401. Invalid device credentials`，随后 `Remote connection stopped`                                                 | 设备已在网页删除，或凭据属于另一个 server                                       | [重新绑定](devices.md#重新绑定)                                                                |
+| `Remote connection stopped: … (4003: device_deleted)`                                                                               | 设备在网页中被删除                                                              | [重新绑定](devices.md#重新绑定)                                                                |
+| `Remote connection stopped: … (4001: connection_replaced)`                                                                          | 另一个使用相同凭据的 agent 连上了 server，常见于复制了数据目录的机器或容器      | 见[重新绑定](devices.md#重新绑定)                                                              |
+| `UTF-8 locale: Character map is …`                                                                                                  | 启动环境的 locale 不是 UTF-8                                                    | 设置已安装的 UTF-8 locale，见[支持的系统与准备](devices.md#支持的系统与准备)                   |
+| `git: spawn git ENOENT`                                                                                                             | 启动环境的 `PATH` 中没有 Git                                                    | 安装 Git 或修正 `PATH`，见[支持的系统与准备](devices.md#支持的系统与准备)                      |
+| `git: Native executable not found in the current PATH: git`                                                                         | Windows 上启动环境的 `PATH` 中没有 Git                                          | 安装 Git 或修正 `PATH`                                                                         |
+| `Agent installation is busy`；Windows 上为 `Installation is busy`                                                                   | 升级或卸载时仍有 `kiteline-agent` 进程在使用这份安装                            | 停止 `run` 和服务，等待其他命令结束后重试，见[升级 agent](devices.md#升级-agent)               |
+| `Agent installation is being changed`                                                                                               | 这份安装正在升级或卸载                                                          | 等维护命令结束后重试                                                                           |
+| `Another installation operation is running`                                                                                         | 另一条安装、升级或卸载命令正在运行                                              | 等它结束后重试                                                                                 |
+| `Installation lock changed; invoke the current launcher again`                                                                      | 命令启动期间这份安装被完整卸载或重装                                            | 重新执行命令                                                                                   |
+| `… uses the installation configuration`                                                                                             | 执行接入命令的 Shell 中设置了 `KITELINE_AGENT_HOME` 或 `KITELINE_AGENT_RUN_DIR` | 取消这两个变量；自定义目录的设置方法见 [agent 环境变量](#agent-环境变量)                       |
+| 本机读取命令报 `failed [offline]`                                                                                                   | 本机 agent 连接不可用，可能未运行或用户、运行目录不一致                         | 核对用户和[目录](#agent-环境变量)，未运行时启动 agent；输出含义见[终端与工作区](#终端与工作区) |
+| `Device channel limit reached`                                                                                                      | 该设备上同时打开的终端显示、文件传输和开发服务请求达到上限                      | 关闭不用的终端显示和页面                                                                       |
+| agent 异常退出后留下终端会话                                                                                                        | agent 被强制结束或崩溃时不清理终端会话                                          | 见[清理遗留的终端会话](#清理遗留的终端会话)                                                    |
+| “此设备的任务存储不可用。”                                                                                                          | agent 无法读取 `tasks/` 中的文件                                                | 见 [agent 重启后的核查](scheduled-tasks.md#agent-重启后的核查)                                 |
 
 ### 清理遗留的终端会话
 

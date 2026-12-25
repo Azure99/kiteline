@@ -312,7 +312,7 @@ Agent 根据 `rpcTraits.deadline` 选择 `rpcTimeout`、`searchTimeout` 或 `git
 `kiteline-agent` 的本机命令通过本机 IPC 调用正在运行的 agent（`packages/agent/src/local.ts`）。
 
 - **端点**：Linux 和 macOS 为 Unix socket `<运行目录>/agent.sock`，权限 0600，agent 启动时重新创建。Windows 为命名管道 `\\.\pipe\kiteline-<哈希>`，哈希是用户 SID 和运行目录真实路径的 SHA-256，访问控制见 [Windows](platforms.md#windows)。本机 IPC 不使用 TCP。
-- **协议**：在端点上使用 HTTP/1.1，只有 `POST /rpc`。请求体不超过 `controlMessageBytes`；响应是 `id` 为 `"local"` 的 `Reply`。每次调用在 agent 内的期限为 `rpcTimeout`（定时任务方法也一样），连接断开时取消；命令行最多等待 `rpcTimeout` 加 1 秒，其中 `doctor` 发起本机请求时使用默认的 `rpcTimeout`。
+- **协议**：在端点上使用 HTTP/1.1，只有 `POST /rpc?appVersion=…`。请求体不超过 `controlMessageBytes`；响应是 `id` 为 `"local"` 的 `Reply`。每次调用在 agent 内的期限为 `rpcTimeout`（定时任务方法也一样），连接断开时取消；命令行最多等待 `rpcTimeout` 加 1 秒，其中 `doctor` 发起本机请求时使用默认的 `rpcTimeout`。
 
 允许的本机操作以 `packages/agent/src/agent.ts` 的 `handleLocal()` 为准；它只开放本机诊断、工作区和终端管理及定时任务操作，不是全部远端 RPC 的镜像。
 

@@ -5,7 +5,7 @@ import type { Socket } from "node:net";
 import { join } from "node:path";
 import { PrivatePipe, connectPrivatePipe } from "@kiteline/shared/windows/pipe";
 import { windowsNative } from "@kiteline/shared/windows/native";
-import { ApiError } from "@kiteline/shared/protocol/client";
+import { ApiError, versionedPath } from "@kiteline/shared/protocol/client";
 import {
   AppError,
   OperationError,
@@ -21,6 +21,9 @@ import {
 import type { AgentConfig } from "./config.js";
 import { checkRunDir } from "./terminal/paths.js";
 import { agentLimits } from "./limits.js";
+
+const rpcEndpoint = "/rpc";
+const versionedRpcEndpoint = versionedPath(rpcEndpoint);
 
 async function localEndpoint(runDir: string) {
   if (process.platform !== "win32") {
@@ -75,8 +78,15 @@ export class LocalServer {
       });
 
       try {
-        if (request.method !== "POST" || request.url !== "/rpc") {
+        if (request.method !== "POST" || request.url?.split("?")[0] !== rpcEndpoint) {
           throw new AppError("not_found", "Unknown local endpoint");
+        }
+
+        if (request.url !== versionedRpcEndpoint) {
+          throw new AppError(
+            "version_mismatch",
+            "Use kiteline-agent from the same release as the running agent.",
+          );
         }
 
         const chunks: Buffer[] = [];
@@ -227,7 +237,8 @@ export async function localRequest<T>(
         socketPath: endpoint,
         createConnection: socket ? () => socket : undefined,
         method: "POST",
-        path: "/rpc",
+        // Legacy agents reject an unfamiliar path before reading any parameters.
+        path: versionedRpcEndpoint,
         headers: { "content-type": "application/json" },
         signal,
       },

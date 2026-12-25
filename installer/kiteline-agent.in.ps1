@@ -245,14 +245,6 @@ __KITELINE_NATIVE_SOURCE__
         Assert-KitelineNoReparse $Data; Assert-KitelineNoReparse $Run
         return [ordered]@{ user = $User; sid = $sid; home = $profile; dataDir = [IO.Path]::GetFullPath($Data); runDir = [IO.Path]::GetFullPath($Run) }
     }
-    function Lock-KitelineState($Installation, $Guard) {
-        if (-not (Test-KitelineExists $Installation.dataDir)) { return $null }
-        Assert-KitelineNoReparse $Installation.dataDir
-        $path = Join-Path $Installation.dataDir 'process.lock'
-        $file = [IO.File]::Open($path, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::ReadWrite)
-        $file.Dispose()
-        return $Guard.Lock($path, $false)
-    }
     function Close-KitelineLease($Lease, [Collections.Generic.List[Exception]]$Errors) {
         if ($null -eq $Lease) { return }
         try { $Lease.Dispose() }
@@ -305,15 +297,13 @@ import(url.pathToFileURL(process.argv[1]).href).catch((error) => {
             if ($next -cne $raw) { $key.SetValue('Path', $next, $kind) }
         } finally { $key.Dispose() }
     }
-    function Remove-KitelineDirectory([string]$Path, [bool]$Recursive) {
-        try { [IO.Directory]::Delete($Path, $Recursive) }
-        catch { throw [IO.IOException]::new("Cannot remove directory ${Path}: $($_.Exception.Message)", $_.Exception) }
-    }
     function Remove-KitelineTree([string]$Path) {
         if (-not (Test-KitelineExists $Path)) { return }
         Assert-KitelineNoReparse $Path
         $null = Get-KitelineTree $Path
-        Remove-KitelineDirectory $Path $true
+        $recursive = $true
+        try { [IO.Directory]::Delete($Path, $recursive) }
+        catch { throw [IO.IOException]::new("Cannot remove directory ${Path}: $($_.Exception.Message)", $_.Exception) }
     }
     function Initialize-KitelineMaintenanceDirectory([string]$Program, [string]$Temporary) {
         # Move PowerShell's location and the process working directory outside the program
@@ -440,6 +430,7 @@ import(url.pathToFileURL(process.argv[1]).href).catch((error) => {
                 throw $primary
             }
             [__KITELINE_LAUNCHER_TYPE__]::NotifyEnvironment()
+            Write-Host "On reinstall, review the saved server address, credentials and enabled tasks before starting."
             Write-Host "Installed version $($release.version); not started. As $($Installation.user), run kiteline-agent run in a new non-elevated PowerShell window."
             return 0
         } catch {
@@ -551,26 +542,17 @@ import(url.pathToFileURL(process.argv[1]).href).catch((error) => {
             [string]$Public,
             [string]$RecordFile,
             [string]$UseFile,
-            [string]$ManagementFile,
             $Installation,
             [bool]$Yes,
-            [bool]$Purge,
             [bool]$FromInstalledEntry,
             $Guard,
-            [ref]$ManagementLease,
             [Collections.Generic.List[Exception]]$Errors
         )
-        $purgeManagementLease = $null
         $preparationLease = $null
         $useLease = $null
-        $stateLease = $null
         $temporary = $null
         $previous = $null
         try {
-            if ($Purge) {
-                $purgeManagementLease = $ManagementLease.Value
-                $ManagementLease.Value = $null
-            }
             if (-not $Installation) { throw 'kiteline-agent is not installed' }
             Assert-KitelineNoReparse $Program
             if ($FromInstalledEntry) { $preparationLease = $Guard.Lock($UseFile, $true) }
@@ -581,38 +563,18 @@ import(url.pathToFileURL(process.argv[1]).href).catch((error) => {
             $preparationLease = $null
             Test-KitelineCancellation $Guard
             if ($Errors.Count) { throw 'Preparation cleanup failed; no installation change attempted' }
-            $scope = if ($Purge) { 'delete entire recorded agent data and runtime directories' } else { 'retain all state' }
-            $runtime = if ($Purge) { '; runtime at ' + $Installation.runDir } else { '' }
-            Write-Host "Remove the program; $scope at $($Installation.dataDir)${runtime}? No external manager will be controlled."
+            Write-Host "Remove the agent launcher and everything in ${Program}?"
+            Write-Host "Keeping data outside the program directory. Configured paths for $($Installation.user):"
+            Write-Host "  Data: $($Installation.dataDir)"
+            Write-Host "  Runtime: $($Installation.runDir)"
+            Write-Host "Check service and shell overrides separately. Reusing this data can restart tasks even offline."
             if (-not $Yes -and -not $Guard.Confirm('Type yes to continue: ')) { throw 'Cancelled' }
             Test-KitelineCancellation $Guard
             New-KitelineUseFile $UseFile
             $useLease = $Guard.Lock($UseFile, $false)
-            if ($Purge) { $stateLease = Lock-KitelineState $Installation $Guard }
             Test-KitelineCancellation $Guard
-            if ($Purge -and $Installation.dataDir.TrimEnd('\').StartsWith($Installation.runDir.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
-                throw "Cannot purge: runtime directory $($Installation.runDir) contains data directory $($Installation.dataDir); use default uninstall or separate these directories first"
-            }
             Update-KitelineMachinePath $Program $false
             [__KITELINE_LAUNCHER_TYPE__]::NotifyEnvironment()
-            if ($Purge) {
-                if ($Installation.runDir.TrimEnd('\') -ine $Installation.dataDir.TrimEnd('\') -and
-                    -not $Installation.runDir.StartsWith($Installation.dataDir.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
-                    Remove-KitelineTree $Installation.runDir
-                }
-                if ($null -ne $stateLease) {
-                    $null = Get-KitelineTree $Installation.dataDir
-                    foreach ($item in [IO.Directory]::EnumerateFileSystemEntries($Installation.dataDir)) {
-                        if ([IO.Path]::GetFileName($item) -ieq 'process.lock') { continue }
-                        if ([IO.Directory]::Exists($item)) { Remove-KitelineDirectory $item $true }
-                        else { [IO.File]::Delete($item) }
-                    }
-                    $stateLease.Dispose()
-                    $stateLease = $null
-                    [IO.File]::Delete((Join-Path $Installation.dataDir 'process.lock'))
-                    Remove-KitelineDirectory $Installation.dataDir $false
-                }
-            }
             [IO.Directory]::Move($Program, $previous)
             [IO.File]::Delete($Public)
             [IO.File]::Delete($RecordFile)
@@ -620,30 +582,18 @@ import(url.pathToFileURL(process.argv[1]).href).catch((error) => {
             catch {
                 throw [IO.IOException]::new("Program entry points and installation record removed, but cleanup of previous program files failed at ${previous}: $($_.Exception.Message)", $_.Exception)
             }
-            # Release each lock before deleting its file, and the management lock last, so no other
-            # maintenance can start before the purge has finished.
-            if ($Purge) {
-                $useLease.Dispose()
-                $useLease = $null
-                [IO.File]::Delete($UseFile)
-                $purgeManagementLease.Dispose()
-                $purgeManagementLease = $null
-                [IO.File]::Delete($ManagementFile)
-                if ([IO.Directory]::GetFileSystemEntries($Management).Length -eq 0) {
-                    Remove-KitelineDirectory $Management $false
-                }
-            }
-            Write-Host 'Uninstalled.'
+            Write-Host 'Uninstalled. Service configuration, server records and CLI credentials are unchanged.'
+            Write-Host 'Specify custom paths again with --data-dir and --run-dir on reinstall. For a fresh start, choose new directories.'
+            Write-Host 'Before removing old directories, stop processes using them and check for mounts and unrelated files.'
+            Write-Host "Installation locks remain in $Management."
             return 0
         } catch {
             $Errors.Add($_.Exception)
             return 1
         } finally {
             Remove-KitelineMaintenanceDirectory -Temporary $temporary -Previous $previous -Errors $Errors
-            Close-KitelineLease $stateLease $Errors
             Close-KitelineLease $useLease $Errors
             Close-KitelineLease $preparationLease $Errors
-            Close-KitelineLease $purgeManagementLease $Errors
         }
     }
 
@@ -669,8 +619,7 @@ import(url.pathToFileURL(process.argv[1]).href).catch((error) => {
             for ($i = 1; $i -lt $Arguments.Count; $i++) {
                 $name = $Arguments[$i]
                 if ($options.ContainsKey($name)) { throw "Duplicate option: $name" }
-                if (($action -in @('upgrade', 'uninstall') -and $name -eq '--yes') -or
-                    ($action -eq 'uninstall' -and $name -eq '--purge')) {
+                if ($action -in @('upgrade', 'uninstall') -and $name -eq '--yes') {
                     $options[$name] = $true
                 } elseif (($action -eq 'install' -and $name -in @('--user', '--data-dir', '--run-dir')) -or
                     ($action -eq 'upgrade' -and $name -eq '--archive')) {
@@ -699,9 +648,9 @@ import(url.pathToFileURL(process.argv[1]).href).catch((error) => {
                 }
                 'uninstall' {
                     $result = Uninstall-KitelineAgent -Program $program -Management $management `
-                        -Public $public -RecordFile $recordFile -UseFile $useFile -ManagementFile $managementFile `
-                        -Installation $installation -Yes ([bool]$options['--yes']) -Purge ([bool]$options['--purge']) `
-                        -FromInstalledEntry $installed -Guard $guard -ManagementLease ([ref]$managementLease) -Errors $errors
+                        -Public $public -RecordFile $recordFile -UseFile $useFile `
+                        -Installation $installation -Yes ([bool]$options['--yes']) `
+                        -FromInstalledEntry $installed -Guard $guard -Errors $errors
                 }
             }
         }

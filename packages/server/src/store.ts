@@ -39,8 +39,13 @@ export class Store {
 
     this.db = new DatabaseSync(path);
     try {
+      // Enter WAL in exclusive mode so this connection owns the database until close.
+      this.db.exec(
+        "PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL; BEGIN EXCLUSIVE; COMMIT;",
+      );
+
       // The retired cache references devices; drop it before device deletion can encounter old rows.
-      this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
+      this.db.exec(`PRAGMA foreign_keys=ON;
       CREATE TABLE IF NOT EXISTS owner (id INTEGER PRIMARY KEY CHECK(id=1), password TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS setup (id INTEGER PRIMARY KEY CHECK(id=1), hash TEXT NOT NULL, expiresAt TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, expiresAt TEXT, name TEXT, deviceIds TEXT);

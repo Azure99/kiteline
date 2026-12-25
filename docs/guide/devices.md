@@ -8,13 +8,13 @@
 
 ## 支持的系统与准备
 
-| 系统                                                    | 架构                                | agent 发布包                                |
-| ------------------------------------------------------- | ----------------------------------- | ------------------------------------------- |
-| Linux：Ubuntu 24.04、Debian 12、Alpine 3.23、CentOS 7.9 | amd64、arm64                        | `kiteline-agent-<版本>-linux-<架构>.tar.gz` |
-| macOS 14 及以上                                         | amd64（Intel）、arm64（Apple 芯片） | `kiteline-agent-<版本>-macos-<架构>.tar.gz` |
-| Windows 11                                              | x64                                 | `kiteline-agent-<版本>-windows-amd64.zip`   |
+| 系统                                        | 架构                                | agent 发布包                                |
+| ------------------------------------------- | ----------------------------------- | ------------------------------------------- |
+| Linux：Ubuntu 24.04、Debian 12、Alpine 3.23 | amd64、arm64                        | `kiteline-agent-<版本>-linux-<架构>.tar.gz` |
+| macOS 14 及以上                             | amd64（Intel）、arm64（Apple 芯片） | `kiteline-agent-<版本>-macos-<架构>.tar.gz` |
+| Windows 11                                  | x64                                 | `kiteline-agent-<版本>-windows-amd64.zip`   |
 
-同一架构的四个 Linux 发行版使用同一个发布包。
+同一架构的 Linux 发行版使用同一个发布包。
 
 agent 在设备上以项目用户运行。项目用户是你日常使用、拥有项目文件的操作系统账户；工作台中的终端、文件操作、Git 和定时任务都以这个账户的权限执行。把 agent 安装到系统目录，以及对这份安装执行 `upgrade`、`uninstall`，需要管理员权限（Linux 和 macOS 用 sudo，Windows 用 UAC 提升）。也可以由项目用户在自己拥有的目录解包完整发布包，[直接运行](devices-advanced.md#手工安装)，无需管理员权限或执行 `install`。绑定、运行和其他 `kiteline-agent` 命令只能由项目用户执行。
 
@@ -101,8 +101,8 @@ sudo -e /etc/systemd/system/kiteline-agent.service
 在编辑器中检查并按需修改：
 
 - `WorkingDirectory` 和 `HOME`：项目用户的主目录（root 为 `/root`）。
-- `PATH`：加入 Git 和项目工具所在的目录，例如 `~/.local/bin` 的绝对路径或 SCL Git 的目录。
-- `LANG`：一个已安装的 UTF-8 locale。CentOS 7 没有 `C.UTF-8`，改为 `en_US.UTF-8`。
+- `PATH`：加入 Git 和项目工具所在的目录，例如 `~/.local/bin` 的绝对路径。
+- `LANG`：一个已安装的 UTF-8 locale。
 - 代理：需要时加入 `Environment=HTTPS_PROXY=http://proxy.example.com:3128` 等行，见[出站代理与证书](devices-advanced.md#出站代理与证书)。
 
 保留 `KillMode`、`TimeoutStopSec=45` 等其余设置。然后启用并启动服务：
@@ -204,22 +204,7 @@ apt-get install -y curl ca-certificates tar gzip coreutils git openssh-client nc
 
 # Alpine 3.23
 apk add curl ca-certificates tar gzip coreutils musl-utils git openssh-client ncurses musl-locales util-linux sudo
-
-# CentOS 7.9：先把 yum 源改为 vault.centos.org
-sed -i -e 's/^mirrorlist=/#mirrorlist=/' -e 's|^#\? *baseurl=http://mirror.centos.org|baseurl=http://vault.centos.org|' /etc/yum.repos.d/CentOS-*.repo
-yum install -y curl ca-certificates tar gzip coreutils openssh-clients ncurses glibc-common util-linux sudo
 ```
-
-CentOS 7 已停止维护，官方镜像站已下线，所以 yum 源要改为 `vault.centos.org`。CentOS 7 自带的 Git 低于 2.25.0，需要另外安装，例如 Software Collections 的 `rh-git227`；它的源文件由 `centos-release-scl` 安装，安装后同样改为 vault 源：
-
-```sh
-yum install -y centos-release-scl
-sed -i -e 's/^mirrorlist=/#mirrorlist=/' -e 's|^#\? *baseurl=http://mirror.centos.org|baseurl=http://vault.centos.org|' /etc/yum.repos.d/CentOS-SCLo-*.repo
-[ "$(uname -m)" = aarch64 ] && sed -i 's|vault.centos.org/centos/7/sclo/|vault.centos.org/altarch/7/sclo/|' /etc/yum.repos.d/CentOS-SCLo-*.repo
-yum install -y rh-git227
-```
-
-使用 SCL 的 Git 时，在运行 agent 的 Shell 中先执行 `source /opt/rh/rh-git227/enable`。作为服务运行时，把执行该脚本后的 `PATH` 和 `LD_LIBRARY_PATH`（用 `echo "$PATH"`、`echo "$LD_LIBRARY_PATH"` 查看）写入服务配置。
 
 ### macOS
 
@@ -249,7 +234,7 @@ Linux 和 macOS 上，agent 要求运行环境使用 UTF-8 locale。执行 `loca
 
 ```sh
 export LANG=C.UTF-8      # Ubuntu、Debian、Alpine
-export LANG=en_US.UTF-8  # CentOS 7、macOS
+export LANG=en_US.UTF-8  # macOS
 ```
 
 两行选一行。`LC_ALL` 和 `LC_CTYPE` 优先于 `LANG`，它们被设成非 UTF-8 的值时也要修改。通过 SSH 登录 macOS 时 `LANG` 常常为空，需要这样设置。后台服务不读取 Shell 配置，要在服务配置中设置，见[后台运行](#后台运行)。
@@ -258,7 +243,7 @@ export LANG=en_US.UTF-8  # CentOS 7、macOS
 
 不要在 Kiteline 的终端里执行升级；停止 agent 会结束这些终端，请用独立终端或 SSH。
 
-agent 的版本必须与 server 相同。先[升级 server](server.md#升级-server)，再升级显示“版本不匹配”的每台设备。
+本机 CLI、agent 和 server 必须使用同一版本。混用时本机请求会返回 `version_mismatch`。先[升级 server](server.md#升级-server)，再升级显示“版本不匹配”的每台设备。
 
 直接运行解包目录的用户按[手工换包](#手工换包)更新；系统目录安装使用下面的网页命令或手工升级命令。
 
@@ -307,15 +292,15 @@ Expand-Archive -LiteralPath "$package.zip" -DestinationPath .
 
 直接运行解包目录时，按 Ctrl-C 停止 agent，然后删除自己拥有的程序目录即可。程序目录外的 agent 数据和工作区文件保留。
 
-下面的卸载命令用于系统目录安装。删除设备后，网页会提供本机卸载命令；平台未知时先选择平台。
+系统安装的卸载命令会删除整个[程序目录](reference.md#文件位置)、命令入口和安装记录。先移出程序目录内要保留的文件，卸载其中的挂载点。
 
-先像[升级 agent](#升级-agent) 一样停止所有使用者。卸载命令不处理服务配置，用了服务时先删除它：
+像[升级 agent](#升级-agent) 一样停止所有使用者。先记下服务或 Shell 覆盖的[数据和运行目录](reference.md#agent-环境变量)，卸载命令只列出安装配置中的路径。服务需自行移除。
 
 - systemd：执行 `sudo systemctl disable --now kiteline-agent`，删除 `/etc/systemd/system/kiteline-agent.service`，再执行 `sudo systemctl daemon-reload`。
 - launchd：执行[停止命令](#launchd)中的 `bootout`，再删除 `/Library/LaunchDaemons/com.kiteline.agent.plist`。
 - WinSW：在管理员 PowerShell 中对服务程序执行 `stopwait` 和 `uninstall`，再删除服务目录。
 
-然后选择卸载模式。默认卸载删除程序目录、命令入口和安装记录，保留 agent 数据、运行目录、Unix 的 `/etc/kiteline-agent.env` 和协调锁。Linux 和 macOS：
+在 Linux 和 macOS 上执行以下命令。
 
 ```sh
 sudo /usr/local/bin/kiteline-agent uninstall
@@ -327,25 +312,13 @@ Windows（管理员 PowerShell）：
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'kiteline-agent/kiteline-agent.ps1') uninstall
 ```
 
-Windows 上两种模式都会从系统 PATH 中删除 `kiteline-agent` 的入口；已打开的窗口要重新打开。
+记下列出的路径，输入 `yes` 确认，或加 `--yes` 跳过确认。Windows 会从系统 PATH 移除命令入口，已打开的窗口要重新打开。
 
-同一项目用户使用原数据路径重新安装时，可以复用绑定和数据。Windows 的自定义数据或运行目录要在重新安装时再次传入，安装器不会记住它们。Unix 重新安装会沿用 `/etc/kiteline-agent.env`；更换项目用户前，先删除它或改正其中的数据路径。
+程序目录外的 agent 数据和运行目录会保留，包括设备凭据、工作区登记、定时任务和运行记录。卸载不会删除 server 上的设备记录，也不会撤销或删除独立的 [CLI 凭据](cli.md#接入)。
 
-完整清理使用 `--purge`：
-
-```sh
-sudo /usr/local/bin/kiteline-agent uninstall --purge
-```
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'kiteline-agent/kiteline-agent.ps1') uninstall --purge
-```
-
-agent 数据和运行目录中混有项目或工作文件时，使用 `--purge` 前先迁出。
-
-`--purge` 还会删除 `/etc/kiteline-agent.env`、整个 agent 数据与运行目录（包括绑定、工作区登记、定时任务和运行记录）、协调锁和 agent 专用的空目录。检查命令列出的目录后输入 `yes` 确认；加 `--yes` 跳过确认。Windows 上 `--purge` 中途失败（例如运行目录中仍有文件被占用）时，已删除的内容不会恢复；按错误提示检查和清理剩余内容。
-
-两种模式都不清理 [CLI 凭据](cli.md#接入)：它们保存在独立的目录中，卸载也不会撤销它们。
+- **沿用旧数据。** 重装前先核对旧绑定的 server 地址和凭据、已启用的计划及命令。以原项目用户和原路径重装。Linux 和 macOS 会复用 `/etc/kiteline-agent.env`，更换用户前先移走它或更正路径。Windows [手工安装](devices-advanced.md#手工安装)时需再次传入自定义的 `--data-dir` 和 `--run-dir`。启用的任务在 agent 启动后仍可离线执行。已在网页删除设备时请先[重新绑定](#重新绑定)。
+- **全新安装。** 指定新的空目录，或确认旧目录由这份 agent 独占且无人使用后将其移走。运行目录在数据目录内时，移动外层目录一次即可。
+- **清理旧数据。** 以项目用户核对[保留内容](reference.md#agent-数据目录)，包括单独配置的运行目录。停止所有使用这些目录的进程和自动重启，先检查备份、项目文件和挂载点，只删除确认不再需要的内容。没有其他命令使用这份安装且无需保留配置时，管理员可另行删除目录配置与[两个安装锁文件](reference.md#文件位置)。
 
 ## 重新绑定
 

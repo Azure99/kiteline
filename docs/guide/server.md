@@ -238,7 +238,7 @@ Caddy 自动申请证书、原样转发 `Host`、用实际协议覆盖 `X-Forwar
 
 ## 重置初始化 token 与密码
 
-两个恢复命令都必须在 server 停止后、使用同一个数据目录执行；server 运行时执行会报 `Lock file is already being held`。
+两个恢复命令都必须在 server 停止后、使用同一个数据目录执行；server 运行时执行会报 `database is locked`。
 
 - `setup-token`：生成新的初始化 token，替换旧的，有效期与首次打印的 token 相同。只能在设置拥有者之前使用，之后执行会报 `Already initialized`。
 - `reset-password`：设置新的拥有者密码。成功后所有浏览器登录会话和 CLI 操作 token 都失效，需要用新密码重新登录并重新签发 token。设备的绑定不受影响。只能在设置拥有者之后使用，之前执行会报 `Not initialized`。

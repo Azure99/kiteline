@@ -77,7 +77,6 @@ test("server CLI preserves a listen failure and releases state for the next star
   expect((await failed.closed)[0]).toBe(1);
   expect(failed.stderr()).toContain("EADDRINUSE");
   expect(failed.stderr()).toContain(address);
-  expect(await readdir(root)).not.toContain("process.lock");
 
   await closeHolder();
   const serving = cli(root, [], "", address);
@@ -86,6 +85,30 @@ test("server CLI preserves a listen failure and releases state for the next star
   // Windows terminates the process without invoking POSIX signal handlers.
   serving.child.kill();
   await serving.closed;
+});
+
+test("server blocks maintenance until it exits, even when killed abruptly", async () => {
+  const root = await directory();
+  const serving = cli(root, []);
+
+  await expect.poll(serving.stdout).toContain("Kiteline listening");
+
+  for (const command of ["setup-token", "reset-password", "serve"]) {
+    const blocked = cli(root, [command]);
+
+    await blocked.closed;
+    expect(blocked.child.exitCode).toBe(1);
+    expect(blocked.stderr()).toContain("database is locked");
+    expect(blocked.stdout()).toBe("");
+  }
+
+  serving.child.kill("SIGKILL");
+  await serving.closed;
+
+  const recovery = cli(root, ["setup-token"]);
+
+  await recovery.closed;
+  expect(recovery.child.exitCode).toBe(0);
 });
 
 test("server CLI validates arguments before accessing state and prints its version independently", async () => {
@@ -183,6 +206,9 @@ test.skipIf(process.platform === "win32")(
     expect((await stat(root)).mode & 0o777).toBe(0o700);
     serving.child.kill("SIGTERM");
     expect((await serving.closed)[0]).toBe(0);
-    expect(await readdir(root)).not.toContain("process.lock");
+    const recovery = cli(root, ["setup-token"]);
+
+    await recovery.closed;
+    expect(recovery.child.exitCode).toBe(0);
   },
 );

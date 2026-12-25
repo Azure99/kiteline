@@ -1,3 +1,7 @@
+import { once } from "node:events";
+import { request } from "node:http";
+import { join } from "node:path";
+import { json } from "node:stream/consumers";
 import { onTestFinished, expect, test } from "vitest";
 import { OperationError } from "@kiteline/shared/protocol";
 import { ApiError } from "@kiteline/shared/protocol/client";
@@ -7,6 +11,48 @@ import {
   terminalDirectory,
   removeTerminalDirectory,
 } from "../../terminal-recorder/test/support/terminal.js";
+
+test.skipIf(process.platform === "win32")(
+  "local commands with missing or mismatched versions fail before dispatch",
+  async () => {
+    const root = await terminalDirectory();
+    const config = testConfig(root, { runDir: root });
+    const calls: string[] = [];
+
+    const local = new LocalServer(config, async (method) => {
+      calls.push(method);
+
+      return {};
+    });
+
+    onTestFinished(async () => {
+      await local.close();
+      await removeTerminalDirectory(root);
+    });
+
+    await local.start();
+
+    async function send(path: string, method: string): Promise<unknown> {
+      const client = request({ socketPath: join(root, "agent.sock"), method: "POST", path });
+      const received = once(client, "response");
+
+      client.end(JSON.stringify({ method, params: {} }));
+      const [response] = await received;
+
+      return json(response);
+    }
+
+    for (const path of ["/rpc", "/rpc?appVersion=older"]) {
+      expect(await send(path, "sessions.end")).toMatchObject({
+        outcome: "failed",
+        error: { code: "version_mismatch" },
+      });
+    }
+
+    expect(await send("/rpc", "doctor")).toMatchObject({ outcome: "failed" });
+    expect(calls).toEqual([]);
+  },
+);
 
 test("local HTTP returns results and closing preserves unknown writes until sockets close", async () => {
   const root = await terminalDirectory();

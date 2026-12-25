@@ -214,7 +214,7 @@ test.skipIf(process.platform !== "linux")(
     const lock = await open(entry.use, "r");
 
     try {
-      await lockFileDescriptor(lock.fd);
+      await lockFileDescriptor(lock.fd, "Installation lock is busy");
       const blocked = child(entry.path, ["--version"]);
 
       expect((await blocked.closed)[0]).toBe(1);

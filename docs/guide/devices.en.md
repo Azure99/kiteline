@@ -8,13 +8,13 @@ For manual download and installation, outbound proxies and certificates, and run
 
 ## Supported systems and prerequisites
 
-| System                                                  | Architecture                         | Agent release package                                  |
-| ------------------------------------------------------- | ------------------------------------ | ------------------------------------------------------ |
-| Linux: Ubuntu 24.04, Debian 12, Alpine 3.23, CentOS 7.9 | amd64, arm64                         | `kiteline-agent-<version>-linux-<architecture>.tar.gz` |
-| macOS 14 or later                                       | amd64 (Intel), arm64 (Apple Silicon) | `kiteline-agent-<version>-macos-<architecture>.tar.gz` |
-| Windows 11                                              | x64                                  | `kiteline-agent-<version>-windows-amd64.zip`           |
+| System                                      | Architecture                         | Agent release package                                  |
+| ------------------------------------------- | ------------------------------------ | ------------------------------------------------------ |
+| Linux: Ubuntu 24.04, Debian 12, Alpine 3.23 | amd64, arm64                         | `kiteline-agent-<version>-linux-<architecture>.tar.gz` |
+| macOS 14 or later                           | amd64 (Intel), arm64 (Apple Silicon) | `kiteline-agent-<version>-macos-<architecture>.tar.gz` |
+| Windows 11                                  | x64                                  | `kiteline-agent-<version>-windows-amd64.zip`           |
 
-All four Linux distributions use the same release package for a given architecture.
+The listed Linux distributions use the same release package for a given architecture.
 
 The agent runs on the device as the project user: the operating-system account you normally use and that owns your project files. Workbench terminals, file operations, Git and scheduled tasks run with this account's permissions. Installing the agent in system directories, and running `upgrade` or `uninstall` on that installation, require administrator privileges (sudo on Linux and macOS, UAC elevation on Windows). The project user can also extract the complete release package into a directory they own and [run it directly](devices-advanced.en.md#manual-installation), without administrator privileges or running `install`. Binding, running and other `kiteline-agent` commands must be performed by the project user.
 
@@ -101,8 +101,8 @@ sudo -e /etc/systemd/system/kiteline-agent.service
 Check and adjust in the editor:
 
 - `WorkingDirectory` and `HOME`: the project user's home directory (`/root` for root).
-- `PATH`: add directories containing Git and project tools, such as the absolute path to `~/.local/bin` or SCL Git's directories.
-- `LANG`: an installed UTF-8 locale. CentOS 7 does not have `C.UTF-8`; use `en_US.UTF-8`.
+- `PATH`: add directories containing Git and project tools, such as the absolute path to `~/.local/bin`.
+- `LANG`: an installed UTF-8 locale.
 - Proxy: add lines such as `Environment=HTTPS_PROXY=http://proxy.example.com:3128` as needed; see [Outbound proxies and certificates](devices-advanced.en.md#outbound-proxies-and-certificates).
 
 Keep the other settings, including `KillMode` and `TimeoutStopSec=45`. Enable and start the service:
@@ -204,22 +204,7 @@ apt-get install -y curl ca-certificates tar gzip coreutils git openssh-client nc
 
 # Alpine 3.23
 apk add curl ca-certificates tar gzip coreutils musl-utils git openssh-client ncurses musl-locales util-linux sudo
-
-# CentOS 7.9: first switch yum repositories to vault.centos.org
-sed -i -e 's/^mirrorlist=/#mirrorlist=/' -e 's|^#\? *baseurl=http://mirror.centos.org|baseurl=http://vault.centos.org|' /etc/yum.repos.d/CentOS-*.repo
-yum install -y curl ca-certificates tar gzip coreutils openssh-clients ncurses glibc-common util-linux sudo
 ```
-
-CentOS 7 is no longer maintained and its official mirrors are offline, so its yum repositories must use `vault.centos.org`. Its bundled Git is older than 2.25.0; install a newer version separately, such as Software Collections' `rh-git227`. Install the Software Collections repository files with `centos-release-scl`, then switch those to vault as well:
-
-```sh
-yum install -y centos-release-scl
-sed -i -e 's/^mirrorlist=/#mirrorlist=/' -e 's|^#\? *baseurl=http://mirror.centos.org|baseurl=http://vault.centos.org|' /etc/yum.repos.d/CentOS-SCLo-*.repo
-[ "$(uname -m)" = aarch64 ] && sed -i 's|vault.centos.org/centos/7/sclo/|vault.centos.org/altarch/7/sclo/|' /etc/yum.repos.d/CentOS-SCLo-*.repo
-yum install -y rh-git227
-```
-
-For SCL Git, run `source /opt/rh/rh-git227/enable` in the shell before starting the agent. For a service, put the resulting `PATH` and `LD_LIBRARY_PATH` in the service configuration (inspect them with `echo "$PATH"` and `echo "$LD_LIBRARY_PATH"`).
 
 ### macOS
 
@@ -249,7 +234,7 @@ On Linux and macOS, the agent requires a UTF-8 locale. Run `locale charmap`; it 
 
 ```sh
 export LANG=C.UTF-8      # Ubuntu, Debian, Alpine
-export LANG=en_US.UTF-8  # CentOS 7, macOS
+export LANG=en_US.UTF-8  # macOS
 ```
 
 Choose one line. `LC_ALL` and `LC_CTYPE` override `LANG`; change them too if set to non-UTF-8 values. `LANG` is often empty when connecting to macOS over SSH and needs this setting. Background services do not read shell configuration; set it in the service configuration as described in [Run in the background](#run-in-the-background).
@@ -258,7 +243,7 @@ Choose one line. `LC_ALL` and `LC_CTYPE` override `LANG`; change them too if set
 
 Run upgrades outside Kiteline terminals, for example over SSH; stopping the agent ends its terminals.
 
-The agent version must match the server. [Upgrade the server](server.en.md#upgrade-the-server) first, then each device showing "Version mismatch".
+The local CLI, agent and server must use the same version. Mixed local commands fail with `version_mismatch`. [Upgrade the server](server.en.md#upgrade-the-server) first, then each device showing "Version mismatch".
 
 If you run directly from an extracted directory, use [Manual package replacement](#manual-package-replacement). For a system installation, use the web or manual upgrade commands below.
 
@@ -307,15 +292,15 @@ Adjust the version and filename to the downloaded package. Add `--yes` to skip c
 
 If you run directly from an extracted directory, press Ctrl-C to stop the agent, then delete the program directory you own. Agent data and workspace files outside it are kept.
 
-The following uninstall commands apply to system installations. After deleting a device, the web app provides local uninstall commands. If the platform is unknown, select the target device’s platform first.
+For system installations, uninstall removes the entire [program directory](reference.en.md#file-locations), launcher and installation record. Move any files you need out of the program directory and unmount any filesystems inside it first.
 
-First stop all users of the installation as in [Upgrade the agent](#upgrade-the-agent). The uninstall command does not manage service configuration; remove any service first:
+Stop all users of the installation as in [Upgrade the agent](#upgrade-the-agent). Note any [data and runtime paths](reference.en.md#agent-environment-variables) set by the service or shell before removing the service manually. The uninstall command lists only the paths from the installation settings.
 
 - systemd: run `sudo systemctl disable --now kiteline-agent`, remove `/etc/systemd/system/kiteline-agent.service`, then run `sudo systemctl daemon-reload`.
 - launchd: run `bootout` from the [stop commands](#launchd), then remove `/Library/LaunchDaemons/com.kiteline.agent.plist`.
 - WinSW: run `stopwait` and `uninstall` on the service executable in administrator PowerShell, then remove the service directory.
 
-Choose an uninstall mode. Default uninstall removes the program directory, command entry and installation record, keeping agent data, runtime directories, Unix `/etc/kiteline-agent.env` and coordination locks. On Linux and macOS:
+Run the following command on Linux or macOS.
 
 ```sh
 sudo /usr/local/bin/kiteline-agent uninstall
@@ -327,25 +312,13 @@ On Windows, in administrator PowerShell:
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'kiteline-agent/kiteline-agent.ps1') uninstall
 ```
 
-On Windows, both modes remove the `kiteline-agent` entry from the system PATH; reopen existing windows.
+Save the listed paths and type `yes` to confirm, or add `--yes` to skip confirmation. On Windows the command entry is removed from the system PATH. Reopen any existing windows.
 
-Reinstalling for the same project user with the original data path reuses binding and data. On Windows, pass custom data and runtime paths again when reinstalling; the installer does not remember them. Unix installation reuses `/etc/kiteline-agent.env`; remove it or correct its data path before changing the project user.
+Agent data and runtime files outside the program directory are kept, including device credentials, workspace registrations, scheduled tasks and run records. Uninstalling leaves the server's device record and the separate [CLI credentials](cli.en.md#connect) intact.
 
-For complete removal, use `--purge`:
-
-```sh
-sudo /usr/local/bin/kiteline-agent uninstall --purge
-```
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'kiteline-agent/kiteline-agent.ps1') uninstall --purge
-```
-
-Move project or work files out of the agent data and run directories before using `--purge`.
-
-`--purge` also removes `/etc/kiteline-agent.env`, the entire agent data and runtime directories (including binding, workspace registrations, scheduled tasks and run records), coordination locks and empty agent-owned directories. Check the directories listed by the command, then type `yes` to confirm; add `--yes` to skip confirmation. On Windows, if `--purge` fails partway (for example, because files in the runtime directory are still in use), deleted content is not restored; check and clean up the remaining content indicated by the error.
-
-Neither mode cleans up [CLI credentials](cli.en.md#connect): they are stored in a separate directory and are not revoked by uninstalling.
+- **Reuse saved data.** Before reinstalling, review the saved server address and credentials, enabled schedules and commands. Reinstall for the same project user with the same paths. Linux and macOS reuse `/etc/kiteline-agent.env`. Move it aside or correct its paths before changing users. On Windows, supply custom `--data-dir` and `--run-dir` paths again during [manual installation](devices-advanced.en.md#manual-installation). Enabled tasks can run offline as soon as the agent starts. If you deleted the device in the web app, [bind again](#bind-again) first.
+- **Start fresh.** Choose new, empty directories or move the old directories aside after confirming that they are dedicated to this agent and no longer in use. If the runtime directory is inside the data directory, move only the outer directory.
+- **Remove old data.** As the project user, review the [retained files](reference.en.md#agent-data-directory), including any separate runtime directory. Stop all processes using these paths and disable automatic restarts. Check backups, project files and mount points before deleting only what you no longer need. Once no commands use the installation and its settings are no longer needed, an administrator can also remove the directory configuration and the [two installation lock files](reference.en.md#file-locations).
 
 ## Bind again
 

@@ -14,9 +14,11 @@ export interface Installation {
   gid: number;
   home: string;
 }
-export async function lockFileDescriptor(fd: number) {
+
+export async function lockFileDescriptor(fd: number, busyMessage: string): Promise<void> {
   const flock = process.platform === "darwin" ? resolve(nativeDirectory, "bin/flock") : "flock";
 
+  // Node retains the locked open file description after flock exits.
   await new Promise<void>((resolve, reject) => {
     const child = spawn(flock, ["--exclusive", "--nonblock", "3"], {
       stdio: ["ignore", "ignore", "ignore", fd],
@@ -24,16 +26,14 @@ export async function lockFileDescriptor(fd: number) {
 
     child.once("error", reject);
 
-    child.once("close", (code) => {
+    child.once("close", (code, signal) => {
       if (code === 0) {
         resolve();
+      } else if (code === 1) {
+        reject(Object.assign(new Error(busyMessage), { code: "ELOCKED" }));
       } else {
         reject(
-          new Error(
-            code === 1
-              ? "Agent installation is busy. Stop all users of the installation and coordinate external restart policies before changing it."
-              : "Could not lock the agent installation. Check flock and lock file permissions.",
-          ),
+          new Error(`Could not lock file. Check flock and file permissions (${signal ?? code}).`),
         );
       }
     });
@@ -44,8 +44,10 @@ export async function lockInstallation() {
   const file = await open(unixInstallationLayout.useFile, "r");
 
   try {
-    // flock locks the shared open file description; Node retains it after the helper exits.
-    await lockFileDescriptor(file.fd);
+    await lockFileDescriptor(
+      file.fd,
+      "Agent installation is busy. Check kiteline-agent doctor and your service manager. Stop the agent and other kiteline-agent commands, then retry.",
+    );
 
     return file;
   } catch (error) {

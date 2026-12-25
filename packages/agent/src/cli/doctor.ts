@@ -11,6 +11,12 @@ export async function doctorCli({ json }: { json?: boolean } = {}): Promise<void
   try {
     report = await localRequest<DoctorReport>(config, "doctor");
   } catch (error) {
+    if (error instanceof AppError) {
+      reportFailure(error, { json });
+
+      return;
+    }
+
     report = await diagnose(config, AbortSignal.timeout(config.limits.rpcTimeout));
     try {
       await agentConfig();

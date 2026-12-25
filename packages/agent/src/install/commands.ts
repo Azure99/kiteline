@@ -8,9 +8,6 @@ import {
   mkdir,
   mkdtemp,
   readFile,
-  readdir,
-  rmdir,
-  realpath,
   rename,
   rm,
   writeFile,
@@ -20,7 +17,6 @@ import { CliInputError } from "@kiteline/shared/node/cli";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseArgs, promisify } from "node:util";
-import { lockAgentState } from "../state-lock.js";
 import { atomicJson } from "@kiteline/shared/node/files";
 import { resourceDirectory } from "@kiteline/shared/node/paths";
 import {
@@ -210,43 +206,11 @@ async function account(name: string): Promise<Installation> {
   return { user: fields[0]!, uid, gid, home };
 }
 
-async function acquireInstallationLocks(dataDir?: string) {
+async function assertInstallationIdle() {
+  // Reacquire the exclusive lock after interactive confirmation.
   const use = await lockInstallation();
-  let state: (() => Promise<void>) | undefined;
 
-  try {
-    if (dataDir && (await exists(dataDir))) {
-      state = await lockAgentState(dataDir);
-    }
-  } catch (error) {
-    const errors = [error];
-
-    await cleanup(errors, unixInstallationLayout.useFile, () => use.close());
-    throw failures("Agent state is busy or unavailable; no running tasks were stopped", errors);
-  }
-
-  return {
-    stateLocked: state !== undefined,
-    async close() {
-      const errors: unknown[] = [];
-
-      if (state) {
-        await cleanup(errors, "agent state lock", state);
-      }
-
-      await cleanup(errors, unixInstallationLayout.useFile, () => use.close());
-      if (errors.length) {
-        throw failures("Installation locks could not be closed", errors);
-      }
-    },
-  };
-}
-
-async function assertInstallationIdle(dataDir?: string) {
-  // This is a preflight check; each action reacquires its locks for the transaction.
-  const locks = await acquireInstallationLocks(dataDir);
-
-  await locks.close();
+  await use.close();
 }
 
 export async function writeLauncher(path: string, contents: string) {
@@ -391,7 +355,11 @@ async function installProgram({
     throw failures("Installation did not complete", errors);
   }
 
-  return `Installed but not started. As ${installation.user}, run kiteline-agent bind --server <http-or-https-origin>, then kiteline-agent run.\nApplication directories: ${unixInstallationLayout.environmentFile}`;
+  return [
+    `Installed for ${installation.user}. Check paths in ${unixInstallationLayout.environmentFile} before starting.`,
+    "On reinstall, review the saved server address, credentials and enabled tasks before starting.",
+    "If you have a valid binding, use kiteline-agent run. Otherwise use the workbench bind-only command first.",
+  ].join("\n");
 }
 
 async function upgrade({
@@ -418,7 +386,7 @@ async function upgrade({
   const previous = join(temporary, "previous");
 
   const path = join(temporary, "input.tar.gz");
-  let use: Awaited<ReturnType<typeof acquireInstallationLocks>> | undefined;
+  let use: Awaited<ReturnType<typeof lockInstallation>> | undefined;
   let completion: string | undefined;
   const errors: unknown[] = [];
 
@@ -458,7 +426,7 @@ async function upgrade({
     );
 
     enterCommitPhase();
-    use = await acquireInstallationLocks();
+    use = await lockInstallation();
     await command("chown", ["-h", "-R", "-P", "0:0", replacement]);
 
     await replaceProgram(unixInstallationLayout.directory, replacement, previous, () =>
@@ -499,120 +467,59 @@ async function upgrade({
 
 async function uninstall({
   installation,
-  purge,
   yes,
   enterCommitPhase,
   signal,
 }: {
   installation: Installation;
-  purge: boolean;
   yes: boolean;
   enterCommitPhase: () => void;
   signal: AbortSignal;
 }) {
-  let { dataDir, runDir } = await installationPaths(installation);
-  let externalRun = false;
+  const { dataDir, runDir } = await installationPaths(installation);
 
-  if (purge) {
-    // Resolve once: locking, confirmation, containment checks and deletion share these paths.
-    const actual = new Map<string, string>();
-
-    for (const path of new Set([dataDir, runDir])) {
-      const info = await lstat(path).catch((error) => {
-        if (error.code !== "ENOENT") {
-          throw error;
-        }
-      });
-
-      if (info && !info.isDirectory()) {
-        throw new Error("Purge requires a real dedicated directory: " + path);
-      }
-
-      actual.set(path, info ? await realpath(path) : path);
-    }
-
-    const isWithin = (parent: string, child: string) =>
-      child !== parent && child.startsWith(parent.endsWith("/") ? parent : parent + "/");
-
-    dataDir = actual.get(dataDir)!;
-    runDir = actual.get(runDir)!;
-    if (isWithin(runDir, dataDir)) {
-      throw new Error("Purge run directory must not contain the data directory");
-    }
-
-    externalRun = runDir !== dataDir && !isWithin(dataDir, runDir);
-  }
-
-  await assertInstallationIdle(purge ? dataDir : undefined);
+  await assertInstallationIdle();
 
   await confirm(
-    `Remove the agent program? ${purge ? `Delete all contents of dedicated data ${dataDir} and run ${runDir}, including tasks and additional files.` : `Retain state and tasks at ${dataDir}.`} Project/work files outside the listed directories and external manager configuration are retained.`,
+    [
+      `Remove the agent launcher and everything in ${unixInstallationLayout.directory}?`,
+      `Keeping data outside the program directory. Configured paths for ${installation.user}:`,
+      `  Data: ${dataDir}`,
+      `  Runtime: ${runDir}`,
+      "Check service and shell overrides separately. Reusing this data can restart tasks even offline.",
+    ].join("\n"),
     yes,
     signal,
   );
 
   enterCommitPhase();
-  const use = await acquireInstallationLocks(purge ? dataDir : undefined);
-
+  const use = await lockInstallation();
   const errors: unknown[] = [];
 
   try {
-    if (purge && externalRun) {
-      await rm(runDir, { recursive: true, force: true });
-    }
-
-    if (purge && use.stateLocked) {
-      // Keep the proper-lockfile directory until its release callback runs.
-      for (const entry of await readdir(dataDir)) {
-        if (entry !== "process.lock") {
-          await rm(join(dataDir, entry), { recursive: true, force: true });
-        }
-      }
-    }
-
-    if (purge) {
-      await rm(unixInstallationLayout.environmentFile, { force: true });
-    }
-
     await rm(unixInstallationLayout.launcherFile, { force: true });
     await rm(unixInstallationLayout.directory, { recursive: true, force: true });
     await rm(unixInstallationLayout.recordFile, { force: true });
-    if (purge) {
-      await rm(unixInstallationLayout.useFile);
-    }
   } catch (error) {
     errors.push(error);
 
     console.error(
-      `Uninstall is incomplete. Inspect ${unixInstallationLayout.directory}, ${unixInstallationLayout.launcherFile}, ${unixInstallationLayout.recordFile} and ${dataDir}.`,
+      `Uninstall is incomplete. Inspect ${unixInstallationLayout.directory}, ${unixInstallationLayout.launcherFile} and ${unixInstallationLayout.recordFile}.`,
     );
   } finally {
     await cleanup(errors, unixInstallationLayout.useFile, () => use.close());
-  }
-
-  if (!errors.length && purge) {
-    // The state lock is released by now; rmdir only, so data written since then is not deleted.
-    if (use.stateLocked) {
-      await cleanup(errors, dataDir, () => rmdir(dataDir));
-    }
-
-    // No product mutation may follow the removal of this management-lock pathname.
-    if (!errors.length) {
-      await cleanup(errors, unixInstallationLayout.managementFile, () =>
-        rm(unixInstallationLayout.managementFile),
-      );
-    }
   }
 
   if (errors.length) {
     throw failures("Uninstall did not complete", errors);
   }
 
-  if (purge) {
-    return "Uninstalled; dedicated data, env and installation locks removed.";
-  }
-
-  return `Uninstalled; state retained. External manager configuration was not changed. Application directory configuration was not removed: ${unixInstallationLayout.environmentFile}. Stable installation lock files were not removed: ${unixInstallationLayout.useFile}, ${unixInstallationLayout.managementFile}.`;
+  return [
+    "Uninstalled. Service configuration, server records and CLI credentials are unchanged.",
+    `Reinstalling reuses ${unixInstallationLayout.environmentFile}. For a fresh start, set new paths there.`,
+    "Before removing old directories, stop processes using them and check for mounts and unrelated files.",
+    `Installation locks remain at ${unixInstallationLayout.useFile} and ${unixInstallationLayout.managementFile}.`,
+  ].join("\n");
 }
 
 function parseMaintenanceArguments(
@@ -621,7 +528,7 @@ function parseMaintenanceArguments(
 ):
   | { action: "install"; user: string }
   | { action: "upgrade"; archive: string; yes: boolean }
-  | { action: "uninstall"; purge: boolean; yes: boolean } {
+  | { action: "uninstall"; yes: boolean } {
   if (action === "install") {
     const { values } = parseArgs({ args, options: { user: { type: "string" } } });
 
@@ -653,10 +560,10 @@ function parseMaintenanceArguments(
 
   const { values } = parseArgs({
     args,
-    options: { purge: { type: "boolean" }, yes: { type: "boolean" } },
+    options: { yes: { type: "boolean" } },
   });
 
-  return { action: "uninstall" as const, purge: !!values.purge, yes: !!values.yes };
+  return { action: "uninstall" as const, yes: !!values.yes };
 }
 
 export async function installCli(action: string, args: string[]) {
@@ -735,7 +642,6 @@ export async function installCli(action: string, args: string[]) {
       } else {
         completion = await uninstall({
           installation,
-          purge: options.purge,
           yes: options.yes,
           enterCommitPhase,
           signal: cancellation.signal,
