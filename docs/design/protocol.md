@@ -181,23 +181,23 @@ Web owner 在 `POST /api/credentials` 提交 `{id, name, deviceIds, expiresAt}`�
 控制消息的类型和字段见 `packages/shared/src/protocol/index.ts` 的 `AgentControlMessage` 与 `ServerControlMessage`。
 
 - `metadata.snapshot` 是完整快照，server 只接受同一连接中 `revision` 更大的快照。`tasks.snapshot` 同样按连接内递增的 `revision` 接受，每条连接的第一份直接替换；server 只保留白名单字段，见 [server 摘要](scheduled-tasks.md#server-摘要)。
-- `watch.set` 是所有浏览器正在查看的、该设备上的工作区的并集。
-- server 校验已知事件的字段，只转发白名单中的字段：`request.progress` 只发给发起请求的登录；`sessions.changed` 发给有该设备权限的浏览器；`workspace.changed`、`watch.status` 只发给正在查看该工作区的浏览器。`workspace.changed` 只指定工作区，统一触发该工作区的文件、Git 和仓库发现刷新。`rpc.result` 和 `request.progress` 先校验请求 ID，仅当请求属于当前控制连接时才校验并消费其余字段。需要校验的字段不合法时，server 以 1008 `invalid_control_message` 关闭连接；hello 完成后不认识的类型被忽略，hello 之前的其他消息则关闭连接。
+- `watch.set` 汇总所有浏览器在该设备上订阅的路径和仓库，详见[变化监听](files.md#变化监听)。
+- server 校验已知事件的字段，只转发白名单中的字段。[浏览器事件](#浏览器事件)列出各事件的接收者。`workspace.changed` 只指定工作区，统一触发该工作区的文件和 Git 刷新。`rpc.result` 和 `request.progress` 先校验请求 ID，仅当请求属于当前控制连接时才校验并消费其余字段。需要校验的字段不合法时，server 以 1008 `invalid_control_message` 关闭连接。hello 完成后不认识的类型被忽略，hello 之前的其他消息则关闭连接。
 - agent 收到不合法的消息时同样以 1008 `invalid_control_message` 关闭连接。
 
 ### 浏览器事件
 
-连接建立后，server 立即发送一次 `devices.changed`，再同步待处理终端报告。浏览器发送 `watch.set` 声明正在查看的设备和工作区，每次替换上一次的列表；发送 `notices.sync` 请求重新同步报告。浏览器还可发送 `ping`，server 回 `pong`。消息定义见 `BrowserControlMessage`。watch 目标数超过 server 的上限或发送其他消息时，server 以 1008 `invalid_event_message` 关闭连接。
+连接建立后，server 立即发送一次 `devices.changed`，再同步待处理终端报告。浏览器用 `watch.set` 替换本页的[监听列表](files.md#变化监听)，传空列表即可取消全部监听。发送 `notices.sync` 可以请求重新同步报告。浏览器还可发送 `ping`，server 回 `pong`。消息定义见 `BrowserControlMessage`。监听目标无效、数量超限或收到其他消息时，server 以 1008 `invalid_event_message` 关闭连接。
 
-| 事件                                            | 接收者                   |
-| ----------------------------------------------- | ------------------------ |
-| `devices.changed`（当前登录可见的完整设备列表） | 所有浏览器               |
-| `tasks.changed`、`sessions.changed`             | 有该设备权限的浏览器     |
-| `terminal.notice`、`notice.cleared`             | 有该设备权限的浏览器     |
-| `notices.reset`                                 | 正在同步报告的浏览器     |
-| `workspace.changed`、`watch.status`             | 正在查看该工作区的浏览器 |
-| `request.progress`                              | 发起请求的登录           |
-| `channel.failed`                                | 发起文件读取的登录       |
+| 事件                                            | 接收者                     |
+| ----------------------------------------------- | -------------------------- |
+| `devices.changed`（当前登录可见的完整设备列表） | 所有浏览器                 |
+| `tasks.changed`、`sessions.changed`             | 有该设备权限的浏览器       |
+| `terminal.notice`、`notice.cleared`             | 有该设备权限的浏览器       |
+| `notices.reset`                                 | 正在同步报告的浏览器       |
+| `workspace.changed`                             | 订阅该工作区内目标的浏览器 |
+| `request.progress`                              | 发起请求的登录             |
+| `channel.failed`                                | 发起文件读取的登录         |
 
 重连和页面恢复时同步尚待处理的终端报告，其他断线期间的事件不补发。
 

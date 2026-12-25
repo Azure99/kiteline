@@ -219,9 +219,6 @@ export const en = {
     expandNamed: "Expand {{name}}",
     collapseNamed: "Collapse {{name}}",
     actionsNamed: "Actions for {{name}}",
-    watchLimited: "Live updates limited",
-    watchDetails: "Details",
-    watchUnavailable: "Directory watching is unavailable",
   },
   auth: {
     newSetupToken: "Get a new setup token",

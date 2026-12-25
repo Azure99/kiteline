@@ -4,17 +4,13 @@ import { useServerVersion } from "../lib/release";
 import { useBrowserConnection } from "./use-device-connection-status";
 import { browserConnection, type BrowserConnectionSnapshot } from "../lib/browser-connection";
 
-export function useBrowserControlConnection(
-  authenticated: boolean,
-  deviceId: string | undefined,
-  workspaceId: string | undefined,
-): { devices: Device[]; loaded: boolean; status: BrowserConnectionSnapshot["status"] } {
+export function useBrowserControlConnection(authenticated: boolean): {
+  devices: Device[];
+  loaded: boolean;
+  status: BrowserConnectionSnapshot["status"];
+} {
   const serverVersion = useServerVersion();
   const { devices, status } = useBrowserConnection();
-
-  useEffect(() => {
-    browserConnection.watch(deviceId && workspaceId ? [{ deviceId, workspaceId }] : []);
-  }, [deviceId, workspaceId]);
 
   useEffect(() => {
     if (!authenticated) {

@@ -8,11 +8,12 @@
 
 - `repos.discover`（`packages/agent/src/git/repos.ts`）从工作区根目录开始深度优先遍历。目录下存在 `.git`（目录或 gitfile），或同时存在 `HEAD` 文件和 `objects` 目录（裸仓库）时，agent 用 `git rev-parse` 取得 `--show-toplevel`、`--git-dir` 和 `--git-common-dir`。
 - 找到仓库后继续向下遍历，嵌套仓库、已初始化的子模块和工作区内的 linked worktree 都作为独立仓库发现。遍历跳过 `.git` 本身；大小写不同的 `.git` 变体只有与 `.git` 是同一对象时才跳过。
-- 扫描不进入符号链接，也不使用 ignore 规则或变化监听的排除列表，`node_modules` 等目录同样会被扫描。
+- 扫描不进入符号链接。为减少反复扫描依赖目录的开销，扫描跳过名为 `node_modules` 的子目录。其他被 Git 忽略的目录仍可能包含工作树，因此扫描不使用 ignore 规则。
 - 仓库根目录在工作区之外时不被采用。工作区是外部仓库的子目录时，父仓库不会成为操作对象；linked worktree 只有位于工作区内才会被发现，它的 gitDir 和 commonDir 可以在工作区外。
 - 无法读取的目录、无效的 gitfile 和名称不是 UTF-8 的目录作为 `issues` 单独返回，扫描继续。
 - 裸仓库标记为 `available: false`，不进入其子目录，对它的读写返回 `unsupported`。
-- 每次扫描受目录数 `discoveryDirectories`、时长 `discoverySlice` 和结果大小 `resultBytes` 限制，常量在 `packages/agent/src/limits.ts`。本文的“结果上限”都指 `resultBytes`。未完成时返回 `scanCursor`，下一次调用从同一位置继续；只有 `complete` 为 true 才表示扫描完成。浏览器完整首次扫描继续消费带游标的 issue 页，并保留同轮各页的问题；从首页重建时清除前轮问题。扫描游标与目录列表共用游标名额和存活期限（见[文件](files.md#路径与列表)），过期后返回 `conflict`，浏览器从根目录重新扫描。
+- 每次扫描受目录数 `discoveryDirectories`、时长 `discoverySlice` 和结果大小 `resultBytes` 限制，常量在 `packages/agent/src/limits.ts`。本文的“结果上限”都指 `resultBytes`。未完成时返回 `scanCursor`，下一次调用从同一位置继续。只有 `complete` 为 true 才表示扫描完成。首次扫描会读完所有页，保留同轮各页的问题，从首页重建时清除前轮问题。
+- 扫描和[变化监听](files.md#变化监听)各自独立。监听名单可能来自另一个页面，也可能早于或晚于扫描请求到达。切换工作区时，原页面按[分页与游标](files.md#分页与游标)的规则取消读取并归还游标。游标过期时 agent 返回 `conflict`，浏览器从根目录重新扫描。
 - 当前工作区的 Git 状态对象持有发现结果和按仓库的变化列表，离开工作区时销毁；Git 面板和 diff 通过它安排先发现后读取。页面内存按工作区保留最近一次完整发现（不含游标），连同事件连接代次和设备的连接时间。回到工作区且只显示文件树时，两项身份均未变化才采用；未完成的新扫描不替换此前完整结果。设备离线后不再采用保留结果；页面刷新、退出登录会清除页面内存。发现快照失效时，状态对象同步禁用依赖读取；重新接纳对应仓库后才启用，不等待 React 重新渲染。普通重扫和单次失败保留当前有效的仓库确认；部分页暂未再次出现不等于仓库消失，扫描完成后才撤销本轮未找到的仓库。离线保留旧列表供展示。
 - 发现时机归 [`use-repos.ts`](../../packages/web/src/git/use-repos.ts)，页面首连规则见[读取控制器](protocol.md#websocket-连接)。
 - 文件树和 Git 面板订阅所选仓库的同一份状态；文件树只采用完整一页结果，投影规则见 [`file-tree-status.ts`](../../packages/web/src/git/file-tree-status.ts)。自动触发的启动时刻由读取所有者安排，手动、翻页、写后和恢复的补读继续立即运行。
@@ -20,7 +21,8 @@
 ### 仓库身份与路径
 
 - `repoId = SHA-256(rootPath, gitDir, commonDir, 三者的 dev 和 ino)`。每个工作树有自己的 repoId，linked worktree 不与主工作树合并。
-- agent 只接受自己发现过、且仍属于设备配置中某个工作区的 repoId，其他返回 `not_found`。仓库登记与浏览器的监听范围分开：离开工作区关闭扫描游标和文件监听，已发现的仓库登记仍保留，供同连接上的页面发现结果复用。完整重扫撤销该工作区未再找到的仓库；删除工作区后立即拒绝访问，下次更新监听范围时清理登记；设备控制连接中断时清空全部登记。每次读写前 agent 重新解析仓库：身份不同返回 `conflict`，仓库已不可用返回 `not_found`。目录被移动或 gitfile 损坏后，旧 repoId 不会指向新位置。
+- agent 只接受自己发现过、且仍属于设备配置中某个工作区的 repoId，其他返回 `not_found`。每次读写前，agent 按请求指定的工作区重新解析仓库。身份不同返回 `conflict`，仓库已不可用返回 `not_found`。目录被移动或 gitfile 损坏后，旧 repoId 不会指向新位置。
+- 同一仓库在不同工作区的相对路径可能不同。agent 按工作区登记仓库，离开后仍保留登记，供同一连接上的页面复用。完整重扫只替换该工作区的登记。删除工作区会清除它的登记并关闭其扫描游标。设备控制连接中断时清空全部登记和游标。
 - Git 条目的 `path` 和 `oldPath` 相对仓库根目录，文件工具的路径相对工作区根目录。浏览器打开文件时用 `Repo.path` 拼接，例如仓库 `services/api` 中的 `src/app.ts` 在文件工具中是 `services/api/src/app.ts`。
 
 ### Git 进程
@@ -174,6 +176,6 @@ Linux 和 macOS 上，写操作在 Git 主进程退出时结束；hook 启动的
 
 ## 自动刷新
 
-- 事件的产生和浏览器的刷新节奏见[变化监听](files.md#变化监听)。工作树和 Git 元数据的变化都会产生 `workspace.changed`，agent 自己的 Git 写操作结束时立即发送。
+- 事件的产生和浏览器的刷新节奏见[变化监听](files.md#变化监听)。正在观察的路径和 Git 元数据的变化都会产生 `workspace.changed`，agent 自己的 Git 写操作结束时立即发送。
 - 状态视图在收到刷新时于当前 offset 重新读取（见[翻页](#翻页)）。
 - 自己发起的写操作结束后（无论结果如何），浏览器立即重读状态。写操作结果未确认时，刷新后显示的 HEAD、index 和 refs 就是判断依据。

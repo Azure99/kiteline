@@ -217,9 +217,6 @@ export const zhCN = {
     expandNamed: "展开 {{name}}",
     collapseNamed: "收起 {{name}}",
     actionsNamed: "{{name}} 操作",
-    watchLimited: "自动更新受限",
-    watchDetails: "详情",
-    watchUnavailable: "目录监听不可用",
   },
   auth: {
     newSetupToken: "获取新的初始化凭据",

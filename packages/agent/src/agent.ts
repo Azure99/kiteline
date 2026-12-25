@@ -12,6 +12,7 @@ import {
   integer,
   limits,
   optionalString,
+  parseWatchTarget,
   record,
   isRpcMethod,
   rpcTraits,
@@ -166,13 +167,13 @@ export class Agent {
       }
     });
 
-    this.watches = new WorkspaceWatches((event) => this.sendEvent(event));
+    this.repos = new Repositories(this.metadata, this.cursorBudget, () =>
+      this.watches.syncSubscriptions(),
+    );
 
-    this.repos = new Repositories(this.metadata, this.cursorBudget, {
-      observed: (workspaceId, repo) => this.watches.repo(workspaceId, repo),
-      complete: (workspaceId, ids) => this.watches.reposComplete(workspaceId, ids),
-    });
-
+    this.watches = new WorkspaceWatches(this.metadata, this.repos, (event) =>
+      this.sendEvent(event),
+    );
     this.gitWrites = new GitWriteQueue(this.repos);
     this.temporaryFiles = new TemporaryFiles(config.dataDir);
     this.files = new Files(this.metadata, this.directories, this.notifyWritten);
@@ -467,19 +468,11 @@ export class Agent {
         request.controller.abort(new AppError("cancelled", "Operation cancelled"));
       }
     } else if (message.type === "watch.set") {
-      if (!Array.isArray(message.workspaceIds)) {
+      if (!Array.isArray(message.targets)) {
         throw new AppError("invalid_argument", "Invalid watches");
       }
 
-      const ids = new Set(message.workspaceIds.map((id) => string(id)));
-      const workspaces = this.metadata.value.workspaces.filter((item) => ids.has(item.id));
-
-      void this.repos.retain({
-        registeredWorkspaceIds: new Set(this.metadata.value.workspaces.map((item) => item.id)),
-        watchedWorkspaceIds: new Set(workspaces.map((workspace) => workspace.id)),
-      });
-
-      this.watches.set(workspaces);
+      this.watches.set(message.targets.map(parseWatchTarget));
     }
   }
 
@@ -692,11 +685,15 @@ export class Agent {
       case "workspaces.remove": {
         const id = string(params.workspaceId);
 
-        return this.metadata.remove(
+        const result: RpcResult<typeof method> = await this.metadata.remove(
           id,
           () => this.sessions.list(id).sessions.length > 0,
           signal,
-        ) satisfies Promise<RpcResult<typeof method>>;
+        );
+
+        await this.repos.forgetWorkspace(id);
+
+        return result;
       }
 
       case "settings.update":

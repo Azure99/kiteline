@@ -1,3 +1,4 @@
+import { parseWatchTarget, type BrowserWatchTarget } from "@kiteline/shared/protocol";
 import type { BrowserControlMessage, BrowserEvent, Device } from "@kiteline/shared/protocol";
 import { versionedPath } from "@kiteline/shared/protocol/client";
 import { api } from "./api";
@@ -61,7 +62,7 @@ export class BrowserConnection {
   private waiting?: ReturnType<typeof setTimeout>;
   private reconnect?: ReturnType<typeof setTimeout>;
   private interval?: ReturnType<typeof setInterval>;
-  private targets: Extract<BrowserControlMessage, { type: "watch.set" }>["targets"] = [];
+  private targets = new Set<BrowserWatchTarget>();
   private listeners = new Set<() => void>();
   private terminals = new Set<TerminalConnectionObserver>();
   private state: BrowserConnectionSnapshot = {
@@ -101,12 +102,35 @@ export class BrowserConnection {
     void this.connect();
   }
 
-  watch(targets: typeof this.targets): void {
-    this.targets = targets;
-    this.send({ type: "watch.set", targets });
+  watch(target: BrowserWatchTarget): () => void {
+    let registration: BrowserWatchTarget;
+
+    try {
+      registration = { deviceId: target.deviceId, ...parseWatchTarget(target) };
+    } catch (error) {
+      // A bad folder in a URL must not make the event connection fail on every reconnect.
+      console.error("Workspace watch:", error);
+
+      return () => {};
+    }
+
+    this.targets.add(registration);
+    this.sendWatches();
+
+    return () => {
+      this.targets.delete(registration);
+      this.sendWatches();
+    };
+  }
+
+  private sendWatches(): void {
+    if (this.socket) {
+      this.send({ type: "watch.set", targets: this.options.visible() ? [...this.targets] : [] });
+    }
   }
 
   probeAndSyncNotices(): void {
+    this.sendWatches();
     if (!this.options.visible()) {
       return;
     }
@@ -189,7 +213,7 @@ export class BrowserConnection {
             : (this.state.connectionGeneration ?? 0) + 1,
         });
 
-        this.send({ type: "watch.set", targets: this.targets });
+        this.sendWatches();
         this.options.opened({ initial });
         if (this.options.visible()) {
           this.probe();

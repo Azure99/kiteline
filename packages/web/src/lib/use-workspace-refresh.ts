@@ -1,44 +1,46 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
+import type { WorkspaceTarget } from "./navigation";
+import { browserConnection } from "./browser-connection";
 import { watchWorkspaceChanges } from "./workspace-refresh";
 import type { ReadHandle } from "./read-controller";
 
-export function useWorkspaceChanges(
-  deviceId: string,
-  workspaceId: string,
-  active: boolean,
-  handle: Pick<ReadHandle, "queueRefresh">,
-): void {
+export function useWorkspaceChanges({
+  deviceId,
+  workspaceId,
+  repoId,
+  path,
+  active,
+  handle,
+}: WorkspaceTarget & {
+  repoId?: string;
+  path?: string;
+  active: boolean;
+  handle: Pick<ReadHandle, "queueRefresh">;
+}): void {
   useEffect(() => {
     if (!active) {
       return;
     }
 
-    return watchWorkspaceChanges({ deviceId, workspaceId, invalidate: handle.queueRefresh });
-  }, [deviceId, workspaceId, active, handle]);
-}
+    if (repoId !== undefined) {
+      return browserConnection.watch({ deviceId, workspaceId, repoId, path });
+    }
 
-export function useWatchStatus(deviceId: string, workspaceId: string) {
-  const [reason, setReason] = useState<string>();
+    if (path !== undefined) {
+      return browserConnection.watch({ deviceId, workspaceId, path });
+    }
+  }, [deviceId, workspaceId, repoId, path, active]);
 
+  // Browsing into another folder must not discard pending or periodic tree refreshes.
   useEffect(() => {
-    setReason(undefined);
+    if (!active) {
+      return;
+    }
 
-    const event = (event: WindowEventMap["kiteline:event"]) => {
-      const value = event.detail;
-
-      if (
-        value.type === "watch.status" &&
-        value.deviceId === deviceId &&
-        value.workspaceId === workspaceId
-      ) {
-        setReason(value.status === "degraded" ? (value.reason ?? "") : undefined);
-      }
-    };
-
-    window.addEventListener("kiteline:event", event);
-
-    return () => window.removeEventListener("kiteline:event", event);
-  }, [deviceId, workspaceId]);
-
-  return reason;
+    return watchWorkspaceChanges({
+      deviceId,
+      workspaceId,
+      invalidate: handle.queueRefresh,
+    });
+  }, [deviceId, workspaceId, active, handle]);
 }

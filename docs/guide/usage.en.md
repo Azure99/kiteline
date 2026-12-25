@@ -182,7 +182,7 @@ The Files sidebar browses the current workspace, with paths relative to its dire
 
 Handle names that are not valid UTF-8, FIFOs, sockets and device nodes in a terminal. Windows reparse points unsupported by the workbench remain listed as “Unsupported type” and cannot be operated on.
 
-The list refreshes automatically when other programs change files, and periodically while the page is visible. During refresh, the current file adopts the disk version if it has no unsaved content; otherwise, the draft stays and indicates that the disk changed. Adopting different text clears the previous undo and redo history. If the device cannot watch directory changes, "Live updates limited" appears; periodic refresh remains available.
+The open file and its Git status update automatically. Changes to other files may take until the next periodic refresh to appear. During refresh, the current file adopts the disk version if it has no unsaved content; otherwise, the draft stays and indicates that the disk changed. Adopting different text clears the previous undo and redo history.
 
 ### Open and edit
 
@@ -290,7 +290,7 @@ Git uses the device's Git installation and the project user's Git configuration,
 
 ### Discover and switch repositories
 
-Git scans the workspace directory and all subdirectories, listing repositories including initialized submodules and linked worktrees within the workspace (marked `worktree`). Repositories outside the workspace are not used. If the workspace is only a subdirectory of a repository, it shows "No Git repositories found"; add the repository root as a workspace.
+Git scans the workspace directory and its subdirectories, skipping `node_modules`. The list includes initialized submodules and linked worktrees within the workspace (marked `worktree`). Repositories outside the workspace are not used. If the workspace is only a subdirectory of a repository, it shows "No Git repositories found"; add the repository root as a workspace.
 
 With several repositories, switch by path in the repository menu. If "Repository scan incomplete" appears, click "Continue scan"; resolve read errors or continue an incomplete scan before deciding that a repository is missing. Bare repositories are not supported.
 

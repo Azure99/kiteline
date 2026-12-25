@@ -1012,6 +1012,7 @@ test.each([
 
 test("an unfinished newer round preserves the last complete discovery for a return to files", async () => {
   const memory: WorkspaceDiscoveryMemory = {};
+  const released = deferred<RpcRequest>();
 
   const connection: DiscoveryConnection = {
     generation: 0,
@@ -1029,6 +1030,7 @@ test("an unfinished newer round preserves the last complete discovery for a retu
   await serveRpc(
     (request, response) => {
       if (request.method === "cursors.release") {
+        released.resolve(request);
         succeed(response, request, {});
 
         return;
@@ -1064,6 +1066,11 @@ test("an unfinished newer round preserves the last complete discovery for a retu
       await original.discovery.refresh();
       expect(original.view().scan?.complete).toBe(false);
       original.dispose();
+
+      expect((await released.promise).params).toEqual({
+        kind: "repo",
+        id: "unfinished-later-round",
+      });
 
       const returned = new WorkspaceGitState(target.deviceId, target.workspaceId, {
         controller,

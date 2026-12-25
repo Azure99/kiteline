@@ -228,7 +228,7 @@ export function Workbench({
   );
 
   const displayState = useDeviceDisplayStates();
-  const control = useBrowserControlConnection(authenticated, route.deviceId, route.workspaceId);
+  const control = useBrowserControlConnection(authenticated);
   const { devices, loaded: devicesLoaded, status: connectionStatus } = control;
 
   useEffect(() => {

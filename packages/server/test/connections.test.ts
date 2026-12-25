@@ -155,7 +155,7 @@ test("subscribed workspace events and request progress retain their defined fiel
   browser.send(
     JSON.stringify({
       type: "watch.set",
-      targets: [{ deviceId: peer.deviceId, workspaceId: "work" }],
+      targets: [{ deviceId: peer.deviceId, workspaceId: "work", path: "." }],
     }),
   );
 
@@ -164,8 +164,8 @@ test("subscribed workspace events and request progress retain their defined fiel
       peer.messages.some(
         (message) =>
           message.type === "watch.set" &&
-          Array.isArray(message.workspaceIds) &&
-          message.workspaceIds.includes("work"),
+          Array.isArray(message.targets) &&
+          message.targets.some((target) => target.workspaceId === "work"),
       ),
     )
     .toBe(true);
@@ -186,8 +186,6 @@ test("subscribed workspace events and request progress retain their defined fiel
     },
     { type: "workspace.changed", workspaceId: "work" },
     { type: "sessions.changed", workspaceId: "work" },
-    { type: "watch.status", workspaceId: "work", status: "degraded", reason: "" },
-    { type: "watch.status", workspaceId: "work", status: "normal" },
   ];
 
   for (const event of events) {
@@ -207,6 +205,22 @@ test("subscribed workspace events and request progress retain their defined fiel
   );
 
   await expect(pending).resolves.toMatchObject({ outcome: "succeeded" });
+
+  browser.send(JSON.stringify({ type: "watch.set", targets: [] }));
+  await expect.poll(() => peer.messages.at(-1)).toEqual({ type: "watch.set", targets: [] });
+
+  const closeReason = new Promise<string>((resolve) => {
+    browser.addEventListener("close", (event) => resolve(event.reason), { once: true });
+  });
+
+  browser.send(
+    JSON.stringify({
+      type: "watch.set",
+      targets: [{ deviceId: peer.deviceId, workspaceId: "work" }],
+    }),
+  );
+
+  await expect(closeReason).resolves.toBe("invalid_event_message");
 });
 
 const malformedRequestMessages = [
@@ -817,7 +831,6 @@ test("session changes and reports reach permitted devices without subscribing to
     for (const event of [
       { type: "sessions.changed", workspaceId: "work" },
       { type: "workspace.changed", workspaceId: "work" },
-      { type: "watch.status", workspaceId: "work", status: "normal" },
     ]) {
       peer.socket.send(JSON.stringify({ ...event, deviceId: "spoofed", diagnostic: "local" }));
     }
@@ -859,15 +872,11 @@ test("session changes and reports reach permitted devices without subscribing to
       { type: "sessions.changed", deviceId: peers[i]!.deviceId, workspaceId: "work" },
     ]);
 
-    expect(
-      received[i]!.filter((event) =>
-        ["workspace.changed", "watch.status"].includes(String(event.type)),
-      ),
-    ).toEqual([]);
+    expect(received[i]!.filter((event) => event.type === "workspace.changed")).toEqual([]);
 
     expect(
       peers[i]!.messages.filter((message) => message.type === "watch.set").every(
-        (message) => (message.workspaceIds as string[]).length === 0,
+        (message) => Array.isArray(message.targets) && message.targets.length === 0,
       ),
     ).toBe(true);
   }

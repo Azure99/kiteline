@@ -72,7 +72,7 @@ export function BranchesView({
     },
   }));
 
-  useWorkspaceChanges(deviceId, workspaceId, active, handle);
+  useWorkspaceChanges({ deviceId, workspaceId, repoId, active, handle });
 
   function emptyBranchMessage(): string {
     if (busy) {

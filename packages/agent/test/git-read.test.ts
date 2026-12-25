@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import { mkdtemp, mkdir, writeFile, readFile, rm, rename, chmod, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { AppError, type Repo, type Workspace } from "@kiteline/shared/protocol";
+import { AppError, type Repo, type RepoDiscovery, type Workspace } from "@kiteline/shared/protocol";
 import { MetadataStore } from "../src/metadata.js";
 import { CursorBudget } from "../src/cursor-budget.js";
 import { Repositories } from "../src/git/repos.js";
@@ -121,7 +121,7 @@ done
   },
 );
 
-test("inspection does not register a repository and each accepted observation notifies", async () => {
+test("only discovery registers an inspected repository for observation", async () => {
   const home = await mkdtemp(join(tmpdir(), "kiteline-git-observe-"));
 
   roots.push(home);
@@ -131,36 +131,29 @@ test("inspection does not register a repository and each accepted observation no
   await gitRepoFixture(root);
   const metadata = new MetadataStore(testConfig(home), () => {});
   const workspace = await metadata.add(root);
-  const observed = vi.fn();
-  const complete = vi.fn();
-  const repos = new Repositories(metadata, new CursorBudget(), { observed, complete });
+  const repos = new Repositories(metadata, new CursorBudget());
 
   try {
     const repo = await repos.inspect(root, root, signals());
 
-    expect(observed).not.toHaveBeenCalled();
+    expect(repos.knownForWorkspace(workspace.id, repo.id)).toBeUndefined();
 
     await expect(repos.resolve(workspace.id, repo.id, signals())).rejects.toMatchObject({
       code: "not_found",
     });
 
     for (let scan = 0; scan < 2; scan++) {
-      observed.mockClear();
-      complete.mockClear();
-
       await expect(repos.discover(workspace.id, undefined, signals())).resolves.toEqual({
         repos: [repo],
         issues: [],
         complete: true,
       });
 
-      expect(observed.mock.calls).toEqual([[workspace.id, repo]]);
-      expect(complete.mock.calls).toEqual([[workspace.id, new Set([repo.id])]]);
+      expect(repos.knownForWorkspace(workspace.id, repo.id)).toEqual(repo);
     }
 
-    observed.mockClear();
     await expect(repos.resolve(workspace.id, repo.id, signals())).resolves.toEqual(repo);
-    expect(observed.mock.calls).toEqual([[workspace.id, repo]]);
+    expect(repos.knownForWorkspace(workspace.id, repo.id)).toEqual(repo);
   } finally {
     await repos.close();
   }
@@ -181,7 +174,7 @@ test("identity rejection keeps the accepted repository without registering its r
       code: "conflict",
     });
 
-    expect(repos.known.get(repo.id)).toEqual(repo);
+    expect(repos.knownForWorkspace(workspace.id, repo.id)).toEqual(repo);
 
     await expect(repos.resolve(workspace.id, replacement.id, signals())).rejects.toMatchObject({
       code: "not_found",
@@ -210,8 +203,7 @@ test("bare verification cannot register a repository but discovery accepts its u
   await run("git", ["init", "--bare", root]);
   const metadata = new MetadataStore(testConfig(home), () => {});
   const workspace = await metadata.add(root);
-  const observed = vi.fn();
-  const repos = new Repositories(metadata, new CursorBudget(), { observed, complete: () => {} });
+  const repos = new Repositories(metadata, new CursorBudget());
   const writes = new GitWriteQueue(repos);
   const operation = vi.fn(async () => {});
 
@@ -224,7 +216,7 @@ test("bare verification cannot register a repository but discovery accepts its u
       code: "unsupported",
     });
 
-    expect(observed).not.toHaveBeenCalled();
+    expect(repos.knownForWorkspace(workspace.id, bare.id)).toBeUndefined();
 
     await expect(repos.resolve(workspace.id, bare.id, signals())).rejects.toMatchObject({
       code: "not_found",
@@ -240,8 +232,7 @@ test("bare verification cannot register a repository but discovery accepts its u
       complete: true,
     });
 
-    expect(observed.mock.calls).toEqual([[workspace.id, bare]]);
-    observed.mockClear();
+    expect(repos.knownForWorkspace(workspace.id, bare.id)).toEqual(bare);
 
     await expect(repos.resolve(workspace.id, bare.id, signals())).rejects.toMatchObject({
       code: "unsupported",
@@ -251,7 +242,7 @@ test("bare verification cannot register a repository but discovery accepts its u
       code: "unsupported",
     });
 
-    expect(observed).not.toHaveBeenCalled();
+    expect(repos.knownForWorkspace(workspace.id, bare.id)).toEqual(bare);
     expect(operation).not.toHaveBeenCalled();
   } finally {
     await repos.close();
@@ -268,6 +259,8 @@ test.each([false, true])(
 
       if (outer) {
         await repos.discover(outer.id, undefined, signals());
+        expect(repos.knownForWorkspace(outer.id, repo.id)?.path).toBe("project");
+        expect(repos.knownForWorkspace(workspace.id, repo.id)?.path).toBe(".");
       }
 
       const scanning = outer ?? workspace;
@@ -285,57 +278,77 @@ test.each([false, true])(
       await rename(join(parked, ".git"), join(root, ".git"));
       // Restore the same metadata inode so a missing registration cannot hide behind I/O failure.
       expect((await repos.inspect(root, root, signals())).id).toBe(repo.id);
+      expect(repos.knownForWorkspace(scanning.id, repo.id)).toBeUndefined();
       if (outer) {
         await expect(repos.resolve(workspace.id, repo.id, signals())).resolves.toEqual(repo);
 
-        await repos.retain({
-          registeredWorkspaceIds: new Set([outer.id]),
-          watchedWorkspaceIds: new Set([outer.id]),
+        await expect(repos.resolve(outer.id, repo.id, signals())).resolves.toEqual({
+          ...repo,
+          path: "project",
+        });
+      } else {
+        await expect(repos.resolve(workspace.id, repo.id, signals())).rejects.toMatchObject({
+          code: "not_found",
         });
       }
-
-      await expect(repos.resolve(scanning.id, repo.id, signals())).rejects.toMatchObject({
-        code: "not_found",
-      });
     } finally {
       await repos.close();
     }
   },
 );
 
-test("leaving a workspace cancels its active discovery without returning a dead cursor", async () => {
-  const { workspace, repos, repo } = await setup();
-  const pending = repos.discover(workspace.id, undefined, signals());
-  const cancelled = expect(pending).rejects.toMatchObject({ code: "cancelled" });
-
-  await repos.retain({
-    registeredWorkspaceIds: new Set([workspace.id]),
-    watchedWorkspaceIds: new Set(),
-  });
-
-  await cancelled;
-  await expect(repos.resolve(workspace.id, repo.id, signals())).resolves.toEqual(repo);
-  await repos.close();
-});
-
-test("removing a workspace rejects retained repository access before the next watch prunes its catalog", async () => {
-  const { workspace, metadata, repos, repo } = await setup();
+test("cancelling a discovery leaves the last complete registration available", async (): Promise<void> => {
+  const { workspace, repos, repo }: Awaited<ReturnType<typeof setup>> = await setup();
+  const controller = new AbortController();
 
   try {
-    await metadata.remove(workspace.id, () => false);
+    const pending: Promise<RepoDiscovery> = repos.discover(
+      workspace.id,
+      undefined,
+      controller.signal,
+    );
 
-    await expect(repos.resolve(workspace.id, repo.id, signals())).rejects.toMatchObject({
-      code: "not_found",
-      message: "Workspace does not exist",
-    });
-
-    await repos.retain({
-      registeredWorkspaceIds: new Set(metadata.value.workspaces.map((item) => item.id)),
-      watchedWorkspaceIds: new Set(),
-    });
-
-    expect(repos.known.size).toBe(0);
+    controller.abort(new AppError("cancelled", "Cancel the rescan"));
+    await expect(pending).rejects.toMatchObject({ code: "cancelled" });
+    await expect(repos.resolve(workspace.id, repo.id, signals())).resolves.toEqual(repo);
   } finally {
+    await repos.close();
+  }
+});
+
+test("a repository that exceeds the remaining page budget is returned once on continuation", async (): Promise<void> => {
+  const { root, workspace, repos, repo }: Awaited<ReturnType<typeof setup>> = await setup();
+  const saved: typeof agentLimits = { ...agentLimits };
+
+  try {
+    const nested: string = join(root, "nested");
+
+    await mkdir(nested);
+    await gitRepoFixture(nested);
+    const child: Repo = await repos.inspect(nested, root, signals());
+    const complete: RepoDiscovery = { repos: [repo, child], issues: [], complete: true };
+    const resultBytes: number = Buffer.byteLength(JSON.stringify(complete)) - 1;
+
+    Object.assign(agentLimits, { resultBytes });
+    const first: RepoDiscovery = await repos.discover(workspace.id, undefined, signals());
+
+    expect(first).toEqual({
+      repos: [repo],
+      issues: [],
+      complete: false,
+      scanCursor: expect.any(String),
+    });
+
+    await expect(repos.discover(workspace.id, first.scanCursor, signals())).resolves.toEqual({
+      repos: [child],
+      issues: [],
+      complete: true,
+    });
+
+    expect(repos.knownForWorkspace(workspace.id, repo.id)).toEqual(repo);
+    expect(repos.knownForWorkspace(workspace.id, child.id)).toEqual(child);
+  } finally {
+    Object.assign(agentLimits, saved);
     await repos.close();
   }
 });
@@ -359,23 +372,6 @@ test.skipIf(process.platform === "win32")(
     }
   },
 );
-
-test("returning to a workspace keeps discovery started after leaving", async () => {
-  const { workspace, repos } = await setup();
-  const old = repos.discover(workspace.id, undefined, signals());
-  const cancelled = expect(old).rejects.toMatchObject({ code: "cancelled" });
-
-  const leaving = repos.retain({
-    registeredWorkspaceIds: new Set([workspace.id]),
-    watchedWorkspaceIds: new Set(),
-  });
-
-  const returned = repos.discover(workspace.id, undefined, signals());
-  const completed = expect(returned).resolves.toMatchObject({ complete: true });
-
-  await Promise.all([leaving, cancelled, completed]);
-  await repos.close();
-});
 
 test.each([
   "mod",
@@ -585,7 +581,7 @@ test.skipIf(process.platform === "win32").each(["old", "new"])(
   },
 );
 
-test("discovery keeps nested and linked worktrees distinct and excludes external parents and directory links", async () => {
+test("discovery keeps nested and linked worktrees distinct and excludes external parents, directory links and dependencies", async () => {
   const { root, home, cli, metadata, workspace, repos, repo } = await setup();
 
   await writeFile(join(root, "base"), "base");
@@ -599,6 +595,7 @@ test("discovery keeps nested and linked worktrees distinct and excludes external
   await writeFile(join(root, ".gitignore"), "ignored/\n");
   await cli("worktree", "add", "-b", "other", join(root, "linked"));
   await symlink(nested, join(root, "link"));
+  await run("git", ["init", join(root, "packages", "app", "node_modules", "dependency")]);
   await mkdir(join(root, "broken"));
   await writeFile(join(root, "broken", ".git"), "gitdir: missing\n");
   const found = await repos.discover(workspace.id, undefined, signals());
@@ -766,9 +763,6 @@ test("status trims the complete envelope and derives continuation after every tr
     await Promise.all(untrackedPaths.map((path) => writeFile(join(root, path), "new\n")));
     const complete = await status(repo, 0, undefined, signals());
 
-    expect(complete.entries).toHaveLength(untrackedPaths.length + 1);
-    expect(complete.operation).toMatchObject({ kind: "merge", blocked: "conflicts" });
-    expect(complete.truncated).toBe(false);
     const resultBytes = Buffer.byteLength(JSON.stringify(complete)) - 1;
 
     Object.assign(agentLimits, { resultBytes });

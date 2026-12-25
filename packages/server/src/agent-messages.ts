@@ -25,22 +25,7 @@ export function parseWorkspaceEvent(
   type: WorkspaceEvent["type"],
   message: Record<string, unknown>,
 ): WorkspaceEvent {
-  const workspaceId = string(message.workspaceId);
-
-  if (type === "workspace.changed" || type === "sessions.changed") {
-    return { type, workspaceId };
-  }
-
-  const { status, reason } = message;
-
-  if (
-    (status !== "normal" && status !== "degraded") ||
-    (reason !== undefined && typeof reason !== "string")
-  ) {
-    throw new AppError("invalid_argument", "Invalid workspace watch status");
-  }
-
-  return { type, workspaceId, status, reason };
+  return { type, workspaceId: string(message.workspaceId) };
 }
 
 export function parseRequestProgress(message: Record<string, unknown>): FileProgress {

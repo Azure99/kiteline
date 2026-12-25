@@ -212,12 +212,8 @@ HTML 预览直接以当前稿件构造 `srcdoc`，只授予 iframe `sandbox="all
 
 ## 变化监听
 
-- 浏览器通过事件 WebSocket 的 `watch.set` 声明正在使用的设备和工作区。server 汇总所有浏览器的目标，按设备下发，agent 只监听其中仍登记的工作区。监听实现位于 `packages/agent/src/watch-roots.ts`，不跟随符号链接，默认不轮询。
-- 工作树监听排除 `packages/agent/src/watch-roots.ts` 的 `excluded` 目录、`.git` 内部，以及工作区内已发现仓库的 gitDir 和 commonDir。根目录初始缺失或被同名新目录替换后，监听会跟随新目录。被排除的目录仍可浏览，只靠定时刷新更新。
-- Git 元数据监听覆盖每个已发现仓库的 gitDir 和 commonDir，只看顶层文件和 `gitTrees` 指定的状态目录，不看 `objects/`。
-- 路径事件通知原监听目标，并传播给根目录位于该事件路径之内的活动工作区及 Git 元数据监听。
-- 文件系统事件按 `watchDebounce` 合并为 `workspace.changed`，通知文件、Git 和仓库发现刷新，不带文件内容。agent 自己完成写操作时立即发送事件。
-- 全部监听就绪后 agent 发送 `watch.status` 为 `normal`，表示监听已就绪，不保证文件系统事件完整。监听报错时为 `degraded` 并附原因，一般错误不关闭已建立的其他监听。Linux 达到[监听预算](../guide/reference.md#文件)或系统 inotify 配额时，释放受影响工作区的树监听和未被健康工作区共享的 Git 元数据监听；重新订阅后恢复，关闭和交接时可短暂超额。Linux worker 异常退出也报告 `degraded`，下次订阅变化时重新建立。
+- 浏览器用 `watch.set` 订阅可见文件、目录与仓库。每个工作区内的目标至少指定 `path` 或 `repoId` 之一。路径相对工作区，带仓库 ID 时相对仓库根。agent 只从已登记的工作区和已发现的仓库解析路径。
+- [设备上的路径观察](../../packages/agent/src/watches.ts)覆盖当前目标和所选仓库的索引、HEAD 及其日志，包括差异对应的已发现子模块。变化及设备写入结束时发送 `workspace.changed`。定时刷新仍负责其他条目和未触发通知的变化。
 - 没有订阅或控制连接断开时释放监听。
 - 工作区变化和定时检查通知对应读者刷新；何时启用及如何补读统一遵守[读取控制器](protocol.md#websocket-连接)的规则。
 - 文件工具的目录列表刷新和当前显示的打开文件观察分别注册，各按自身是否可见启停，互不等待，不遍历全部打开稿件。草稿、磁盘和 Git index 的关系见 [Git 写操作](git.md#写操作)。

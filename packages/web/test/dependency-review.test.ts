@@ -11,12 +11,6 @@ type DependencyCheckpoint = {
 
 const checkpoints: DependencyCheckpoint[] = [
   {
-    manifest: "packages/agent/package.json",
-    dependency: "chokidar",
-    version: "6.0.0",
-    checkpoint: "packages/agent/patches/chokidar@6.0.0.patch",
-  },
-  {
     manifest: "packages/web/package.json",
     dependency: "@base-ui/react",
     version: "1.8.0",

@@ -137,10 +137,10 @@ test("an explicit event close only reconnects events, retains devices, and ignor
   expect(f.terminal.inbound).not.toHaveBeenCalled();
   expect(f.sockets).toHaveLength(2);
   f.sockets[1]!.open();
-  f.connection.watch([{ deviceId: "d", workspaceId: "w" }]);
+  f.connection.watch({ deviceId: "d", workspaceId: "w", path: "." });
 
   expect(f.sockets[1]!.send).toHaveBeenLastCalledWith(
-    '{"type":"watch.set","targets":[{"deviceId":"d","workspaceId":"w"}]}',
+    '{"type":"watch.set","targets":[{"deviceId":"d","workspaceId":"w","path":"."}]}',
   );
 });
 

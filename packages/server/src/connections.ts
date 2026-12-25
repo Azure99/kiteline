@@ -7,6 +7,7 @@ import {
   checkMetadata,
   controlCloseCodes,
   limits,
+  parseWatchTarget,
   record,
   reportKey,
   retainsNotice,
@@ -17,7 +18,8 @@ import {
   type ServerControlMessage,
   type TaskSnapshot,
   type BrowserEvent,
-  type BrowserControlMessage,
+  type BrowserWatchTarget,
+  type WatchTarget,
   type Metadata,
   type Device,
   type DeviceTaskSummary,
@@ -69,7 +71,7 @@ interface Pending {
 interface Browser {
   socket: WebSocket;
   login: Login;
-  targets: Extract<BrowserControlMessage, { type: "watch.set" }>["targets"];
+  targets: BrowserWatchTarget[];
   syncing?: boolean;
 }
 
@@ -304,6 +306,7 @@ export class Connections {
             if (snapshot.revision > connection.snapshot.revision) {
               connection.snapshot = snapshot;
               this.store.saveSnapshot(id, snapshot);
+              this.updateWatch(id);
               this.broadcastDevices();
             }
 
@@ -413,8 +416,7 @@ export class Connections {
             break;
           }
 
-          case "workspace.changed":
-          case "watch.status": {
+          case "workspace.changed": {
             const event = parseWorkspaceEvent(type, message);
 
             for (const browser of this.browsers) {
@@ -591,7 +593,7 @@ export class Connections {
 
           requireDevice(login, deviceId);
 
-          return { deviceId, workspaceId: string(item.workspaceId) };
+          return { deviceId, ...parseWatchTarget(item) };
         });
 
         for (const id of new Set([...previous, ...browser.targets].map((t) => t.deviceId))) {
@@ -605,7 +607,7 @@ export class Connections {
     socket.on("close", () => {
       browser.syncing = false;
       this.browsers.delete(browser);
-      for (const { deviceId } of browser.targets) {
+      for (const deviceId of new Set(browser.targets.map((target) => target.deviceId))) {
         this.updateWatch(deviceId);
       }
     });
@@ -618,23 +620,26 @@ export class Connections {
       return;
     }
 
-    const workspaceIds = new Set<string>();
+    const workspaceIds = new Set(connection.snapshot.workspaces.map((workspace) => workspace.id));
+    const targets = new Map<string, WatchTarget>();
 
     for (const browser of this.browsers) {
-      for (const target of browser.targets) {
-        if (
-          target.deviceId === deviceId &&
-          connection.snapshot.workspaces.some((w) => w.id === target.workspaceId)
-        ) {
-          workspaceIds.add(target.workspaceId);
+      for (const { deviceId: device, ...target } of browser.targets) {
+        if (device === deviceId && workspaceIds.has(target.workspaceId)) {
+          targets.set(JSON.stringify(target), target);
         }
       }
     }
 
-    this.send(connection.socket, {
-      type: "watch.set",
-      workspaceIds: [...workspaceIds],
-    } satisfies ServerControlMessage);
+    const watches = encodeControl({ type: "watch.set", targets: [...targets.values()] });
+
+    if (watches) {
+      this.sendEncoded(connection.socket, watches);
+    } else {
+      // Combining individually valid browser messages can exceed the agent's frame limit.
+      console.error("Workspace watches exceed the control message limit for device", deviceId);
+      this.send(connection.socket, { type: "watch.set", targets: [] });
+    }
   }
 
   rpc(

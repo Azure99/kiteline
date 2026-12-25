@@ -12,7 +12,7 @@ export class GitWriteQueue {
     operation: (repo: Repo) => Promise<T>,
     progress?: (value: FileProgress) => void,
   ): Promise<T> {
-    const repo = this.repos.known.get(repoId);
+    const repo: Repo | undefined = this.repos.findDiscovered(repoId);
 
     if (!repo) {
       throw new AppError("not_found", "Repository is unavailable; discover it again");

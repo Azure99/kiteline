@@ -451,25 +451,26 @@ test("control reconnects after handshake rejection, retains valid watches and sc
       new AbortController().signal,
     );
 
-    socket.send(JSON.stringify({ type: "watch.set", workspaceIds: [removed.id, active.id] }));
+    socket.send(
+      JSON.stringify({
+        type: "watch.set",
+        targets: [
+          { workspaceId: removed.id, path: "new.txt" },
+          { workspaceId: active.id, path: "new.txt" },
+        ],
+      }),
+    );
 
     await expect
-      .poll(() =>
-        messages.some(
-          (message) => message.type === "watch.status" && message.workspaceId === active.id,
-        ),
-      )
-      .toBe(true);
+      .poll(
+        async () => {
+          await writeFile(join(root, "active", "new.txt"), "change");
 
-    await writeFile(join(root, "active", "new.txt"), "change");
-
-    await expect
-      .poll(() =>
-        messages.some(
-          (message) => message.type === "workspace.changed" && message.workspaceId === active.id,
-        ),
+          return messages;
+        },
+        { timeout: 5000 },
       )
-      .toBe(true);
+      .toContainEqual({ type: "workspace.changed", workspaceId: active.id });
 
     socket.send(
       JSON.stringify({

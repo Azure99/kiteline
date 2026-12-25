@@ -49,7 +49,7 @@ export function RemoteActions({
     },
   });
 
-  useWorkspaceChanges(deviceId, workspaceId, active, handle);
+  useWorkspaceChanges({ deviceId, workspaceId, repoId, active, handle });
   const disabled = !active || !!activity.request;
 
   const pullLabel = value?.upstream

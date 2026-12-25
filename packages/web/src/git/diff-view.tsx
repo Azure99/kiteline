@@ -218,7 +218,14 @@ export function DiffView({
     return () => onReader?.(undefined);
   }, [handle, onReader]);
 
-  useWorkspaceChanges(deviceId, workspaceId, active && target.side !== "commit", handle);
+  useWorkspaceChanges({
+    deviceId,
+    workspaceId,
+    repoId,
+    path: target.side === "staged" ? undefined : target.path,
+    active: active && target.side !== "commit",
+    handle,
+  });
   const unavailable = comparisonUnavailable(error);
   const historyFeedback = target.side === "commit";
 

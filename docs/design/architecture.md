@@ -92,7 +92,7 @@ server 不保存文件内容、diff、终端输出、定时任务的命令和输
 - **Git 写操作**：同一 `commonDir` 的写方法在 `GitWriteQueue`（`packages/agent/src/git/queue.ts`）中串行执行，见 [Git](git.md#写操作)。
 - **文件发布**：agent 内一把发布锁（`packages/agent/src/files/publish.ts`）串行执行改变目录项的步骤，传输和复制正文在锁外进行，见[保存](files.md#保存)。
 - **工作区去重**：`workspaces.add` 先解析真实路径；路径与已登记的工作区相同，或指向同一文件系统对象（设备号和 inode 都相同）时，返回已有的工作区。
-- **变化通知**：agent 只为正在被查看的工作区发送 `workspace.changed`：文件监听的变化合并后发送，agent 自己完成的写操作结束后立即发送，见[变化监听](files.md#变化监听)。
+- **变化通知**：agent 在可见路径变化时发送 `workspace.changed`，自己的写操作结束时也发送，见[变化监听](files.md#变化监听)。
 - **每台设备的上限**：server 检查 `pendingRequestsPerDevice` 和 `channelsPerDevice`，agent 检查 `transfersPerDevice`、`terminalSessionsPerDevice`、`taskRunsPerDevice`，数值见[限额](../guide/reference.md#限额)；agent 还限制同时打开的目录和仓库发现游标（`cursorsPerDevice`，`packages/agent/src/limits.ts`）。到达上限时返回 `busy`，不排队，也不挤掉已有操作。
 
 ### 失败边界
@@ -118,7 +118,7 @@ server 不保存文件内容、diff、终端输出、定时任务的命令和输
 | 终端          | tmux、`@xterm/headless`、xterm.js               | 程序不依赖浏览器连接，可远程接续，重连能恢复画面。需随包携带打过补丁的 tmux。                |
 | 文件改名      | `rename-noreplace`、Windows addon               | Node 没有原子的不覆盖改名。Linux 和 macOS 上每次不覆盖改名要启动一个进程。                   |
 | 搜索          | 随包 ripgrep，`stream-json` 解析 `rg --json`    | 遵守忽略规则；结果逐条解析，不整份读入内存。                                                 |
-| 文件监听      | Node fs.watch、chokidar                         | 只监听正在查看的工作区，事件用于提示刷新，见[变化监听](files.md#变化监听)。                  |
+| 文件监听      | Node fs.watchFile                               | 只观察可见路径和相关 Git 元数据，事件用于提示刷新，见[变化监听](files.md#变化监听)。         |
 | 定时任务      | Croner，Node 子进程                             | 计划在 agent 内计算，与连接无关；agent 未运行时不触发。                                      |
 | 编辑器与 diff | CodeMirror；react-diff-view、gitdiff-parser     | diff 直接显示 Git 原生 patch；gitdiff-parser 版本由 pnpm `overrides` 固定。                  |
 

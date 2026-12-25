@@ -46,7 +46,7 @@ export class GitComparisonState {
     private resource: object,
     private selection: ComparisonSelection,
   ) {
-    this.automatic = new GitReadRefresh(deviceId, workspaceId);
+    this.automatic = new GitReadRefresh({ deviceId, workspaceId, repoId });
   }
 
   subscribe = (listener: () => void): (() => void) => {

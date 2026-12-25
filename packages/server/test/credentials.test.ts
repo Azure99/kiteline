@@ -513,14 +513,14 @@ test("CLI event snapshots, task changes and watch subscriptions expose only sele
   first.socket.send(
     JSON.stringify({
       type: "watch.set",
-      targets: [{ deviceId: peers[0]!.deviceId, workspaceId: "work" }],
+      targets: [{ deviceId: peers[0]!.deviceId, workspaceId: "work", path: "." }],
     }),
   );
 
   other.socket.send(
     JSON.stringify({
       type: "watch.set",
-      targets: [{ deviceId: peers[2]!.deviceId, workspaceId: "work" }],
+      targets: [{ deviceId: peers[2]!.deviceId, workspaceId: "work", path: "." }],
     }),
   );
 
@@ -529,7 +529,9 @@ test("CLI event snapshots, task changes and watch subscriptions expose only sele
       .poll(() =>
         peer.messages.some(
           (message) =>
-            message.type === "watch.set" && (message.workspaceIds as string[]).includes("work"),
+            message.type === "watch.set" &&
+            Array.isArray(message.targets) &&
+            message.targets.some((target) => target.workspaceId === "work"),
         ),
       )
       .toBe(true);
@@ -613,7 +615,7 @@ test("CLI event snapshots, task changes and watch subscriptions expose only sele
   rejected.socket.send(
     JSON.stringify({
       type: "watch.set",
-      targets: [{ deviceId: peers[2]!.deviceId, workspaceId: "work" }],
+      targets: [{ deviceId: peers[2]!.deviceId, workspaceId: "work", path: "." }],
     }),
   );
 

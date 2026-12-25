@@ -86,7 +86,13 @@ export function Files({
     resource: deviceFilesResource(device.id),
   });
 
-  useWorkspaceChanges(device.id, workspace.id, observing, diskReader.handle);
+  useWorkspaceChanges({
+    deviceId: device.id,
+    workspaceId: workspace.id,
+    path: draft?.path,
+    active: observing,
+    handle: diskReader.handle,
+  });
   const search = useRef<FileSearchHandle>(null);
   const draftView = useRef<DraftViewHandle>(null);
   const [navigationHost, setNavigationHost] = useState<HTMLDivElement | null>(null);

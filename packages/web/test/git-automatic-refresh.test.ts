@@ -1,8 +1,15 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { BrowserWatchTarget } from "@kiteline/shared/protocol";
 import { GitAutomaticRefresh, GitReadRefresh } from "../src/git/automatic-refresh";
 import { createReadControllerFixture } from "./support/read-controller";
 
 const minimumAutomaticInterval = 1_000;
+
+const watchedRepository: BrowserWatchTarget = {
+  deviceId: "device",
+  workspaceId: "workspace",
+  repoId: "application",
+};
 
 beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] }));
 
@@ -132,7 +139,8 @@ test("disabling a consumer cancels its scheduled automatic refresh", () => {
 
 test("shared Git wiring listens for changes and cancels a pending debounce when its reader is cancelled", async () => {
   vi.stubGlobal("window", new EventTarget());
-  const refresh = new GitReadRefresh("device", "workspace");
+
+  const refresh = new GitReadRefresh(watchedRepository);
   const page = createReadControllerFixture();
   const controller = page.controller;
 
@@ -178,7 +186,8 @@ test.each(["recovery", "write completion"] as const)(
   async (trigger) => {
     vi.stubGlobal("window", new EventTarget());
     const page = createReadControllerFixture();
-    const refresh = new GitReadRefresh("device", "workspace");
+
+    const refresh = new GitReadRefresh(watchedRepository);
     const startedAt: number[] = [];
 
     const handle = page.register({

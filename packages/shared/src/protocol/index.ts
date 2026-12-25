@@ -316,10 +316,29 @@ export interface FileProgress {
   completedItems?: number;
   bytes?: number;
 }
+
+export type WatchTarget =
+  | { workspaceId: string; repoId: string; path?: string }
+  | { workspaceId: string; repoId?: undefined; path: string };
+
+export type BrowserWatchTarget = WatchTarget & { deviceId: string };
+
+export function parseWatchTarget(value: unknown): WatchTarget {
+  const target = record(value);
+  const workspaceId: string = string(target.workspaceId);
+  const repoId: string | undefined = optionalString(target.repoId);
+
+  if (repoId === undefined) {
+    return { workspaceId, path: string(target.path, "path") };
+  }
+
+  return { workspaceId, repoId, path: optionalString(target.path) };
+}
+
 export type WorkspaceEvent =
   | { type: "workspace.changed"; workspaceId: string }
-  | { type: "sessions.changed"; workspaceId: string }
-  | { type: "watch.status"; workspaceId: string; status: "normal" | "degraded"; reason?: string };
+  | { type: "sessions.changed"; workspaceId: string };
+
 export interface TerminalNotice {
   title: string;
   body: string;
@@ -369,7 +388,7 @@ export type AgentControlMessage =
   | { type: "rpc.result"; reply: Reply };
 export type ServerControlMessage =
   | { type: "welcome"; connectionId: string; serverVersion: string }
-  | { type: "watch.set"; workspaceIds: string[] }
+  | { type: "watch.set"; targets: WatchTarget[] }
   | { type: "rpc.request"; id: string; method: string; params: Record<string, unknown> }
   | { type: "rpc.cancel"; id: string }
   | {
@@ -385,7 +404,7 @@ export type BrowserControlMessage =
   | { type: "notices.sync" }
   | {
       type: "watch.set";
-      targets: { deviceId: string; workspaceId: string }[];
+      targets: BrowserWatchTarget[];
     };
 export type BrowserEvent =
   | { type: "pong" }

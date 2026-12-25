@@ -18,8 +18,6 @@ import {
 import type { Device, Workspace } from "@kiteline/shared/protocol";
 import { FocusCycleButton } from "../components/focus-cycle-button";
 import { Button } from "../components/ui/button";
-import { useWatchStatus } from "../lib/use-workspace-refresh";
-import { WatchStatus } from "../components/watch-status";
 import type { TerminalActions, TerminalCapabilities } from "./terminal-view";
 import { TerminalSettings } from "./settings";
 import {
@@ -113,8 +111,6 @@ export function TerminalArea({
 }): ReactNode {
   const { t } = useTranslation();
   const remote = useSessions(deviceSessions, workspace.id, { visible });
-  const watchReason = useWatchStatus(device.id, workspace.id);
-  const [watchDismissed, setWatchDismissed] = useState(false);
 
   const mobile = useMobile();
   const route = useRoute();
@@ -759,9 +755,6 @@ export function TerminalArea({
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      {!watchDismissed && (
-        <WatchStatus reason={watchReason} onDismiss={() => setWatchDismissed(true)} />
-      )}
       {visibleIds.length === 0 && sessionNotice}
       <div
         className={visible ? "flex min-h-0 flex-1 flex-col" : "hidden"}
@@ -795,7 +788,6 @@ export function TerminalArea({
               className="terminal-toolbar flex min-h-10 shrink-0 items-center gap-1 border-b border-border bg-muted px-2 max-desk:gap-0 max-desk:px-1"
             >
               {picker(mobile ? "current" : "icon", "closing")}
-              {watchDismissed && <WatchStatus reason={watchReason} compact />}
               {!mobile && !targetPending && (
                 <GroupTabs
                   layout={layout}

@@ -44,10 +44,7 @@ export async function gitRepoFixture(
 export async function workspaceFixture(root: string, metadata: MetadataStore) {
   const workspace = await metadata.add(root);
 
-  const repos = new Repositories(metadata, new CursorBudget(), {
-    observed: () => {},
-    complete: () => {},
-  });
+  const repos = new Repositories(metadata, new CursorBudget());
 
   const found = await repos.discover(workspace.id, undefined, new AbortController().signal);
 

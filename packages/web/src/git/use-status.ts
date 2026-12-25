@@ -52,7 +52,7 @@ export class GitStatusState {
     private resource: object,
     private discovery: RepoReadPrerequisite,
   ) {
-    this.automatic = new GitReadRefresh(deviceId, workspaceId);
+    this.automatic = new GitReadRefresh({ deviceId, workspaceId, repoId });
     this.handle = discovery.register(repoId, this.options({ enabled: false }));
     this.detachAutomatic = this.automatic.attach(this.handle);
     this.handle.subscribe(this.notify);

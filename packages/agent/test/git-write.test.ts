@@ -640,7 +640,7 @@ test("queued writes recheck identity after acquiring the gate without registerin
     await held;
     await rejected;
     expect(operation).not.toHaveBeenCalled();
-    expect(repos.known.get(repo.id)).toEqual(repo);
+    expect(repos.knownForWorkspace(workspace.id, repo.id)).toEqual(repo);
 
     await expect(repos.resolve(workspace.id, replacement.id, signal())).rejects.toMatchObject({
       code: "not_found",

@@ -18,8 +18,11 @@ import {
   type RepoDiscovery,
   type GitReview,
   type GitStatus,
+  type RpcParams,
+  type Workspace,
 } from "@kiteline/shared/protocol";
 import { Agent } from "../src/agent.js";
+import { agentLimits } from "../src/limits.js";
 import { defaultAgentLimits, privateDirectory, type AgentConfig } from "../src/config.js";
 import { Repositories } from "../src/git/repos.js";
 import { gitProgressError } from "../src/git/process.js";
@@ -565,7 +568,45 @@ async function startControlGitFixture(
   return { agent, params, signal, root, cli, peer, replies, progress };
 }
 
-test("returning to a watched workspace reads its discovered repository without another discovery", async () => {
+test("removing a workspace releases only its own scans and registrations without a watch update", async (): Promise<void> => {
+  const { agent, params, data, root, signal }: Awaited<ReturnType<typeof setup>> = await setup();
+  const outer: Workspace = await agent.metadata.add(data);
+  const parentWorkspace: RpcParams<"workspaces.remove"> = { workspaceId: outer.id };
+
+  await expect(agent.dispatch("repos.discover", parentWorkspace, signal)).resolves.toMatchObject({
+    repos: [{ id: params.repoId, path: "workspace" }],
+  });
+
+  await agent.dispatch("workspaces.remove", parentWorkspace, signal);
+
+  await expect(agent.dispatch("git.status", params, signal)).resolves.toMatchObject({
+    branch: "main",
+  });
+
+  const saved: typeof agentLimits = { ...agentLimits };
+
+  try {
+    Object.assign(agentLimits, { discoveryDirectories: 1, cursorsPerDevice: 1 });
+    const workspaceId: string = params.workspaceId;
+    const partial = record(await agent.dispatch("repos.discover", { workspaceId }, signal));
+
+    expect(partial.scanCursor).toBeTruthy();
+    await agent.dispatch("workspaces.remove", { workspaceId }, signal);
+    const added = record(await agent.dispatch("workspaces.add", { absolutePath: root }, signal));
+
+    await expect(
+      agent.dispatch("git.status", { workspaceId: added.id, repoId: params.repoId }, signal),
+    ).rejects.toMatchObject({ code: "not_found" });
+
+    await expect(
+      agent.dispatch("repos.discover", { workspaceId: added.id }, signal),
+    ).resolves.toMatchObject({ repos: [{ id: params.repoId }] });
+  } finally {
+    Object.assign(agentLimits, saved);
+  }
+});
+
+test("changing watches during discovery preserves the scan and the repository on return", async (): Promise<void> => {
   const { agent, params, root, peer, replies } = await startControlGitFixture();
 
   expect(agent.config.limits.rpcTimeout).toBe(defaultAgentLimits.rpcTimeout);
@@ -585,17 +626,24 @@ test("returning to a watched workspace reads its discovered repository without a
     return record(replies.get(id));
   };
 
-  peer.send(JSON.stringify({ type: "watch.set", workspaceIds: [params.workspaceId] }));
+  const pending: ReturnType<typeof sendRequest> = sendRequest(
+    "initial-discovery",
+    "repos.discover",
+    {
+      workspaceId: params.workspaceId,
+    },
+  );
 
-  const discovered = await sendRequest("initial-discovery", "repos.discover", {
-    workspaceId: params.workspaceId,
-  });
+  const otherFolder: RpcParams<"files.list"> = { workspaceId: otherWorkspace.id, path: "." };
 
-  expect(discovered, JSON.stringify(discovered)).toMatchObject({
+  peer.send(JSON.stringify({ type: "watch.set", targets: [otherFolder] }));
+
+  await expect(pending).resolves.toMatchObject({
     outcome: "succeeded",
     result: { complete: true, repos: [{ id: params.repoId }] },
   });
 
+  peer.send(JSON.stringify({ type: "watch.set", targets: [params] }));
   const before = await sendRequest("initial-status", "git.status", params);
 
   expect(before, JSON.stringify(before)).toMatchObject({
@@ -603,15 +651,15 @@ test("returning to a watched workspace reads its discovered repository without a
     result: { branch: "main" },
   });
 
-  peer.send(JSON.stringify({ type: "watch.set", workspaceIds: [otherWorkspace.id] }));
+  peer.send(JSON.stringify({ type: "watch.set", targets: [] }));
 
-  const other = await sendRequest("other-workspace-files", "files.list", {
-    workspaceId: otherWorkspace.id,
-    path: ".",
+  await expect(
+    sendRequest("other-workspace-files", "files.list", otherFolder),
+  ).resolves.toMatchObject({
+    outcome: "succeeded",
   });
 
-  expect(other, JSON.stringify(other)).toMatchObject({ outcome: "succeeded" });
-  peer.send(JSON.stringify({ type: "watch.set", workspaceIds: [params.workspaceId] }));
+  peer.send(JSON.stringify({ type: "watch.set", targets: [params] }));
   const returned = await sendRequest("returned-status", "git.status", params);
 
   expect(returned, JSON.stringify(returned)).toEqual({ ...before, id: "returned-status" });

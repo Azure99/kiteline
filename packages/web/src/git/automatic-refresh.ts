@@ -1,3 +1,5 @@
+import type { BrowserWatchTarget } from "@kiteline/shared/protocol";
+import { browserConnection } from "../lib/browser-connection";
 import { watchWorkspaceChanges } from "../lib/workspace-refresh";
 import type { ReadHandle } from "../lib/read-controller";
 
@@ -80,12 +82,10 @@ export class GitAutomaticRefresh {
 export class GitReadRefresh {
   private reader?: ReadHandle;
   private automatic = new GitAutomaticRefresh(() => this.reader?.queueRefresh());
-  private stopWatching?: () => void;
+  private unwatchTarget?: () => void;
+  private stopNotifications?: () => void;
 
-  constructor(
-    private deviceId: string,
-    private workspaceId: string,
-  ) {}
+  constructor(private target: BrowserWatchTarget) {}
 
   attach(reader: ReadHandle): () => void {
     this.reader = reader;
@@ -95,27 +95,26 @@ export class GitReadRefresh {
 
     return () => {
       unsubscribe();
-      this.stopWatching?.();
-      this.stopWatching = undefined;
-      this.automatic.cancelPending();
       this.reader = undefined;
+      this.synchronizeWatching();
     };
   }
 
   private synchronizeWatching(): void {
     if (this.reader?.enabled) {
-      this.stopWatching ??= watchWorkspaceChanges({
-        deviceId: this.deviceId,
-        workspaceId: this.workspaceId,
+      this.unwatchTarget ??= browserConnection.watch(this.target);
+
+      this.stopNotifications ??= watchWorkspaceChanges({
+        ...this.target,
         invalidate: this.request,
       });
 
       return;
     }
 
-    this.stopWatching?.();
-    this.stopWatching = undefined;
-    this.automatic.cancelPending();
+    this.unwatchTarget?.();
+    this.unwatchTarget = undefined;
+    this.cancelRefreshTimers();
   }
 
   request = (): void => {
@@ -124,11 +123,15 @@ export class GitReadRefresh {
     }
   };
 
-  cancelled = (): void => {
-    // Restart the watcher to discard its debounce and periodic phase with the cancelled read.
-    this.stopWatching?.();
-    this.stopWatching = undefined;
+  private cancelRefreshTimers(): void {
+    this.stopNotifications?.();
+    this.stopNotifications = undefined;
     this.automatic.cancelPending();
+  }
+
+  cancelled = (): void => {
+    // Discard the cancelled read's debounce and periodic phase without dropping its subscription.
+    this.cancelRefreshTimers();
     this.synchronizeWatching();
   };
 

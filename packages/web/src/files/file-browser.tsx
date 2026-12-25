@@ -209,7 +209,13 @@ export function FileBrowser({
     row?.scrollIntoView({ block: "center" });
   }, [folder, mobile, pages]);
 
-  useWorkspaceChanges(device.id, workspace.id, directoryActive, source);
+  useWorkspaceChanges({
+    deviceId: device.id,
+    workspaceId: workspace.id,
+    path: folder,
+    active: directoryActive,
+    handle: source,
+  });
 
   const { error: revealError } = useRead({
     enabled: directoryActive && !!reveal && device.environment?.os === "macos",
