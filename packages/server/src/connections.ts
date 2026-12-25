@@ -10,6 +10,8 @@ import {
   record,
   reportKey,
   retainsNotice,
+  rpcTraits,
+  isRpcMethod,
   string,
   type AgentControlMessage,
   type ServerControlMessage,
@@ -21,6 +23,7 @@ import {
   type DeviceTaskSummary,
   type Reply,
 } from "@kiteline/shared/protocol";
+import { WriteReceipts, pendingReply } from "./write-receipts.js";
 import type { Login, Store } from "./store.js";
 import {
   permitsDevice,
@@ -57,6 +60,7 @@ type OnlineAgentConnection = AgentConnection &
   Required<Pick<AgentConnection, "snapshot" | "editorBytes" | "environment">>;
 
 interface Pending {
+  waiting: boolean;
   loginId: string;
   connection: AgentConnection;
   resolve: (reply: Reply) => void;
@@ -73,6 +77,7 @@ type Report = Extract<BrowserEvent, { type: "terminal.notice" }>;
 
 export class Connections {
   readonly channels: Channels;
+  readonly receipts = new WriteReceipts();
   private readonly reports = new Map<string, Report>();
   private reportTime = 0;
   private readonly agents = new Map<string, OnlineAgentConnection>();
@@ -90,6 +95,7 @@ export class Connections {
 
     this.expiry = setInterval(() => {
       try {
+        this.receipts.expire();
         const expired = this.store.expiredLogins();
 
         // Expiry already invalidated these logins; deletion only clears persisted state.
@@ -638,6 +644,17 @@ export class Connections {
     method: string,
     params: Record<string, unknown>,
   ) {
+    const write = isRpcMethod(method) && rpcTraits[method].responseLoss === "unknown";
+    const request = { id: requestId, loginId: login.id, deviceId, method };
+
+    if (write) {
+      const original = this.receipts.lookup(request);
+
+      if (original) {
+        return original;
+      }
+    }
+
     const connection = this.agents.get(deviceId);
 
     if (!connection) {
@@ -648,10 +665,13 @@ export class Connections {
       throw new AppError("conflict", "Request ID already exists");
     }
 
-    if (
-      [...this.pending.values()].filter((p) => p.connection === connection).length >=
-      limits.pendingRequestsPerDevice
-    ) {
+    const waiting = method === "sessions.wait";
+
+    const occupied = [...this.pending.values()].filter(
+      (pending) => pending.connection === connection && pending.waiting === waiting,
+    );
+
+    if (occupied.length >= limits.pendingRequestsPerDevice) {
       throw new AppError("busy", "Too many pending requests for this device");
     }
 
@@ -668,10 +688,12 @@ export class Connections {
       throw new AppError("limit_exceeded", "Request exceeds the size limit");
     }
 
-    return new Promise<Reply>((resolve) => {
-      this.pending.set(requestId, { loginId: login.id, connection, resolve });
-      this.sendEncoded(connection.socket, text);
-    });
+    const { promise, resolve } = write ? this.receipts.register(request) : pendingReply();
+
+    this.pending.set(requestId, { loginId: login.id, connection, waiting, resolve });
+    this.sendEncoded(connection.socket, text);
+
+    return promise;
   }
 
   cancel(deviceId: string, requestId: string, loginId: string) {
@@ -705,6 +727,7 @@ export class Connections {
   }
 
   private closeLogin(loginId: string) {
+    this.receipts.forget({ loginId });
     this.channels.cancelLogin(loginId, new AppError("unauthenticated", "Login session ended"));
     for (const browser of this.browsers) {
       if (browser.login.id === loginId) {
@@ -734,6 +757,7 @@ export class Connections {
 
   deleteDevice(deviceId: string) {
     this.store.deleteDevice(deviceId);
+    this.receipts.forget({ deviceId });
     for (const report of this.reports.values()) {
       if (report.deviceId === deviceId) {
         this.clearReport(report);

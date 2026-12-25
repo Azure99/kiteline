@@ -1,9 +1,10 @@
+import { newId } from "./lib/id";
 import { useRead } from "./lib/use-read";
 import { useState, type FormEvent, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { Copy, KeyRound } from "lucide-react";
 import { limits, type CliCredential, type Device } from "@kiteline/shared/protocol";
-import { api, post } from "./lib/api";
+import { api, ApiError, post } from "./lib/api";
 import { useCopyFeedback } from "./lib/use-copy-feedback";
 import { useBrowserConnection } from "./devices/use-device-connection-status";
 import { ErrorNotice } from "./components/error-notice";
@@ -57,6 +58,7 @@ export function Credentials({
     setError(undefined);
     try {
       const result = await post<{ token: string; credential: CliCredential }>("/api/credentials", {
+        id: newId(),
         name: data.get("name"),
         deviceIds: data.getAll("device"),
         expiresAt: noExpiry
@@ -166,7 +168,11 @@ export function Credentials({
       )}
       {!!(error ?? readError) && (
         <div role="alert">
-          <ErrorNotice error={error ?? readError} />
+          {error instanceof ApiError && error.code === "conflict" ? (
+            t(($) => $.credentials.checkIssued)
+          ) : (
+            <ErrorNotice error={error ?? readError} />
+          )}
         </div>
       )}
       <div className="space-y-3 border-t border-border pt-4">

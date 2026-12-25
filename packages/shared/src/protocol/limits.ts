@@ -3,6 +3,7 @@ export const limits = {
   nameLength: 256,
   shortcutCommandLength: 65536,
   interactionTimeout: 30_000,
+  writeRetentionMs: 120_000,
   fileIdleTimeout: 120_000,
   controlMessageBytes: 1024 * 1024,
   dataChunkBytes: 64 * 1024,

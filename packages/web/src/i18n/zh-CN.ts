@@ -1,6 +1,13 @@
 import type { TranslationResources } from "./en";
 
 export const zhCN = {
+  writeResult: {
+    checking: "正在核对结果…",
+    succeeded: "已完成",
+    failed: "未完成",
+    partial: "部分完成",
+    unknown: "结果未知，请先核对再决定是否重试。",
+  },
   cliSetup: {
     title: "CLI 接入",
     setup: "接入",
@@ -21,6 +28,7 @@ export const zhCN = {
   },
   credentials: {
     title: "CLI 凭据",
+    checkIssued: "此请求已处理，请核对已签发凭据，撤销不再使用的凭据。",
     copyOnce: "请现在复制 token，关闭后无法再次查看。",
     token: "操作 token",
     copy: "复制 token",
@@ -291,7 +299,7 @@ export const zhCN = {
     io_error: "操作未能完成。",
     recording_unavailable: "终端记录器不可用。",
     command_failed: "命令执行失败。",
-    unknown: "结果未确认，可能已生效。",
+    unknown: "结果未知，可能已生效。",
     partial: "操作部分完成。",
   },
   status: {
@@ -351,6 +359,7 @@ export const zhCN = {
     deviceOnline: "{{name}} 已在线",
     registeredUnknown: "已登记，连接状态待确认",
     registered: "已登记",
+    issueAgain: "绑定码无法再次显示，请重新生成。",
     bindingExpired: "绑定码已过期",
     bindingUnavailable: "此绑定已不可用",
     waitingDevice: "等待设备",

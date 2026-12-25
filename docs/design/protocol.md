@@ -46,7 +46,9 @@ RPC、文件写入和本机 IPC 返回 `Reply`，字段定义见 `packages/share
 
 **不自动重放。** server、agent、工作台和命令行都不会自动重发写请求：结果为 `failed` 或 `unknown` 时不重发，连接恢复后也不补发。正确的处理是先重新读取实际状态，再由拥有者决定是否重试。客户端用失败来源决定读取是否可以重试，写入是否已确认仍由 `outcome` 表达；判定见 [`client.ts`](../../packages/shared/src/protocol/client.ts)。
 
-RPC 的 `id` 只用于关联回复和取消。server 拒绝与进行中的请求相同的 ID（`conflict`）；请求结束后 server 忘记这个 ID，再次发送同一请求会再次执行。server 不识别 `Idempotency-Key` 请求头，反向代理和 HTTP 客户端不能重试非 GET 请求，带这个头的请求也一样。定时任务的 `taskId` 和 `runId` 由调用方生成，留存期内重复时返回 `conflict`。
+工作台在写 RPC 提交前生成 `id`。完整文件的 PUT 以一次性 `channelId` 为编号。server 的[回执表](../../packages/server/src/write-receipts.ts)以登录、设备、方法和编号认领同一笔写入，重发只等原操作或取原回执，不收第二份正文。原页面在传输中断后通过 `GET /api/devices/:deviceId/requests/:id?method=…` 回查，文件用 `file.write`。查询和写入均检查当前登录、设备权限和版本，不匹配的编号不会交付原结果。登录结束或设备删除时丢弃相关回执。没有原件就返回 `unknown`。回执的保护期和容量见[限额](../guide/reference.md#限额)。
+
+这项保护只在同一 server 进程内有效。代理和客户端不能主动重试写请求。终端实时字节流不分配请求号，远程 CLI 不自动回查。
 
 ### 错误码
 
@@ -96,7 +98,7 @@ server 为每个 HTTP 请求和 WebSocket 升级确定一个入口 origin（`req
 
 ### 设备操作凭据
 
-Web owner 在 `POST /api/credentials` 提交 `{name, deviceIds, expiresAt}`，至少选择一台已登记设备；`expiresAt` 为将来的绝对时间，显式 `null` 表示无到期。回复 `{token, credential}`，只有这一次返回原文。`GET /api/credentials` 列出摘要信息，`DELETE /api/credentials/:id` 定向撤销。三者均要求 owner 登录和版本匹配，写请求还要求 Origin。
+Web owner 在 `POST /api/credentials` 提交 `{id, name, deviceIds, expiresAt}`，至少选择一台已登记设备；`expiresAt` 为将来的绝对时间，显式 `null` 表示无到期。回复 `{token, credential}`，只有这一次返回原文。`GET /api/credentials` 列出摘要信息，`DELETE /api/credentials/:id` 定向撤销。三者均要求 owner 登录和版本匹配，写请求还要求 Origin。
 
 凭据与登录共用 `sessions` 表、32 字节随机值和 SHA-256 摘要；`deviceIds=null` 表示 owner 登录，数组表示操作凭据。CLI 发送 `Authorization: Bearer <token>`，仍遵守 Origin 和版本检查；版本错误的 component 为 `cli`。有效 owner Cookie 优先，以保留开发服务自己的 Authorization 认证；没有 owner Cookie 时才检查操作 Bearer。操作 token 不能用作 Cookie 或 agent 凭据。
 
@@ -113,7 +115,9 @@ Web owner 在 `POST /api/credentials` 提交 `{name, deviceIds, expiresAt}`，�
 - `POST /api/agent/bind` 接收 `{code, name}`，返回 `{deviceId, deviceToken}`。绑定码的消费和设备的创建在同一个事务中完成；绑定码无效、过期或已经使用时返回 403。这个接口不需要登录，也不检查 Origin。
 - `deviceToken` 是 32 字节随机值，server 只保存摘要，agent 把它保存在 `connection.json`。
 - agent 的所有连接都发送 `Authorization: Bearer <deviceToken>`。令牌无效时返回 401，agent 随后停止重连。
-- `POST /api/bindings` 生成绑定码，有效期为 `bindingLifetime`。`GET /api/bindings/:bindingId` 返回 `pending`、`consumed` 或 `expired`，`consumed` 时带 `deviceId`；已消费的记录随设备一起删除。绑定结果不明时的处理见[重新绑定](../guide/devices.md#重新绑定)。
+- `POST /api/bindings` 提交 `{id}` 生成绑定码，有效期为 `bindingLifetime`。`GET /api/bindings/:bindingId` 返回 `pending`、`consumed` 或 `expired`，`consumed` 时带 `deviceId`；已消费的记录随设备一起删除。绑定结果不明时的处理见[重新绑定](../guide/devices.md#重新绑定)。
+
+绑定码与操作凭据签发共用写请求的编号保护。重复签发返回 `conflict`，回执表只记编号，不保存或回传密钥。
 
 ## HTTP 接口
 
@@ -225,7 +229,7 @@ recorder 通过可靠 IPC `program.status` 发送小摘要；agent 只在摘要�
 
 - 控制连接（两端）、事件连接和终端数据连接（server 的两侧和 agent 一侧）按 `heartbeatInterval` 发送 ping，超过 `heartbeatTimeout` 没有收到 pong 时强制断开。文件和开发服务的数据连接不发送 ping。
 - 升级后的 socket 和 agent 的数据连接启用 TCP keepalive，间隔由 `tcpKeepAliveDelayMs` 决定。
-- server 的控制和事件消息、agent 的控制消息发送前检查当时已有的发送积压；超过 `controlMessageBytes * 2` 时，发送方以 1013 `control_backpressure` 关闭连接。
+- server 的控制和事件消息、agent 的控制消息发送前检查当时已有的发送积压；超过 `controlMessageBytes * 2` 时，发送方以 1013 `control_backpressure` 关闭连接。 录制器为两组并发观察预留独立的 IPC 回复预算，agent 按 WebSocket 写完的回调逐份传送 snapshot 和 wait 结果，避免同批大画面挤断控制连接。
 
 ### 关闭码
 
@@ -246,9 +250,9 @@ recorder 通过可靠 IPC `program.status` 发送小摘要；agent 只在摘要�
 ## RPC
 
 1. 工作台通过 `POST /api/devices/:deviceId/rpc` 发送 RPC 请求。
-2. server 检查：设备在线（否则 `offline` 或 `version_mismatch`），`id` 不在进行中（否则 `conflict`），该连接进行中的 RPC 少于 `pendingRequestsPerDevice`（否则 `busy`），完整 `rpc.request` JSON 信封不超过 `controlMessageBytes`（否则 `limit_exceeded`）。server 不检查方法名和参数字段，也不设期限，只等待 agent 回复或连接断开。
+2. server 按 `rpcTraits.responseLoss` 识别写入，先查重再派发。新请求要求设备在线、编号未被占用、控制信封长度不超过 `controlMessageBytes`。每条连接的 `sessions.wait` 和其他请求分别使用 `pendingRequestsPerDevice` 个名额，满额返回 `busy`。两类终端等待都走 `sessions.wait`。
 3. agent 先检查停止和取消，再对未知方法返回 `unsupported`，通过准入后执行请求。
-4. 取消：调用 `DELETE /api/devices/:deviceId/requests/:requestId`（只能取消同一登录的请求），或者原 HTTP 请求在响应前关闭，server 都会向 agent 发送 `rpc.cancel`。原请求仍以自己的 `Reply` 结束，通常为 `cancelled`。
+4. 只有同一登录可用 `DELETE /api/devices/:deviceId/requests/:requestId` 显式取消。HTTP 提前关闭只取消读取。server 向 agent 发送 `rpc.cancel`，以原操作返回的 `Reply` 为准。设备控制连接断开时，agent 撤销准入，停止读取、排队和下一顶层条目。已开始的文件或 Git 写入仍受显式取消、适用的操作期限和 agent 停止约束。
 5. 进度：长操作通过 `request.progress` 报告排队或执行进度，只通知发起请求的登录；字段见 `FileProgress`。
 
 Agent 根据 `rpcTraits.deadline` 选择 `rpcTimeout`、`searchTimeout` 或 `gitWriteTimeout`，到期时以 `timeout` 结束；`none` 不设置 RPC 总期限。期限的数值见[限额](../guide/reference.md#限额)。方法、参数和结果类型以 `packages/shared/src/protocol/rpc.ts` 的 `RpcMethods` 为准；`files.copy`、`files.move`、`files.delete` 的非成功 `result` 可包含逐项文件结果。
@@ -293,7 +297,7 @@ Agent 根据 `rpcTraits.deadline` 选择 `rpcTimeout`、`searchTimeout` 或 `git
 
 ### 结束与取消
 
-- 浏览器调用 `DELETE /api/channels/:channelId`，或者 POST、GET、PUT、终端 WebSocket 在完成前关闭时，server 取消通道。
+- 显式 `DELETE /api/channels/:channelId` 取消通道。POST、GET、终端 WebSocket 或正文尚未收齐的 PUT 提前关闭时也取消。完整 PUT 独立等待设备回执，原 HTTP 关闭不再触发取消。
 - 登录结束时，server 取消该登录的全部通道（`unauthenticated`）；控制连接断开或被替换时，取消属于它的通道（`offline`）。
 - 取消时，server 向 agent 发送 `channel.cancel` 并关闭两侧连接；终端的浏览器一侧尚未收到 `ended` 或 `error` 时，先收到一条 `error` 帧。agent 收到 `channel.cancel` 后停止仍在进行的准备，迟到的连接和文件句柄直接关闭。
 - `file.read` 失败（包括设备离线、通道已满）时，server 向发起的登录发送 `channel.failed`。

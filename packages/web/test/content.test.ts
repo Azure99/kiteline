@@ -1,6 +1,12 @@
 import { getEventListeners } from "node:events";
 import { afterEach, expect, test, vi } from "vitest";
-import type { Device, FileMeta, FileReadPurpose, KitelineError } from "@kiteline/shared/protocol";
+import type {
+  Device,
+  FileMeta,
+  FileReadPurpose,
+  KitelineError,
+  Reply,
+} from "@kiteline/shared/protocol";
 import {
   readContent,
   readText,
@@ -46,7 +52,10 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function transport(fileMeta = meta): {
+function transport(
+  fileMeta = meta,
+  recoveredWrite?: Reply,
+): {
   transfer(index?: number): Promise<{
     id: string;
     purpose: FileReadPurpose;
@@ -101,6 +110,19 @@ function transport(fileMeta = meta): {
       read.httpSignal = options!.signal as AbortSignal;
 
       return read.response.promise;
+    }
+
+    if (path === "/api/devices/device/requests/channel-0") {
+      expect(options?.method ?? "GET").toBe("GET");
+      expect(new URL(String(input), "http://local").searchParams.get("method")).toBe("file.write");
+
+      return Response.json(
+        recoveredWrite ?? {
+          id: "channel-0",
+          outcome: "unknown",
+          error: { code: "io_error", message: "No operation result was received" },
+        },
+      );
     }
 
     expect(options?.method).toBe("DELETE");
@@ -353,7 +375,35 @@ test("a save without a revision reports an incomplete write result", async () =>
   wire.expectIdle();
 });
 
-test("a lost save connection stays unknown and still cancels its channel", async () => {
+test("a recovered save without a revision never announces success", async () => {
+  const wire = transport(meta, {
+    id: "channel-0",
+    outcome: "succeeded",
+    result: { path: target.path, size: 4 },
+  });
+
+  const statuses: string[] = [];
+
+  window.addEventListener("kiteline:write-result", (event) => statuses.push(event.detail.status));
+
+  const pending = writeText(
+    target,
+    new TextEncoder().encode("next"),
+    "base",
+    new AbortController().signal,
+    vi.fn(),
+  );
+
+  const write = await wire.transfer();
+
+  write.response.reject(new TypeError("Connection lost"));
+  await expect(pending).rejects.toMatchObject({ outcome: "unknown" });
+  expect(statuses).toEqual(["checking", "unknown"]);
+  wire.expectCompleted(write.id);
+  wire.expectIdle();
+});
+
+test("a lost save connection is checked without cancelling the write", async () => {
   const wire = transport();
 
   const pending = writeText(
@@ -369,7 +419,7 @@ test("a lost save connection stays unknown and still cancels its channel", async
 
   write.response.reject(new TypeError("Connection lost"));
   await rejected;
-  wire.expectReleased(write.id);
+  wire.expectCompleted(write.id);
   wire.expectIdle();
 });
 
@@ -475,7 +525,7 @@ test.each(["save", "upload"] as const)(
 
     respond();
     await rejected;
-    wire.expectReleased("channel-0");
+    wire.expectCompleted("channel-0");
     wire.expectIdle();
   },
 );
@@ -501,7 +551,7 @@ test("a lost upload response reports the shared missing-result diagnostic", asyn
 
   (await loaded)();
   await rejected;
-  wire.expectReleased("channel-0");
+  wire.expectCompleted("channel-0");
   wire.expectIdle();
 });
 

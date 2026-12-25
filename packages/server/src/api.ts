@@ -1,5 +1,12 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { AppError, limits, record, string } from "@kiteline/shared/protocol";
+import {
+  AppError,
+  limits,
+  record,
+  string,
+  isRpcMethod,
+  rpcTraits,
+} from "@kiteline/shared/protocol";
 import type { ServerConfig } from "./config.js";
 import type { Connections } from "./connections.js";
 import { Store, password, type Login } from "./store.js";
@@ -17,6 +24,7 @@ import {
   requireVersion,
 } from "./http.js";
 import { installationCommands, upgradeCommand } from "./agent-installation.js";
+import { unknownResult } from "./write-receipts.js";
 import { serverLimits } from "./limits.js";
 
 type LoginContext = { login: Login };
@@ -185,6 +193,8 @@ export function createApiHandler(config: ServerConfig, store: Store, connections
               );
             }
 
+            connections.receipts.reserveIssue(string(input.id, "request id", 128));
+
             json(
               response,
               200,
@@ -236,8 +246,9 @@ export function createApiHandler(config: ServerConfig, store: Store, connections
       return {
         identity: "owner",
         version: "required",
-        body: "none",
-        handle: () => {
+        body: "json",
+        handle: ({ input }) => {
+          connections.receipts.reserveIssue(string(input.id, "request id", 128));
           const binding = store.newBinding();
 
           json(response, 200, {
@@ -397,28 +408,60 @@ export function createApiHandler(config: ServerConfig, store: Store, connections
           handle: async ({ login, input, deviceId }) => {
             const requestId = string(input.id, "request id", 128);
 
+            const method = string(input.method, "method", 128);
             const pending = connections.rpc(
               deviceId,
               login,
               requestId,
-              string(input.method, "method", 128),
+              method,
               record(input.params),
             );
 
-            response.on("close", () => {
-              if (!response.writableFinished) {
-                connections.cancel(deviceId, requestId, login.id);
-              }
-            });
+            const cancel = (): void => {
+              connections.cancel(deviceId, requestId, login.id);
+            };
 
-            json(response, 200, await pending);
+            if (!isRpcMethod(method) || rpcTraits[method].responseLoss === "read-error") {
+              response.once("close", cancel);
+            }
+
+            const reply = await pending;
+
+            response.off("close", cancel);
+            json(response, 200, reply);
           },
         };
       }
 
-      const cancel = /^\/requests\/([^/]+)$/.exec(suffix ?? "");
+      const operation = /^\/requests\/([^/]+)$/.exec(suffix ?? "");
 
-      if (cancel && method === "DELETE") {
+      if (operation && method === "GET") {
+        return {
+          identity: "login",
+          version: "required",
+          rawDeviceId,
+          body: "none",
+          handle: async ({ login, deviceId }) => {
+            const id = decodePath(operation[1]!);
+            const method = string(url.searchParams.get("method"), "method", 128);
+            const receipt = connections.receipts.lookup({
+              id,
+              loginId: login.id,
+              deviceId,
+              method,
+            });
+            const reply = await receipt;
+
+            if (requireLogin(store, request, entryOrigin).id !== login.id) {
+              throw new AppError("unauthenticated", "Login session ended");
+            }
+
+            json(response, 200, reply ?? unknownResult(id));
+          },
+        };
+      }
+
+      if (operation && method === "DELETE") {
         return {
           identity: "login",
           version: "required",
@@ -426,7 +469,7 @@ export function createApiHandler(config: ServerConfig, store: Store, connections
           body: "none",
           handle: ({ login, deviceId }) =>
             json(response, 200, {
-              found: connections.cancel(deviceId, decodePath(cancel[1]!), login.id),
+              found: connections.cancel(deviceId, decodePath(operation[1]!), login.id),
             }),
         };
       }

@@ -53,7 +53,11 @@ export class JsonWriter {
     stream.on("drain", this.drain);
   }
 
-  send(message: unknown, owner = ""): boolean {
+  send(
+    message: unknown,
+    owner = "",
+    maxPendingBytes: number = limits.terminalPendingBytes,
+  ): boolean {
     const data = JSON.stringify(message) + "\n";
     const bytes = Buffer.byteLength(data);
 
@@ -67,7 +71,7 @@ export class JsonWriter {
 
     const pending = this.bytes.get(owner) ?? 0;
 
-    if (pending + bytes > limits.terminalPendingBytes) {
+    if (pending + bytes > maxPendingBytes) {
       return false;
     }
 

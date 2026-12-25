@@ -297,13 +297,14 @@ Writes include stage, unstage, discard, commit, branch operations, fetch, pull, 
 
 ### Connections and requests
 
-| Item                                      | Value                                                                            | Configuration |
-| ----------------------------------------- | -------------------------------------------------------------------------------- | ------------- |
-| Web login and initialization status reads | 30 seconds                                                                       | Fixed         |
-| General device-operation deadline         | 30 seconds                                                                       | `rpcTimeout`  |
-| Concurrent requests per device            | 32                                                                               | Fixed         |
-| Data channels per device                  | 128 total for terminal displays, file transfers and development-service requests | Fixed         |
-| Management API JSON request body          | 1 MiB; oversized bodies return 413                                               | Fixed         |
+| Item                                      | Value                                                                                                                                                               | Configuration |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| Web login and initialization status reads | 30 seconds                                                                                                                                                          | Fixed         |
+| General device-operation deadline         | 30 seconds                                                                                                                                                          | `rpcTimeout`  |
+| Concurrent requests per device            | 32 terminal waits in total and 32 other requests                                                                                                                    | Fixed         |
+| Server write protection                   | In progress and for two minutes after settlement. Up to 4,096 IDs. New writes are refused at capacity. Reply bodies share 8 MiB, with older bodies discarded first. | Fixed         |
+| Data channels per device                  | 128 total for terminal displays, file transfers and development-service requests                                                                                    | Fixed         |
+| Management API JSON request body          | 1 MiB; oversized bodies return 413                                                                                                                                  | Fixed         |
 
 General device operations include file listing and renaming, Git reads, scheduled-task management and local CLI requests. Copy, move and delete have no overall deadline.
 

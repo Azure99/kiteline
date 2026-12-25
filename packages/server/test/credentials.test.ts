@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
@@ -53,7 +54,12 @@ async function fixture() {
   }
 
   async function credential(name: string, deviceIds: string[], expiresAt: string | null = null) {
-    const response = await call("/api/credentials", "POST", { name, deviceIds, expiresAt });
+    const response = await call("/api/credentials", "POST", {
+      id: randomUUID(),
+      name,
+      deviceIds,
+      expiresAt,
+    });
 
     expect(response.status).toBe(200);
 
@@ -250,7 +256,12 @@ test("legacy owner sessions migrate and a credential with no expiry survives reo
   const created = await fetch(origin + webPath("/api/credentials"), {
     method: "POST",
     headers: { origin, ...ownerHeaders, "content-type": "application/json" },
-    body: JSON.stringify({ name: "Persistent CLI", deviceIds: [device.deviceId], expiresAt: null }),
+    body: JSON.stringify({
+      id: randomUUID(),
+      name: "Persistent CLI",
+      deviceIds: [device.deviceId],
+      expiresAt: null,
+    }),
   });
 
   expect(created.status).toBe(200);
@@ -296,6 +307,7 @@ test("owner issues selected-device credentials; CLI scope and credential types h
   expect(
     (
       await f.call("/api/credentials", "POST", {
+        id: randomUUID(),
         name: "Unknown device",
         deviceIds: ["missing-device"],
         expiresAt: null,
@@ -697,7 +709,7 @@ test("revocation, absolute expiry and self logout close only the credential's ev
 test("failed logout preserves authentication and device events until SQLite deletion succeeds", async () => {
   const f = await fixture();
   const owner = await f.events(f.ownerHeaders);
-  const binding = await (await f.call("/api/bindings", "POST")).json();
+  const binding = await (await f.call("/api/bindings", "POST", { id: randomUUID() })).json();
 
   f.store.db.exec(`CREATE TRIGGER fail_logout BEFORE DELETE ON sessions
     BEGIN SELECT RAISE(ABORT, 'fixture logout failure'); END`);

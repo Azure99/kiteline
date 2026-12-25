@@ -1,8 +1,11 @@
+import { serverLimits } from "../src/limits.js";
 import {
   appVersion,
   limits,
   type AgentEnvironment,
   type AgentEvent,
+  type RpcReply,
+  type RpcParams,
 } from "@kiteline/shared/protocol";
 import { once } from "node:events";
 import { afterEach, expect, test } from "vitest";
@@ -248,15 +251,14 @@ test.each(malformedRequestMessages)(
 
     sender.socket.ping();
     await pong;
-    const duplicate = await f.call(path, "POST", input, cookie);
-
-    expect(duplicate.status).toBe(409);
-    expect(await duplicate.json()).toMatchObject({ error: { code: "conflict" } });
+    const duplicate = f.call(path, "POST", input, cookie);
 
     const reply = { id: input.id, outcome: "succeeded", result: { completed: 1 } };
 
     owner.socket.send(JSON.stringify({ type: "rpc.result", reply }));
     expect(await (await pending).json()).toEqual(reply);
+    expect(await (await duplicate).json()).toEqual(reply);
+    expect(owner.messages.filter((message) => message.id === input.id)).toHaveLength(1);
     expect(sender.socket.readyState).toBe(WebSocket.OPEN);
   },
 );
@@ -726,12 +728,18 @@ test("replacement broadcasts offline then online and isolates ready channels and
   expect(oldConnection.socket.readyState).toBe(WebSocket.CLOSING);
   expect(peer.socket.readyState).toBe(WebSocket.OPEN);
 
-  const reused = f.call(`/api/devices/${peer.deviceId}/rpc`, "POST", input, cookie);
+  const duplicate = await f.call(`/api/devices/${peer.deviceId}/rpc`, "POST", input, cookie);
+
+  expect(await duplicate.json()).toMatchObject({ id: input.id, outcome: "unknown" });
+  expect(replacementMessages.some((message) => message.type === "rpc.request")).toBe(false);
+
+  const next = { ...input, id: "fresh-id" };
+  const pending = f.call(`/api/devices/${peer.deviceId}/rpc`, "POST", next, cookie);
 
   await expect
     .poll(() =>
       replacementMessages.some(
-        (message) => message.type === "rpc.request" && message.id === input.id,
+        (message) => message.type === "rpc.request" && message.id === next.id,
       ),
     )
     .toBe(true);
@@ -750,12 +758,11 @@ test("replacement broadcasts offline then online and isolates ready channels and
   expect(JSON.parse(oldFrame.toString())).toEqual(lateReply);
   const afterLateReply = await f.call(`/api/devices/${peer.deviceId}/rpc`, "POST", input, cookie);
 
-  expect(afterLateReply.status).toBe(409);
-  expect(await afterLateReply.json()).toMatchObject({ error: { code: "conflict" } });
-  const newReply = { id: input.id, outcome: "succeeded", result: "new" };
+  expect(await afterLateReply.json()).toMatchObject({ id: input.id, outcome: "unknown" });
+  const newReply = { id: next.id, outcome: "succeeded", result: "new" };
 
   replacement.send(JSON.stringify({ type: "rpc.result", reply: newReply }));
-  expect(await (await reused).json()).toEqual(newReply);
+  expect(await (await pending).json()).toEqual(newReply);
 
   const oldClosed = once(peer.socket, "close");
 
@@ -960,4 +967,111 @@ test("browser ping receives pong without changing its watch", async () => {
   browser.send(JSON.stringify({ type: "ping" }));
   await expect.poll(() => messages.some((message) => message.type === "pong")).toBe(true);
   expect(browser.readyState).toBe(WebSocket.OPEN);
+});
+
+test("write lookup checks login, device and method and never dispatches an RPC", async () => {
+  const server = await fixture();
+  const target = await server.device("Target");
+  const other = await server.device("Other");
+  const login = server.store.createLogin(60_000);
+  const cookie = `kiteline_session_http=${login.token}`;
+  const id = "remove-files";
+  const method = "files.delete";
+
+  const read = async (
+    deviceId: string,
+    operation: string,
+    ownerCookie: string,
+  ): Promise<Response> =>
+    server.call(
+      `/api/devices/${deviceId}/requests/${id}?method=${operation}`,
+      "GET",
+      undefined,
+      ownerCookie,
+    );
+
+  expect(await (await read(target.deviceId, method, cookie)).json()).toMatchObject({
+    id,
+    outcome: "unknown",
+  });
+
+  const path = `/api/devices/${target.deviceId}/rpc`;
+  const input = { id, method, params: { paths: ["old", "missing"] } };
+  const submitted = server.call(path, "POST", input, cookie);
+
+  await expect.poll(() => target.messages.filter((message) => message.id === id)).toHaveLength(1);
+
+  const reply = {
+    id,
+    outcome: "partial",
+    error: { code: "not_found", message: "Source has moved" },
+    result: { items: [{ path: "old", outcome: "succeeded" }] },
+  };
+
+  target.socket.send(JSON.stringify({ type: "rpc.result", reply }));
+  expect(await (await submitted).json()).toEqual(reply);
+  expect(await (await read(target.deviceId, method, cookie)).json()).toEqual(reply);
+  expect(await (await server.call(path, "POST", input, cookie)).json()).toEqual(reply);
+  const differentLogin = server.store.createLogin(60_000);
+  const otherCookie = `kiteline_session_http=${differentLogin.token}`;
+
+  expect((await read(target.deviceId, method, otherCookie)).status).toBe(409);
+  expect((await read(other.deviceId, method, cookie)).status).toBe(409);
+  expect((await read(target.deviceId, "git.commit", cookie)).status).toBe(409);
+  await server.call("/api/logout", "POST", {}, cookie);
+  expect((await read(target.deviceId, method, cookie)).status).toBe(401);
+  expect(target.messages.filter((message) => message.id === id)).toHaveLength(1);
+});
+
+test("evicting the oldest completed reply preserves its write ID and a later completion", async (): Promise<void> => {
+  const server = await fixture();
+  const peer = await server.device();
+  const owner = server.store.createLogin(60_000);
+  const cookie = `kiteline_session_http=${owner.token}`;
+  const path = `/api/devices/${peer.deviceId}/rpc`;
+  const diagnostic = "x".repeat(limits.controlMessageBytes / 2);
+
+  const delayed = "fetch-delayed";
+
+  const finish = (id: string): void => {
+    const reply = {
+      id,
+      outcome: "succeeded",
+      result: { stdout: diagnostic, stderr: "", truncated: false },
+    } satisfies RpcReply<"git.fetch">;
+
+    peer.socket.send(JSON.stringify({ type: "rpc.result", reply }));
+  };
+
+  peer.socket.on("message", (data) => {
+    const request = JSON.parse(data.toString());
+
+    if (request.type === "rpc.request" && request.id !== delayed) {
+      finish(request.id);
+    }
+  });
+
+  const params = { workspaceId: "work", repoId: "repo" } satisfies RpcParams<"git.fetch">;
+  const first = { id: "fetch-original", method: "git.fetch", params };
+
+  const send = async (id: string): Promise<unknown> => {
+    const response = await server.call(path, "POST", { ...first, id }, cookie);
+
+    return response.json();
+  };
+
+  const pending = send(delayed);
+
+  await expect.poll(() => peer.messages.some((message) => message.id === delayed)).toBe(true);
+  expect(await send(first.id)).toMatchObject({ outcome: "succeeded" });
+
+  for (let bytes = 0; bytes < serverLimits.writeReceiptBytes; bytes += diagnostic.length) {
+    await send(`fetch-${bytes}`);
+  }
+
+  finish(delayed);
+  expect(await pending).toMatchObject({ outcome: "succeeded" });
+  expect(await send(delayed)).toMatchObject({ outcome: "succeeded" });
+  expect(await send(first.id)).toMatchObject({ outcome: "unknown" });
+  expect(peer.messages.filter((message) => message.id === first.id)).toHaveLength(1);
 });

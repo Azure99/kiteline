@@ -1246,6 +1246,16 @@ function sendRpcResult(response: ServerResponse, id: string, result: unknown): v
   response.end(JSON.stringify({ id, outcome: "succeeded", result }));
 }
 
+function sendUnknownSaveReceipt(response: ServerResponse): void {
+  response.end(
+    JSON.stringify({
+      id: "save",
+      outcome: "unknown",
+      error: { code: "io_error", message: "The original operation result is unavailable" },
+    }),
+  );
+}
+
 test.each(["succeeded", "unknown"] as const)(
   "a real file save permits same-device directory and content reads before its %s receipt",
   async (outcome) => {
@@ -1299,6 +1309,13 @@ test.each(["succeeded", "unknown"] as const)(
                 });
               }
             });
+
+            return;
+          }
+
+          if (path === "/api/devices/device/requests/save") {
+            calls.push("check save");
+            sendUnknownSaveReceipt(response);
 
             return;
           }
@@ -1487,6 +1504,9 @@ test.each(["succeeded", "unknown"] as const)(
           const result = await saving;
 
           expect(result.kind).toBe(outcome === "succeeded" ? "saved" : "failed");
+          const checks = calls.filter((call) => call === "check save");
+
+          expect(checks).toHaveLength(outcome === "unknown" ? 1 : 0);
           if (outcome === "unknown") {
             expect(draft.unknownSave?.target.path).toBe("a.txt");
           }
@@ -1715,6 +1735,8 @@ test("an unknown save blocks an old independent inspection while its explicit co
               }),
             );
           }
+        } else if (path === "/api/devices/device/requests/save") {
+          sendUnknownSaveReceipt(response);
         } else if (path === "/api/channels/read-1/content") {
           response.destroy();
         } else if (path === "/api/channels/read-2/content") {

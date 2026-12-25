@@ -99,6 +99,7 @@ import { preventFileNavigation } from "./files/input";
 import { ComposeDrafts } from "./terminal/compose-drafts";
 import { FileOperationDialog, type FileAction } from "./files/operation-dialog";
 import { PortDialog } from "./devices/port-dialog";
+import { WriteResults } from "./components/write-results";
 import { ReleaseNotice } from "./components/release-notice";
 import { AgentReleaseNotice } from "./devices/agent-release-notice";
 import { CliDialog, type CliAttachTarget } from "./cli/cli-dialog";
@@ -1119,6 +1120,7 @@ function SignedInWorkbench({
           className="flex min-w-0 flex-1 flex-col outline-none desk:min-w-[400px]"
         >
           <ReleaseNotice />
+          <WriteResults />
           <header
             hidden={terminalFocus.active}
             className="flex min-h-10 shrink-0 items-center gap-2 border-b border-border bg-background px-1 max-desk:min-h-11"

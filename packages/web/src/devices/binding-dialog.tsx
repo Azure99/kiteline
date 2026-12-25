@@ -1,3 +1,4 @@
+import { newId } from "../lib/id";
 import { useRead } from "../lib/use-read";
 import type { DeviceDisplayState } from "./device-display-state";
 import { useDeviceDisplayStates } from "./use-device-connection-status";
@@ -71,7 +72,7 @@ export function BindingDialog({
     reset();
     setCreating(true);
     try {
-      setBinding(await post<Binding>("/api/bindings"));
+      setBinding(await post<Binding>("/api/bindings", { id: newId() }));
       setResult({ status: "pending" });
     } catch (error) {
       setCreateError(error);
@@ -299,7 +300,11 @@ export function BindingDialog({
         )}
         {!!(visibleCopyError || error) && (
           <div role="alert" className="text-sm text-destructive">
-            <ErrorNotice error={visibleCopyError || error} />
+            {createError instanceof ApiError && createError.code === "conflict" ? (
+              t(($) => $.devices.issueAgain)
+            ) : (
+              <ErrorNotice error={visibleCopyError || error} />
+            )}
           </div>
         )}
       </div>

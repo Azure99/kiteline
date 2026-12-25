@@ -1,4 +1,11 @@
 export const en = {
+  writeResult: {
+    checking: "Checking result…",
+    succeeded: "Completed",
+    failed: "Not completed",
+    partial: "Partly completed",
+    unknown: "Result unknown. Check before trying again.",
+  },
   cliSetup: {
     title: "CLI setup",
     setup: "Setup",
@@ -19,6 +26,8 @@ export const en = {
   },
   credentials: {
     title: "CLI credentials",
+    checkIssued:
+      "This request was already processed. Check issued credentials and revoke any unused token.",
     copyOnce: "Copy this token now. It will not be displayed again.",
     token: "Operation token",
     copy: "Copy token",
@@ -292,7 +301,7 @@ export const en = {
     io_error: "The operation could not be completed.",
     recording_unavailable: "Terminal recording is unavailable.",
     command_failed: "The command failed.",
-    unknown: "Result unconfirmed; it may have taken effect.",
+    unknown: "Result unknown. The operation may have taken effect.",
     partial: "The operation was only partially completed.",
   },
   status: {
@@ -353,6 +362,7 @@ export const en = {
     deviceOnline: "{{name}} is online",
     registeredUnknown: "Registered; connection not yet confirmed",
     registered: "Registered",
+    issueAgain: "The binding code cannot be shown again. Generate a new code.",
     bindingExpired: "Binding code expired",
     bindingUnavailable: "This binding is no longer available",
     waitingDevice: "Waiting for device",

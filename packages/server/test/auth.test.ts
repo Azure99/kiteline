@@ -29,7 +29,7 @@ test("normal setup, login and binding accept JSON and retain the device across l
 
   expect(setup.status).toBe(200);
   const cookie = setup.headers.get("set-cookie")!.split(";")[0]!;
-  const binding = await f.call("/api/bindings", "POST", undefined, cookie);
+  const binding = await f.call("/api/bindings", "POST", { id: "install" }, cookie);
 
   expect(binding.status).toBe(200);
   const { code, bindingId } = await binding.json();
@@ -155,4 +155,29 @@ test("logout before a streamed RPC body finishes prevents dispatch", async () =>
   req.end(payload.slice(10));
   expect(await response).toBe(401);
   expect(peer.messages.some((m) => m.id === "late")).toBe(false);
+});
+
+test("repeated issuance does not generate or return a second secret", async () => {
+  const server = await fixture();
+  const device = await server.device();
+  const owner = server.store.createLogin(60_000);
+  const cookie = `kiteline_session_http=${owner.token}`;
+  const binding = { id: "install" };
+  const issued = await server.call("/api/bindings", "POST", binding, cookie);
+
+  expect(issued.status).toBe(200);
+  const repeated = await server.call("/api/bindings", "POST", binding, cookie);
+
+  expect(repeated.status).toBe(409);
+  expect(await repeated.json()).not.toHaveProperty("code");
+
+  const credential = { id: "access", name: "CLI", deviceIds: [device.deviceId], expiresAt: null };
+  const created = await server.call("/api/credentials", "POST", credential, cookie);
+
+  expect(created.status).toBe(200);
+  const duplicate = await server.call("/api/credentials", "POST", credential, cookie);
+
+  expect(duplicate.status).toBe(409);
+  expect(await duplicate.json()).not.toHaveProperty("token");
+  expect(server.store.credentials()).toHaveLength(1);
 });

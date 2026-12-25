@@ -12,6 +12,7 @@ import {
   type Reply,
   type RpcArguments,
   type RpcReply,
+  type RpcMethod,
   type RpcResult,
   type SavedFile,
   type TerminalMeta,
@@ -77,7 +78,7 @@ function isKitelineError(value: unknown): value is KitelineError {
   return typeof error?.code === "string" && typeof error.message === "string";
 }
 
-function isReply(value: unknown): value is Reply {
+export function isReply(value: unknown): value is Reply {
   const reply = value as Reply | null;
 
   return (
@@ -155,7 +156,27 @@ export function versionedPath(path: string) {
   return url.pathname + url.search;
 }
 
+interface ServiceWrites {
+  "file.write": Reply<SavedFile | UploadedFile>;
+}
+
+export type ReceiptMethod = RpcMethod | keyof ServiceWrites;
+export type ReceiptReply<M extends ReceiptMethod> = M extends RpcMethod
+  ? RpcReply<M>
+  : ServiceWrites[M & keyof ServiceWrites];
+
+export interface WriteRequest<M extends ReceiptMethod> {
+  deviceId: string;
+  id: string;
+  method: M;
+  signal?: AbortSignal;
+}
+
 interface ClientHost {
+  recoverWrite?<M extends RpcMethod>(
+    request: WriteRequest<M>,
+    error: unknown,
+  ): Promise<RpcReply<M>>;
   request<T>(
     path: string,
     options: RequestInit,
@@ -355,12 +376,22 @@ export function createApiClient(host: ClientHost): {
   ): Promise<RpcReply<A[0]>> {
     const responseLoss = rpcTraits[method].responseLoss;
 
-    const reply = await post<RpcReply<A[0]>>(
-      `/api/devices/${encodeURIComponent(deviceId)}/rpc`,
-      { id, method, params },
-      signal,
-      responseLoss,
-    );
+    let reply: RpcReply<A[0]>;
+
+    try {
+      reply = await post<RpcReply<A[0]>>(
+        `/api/devices/${encodeURIComponent(deviceId)}/rpc`,
+        { id, method, params },
+        signal,
+        responseLoss,
+      );
+    } catch (error) {
+      if (responseLoss !== "unknown" || !host.recoverWrite) {
+        throw error;
+      }
+
+      reply = await host.recoverWrite<A[0]>({ deviceId, id, method, signal }, error);
+    }
 
     if (!isReply(reply)) {
       throw new ApiError(

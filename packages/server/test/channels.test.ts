@@ -1,3 +1,4 @@
+import { serverLimits } from "../src/limits.js";
 import { limits } from "@kiteline/shared/protocol";
 import { once } from "node:events";
 import { readFile, writeFile } from "node:fs/promises";
@@ -1112,3 +1113,59 @@ test.each([
     expect(frames).toEqual([final]);
   },
 );
+
+test("a second PUT and a read-only lookup share the original publication result", async () => {
+  const server = await fixture();
+  const body = "requested";
+  const channel = await server.fileChannel("file.write", Buffer.byteLength(body));
+  const frames: string[] = [];
+
+  channel.socket.on("message", (data, binary) => {
+    frames.push(binary ? data.toString() : JSON.parse(data.toString()).type);
+  });
+
+  const put = (): Promise<Response> =>
+    fetch(channel.url, { method: "PUT", body, headers: channel.headers });
+  const original = put();
+
+  await expect.poll(() => frames).toEqual(["start", body, "end"]);
+  const duplicate = put();
+  const { deviceId } = channel.peer;
+  const path = `/api/devices/${deviceId}/requests/${channel.id}?method=file.write`;
+  const lookup = server.call(path, "GET", undefined, channel.headers.cookie);
+
+  const reply = {
+    id: channel.id,
+    outcome: "succeeded",
+    result: { path: "file", size: body.length, revision: "saved" },
+  };
+
+  channel.socket.send(JSON.stringify({ type: "result", reply }));
+  for (const response of await Promise.all([original, duplicate, lookup, put()])) {
+    expect(await response.json()).toEqual(reply);
+  }
+
+  expect(frames).toEqual(["start", body, "end"]);
+});
+
+test("a full receipt table releases a prepared write channel before any bytes reach the device", async (): Promise<void> => {
+  const server = await fixture();
+  const body = "not admitted";
+  const channel = await server.fileChannel("file.write", Buffer.byteLength(body));
+  const closed = once(channel.socket, "close");
+  const received: string[] = [];
+
+  channel.socket.on("message", (data): void => {
+    received.push(data.toString());
+  });
+
+  for (let index = 0; index < serverLimits.writeIds; index++) {
+    server.app.connections.receipts.reserveIssue(`reserved-${index}`);
+  }
+
+  const response = await fetch(channel.url, { method: "PUT", headers: channel.headers, body });
+
+  expect(await response.json()).toMatchObject({ error: { code: "busy" } });
+  await closed;
+  expect(received).toEqual([]);
+});

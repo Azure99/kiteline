@@ -20,6 +20,7 @@ import {
   openChannel,
   request,
   responseError,
+  recoverWrite,
 } from "../lib/api";
 import { observeServerVersion, webCompatible } from "../lib/release";
 
@@ -143,20 +144,45 @@ export async function writeText(
 
   try {
     prepared(ready.meta.targetPath!);
+  } catch (error) {
+    void cancelTransfer(ready.channelId);
+    throw error;
+  }
 
-    return await request(
-      `/api/channels/${ready.channelId}/content`,
+  const id = ready.channelId;
+  const readSavedFile = (reply: unknown): SavedFile => fileWriteReply(reply, "save");
+
+  const cancel = (): void => {
+    void cancelTransfer(id);
+  };
+
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    const body = await request(
+      `/api/channels/${id}/content`,
       {
         method: "PUT",
         body: new Blob([bytes as Uint8Array<ArrayBuffer>]),
         headers: { "content-type": "application/octet-stream" },
         signal,
       },
-      async (response) => fileWriteReply(await response.json(), "save"),
+      (response) => response.json(),
+    ).catch((error: unknown) =>
+      recoverWrite(
+        {
+          deviceId: target.deviceId,
+          id,
+          method: "file.write",
+          signal,
+          checkSuccess: readSavedFile,
+        },
+        error,
+      ),
     );
-  } catch (error) {
-    void cancelTransfer(ready.channelId);
-    throw error;
+
+    return readSavedFile(body);
+  } finally {
+    signal.removeEventListener("abort", cancel);
   }
 }
 
@@ -221,71 +247,78 @@ export async function uploadFile({
     throw new DOMException("The operation was aborted", "AbortError");
   }
 
-  try {
-    return await new Promise<UploadedFile>((resolve, reject) => {
-      const request = new XMLHttpRequest();
-      let cancelled = false;
+  const readUpload = (reply: unknown): UploadedFile => fileWriteReply(reply, "upload");
 
-      const cancel = () => {
-        cancelled = true;
-        void cancelTransfer(ready.channelId);
-      };
+  const body = await new Promise<unknown>((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    let cancelled = false;
 
-      signal.addEventListener("abort", cancel, { once: true });
-      const cleanup = () => signal.removeEventListener("abort", cancel);
+    const cancel = () => {
+      cancelled = true;
+      void cancelTransfer(ready.channelId);
+    };
 
-      request.open("PUT", versionedPath(`/api/channels/${ready.channelId}/content`));
-      request.responseType = "json";
-      request.upload.onprogress = (event) => onProgress(event.loaded);
+    signal.addEventListener("abort", cancel, { once: true });
+    const cleanup = () => signal.removeEventListener("abort", cancel);
 
-      request.onload = () => {
-        cleanup();
-        observeServerVersion(request.getResponseHeader("x-kiteline-version"));
-        try {
-          if (request.status < 200 || request.status >= 300) {
-            throw responseError(request.status, request.response);
-          }
+    request.open("PUT", versionedPath(`/api/channels/${ready.channelId}/content`));
+    request.responseType = "json";
+    request.upload.onprogress = (event) => onProgress(event.loaded);
 
-          resolve(fileWriteReply(request.response, "upload"));
-        } catch (error) {
-          if (
-            cancelled &&
-            request.status === 404 &&
-            error instanceof ApiError &&
-            error.code === "not_found"
-          ) {
-            reject(new ApiError("cancelled", "Upload cancelled", "failed"));
-
-            return;
-          }
-
-          reject(
-            error instanceof ApiError
-              ? error
-              : new ApiError("io_error", noOperationResult, "unknown"),
-          );
+    request.onload = () => {
+      cleanup();
+      observeServerVersion(request.getResponseHeader("x-kiteline-version"));
+      try {
+        if (request.status < 200 || request.status >= 300) {
+          throw responseError(request.status, request.response);
         }
-      };
 
-      request.onerror = () => {
-        cleanup();
-        reject(new ApiError("io_error", noOperationResult, "unknown"));
-      };
+        resolve(request.response);
+      } catch (error) {
+        if (
+          cancelled &&
+          request.status === 404 &&
+          error instanceof ApiError &&
+          error.code === "not_found"
+        ) {
+          reject(new ApiError("cancelled", "Upload cancelled", "failed"));
 
-      request.send(file);
+          return;
+        }
 
-      onReady(() => {
-        cancelled = true;
-
-        return cancelChannel(ready.channelId);
-      });
-
-      if (signal.aborted) {
-        cancel();
+        reject(
+          error instanceof ApiError
+            ? error
+            : new ApiError("io_error", noOperationResult, "unknown"),
+        );
       }
+    };
+
+    request.onerror = () => {
+      cleanup();
+      reject(new ApiError("io_error", noOperationResult, "unknown"));
+    };
+
+    request.send(file);
+
+    onReady(() => {
+      cancelled = true;
+
+      return cancelChannel(ready.channelId);
     });
-  } catch (error) {
-    void cancelTransfer(ready.channelId);
-    throw error;
-  }
+
+    if (signal.aborted) {
+      cancel();
+    }
+  }).catch((error: unknown) => {
+    const deviceId =
+      destination.purpose === "attachment" ? destination.deviceId : destination.target.deviceId;
+
+    return recoverWrite(
+      { deviceId, id: ready.channelId, method: "file.write", signal, checkSuccess: readUpload },
+      error,
+    );
+  });
+
+  return readUpload(body);
 }

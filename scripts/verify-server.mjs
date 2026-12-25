@@ -136,7 +136,7 @@ async function terminal(agentDirectory, server, origin, children) {
   });
 
   cookie = setup.headers.get("set-cookie").split(";")[0];
-  const binding = await (await api("/api/bindings", "POST", {})).json();
+  const binding = await (await api("/api/bindings", "POST", { id: randomUUID() })).json();
   const entry = join(agentDirectory, "bin/kiteline-agent");
   const bind = start("bind", entry, ["bind", "--server", origin], environment);
 

@@ -24,6 +24,12 @@ Wide layouts switch between Work pages, Together and Terminal, and Together show
 
 Device names, workspaces, files and folders, Git changes and work page tabs support context menus for the pointed object. On a phone, long-press an object or use its More button.
 
+### If a write loses its connection
+
+The original page checks the result without resubmitting. If the agent loses contact with the server, it tries to finish the current item. Queued requests and remaining top-level items do not start. For unknown results, check the actual files, terminal or task before retrying. An input receipt only confirms queuing.
+
+The server blocks duplicate submissions under the same login during the [protection period](reference.en.md#limits) for device writes, saves, uploads, credentials and binding codes. A delayed copy can run again after a server restart, a login change or expiry. Secrets are shown once. If a response is lost, check issued credentials and revoke any unused one. You can generate a new binding code.
+
 ### Where settings are stored
 
 | Content                                                                                           | Storage                               |

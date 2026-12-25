@@ -1,13 +1,19 @@
-import type { BrowserEvent } from "@kiteline/shared/protocol";
+import type { BrowserEvent, Outcome } from "@kiteline/shared/protocol";
 import type { FileTarget } from "../files/content";
 import type { FileOperationResult } from "../files/operation-dialog";
 import type { BrowserConnectionOpened } from "./browser-connection";
+
+export interface WriteResult {
+  id: string;
+  status: "checking" | Outcome;
+}
 
 declare global {
   interface WindowEventMap {
     "kiteline:event": CustomEvent<BrowserEvent>;
     "kiteline:file-written": CustomEvent<FileTarget>;
     "kiteline:files-operated": CustomEvent<FileOperationResult>;
+    "kiteline:write-result": CustomEvent<WriteResult>;
     "kiteline:connected": CustomEvent<BrowserConnectionOpened>;
     "kiteline:unauthenticated": Event;
     "kiteline:viewport": Event;

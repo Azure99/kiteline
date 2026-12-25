@@ -1,6 +1,6 @@
 import { createWriteStream } from "node:fs";
 import type { Writable } from "node:stream";
-import { asError, errorReply, AppError, OperationError } from "@kiteline/shared/protocol";
+import { asError, errorReply, AppError, OperationError, limits } from "@kiteline/shared/protocol";
 import {
   recorderStartupCheckFailed,
   type RecorderConfig,
@@ -11,6 +11,9 @@ import {
 import { JsonWriter, readLines } from "@kiteline/shared/protocol/stdio";
 import { RecordedSession, type SessionCloseReason } from "./session.js";
 import { RecorderShutdown } from "./shutdown.js";
+
+// A full batch of waits can settle alongside a full batch of immediate snapshots.
+const observationReplyBytes = 2 * limits.pendingRequestsPerDevice * limits.controlMessageBytes;
 
 interface Creation {
   sessionId: string;
@@ -288,7 +291,18 @@ async function main(): Promise<void> {
       }
 
       if ("id" in message) {
-        emit({ type: "reply", reply: { id: message.id, outcome: "succeeded", result } });
+        const reply: RecorderMessage = {
+          type: "reply",
+          reply: { id: message.id, outcome: "succeeded", result },
+        };
+
+        if (message.type === "wait" || message.type === "snapshot") {
+          if (!writer.send(reply, "observations", observationReplyBytes)) {
+            throw new AppError("busy", "Terminal observation backlog is full");
+          }
+        } else {
+          emit(reply);
+        }
       }
     } catch (error) {
       if ("id" in message) {

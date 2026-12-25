@@ -324,7 +324,9 @@ test("request authority and explicit proxy trust determine HTTP and Upgrade orig
       cookie: `${protocol === "https" ? "kiteline_session" : "kiteline_session_http"}=${login.token}`,
     };
 
-    const binding = await f.call(`/api/bindings?appVersion=${appVersion}`, headers, "POST");
+    const binding = await f.call(`/api/bindings?appVersion=${appVersion}`, headers, "POST", {
+      id: origin,
+    });
 
     expect(binding.status).toBe(200);
     expect(JSON.parse(binding.text).commands.linux.install).toContain(`${origin}/connect.sh`);
@@ -536,7 +538,7 @@ test("binding returns versioned installation commands from the current request o
   const response = await f.call(
     "/api/bindings",
     "POST",
-    {},
+    { id: "install" },
     `kiteline_session_http=${login.token}`,
   );
 

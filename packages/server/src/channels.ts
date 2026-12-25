@@ -10,6 +10,7 @@ import {
   string,
   type TerminalMeta,
   type FileMeta,
+  type Reply,
   type ChannelReady,
   type FileReadPurpose,
   type FileWritePurpose,
@@ -21,6 +22,7 @@ import { heartbeat, sendFrame } from "@kiteline/shared/protocol/ws";
 import { httpStream } from "@kiteline/shared/protocol/http-stream";
 import type { Login } from "./store.js";
 import type { AgentConnection, Connections } from "./connections.js";
+import { json } from "./http.js";
 import { FileTransfer } from "./file-transfer.js";
 import { parseReplyError } from "./agent-messages.js";
 import { encodeControl, type EncodedControl } from "./control-message.js";
@@ -500,6 +502,14 @@ export class Channels {
   }
 
   content(id: string, loginId: string, request: IncomingMessage, response: ServerResponse) {
+    if (request.method === "PUT") {
+      const original = this.connections.receipts.lookup({ id, loginId, method: "file.write" });
+
+      if (original) {
+        return original.then((reply) => json(response, 200, reply));
+      }
+    }
+
     const item = this.entries.get(id);
 
     if (!item || item.loginId !== loginId) {
@@ -519,9 +529,26 @@ export class Channels {
       throw new AppError("invalid_argument", "File request method mismatch");
     }
 
+    let recordResult: ((reply: Reply) => void) | undefined;
+
+    if (item.kind === "file.write") {
+      try {
+        recordResult = this.connections.receipts.register({
+          id,
+          loginId,
+          deviceId: item.connection.id,
+          method: item.kind,
+        }).resolve;
+      } catch (error) {
+        this.cancel(id, error);
+        throw error;
+      }
+    }
+
     clearTimeout(item.timer);
 
     item.transfer = new FileTransfer({
+      recordResult,
       kind: item.kind,
       meta: item.meta,
       socket: item.agent,

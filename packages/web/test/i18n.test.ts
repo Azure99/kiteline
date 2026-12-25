@@ -10,8 +10,8 @@ import {
 import { ApiError, errorMessage } from "../src/lib/api";
 
 const unknownResultMessage = {
-  en: "Result unconfirmed; it may have taken effect.",
-  "zh-CN": "结果未确认，可能已生效。",
+  en: "Result unknown. The operation may have taken effect.",
+  "zh-CN": "结果未知，可能已生效。",
 };
 
 afterEach(async () => {
@@ -201,7 +201,7 @@ test("notices can omit API diagnostics while retaining the full error for detail
   await setLanguagePreference("zh-CN");
   const error = new ApiError("conflict", "original diagnostic", "unknown");
 
-  expect(errorMessage(error, { diagnostic: false })).toBe("结果未确认，可能已生效。");
+  expect(errorMessage(error, { diagnostic: false })).toBe("结果未知，可能已生效。");
 
   expect(
     errorMessage(new ApiError("conflict", "original diagnostic", "failed"), { diagnostic: false }),

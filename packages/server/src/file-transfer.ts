@@ -8,6 +8,7 @@ import {
   limits,
   record,
   type FileMeta,
+  type Reply,
   type FileReadPurpose,
   type FileWritePurpose,
 } from "@kiteline/shared/protocol";
@@ -23,6 +24,7 @@ interface FileTransferOptions {
   response: ServerResponse;
   fail: (error: unknown) => void;
   release: () => void;
+  recordResult?: (reply: Reply) => void;
   id: string;
   purpose: FileReadPurpose | FileWritePurpose;
 }
@@ -50,14 +52,22 @@ export class FileTransfer {
       this.controller.signal,
     );
 
-    response.once("error", fail);
+    const failInterruptedRequest = (error: Error): void => {
+      if (options.kind === "file.write" && options.request.complete) {
+        return;
+      }
+
+      fail(error);
+    };
+
+    response.once("error", failInterruptedRequest);
     response.once("finish", release);
 
     response.once("close", () => {
-      if (response.writableFinished) {
+      if (response.writableFinished || this.resultReceived) {
         release();
       } else {
-        fail(new AppError("cancelled", "File request closed"));
+        failInterruptedRequest(new AppError("cancelled", "File request closed"));
       }
     });
   }
@@ -159,7 +169,12 @@ export class FileTransfer {
       const reply = checkReply(record(message.reply));
 
       this.resultReceived = true;
-      json(response, 200, reply);
+      this.options.recordResult?.(reply);
+      if (response.destroyed) {
+        this.options.release();
+      } else {
+        json(response, 200, reply);
+      }
 
       return;
     }
@@ -204,16 +219,19 @@ export class FileTransfer {
     const { kind, id, request, response } = this.options;
 
     this.stop(error);
-    if (!response.writableFinished && !response.destroyed) {
-      if (kind === "file.write" && !this.resultReceived) {
-        json(response, 200, {
-          id,
-          outcome: this.ended ? "unknown" : "failed",
-          error: asError(error),
-        });
-      } else {
-        failure(response, error);
+    if (kind === "file.write" && !this.resultReceived) {
+      const reply: Reply = {
+        id,
+        outcome: this.ended ? "unknown" : "failed",
+        error: asError(error),
+      };
+
+      this.options.recordResult?.(reply);
+      if (!response.destroyed) {
+        json(response, 200, reply);
       }
+    } else if (!response.writableFinished && !response.destroyed) {
+      failure(response, error);
     }
 
     if (!request.complete) {

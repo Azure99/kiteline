@@ -212,7 +212,13 @@ test.each(["failed", "unknown"])(
 );
 
 test("a lost HTTP response keeps the paste as an unknown result", async () => {
-  const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Connection lost"));
+  const fetch = vi
+    .spyOn(globalThis, "fetch")
+    .mockRejectedValueOnce(new TypeError("Connection lost"))
+    .mockResolvedValueOnce(
+      Response.json({ error: { code: "not_found", message: "No receipt" } }, { status: 404 }),
+    );
+
   const drafts = new ComposeDrafts();
   const draft = drafts.get(target);
 
@@ -226,7 +232,8 @@ test("a lost HTTP response keeps the paste as an unknown result", async () => {
     error: { code: "io_error", outcome: "unknown", message: "No operation result was received" },
   });
 
-  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(String(fetch.mock.calls.at(-1)?.[0])).toContain("?method=sessions.send");
 });
 
 test("refresh restores text for each complete target without replaying a pending send", async () => {
