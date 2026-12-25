@@ -1,8 +1,9 @@
 import { ErrorNotice } from "../components/error-notice";
 import { useTranslation } from "react-i18next";
 import { useEffect, useRef, useState, type ReactElement } from "react";
-import { checkEntryName, type AgentEnvironment, type Entry } from "@kiteline/shared/protocol";
-import { rpc } from "../lib/api";
+import { checkEntryName, type AgentEnvironment, type FileSource } from "@kiteline/shared/protocol";
+import type { SelectedEntry } from "./selection";
+import { ApiError, rpc } from "../lib/api";
 import { Button } from "../components/ui/button";
 import { PathField } from "./path-field";
 import {
@@ -16,7 +17,10 @@ import { childPath } from "./paths";
 import { readController } from "../lib/read-controller";
 import { deviceFilesResource } from "./read-resource";
 
-export type NameAction = { kind: "directory"; parent: string } | { kind: "rename"; entry: Entry };
+export type NameAction =
+  | { kind: "directory"; parent: string }
+  | { kind: "rename"; entry: SelectedEntry };
+
 export function FileNameDialog({
   deviceId,
   workspaceId,
@@ -32,7 +36,7 @@ export function FileNameDialog({
   targetOS: AgentEnvironment["os"] | undefined;
   action: NameAction;
   blocked: boolean;
-  rename: (path: string, name: string) => Promise<{ from: string; to: string }>;
+  rename: (source: FileSource, name: string) => Promise<{ from: string; to: string }>;
   onClose: () => void;
   onDone: (result: { from?: string; to: string }) => void;
 }): ReactElement {
@@ -43,6 +47,7 @@ export function FileNameDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
   const [invalid, setInvalid] = useState(false);
+  const sourceChanged = error instanceof ApiError && error.code === "source_changed";
   const alive = useRef(true);
 
   useEffect(() => {
@@ -58,7 +63,7 @@ export function FileNameDialog({
 
   async function submit(event: React.FormEvent): Promise<void> {
     event.preventDefault();
-    if (blocked) {
+    if (blocked || sourceChanged) {
       return;
     }
 
@@ -79,7 +84,7 @@ export function FileNameDialog({
     try {
       const result =
         action.kind === "rename"
-          ? await rename(action.entry.path!, name)
+          ? await rename(action.entry, name)
           : await rpc(deviceId, "files.create", {
               workspaceId,
               path: childPath(action.parent, name),
@@ -144,7 +149,7 @@ export function FileNameDialog({
             <Button variant="outline" disabled={busy} onClick={onClose}>
               {t(($) => $.common.cancel)}
             </Button>
-            <Button type="submit" disabled={busy || blocked}>
+            <Button type="submit" disabled={busy || blocked || sourceChanged}>
               {busy ? t(($) => $.common.processing) : title}
             </Button>
           </DialogFooter>

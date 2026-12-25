@@ -1,73 +1,67 @@
-import { agentLimits } from "../limits.js";
 import { isUtf8 } from "node:buffer";
 import { constants, type BigIntStats } from "node:fs";
-import { chmod, mkdir, open, opendir, readlink, rmdir, unlink } from "node:fs/promises";
+import { chmod, open, opendir, readlink, rmdir, unlink, type FileHandle } from "node:fs/promises";
 import { posix } from "node:path";
 import {
   AppError,
   OperationError,
   asError,
   limits,
+  optionalString,
   record,
   type CopyItem,
-  type KitelineError,
+  type CopyTarget,
   type FileItemResult,
   type FileProgress,
-  type PathError,
+  type FileSource,
+  type KitelineError,
 } from "@kiteline/shared/protocol";
+import { agentLimits } from "../limits.js";
 import type { MetadataStore } from "../metadata.js";
-import { withPublicationLock } from "./publish.js";
+import { publishDirectory, rejectReservedTarget, withPublicationLock } from "./publish.js";
 import {
+  checkSourceVersion,
   containsDirectory,
   entryInfo,
+  fileSource,
   linkType,
   locate,
   logicalPath,
   protectRoot,
   relativePath,
   sameObject,
+  versionOf,
 } from "./paths.js";
 import { checkTarget, targetAgain } from "./destination.js";
 import { renameEntry } from "./rename.js";
-import { TemporaryFiles, type StagedEntry } from "./temporary.js";
+import {
+  createStagedFile,
+  rejectOpenWrite,
+  withStagedLink,
+  type StagedEntry,
+  type StagedFile,
+} from "./temporary.js";
 
-interface ObjectRef {
-  path: string;
-  location: Awaited<ReturnType<typeof locate>>;
-  info: BigIntStats;
-}
+type EntryOperation =
+  | { kind: "delete"; source: FileSource }
+  | ({ kind: "copy" | "move" } & CopyItem);
 
-interface ResultState {
-  completed: number;
-  failed: number;
-  failures: PathError[];
-  detailBytes: number;
-  budget: number;
-  truncated: boolean;
-  unknown: boolean;
-  finished: boolean;
-  changing: boolean;
+interface BatchItem {
+  operation: EntryOperation;
+  phase: "pending" | "changing" | FileItemResult["outcome"];
   error?: KitelineError;
-}
-
-interface OperationContext {
-  root: string;
-  signal: AbortSignal;
-  result: ResultState;
-  countCompleted: (path: string) => void;
-  reportBytes: (count: number) => void;
 }
 
 export class FileOperations {
   private executions = new Map<Promise<void>, AbortController>();
   private closing = false;
+
   constructor(
     private metadata: MetadataStore,
-    private temporary: TemporaryFiles,
     private readonly notifyWritten: (workspaceId: string) => void,
   ) {}
 
-  async close() {
+  async close(): Promise<void> {
     this.closing = true;
     for (const controller of this.executions.values()) {
       controller.abort(new AppError("cancelled", "Agent is stopping"));
@@ -77,504 +71,72 @@ export class FileOperations {
   }
 
   async run(
-    kind: "copy" | "move" | "delete",
+    kind: EntryOperation["kind"],
     workspaceId: string,
     inputs: unknown,
-    signal: AbortSignal,
-    progress?: (value: FileProgress) => void,
-  ) {
+    admission: AbortSignal,
+    {
+      progress,
+      runningSignal = admission,
+    }: {
+      progress?: (value: FileProgress) => void;
+      runningSignal?: AbortSignal;
+    } = {},
+  ): Promise<{ items: FileItemResult[] }> {
     if (this.closing) {
       throw new AppError("cancelled", "Agent is stopping");
     }
 
     if (this.executions.size >= limits.pendingRequestsPerDevice) {
-      throw new AppError("busy", "File operations are still finishing; try again later");
+      throw new AppError("busy", "File operations are still finishing. Try again later.");
     }
 
     const items = parseItems(kind, inputs);
     const root = this.metadata.workspace(workspaceId).path;
     const controller = new AbortController();
 
-    signal = AbortSignal.any([signal, controller.signal]);
-    // Reserve a conservative share for diagnostics alongside paths and other result fields.
-    const detailBudgetDivisor = 4;
+    const signal = AbortSignal.any([runningSignal, controller.signal]);
 
-    const detailBudgetPerItem = Math.floor(
-      agentLimits.resultBytes / (items.length * detailBudgetDivisor),
-    );
+    // Cancellation snapshots the results immediately. The execution owns its slot through cleanup.
+    let cancel!: () => void;
 
-    const states: ResultState[] = items.map(() => ({
-      completed: 0,
-      failed: 0,
-      failures: [],
-      detailBytes: 0,
-      budget: detailBudgetPerItem,
-      truncated: false,
-      unknown: false,
-      finished: false,
-      changing: false,
-    }));
-
-    let resolve!: (result: { items: FileItemResult[] }) => void;
-    let reject!: (error: unknown) => void;
-    let settled = false;
-
-    const response = new Promise<{ items: FileItemResult[] }>((yes, no) => {
-      resolve = yes;
-      reject = no;
+    const cancelled = new Promise<FileItemResult[]>((resolve) => {
+      cancel = () => resolve(itemResults(items, signal.reason));
+      signal.addEventListener("abort", cancel, { once: true });
+      if (signal.aborted) {
+        cancel();
+      }
     });
 
-    let totalCompleted = 0;
-    let bytes = 0;
-    let lastProgress = 0;
-    const progressIntervalMs = 200;
-
-    const reportProgress = (path: string, { force = false }: { force?: boolean } = {}) => {
-      if (!settled && (force || Date.now() - lastProgress >= progressIntervalMs)) {
-        lastProgress = Date.now();
-        progress?.({ phase: "running", currentPath: path, completedItems: totalCompleted, bytes });
-      }
-    };
-
-    progress?.({ phase: "queued", completedItems: 0, bytes: 0 });
-
-    const settle = (cancellation?: unknown) => {
-      if (settled) {
-        return;
-      }
-
-      settled = true;
-      signal.removeEventListener("abort", cancel);
-
-      const results = items.map((item, index) =>
-        itemResult(item, states[index]!, kind, cancellation),
-      );
-
-      const result = { items: results };
-
-      if (results.every((item) => item.outcome === "succeeded")) {
-        return resolve(result);
-      }
-
-      let outcome: OperationError["outcome"];
-
-      if (results.some((item) => item.outcome === "unknown")) {
-        outcome = "unknown";
-      } else if (results.some((item) => item.completedItems)) {
-        outcome = "partial";
-      } else {
-        outcome = "failed";
-      }
-
-      const error = results.find((item) => item.error)?.error;
-
-      reject(
-        new OperationError(
-          error?.code ?? "io_error",
-          error?.message ?? "Some items were not completed",
-          outcome,
-          result,
-        ),
-      );
-    };
-
-    const cancel = () => settle(signal.reason);
-
-    signal.addEventListener("abort", cancel, { once: true });
-    if (signal.aborted) {
-      cancel();
-    }
-
-    const execution = (async () => {
-      for (const [index, item] of items.entries()) {
-        const state = states[index]!;
-
-        const markFinished = () => {
-          state.finished = true;
-        };
-
-        const countCompleted = (path: string) => {
-          state.completed++;
-          totalCompleted++;
-          reportProgress(path);
-        };
-
-        try {
-          signal.throwIfAborted();
-
-          const source = await withPublicationLock(async () => {
-            const path = await logicalPath(root, item.path, false, signal);
-
-            if (kind !== "delete") {
-              item.targetPath = await logicalPath(
-                root,
-                item.targetPath,
-                item.collision !== "replace",
-                signal,
-              );
-            }
-
-            const source = await capture(root, path);
-
-            if (kind !== "copy") {
-              await protectRoot(root, source.path, source.info);
-            }
-
-            return source;
-          }, signal);
-
-          const context: OperationContext = {
-            root,
-            signal,
-            result: state,
-            countCompleted,
-            reportBytes: (count) => {
-              bytes += count;
-              reportProgress(source.path);
-            },
-          };
-
-          if (kind === "delete") {
-            await this.remove(context, source, markFinished);
-          } else if (kind === "copy") {
-            await this.copyEntry(context, { source, item, markFinished });
-          } else {
-            await this.moveEntry(context, { source, item, markFinished });
-          }
-        } catch (error) {
-          fail(state, item.path, error);
-        }
-
-        state.finished = true;
-        reportProgress(item.path, { force: true });
-      }
-    })();
+    const execution = executeBatch(root, items, { admission, signal }, progress);
 
     this.executions.set(execution, controller);
 
     void execution
-      .then(() => settle(), reject)
       .finally(() => {
-        signal.removeEventListener("abort", cancel);
         this.executions.delete(execution);
         this.notifyWritten(workspaceId);
       })
       .catch((error: unknown) => console.error("File operation completion:", error));
 
-    return response;
-  }
-
-  private async remove(
-    context: OperationContext,
-    source: ObjectRef,
-    markFinished: () => void = () => {},
-  ) {
-    const { root, signal, result, countCompleted } = context;
-
-    signal.throwIfAborted();
-    if (source.info.isDirectory()) {
-      await this.children(root, source, signal, result, async (child) =>
-        this.remove(context, child),
-      );
-    } else if (!source.info.isFile() && !source.info.isSymbolicLink()) {
-      throw new AppError("unsupported", "Device nodes, sockets, and FIFOs cannot be deleted");
-    }
-
-    await withPublicationLock(async () => {
-      const current = await verify(root, source);
-
-      await change(
-        result,
-        signal,
-        () =>
-          current.info.isDirectory()
-            ? rmdir(current.location.absolute)
-            : unlink(current.location.absolute),
-        () => {
-          markFinished();
-          countCompleted(source.path);
-        },
-      );
-    }, signal);
-  }
-
-  private async copyEntry(
-    context: OperationContext,
-    {
-      source,
-      item,
-      expectedParent,
-      markFinished = () => {},
-    }: {
-      source: ObjectRef;
-      item: CopyItem;
-      expectedParent?: ObjectRef;
-      markFinished?: () => void;
-    },
-  ) {
-    const { root, signal, result } = context;
-    const target = await prepareTarget(context, source, item, expectedParent);
-
-    if (source.info.isDirectory()) {
-      const created = await createTargetDirectory(context, source, item, target);
-
-      await this.children(root, source, signal, result, async (child) => {
-        const childTarget = posix.join(item.targetPath, child.location.name);
-
-        await this.copyEntry(context, {
-          source: child,
-          item: { path: child.path, targetPath: childTarget, collision: "error" },
-          expectedParent: created,
-        });
-      });
-
-      await restoreDirectoryMode(context, source, created, markFinished);
-
-      return;
-    }
-
-    const { temporary } = await this.copyFileOrLinkToTemporary(context, source, target.parent);
-
     try {
-      await publishCopiedEntry(context, temporary, item, target, markFinished);
+      const interrupted = await Promise.race([execution, cancelled]);
+
+      return batchResult(interrupted ?? itemResults(items, admission.reason ?? signal.reason));
     } finally {
-      await temporary.dispose();
-    }
-  }
-
-  private async moveEntry(
-    context: OperationContext,
-    {
-      source,
-      item,
-      expectedParent,
-      markFinished = () => {},
-    }: {
-      source: ObjectRef;
-      item: CopyItem;
-      expectedParent?: ObjectRef;
-      markFinished?: () => void;
-    },
-  ) {
-    const { root, signal, result, countCompleted } = context;
-    const target = await prepareTarget(context, source, item, expectedParent);
-
-    try {
-      await withPublicationLock(async () => {
-        await verify(root, source);
-        const current = await targetAgain(root, item.targetPath, target);
-        const destination = await checkTarget(current, item, source.info.isDirectory());
-
-        if (destination && sameObject(source.info, destination)) {
-          throw new AppError(
-            "invalid_argument",
-            "Source and target refer to the same directory entry object",
-          );
-        }
-
-        await change(
-          result,
-          signal,
-          () =>
-            renameEntry(source.location.absolute, current.absolute, {
-              replace: item.collision === "replace",
-            }),
-          () => {
-            markFinished();
-            countCompleted(source.path);
-          },
-        );
-      }, signal);
-
-      return;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EXDEV") {
-        throw error;
-      }
-    }
-
-    await this.moveAcrossFilesystems(context, source, item, target, markFinished);
-  }
-
-  private async moveAcrossFilesystems(
-    context: OperationContext,
-    source: ObjectRef,
-    item: CopyItem,
-    target: Awaited<ReturnType<typeof locate>>,
-    markFinished: () => void,
-  ) {
-    const { root, signal, result } = context;
-
-    if (source.info.isDirectory()) {
-      const created = await createTargetDirectory(context, source, item, target);
-
-      await this.children(root, source, signal, result, async (child) => {
-        const childTarget = posix.join(item.targetPath, child.location.name);
-
-        await this.moveEntry(context, {
-          source: child,
-          item: { path: child.path, targetPath: childTarget, collision: "error" },
-          expectedParent: created,
-        });
-      });
-
-      await restoreDirectoryMode(context, source, created);
-
-      await withPublicationLock(async () => {
-        await verify(root, source);
-        await change(result, signal, () => rmdir(source.location.absolute), markFinished);
-      }, signal);
-
-      return;
-    }
-
-    const { temporary, copiedSource } = await this.copyFileOrLinkToTemporary(
-      context,
-      source,
-      target.parent,
-    );
-
-    try {
-      await publishCopiedEntry(context, temporary, item, target);
-
-      await withPublicationLock(async () => {
-        await verify(root, copiedSource, true);
-        await change(result, signal, () => unlink(copiedSource.location.absolute), markFinished);
-      }, signal);
-    } finally {
-      await temporary.dispose();
-    }
-  }
-
-  private async copyFileOrLinkToTemporary(
-    context: OperationContext,
-    source: ObjectRef,
-    parent: string,
-  ) {
-    const { signal, reportBytes } = context;
-    let temporary: StagedEntry | undefined;
-
-    try {
-      if (source.info.isSymbolicLink()) {
-        const text = await readlink(source.location.absolute, { encoding: "buffer" });
-
-        temporary = await this.temporary.createLink(
-          parent,
-          text,
-          signal,
-          await linkType(source.location.absolute),
-        );
-
-        return { temporary, copiedSource: source };
-      }
-
-      const file = await open(source.location.absolute, constants.O_RDONLY | constants.O_NONBLOCK);
-
-      try {
-        const info = await file.stat({ bigint: true });
-
-        if (!info.isFile() || !sameObject(info, source.info)) {
-          throw new AppError("conflict", "Source file has changed");
-        }
-
-        const copiedSource = { ...source, info };
-        const output = await this.temporary.create(parent, signal);
-
-        temporary = output;
-        const block = Buffer.alloc(limits.dataChunkBytes);
-
-        while (output.bytesWritten < Number(info.size)) {
-          signal.throwIfAborted();
-
-          const { bytesRead } = await file.read(
-            block,
-            0,
-            Math.min(block.length, Number(info.size) - output.bytesWritten),
-            output.bytesWritten,
-          );
-
-          if (!bytesRead) {
-            throw new AppError("conflict", "Source file shrank during copying");
-          }
-
-          await output.write(block.subarray(0, bytesRead), signal);
-          reportBytes(bytesRead);
-        }
-
-        const after = await file.stat({ bigint: true });
-
-        if (!sameContentStat(info, after)) {
-          throw new AppError("conflict", "Source file changed during copying");
-        }
-
-        await output.seal(Number(info.mode & 0o777n));
-
-        return { temporary, copiedSource };
-      } finally {
-        await file.close();
-      }
-    } catch (error) {
-      if (temporary) {
-        await temporary.dispose();
-      }
-
-      throw error;
-    }
-  }
-
-  private async children(
-    root: string,
-    source: ObjectRef,
-    signal: AbortSignal,
-    result: ResultState,
-    visit: (child: ObjectRef) => Promise<void>,
-  ) {
-    const directory = await opendir(source.location.absolute, {
-      encoding: "buffer" as BufferEncoding,
-    });
-
-    try {
-      for (;;) {
-        signal.throwIfAborted();
-        const entry = await directory.read();
-
-        if (!entry) {
-          break;
-        }
-
-        const raw = Buffer.isBuffer(entry.name) ? entry.name : Buffer.from(entry.name);
-        const path = posix.join(source.path, raw.toString("utf8"));
-
-        try {
-          if (!isUtf8(raw)) {
-            throw new AppError("unsupported", "Name is not valid UTF-8; the item is retained");
-          }
-
-          const child = await withPublicationLock(async () => {
-            await verify(root, source);
-
-            return capture(root, path);
-          }, signal);
-
-          await visit(child);
-        } catch (error) {
-          fail(result, path, error);
-        }
-      }
-    } finally {
-      await directory.close();
+      signal.removeEventListener("abort", cancel);
     }
   }
 }
 
-function parseItems(kind: "copy" | "move" | "delete", inputs: unknown): CopyItem[] {
+function parseItems(kind: EntryOperation["kind"], inputs: unknown): BatchItem[] {
   if (!Array.isArray(inputs) || !inputs.length || inputs.length > agentLimits.listPageEntries) {
     throw new AppError("invalid_argument", "Select a limited number of files");
   }
 
-  const items: CopyItem[] = inputs.map((input: unknown) => {
+  const operations = inputs.map((input: unknown): EntryOperation => {
     if (kind === "delete") {
-      return { path: relativePath(input), targetPath: "", collision: "error" };
+      return { kind, source: fileSource(input) };
     }
 
     const item = record(input);
@@ -583,270 +145,601 @@ function parseItems(kind: "copy" | "move" | "delete", inputs: unknown): CopyItem
       throw new AppError("invalid_argument", "Invalid name conflict action");
     }
 
-    if (
-      item.collision === "replace"
-        ? typeof item.expectedTargetVersion !== "string"
-        : item.expectedTargetVersion !== undefined
-    ) {
+    const { collision } = item;
+    const expectedTargetVersion = optionalString(item.expectedTargetVersion);
+
+    if (collision === "replace" && typeof expectedTargetVersion !== "string") {
       throw new AppError("invalid_argument", "Replacement requires the confirmed target version");
     }
 
+    if (collision === "error" && expectedTargetVersion !== undefined) {
+      throw new AppError("invalid_argument", "Only replacements accept a target version");
+    }
+
     return {
-      path: relativePath(item.path),
+      kind,
+      source: fileSource(item.source),
       targetPath: relativePath(item.targetPath),
-      collision: item.collision,
-      expectedTargetVersion: item.expectedTargetVersion as string | undefined,
+      collision,
+      expectedTargetVersion,
     };
   });
 
-  if (Buffer.byteLength(JSON.stringify(items)) > agentLimits.resultBytes / 2) {
+  const paths = operations.map(resultPaths);
+
+  if (Buffer.byteLength(JSON.stringify(paths)) > agentLimits.resultBytes / 2) {
     throw new AppError(
       "limit_exceeded",
-      "Selected paths exceed the operation limit; process them in batches",
+      "Selected paths exceed the operation limit. Process them in batches.",
     );
   }
 
-  return items;
+  return operations.map((operation) => ({ operation, phase: "pending" }));
 }
 
-function itemOutcome(state: ResultState): FileItemResult["outcome"] {
-  if (state.unknown) {
-    return "unknown";
-  }
+function resultPaths(operation: EntryOperation) {
+  const path = operation.source.path;
 
-  if (state.failed) {
-    return state.completed ? "partial" : "failed";
-  }
-
-  return "succeeded";
+  return operation.kind === "delete" ? { path } : { path, targetPath: operation.targetPath };
 }
 
-function itemResult(
-  item: CopyItem,
-  source: ResultState,
-  kind: "copy" | "move" | "delete",
-  cancellation?: unknown,
-): FileItemResult {
-  const state = { ...source, failures: [...source.failures] };
+function itemResults(items: BatchItem[], cancellation: unknown): FileItemResult[] {
+  // Reserve half the result for paths and a quarter for codes and other fields.
+  const messageBudget = agentLimits.resultBytes / 4;
+  const maxEscapedBytesPerCodeUnit = 6;
+  const messageLimit = Math.floor(messageBudget / items.length / maxEscapedBytesPerCodeUnit);
 
-  if (!state.finished && cancellation) {
-    if (state.changing) {
-      state.unknown = true;
+  return items.map(({ operation, phase, error }) => {
+    const paths = resultPaths(operation);
+
+    if (phase === "succeeded") {
+      return { ...paths, outcome: "succeeded" };
     }
 
-    fail(state, item.path, cancellation);
-  }
+    const { code, message } = error ?? asError(cancellation);
+    let outcome: FileItemResult["outcome"] = "failed";
 
-  return {
-    path: item.path,
-    ...(kind !== "delete" ? { targetPath: item.targetPath } : {}),
-    outcome: itemOutcome(state),
-    completedItems: state.completed,
-    ...(state.error ? { error: state.error } : {}),
-    ...(state.failed ? { failures: state.failures, truncated: state.truncated } : {}),
-  };
-}
-
-async function change<T>(
-  state: ResultState,
-  signal: AbortSignal,
-  action: () => Promise<T>,
-  confirmed: () => void,
-) {
-  signal.throwIfAborted();
-  state.changing = true;
-  let value: T;
-
-  try {
-    value = await action();
-  } catch (error) {
-    if (error instanceof OperationError && error.outcome === "unknown") {
-      state.unknown = true;
+    if (phase === "changing" || phase === "unknown") {
+      outcome = "unknown";
+    } else if (phase === "partial") {
+      outcome = "partial";
     }
 
-    throw error;
-  } finally {
-    state.changing = false;
+    const summary =
+      message.length > messageLimit ? `${message.slice(0, messageLimit - 1)}…` : message;
+
+    return {
+      ...paths,
+      outcome,
+      error: { code, message: summary },
+    };
+  });
+}
+
+function batchResult(items: FileItemResult[]) {
+  const error = items.find((item) => item.error)?.error;
+
+  if (!error) {
+    return { items };
   }
 
-  confirmed();
+  let outcome: OperationError["outcome"] = "failed";
 
-  return value;
+  if (items.some((item) => item.outcome === "unknown")) {
+    outcome = "unknown";
+  } else if (items.some((item) => item.outcome !== "failed")) {
+    outcome = "partial";
+  }
+
+  throw OperationError.from(error, outcome, { items });
 }
 
-async function createTargetDirectory(
-  context: OperationContext,
-  source: ObjectRef,
-  item: CopyItem,
-  target: Awaited<ReturnType<typeof locate>>,
+async function executeBatch(
+  root: string,
+  items: BatchItem[],
+  { admission, signal }: { admission: AbortSignal; signal: AbortSignal },
+  progress?: (value: FileProgress) => void,
 ) {
-  const { root, signal, result, countCompleted } = context;
+  progress?.({ phase: "queued", completedItems: 0 });
 
-  return withPublicationLock(async () => {
-    const current = await targetAgain(root, item.targetPath, target);
+  for (const [completedItems, item] of items.entries()) {
+    if (admission.aborted || signal.aborted) {
+      return;
+    }
 
-    await change(
-      result,
-      signal,
-      () => mkdir(current.absolute, { mode: Number(source.info.mode & 0o777n) | 0o700 }),
-      () => countCompleted(item.targetPath),
-    );
+    progress?.({ phase: "running", currentPath: item.operation.source.path, completedItems });
 
-    return capture(root, item.targetPath);
-  }, signal);
+    const publish: OperationContext["publish"] = async (effect, change) => {
+      signal.throwIfAborted();
+      const previous = item.phase;
+
+      item.phase = "changing";
+
+      try {
+        await change();
+        item.phase = effect;
+      } catch (error) {
+        item.phase =
+          error instanceof OperationError && error.outcome === "unknown" ? "unknown" : previous;
+
+        throw error;
+      }
+    };
+
+    try {
+      await applyOperation(item.operation, { root, signal, publish }, admission);
+      item.phase = "succeeded";
+    } catch (error) {
+      if (item.phase === "pending") {
+        item.phase = "failed";
+      }
+
+      item.error = asError(error);
+    }
+  }
+
+  if (!signal.aborted && !admission.aborted) {
+    progress?.({ phase: "running", completedItems: items.length });
+  }
 }
 
-async function restoreDirectoryMode(
-  context: OperationContext,
-  source: ObjectRef,
-  created: ObjectRef,
-  confirmed: () => void = () => {},
-) {
-  const { root, signal, result } = context;
+type PublicationEffect = "succeeded" | "partial";
 
-  await withPublicationLock(async () => {
-    await verify(root, created);
-
-    await change(
-      result,
-      signal,
-      () => chmod(created.location.absolute, Number(source.info.mode & 0o777n)),
-      confirmed,
-    );
-  }, signal);
+interface OperationContext {
+  root: string;
+  signal: AbortSignal;
+  publish: (effect: PublicationEffect, change: () => Promise<void>) => Promise<void>;
 }
 
-async function publishCopiedEntry(
-  context: OperationContext,
-  temporary: StagedEntry,
-  item: CopyItem,
-  target: Awaited<ReturnType<typeof locate>>,
-  confirmed: () => void = () => {},
-) {
-  const { root, signal, result, countCompleted } = context;
+async function readSource(root: string, path: string, version?: string) {
+  const location = await locate(root, path);
+  const info = await entryInfo(location.absolute);
 
-  await withPublicationLock(async () => {
-    const current = await targetAgain(root, item.targetPath, target);
+  if (version !== undefined) {
+    checkSourceVersion(location, info, version);
+  }
 
-    await checkTarget(current, item, false);
+  rejectOpenWrite(info);
+  if (!info.isDirectory() && !info.isFile() && !info.isSymbolicLink()) {
+    throw new AppError("unsupported", `Unsupported file type: ${path}`);
+  }
 
-    await change(
-      result,
-      signal,
-      () => temporary.publish(current.absolute, { replace: item.collision === "replace" }),
-      () => {
-        confirmed();
-        countCompleted(item.targetPath);
-      },
-    );
-  }, signal);
+  return { path, version: version ?? versionOf(location, info), location, info };
 }
 
-async function prepareTarget(
+type Source = Awaited<ReturnType<typeof readSource>>;
+
+interface Transfer extends CopyTarget {
+  source: Source;
+  target: Awaited<ReturnType<typeof locate>>;
+}
+
+async function applyOperation(
+  operation: EntryOperation,
   context: OperationContext,
-  source: ObjectRef,
-  item: CopyItem,
-  expectedParent?: ObjectRef,
+  admission: AbortSignal,
+): Promise<void> {
+  const { root, signal, publish } = context;
+
+  const prepared = await withPublicationLock(async () => {
+    const path = await logicalPath(root, operation.source.path, { signal });
+    const selected = await readSource(root, path, operation.source.version);
+
+    if (operation.kind === "move") {
+      await protectRoot(root, path, selected.info);
+    }
+
+    if (operation.kind === "delete") {
+      return { kind: operation.kind, source: selected };
+    }
+
+    operation.targetPath = await logicalPath(root, operation.targetPath, {
+      newLeaf: operation.collision !== "replace",
+      signal,
+    });
+
+    const transfer = await prepareTransfer(root, selected, operation);
+
+    if (operation.kind === "copy") {
+      return { kind: operation.kind, ...transfer };
+    }
+
+    const target = await targetAgain(root, transfer.targetPath, transfer.target);
+
+    await readSource(root, selected.path, selected.version);
+    await checkTarget(target, transfer, selected.info);
+
+    await publish("succeeded", async () => {
+      try {
+        await renameEntry(selected.location.absolute, target.absolute, {
+          replace: transfer.collision === "replace",
+        });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EXDEV") {
+          throw new AppError("cross_device", "Cannot move this item by direct rename (EXDEV)");
+        }
+
+        throw error;
+      }
+    });
+  }, admission);
+
+  if (prepared?.kind === "delete") {
+    return removeEntry(context, prepared.source, "succeeded");
+  }
+
+  if (prepared?.kind === "copy") {
+    return copyEntry(context, prepared, "succeeded");
+  }
+}
+
+async function prepareTransfer(
+  root: string,
+  source: Source,
+  item: CopyTarget,
+  parent?: BigIntStats,
+): Promise<Transfer> {
+  const target = await locate(root, item.targetPath);
+
+  if (parent) {
+    checkCreatedDirectory(parent, target.parentInfo);
+  }
+
+  if (source.location.absolute === target.absolute) {
+    throw new AppError("invalid_argument", "Source and target are the same");
+  }
+
+  if (source.info.isDirectory() && (await containsDirectory(source.info, target.parent))) {
+    throw new AppError("invalid_argument", "Cannot copy or move a directory into itself");
+  }
+
+  const destination = await checkTarget(target, item, source.info);
+
+  if (destination && sameObject(source.info, destination)) {
+    throw new AppError("invalid_argument", "Source and target refer to the same object");
+  }
+
+  return { ...item, source, target };
+}
+
+type DirectoryState = "unchanged" | "removed-children";
+
+async function verifySourceDirectory(root: string, source: Source, state: DirectoryState) {
+  const location = await locate(root, source.path);
+  const info = await entryInfo(location.absolute);
+
+  if (state === "unchanged") {
+    checkSourceVersion(location, info, source.version);
+
+    return;
+  }
+
+  // Removing our own children changes directory timestamps.
+  if (
+    !info.isDirectory() ||
+    !sameObject(source.info, info) ||
+    location.parent !== source.location.parent ||
+    !sameObject(location.parentInfo, source.location.parentInfo)
+  ) {
+    throw new AppError("source_changed", `Directory changed: ${source.path}`);
+  }
+}
+
+async function visitChildren(
+  context: OperationContext,
+  source: Source,
+  kind: "copy" | "delete",
+  visit: (child: Source) => Promise<void>,
 ) {
   const { root, signal } = context;
 
-  if (!source.info.isDirectory() && !source.info.isFile() && !source.info.isSymbolicLink()) {
-    throw new AppError("unsupported", "Device nodes, sockets, and FIFOs cannot be copied");
+  signal.throwIfAborted();
+
+  const directory = await opendir(source.location.absolute, {
+    encoding: "buffer" as BufferEncoding,
+  });
+
+  let state: DirectoryState = "unchanged";
+
+  for await (const entry of directory) {
+    signal.throwIfAborted();
+    const rawName = Buffer.from(entry.name);
+
+    if (!isUtf8(rawName)) {
+      throw new AppError("unsupported", `Name is not valid UTF-8 in ${source.path}`);
+    }
+
+    const child = await withPublicationLock(async () => {
+      await verifySourceDirectory(root, source, state);
+      const path = posix.join(source.path, rawName.toString());
+      const child = await readSource(root, path);
+
+      if (!sameObject(child.location.parentInfo, source.info)) {
+        throw new AppError("source_changed", `Directory changed: ${source.path}`);
+      }
+
+      return child;
+    }, signal);
+
+    await visit(child);
+    if (kind === "delete") {
+      state = "removed-children";
+    }
   }
 
-  return withPublicationLock(async () => {
-    await verify(root, source);
-    const target = await locate(root, item.targetPath);
+  return state;
+}
 
-    if (expectedParent && !sameObject(target.parentInfo, expectedParent.info)) {
-      throw new AppError("conflict", "Target directory has changed");
+async function tryRemoveDirectory(
+  context: OperationContext,
+  path: string,
+  effect: PublicationEffect,
+) {
+  rejectReservedTarget(path);
+
+  try {
+    await context.publish(effect, () => rmdir(path));
+
+    return "removed";
+  } catch (error) {
+    // EPERM as well as EBUSY can protect a mounted directory from removal.
+    const { code } = error as NodeJS.ErrnoException;
+
+    if (code === "ENOTEMPTY" || code === "EEXIST") {
+      return "nonempty";
     }
 
-    if (source.location.absolute === target.absolute) {
-      throw new AppError("invalid_argument", "Source and target are the same");
+    if (code === "EBUSY") {
+      throw new AppError("busy", `Directory is busy: ${path}`);
     }
 
-    if (source.info.isDirectory() && (await containsDirectory(source.info, target.parent))) {
-      throw new AppError(
-        "invalid_argument",
-        "Cannot copy or move an item into itself or a subdirectory",
-      );
+    throw error;
+  }
+}
+
+async function removeEntry(
+  context: OperationContext,
+  source: Source,
+  effect: PublicationEffect,
+): Promise<void> {
+  const { root, signal, publish } = context;
+  const path = source.location.absolute;
+
+  const result = await withPublicationLock(async () => {
+    await protectRoot(root, source.path, source.info);
+    await readSource(root, source.path, source.version);
+    if (!source.info.isDirectory()) {
+      rejectReservedTarget(path);
+
+      return publish(effect, () => unlink(path));
     }
 
-    await checkTarget(target, item, source.info.isDirectory());
+    // Windows volume mount points share the junction tag but lstat reports a directory.
+    if (process.platform === "win32" && (await linkType(path)) === "junction") {
+      throw new AppError("unsupported", `Cannot remove a volume mount point: ${source.path}`);
+    }
 
-    return target;
+    return tryRemoveDirectory(context, path, effect);
+  }, signal);
+
+  if (result !== "nonempty") {
+    return;
+  }
+
+  const state = await visitChildren(context, source, "delete", (child) =>
+    removeEntry(context, child, "partial"),
+  );
+
+  await withPublicationLock(async () => {
+    await verifySourceDirectory(root, source, state);
+    if ((await tryRemoveDirectory(context, path, effect)) === "nonempty") {
+      throw new AppError("directory_not_empty", `Directory is still not empty: ${source.path}`);
+    }
   }, signal);
 }
 
-async function capture(root: string, path: string): Promise<ObjectRef> {
-  const location = await locate(root, path);
-
-  return { path, location, info: await entryInfo(location.absolute) };
+function checkCreatedDirectory(expected: BigIntStats, current: BigIntStats) {
+  if (!current.isDirectory() || !sameObject(expected, current) || current.mode !== expected.mode) {
+    throw new AppError("conflict", "Target directory has changed");
+  }
 }
 
-async function verify(root: string, original: ObjectRef, content = false) {
-  const current = await capture(root, original.path);
-
-  if (
-    current.location.parent !== original.location.parent ||
-    !sameObject(current.location.parentInfo, original.location.parentInfo) ||
-    !sameObject(current.info, original.info) ||
-    (content && !sameContentStat(current.info, original.info))
-  ) {
-    throw new AppError(
-      "conflict",
-      "Source path or file has changed; the current object is retained",
-    );
+async function copyEntry(
+  context: OperationContext,
+  item: Transfer,
+  effect: PublicationEffect,
+): Promise<void> {
+  if (item.source.info.isDirectory()) {
+    return copyDirectory(context, item);
   }
 
-  return current;
+  return copyAndPublishEntry(context, item, effect);
 }
 
-function sameContentStat(a: BigIntStats, b: BigIntStats) {
-  // Recheck content metadata before deleting the source of a cross-device move.
-  return a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
-}
+const directoryOwnerAccess = 0o700;
 
-function fail(state: ResultState, path: string, error: unknown) {
-  state.failed++;
-  if (error instanceof OperationError && error.outcome === "unknown") {
-    state.unknown = true;
-  }
+async function copyDirectory(context: OperationContext, { source, targetPath, target }: Transfer) {
+  const { root, signal, publish } = context;
+  const mode = Number(source.info.mode & 0o777n);
+  let handle: FileHandle | undefined;
 
-  const failure = { path, error: asError(error) };
+  try {
+    const created = await withPublicationLock(async () => {
+      await readSource(root, source.path, source.version);
+      const current = await targetAgain(root, targetPath, target);
 
-  if (!state.error) {
-    // Leave conservative room for error fields and message encoding.
-    const errorFieldsReserveBytes = 100;
-    const messageEncodingDivisor = 3;
-    const minimumMessageLength = 16;
+      await publish("partial", () =>
+        publishDirectory(current.absolute, { mode: mode | directoryOwnerAccess }),
+      );
 
-    const maxErrorMessageLength = Math.max(
-      minimumMessageLength,
-      Math.floor((state.budget - errorFieldsReserveBytes) / messageEncodingDivisor),
-    );
+      if (process.platform === "win32") {
+        return entryInfo(current.absolute);
+      }
 
-    state.error = {
-      code: failure.error.code,
-      message: failure.error.message.slice(0, maxErrorMessageLength),
-    };
+      // Keep the inode in use even if the directory is removed and its name reused.
+      handle = await open(
+        current.absolute,
+        constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+      );
 
-    state.detailBytes += Buffer.byteLength(JSON.stringify(state.error));
-    if (state.error.message.length !== failure.error.message.length) {
-      state.truncated = true;
+      return handle.stat({ bigint: true });
+    }, signal);
+
+    try {
+      await visitChildren(context, source, "copy", async (child) => {
+        const destination: CopyTarget = {
+          targetPath: posix.join(targetPath, child.location.name),
+          collision: "error",
+        };
+
+        const transfer = await withPublicationLock(
+          () => prepareTransfer(root, child, destination, created),
+          signal,
+        );
+
+        await copyEntry(context, transfer, "partial");
+      });
+
+      await withPublicationLock(async () => {
+        await verifySourceDirectory(root, source, "unchanged");
+        const current = await targetAgain(root, targetPath, target);
+
+        checkCreatedDirectory(created, await entryInfo(current.absolute));
+        signal.throwIfAborted();
+        if (handle) {
+          await handle.chmod(mode);
+        } else {
+          await chmod(current.absolute, mode);
+        }
+      }, signal);
+    } catch (error) {
+      if (handle) {
+        await revokeOwnerAccess(handle, created, mode).catch((reason: unknown) => {
+          console.error("Directory permission cleanup:", targetPath, reason);
+        });
+      }
+
+      throw error;
     }
+  } finally {
+    await handle?.close();
+  }
+}
+
+async function revokeOwnerAccess(handle: FileHandle, created: BigIntStats, mode: number) {
+  // Remove only temporary owner permissions, keeping inherited bits and the umask.
+  const temporary = directoryOwnerAccess & ~mode;
+  const original = Number(created.mode & 0o7777n);
+
+  if (temporary & original) {
+    await withPublicationLock(async () => {
+      const current = await handle.stat({ bigint: true });
+
+      if (current.mode === created.mode) {
+        await handle.chmod(original & ~temporary);
+      }
+    });
+  }
+}
+
+async function copyAndPublishEntry(
+  context: OperationContext,
+  item: Transfer,
+  effect: PublicationEffect,
+) {
+  const { source, target } = item;
+  const { root, signal, publish } = context;
+  const copy = await prepareCopy(context, item);
+
+  try {
+    await withPublicationLock(async () => {
+      const current = await targetAgain(root, item.targetPath, target);
+
+      await readSource(root, source.path, source.version);
+      await checkTarget(current, item, source.info);
+
+      const publishCopy = (temporary: StagedEntry) =>
+        publish(effect, () =>
+          temporary.publish(current.absolute, { replace: item.collision === "replace" }),
+        );
+
+      if (copy.file) {
+        await copy.file.seal(Number(source.info.mode & 0o777n));
+
+        return publishCopy(copy.file);
+      }
+
+      signal.throwIfAborted();
+
+      return withStagedLink(current.parent, copy.link, publishCopy);
+    }, signal);
+  } finally {
+    await copy.file?.dispose();
+  }
+}
+
+async function prepareCopy(context: OperationContext, item: Transfer) {
+  const { root, signal } = context;
+  const { source } = item;
+
+  if (source.info.isSymbolicLink()) {
+    const target = await readlink(source.location.absolute, { encoding: "buffer" });
+    const type = await linkType(source.location.absolute);
+
+    return { link: { target, type } as const };
   }
 
-  const size = Buffer.byteLength(JSON.stringify(failure));
+  let temporary: StagedFile | undefined;
 
-  if (
-    state.detailBytes + size <= state.budget &&
-    state.failures.length < agentLimits.listPageEntries
-  ) {
-    state.failures.push(failure);
-    state.detailBytes += size;
-  } else {
-    state.truncated = true;
+  try {
+    const file = await open(source.location.absolute, constants.O_RDONLY | constants.O_NONBLOCK);
+
+    try {
+      const info = await file.stat({ bigint: true });
+
+      checkSourceVersion(source.location, info, source.version);
+
+      const output = await withPublicationLock(async () => {
+        const current = await targetAgain(root, item.targetPath, item.target);
+
+        signal.throwIfAborted();
+
+        return createStagedFile(current.parent);
+      }, signal);
+
+      temporary = output;
+      const block = Buffer.alloc(limits.dataChunkBytes);
+
+      while (output.bytesWritten < Number(info.size)) {
+        signal.throwIfAborted();
+
+        const { bytesRead } = await file.read(
+          block,
+          0,
+          Math.min(block.length, Number(info.size) - output.bytesWritten),
+          output.bytesWritten,
+        );
+
+        if (!bytesRead) {
+          throw new AppError("source_changed", "Source file shrank during copying");
+        }
+
+        await output.write(block.subarray(0, bytesRead), signal);
+      }
+
+      const after = await file.stat({ bigint: true });
+
+      checkSourceVersion(source.location, after, source.version);
+
+      return { file: temporary };
+    } finally {
+      await file.close();
+    }
+  } catch (error) {
+    if (temporary) {
+      await temporary.dispose();
+    }
+
+    throw error;
   }
 }

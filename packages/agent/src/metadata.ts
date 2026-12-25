@@ -16,7 +16,7 @@ import {
 import { atomicJson, readJson } from "@kiteline/shared/node/files";
 import { stateFiles, type AgentConfig } from "./config.js";
 import { windowsNative } from "@kiteline/shared/windows/native";
-import { devicePath, realPath, sameObject } from "./files/paths.js";
+import { devicePath, resolveAndStatDirectory, sameObject } from "./files/paths.js";
 
 export class MetadataStore {
   private current: Metadata = {
@@ -134,8 +134,7 @@ export class MetadataStore {
     devicePath(absolutePath);
 
     return this.commit(async (metadata) => {
-      const path = await realPath(absolutePath);
-      const info = await stat(path, { bigint: true });
+      const { path, info } = await resolveAndStatDirectory(absolutePath, signal);
 
       if (!info.isDirectory()) {
         throw new AppError("invalid_argument", "Select a directory");

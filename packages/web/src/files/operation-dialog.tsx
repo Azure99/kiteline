@@ -7,7 +7,6 @@ import { useEffect, useRef, useState, type ReactNode, type ReactElement } from "
 import { Copy, FolderInput, Trash2 } from "lucide-react";
 import type {
   CopyItem,
-  Entry,
   FileInspection,
   FileItemResult,
   FileProgress,
@@ -23,7 +22,7 @@ import {
   DialogTitle,
 } from "../components/ui/dialog";
 import { childPath } from "./paths";
-import { formatBytes } from "./format";
+import type { SelectedEntry } from "./selection";
 import { FileTargetActions, FileTargetConflictDialog } from "./conflict-dialog";
 import type { WorkspaceTarget } from "../lib/navigation";
 import { useDrafts, type DraftStore } from "./drafts";
@@ -32,17 +31,18 @@ import { deviceFilesResource } from "./read-resource";
 
 export interface FileAction {
   kind: "copy" | "move" | "delete";
-  entries: Entry[];
+  entries: SelectedEntry[];
 }
+
 export interface FileOperationResult extends WorkspaceTarget {
   kind: FileAction["kind"];
   items: FileItemResult[];
 }
 
 interface Row {
-  entry: Entry;
+  entry: SelectedEntry;
   targetPath: string;
-  version?: string;
+  targetVersion?: string;
   result?: FileItemResult;
   skipped?: boolean;
 }
@@ -91,7 +91,7 @@ export function FileOperationDialog({
   }>();
 
   const [conflictBusy, setConflictBusy] = useState(false);
-  const current = useRef<{ id: string; controller: AbortController }>(undefined);
+  const current = useRef<string>(undefined);
   const alive = useRef(true);
   const edited = useRef(false);
 
@@ -104,7 +104,7 @@ export function FileOperationDialog({
       if (
         message.type === "request.progress" &&
         message.deviceId === deviceId &&
-        message.id === current.current?.id
+        message.id === current.current
       ) {
         setProgress(message);
       }
@@ -114,7 +114,6 @@ export function FileOperationDialog({
 
     return () => {
       alive.current = false;
-      current.current?.controller.abort();
       window.removeEventListener("kiteline:event", update);
     };
   }, [deviceId]);
@@ -175,14 +174,27 @@ export function FileOperationDialog({
     dependencies: [action, deviceId, workspaceId, folder],
   });
 
-  const editable = (row: Row) => !row.skipped && (!row.result || row.result.outcome === "failed");
+  function editable(row: Row) {
+    const code = row.result?.error?.code;
+
+    if (row.skipped || code === "source_changed" || code === "directory_not_empty") {
+      return false;
+    }
+
+    return !row.result || row.result.outcome === "failed";
+  }
+
   const pending = rows.filter(editable);
 
+  const deleteQuestion = pending.some((row) => row.entry.kind === "directory")
+    ? t(($) => $.files.deleteWithContents)
+    : t(($) => $.files.deleteSelected);
+
   const pendingItems: CopyItem[] = pending.map((row) => ({
-    path: row.entry.path!,
+    source: { path: row.entry.path, version: row.entry.version },
     targetPath: row.targetPath,
-    collision: row.version !== undefined ? "replace" : "error",
-    expectedTargetVersion: row.version,
+    collision: row.targetVersion !== undefined ? "replace" : "error",
+    expectedTargetVersion: row.targetVersion,
   }));
 
   const savingConflict = blockedBySave(store, { deviceId, workspaceId }, action.kind, pendingItems);
@@ -190,7 +202,10 @@ export function FileOperationDialog({
   function updateRow(row: Row, values: Partial<Row>): void {
     edited.current = true;
     suggestions.stop();
-    setRows((old) => old.map((item) => (item === row ? { ...item, ...values } : item)));
+
+    setRows((old) =>
+      old.map((item) => (item === row ? { ...item, ...values, result: undefined } : item)),
+    );
   }
 
   async function run(): Promise<void> {
@@ -199,7 +214,7 @@ export function FileOperationDialog({
     }
 
     const finish = readController.beginWrite(deviceFilesResource(deviceId));
-    const request = { id: newId(), controller: new AbortController() };
+    const request = newId();
 
     current.current = request;
     setBusy(true);
@@ -213,7 +228,7 @@ export function FileOperationDialog({
         { deviceId, workspaceId },
         action.kind,
         pendingItems,
-        { id: request.id, signal: request.controller.signal },
+        { id: request },
       );
 
       if (!alive.current) {
@@ -231,13 +246,7 @@ export function FileOperationDialog({
       onResult(result.items);
       setError(result.error);
 
-      const allSucceeded = rows.every((row) => {
-        const item = result.items.find((entry) => entry.path === row.entry.path);
-
-        return (item ?? row.result)?.outcome === "succeeded";
-      });
-
-      if (!result.error && allSucceeded) {
+      if (rows.length === 1 && !result.error) {
         onClose();
       }
     } finally {
@@ -328,11 +337,19 @@ export function FileOperationDialog({
               {t(($) => $.files.saving)}
             </p>
           )}
+          {progress && busy && (
+            <div role="status" className="space-y-1 px-4 text-xs text-muted-foreground">
+              <p>
+                {progress.phase === "queued"
+                  ? t(($) => $.common.queued)
+                  : t(($) => $.files.completedItems, { count: progress.completedItems ?? 0 })}
+              </p>
+              <p className="truncate">{progress.currentPath}</p>
+            </div>
+          )}
           <div className="scroll-area min-h-0 space-y-3 overflow-auto p-4">
             {action.kind === "delete" ? (
-              !rows.some((row) => row.result) && (
-                <p className="text-sm">{t(($) => $.files.deleteSelected)}</p>
-              )
+              !busy && pending.length > 0 && <p className="text-sm">{deleteQuestion}</p>
             ) : (
               <label className="block space-y-1 text-sm">
                 <span>{t(($) => $.files.targetDirectory)}</span>
@@ -340,7 +357,7 @@ export function FileOperationDialog({
                   aria-label={t(($) => $.files.targetDirectory)}
                   rows={1}
                   value={directory}
-                  disabled={busy || conflictBusy}
+                  disabled={busy || conflictBusy || pending.length === 0}
                   onChange={(event) => {
                     const path = event.target.value;
 
@@ -354,7 +371,8 @@ export function FileOperationDialog({
                           ? {
                               ...row,
                               targetPath: childPath(path || ".", row.entry.name),
-                              version: undefined,
+                              targetVersion: undefined,
+                              result: undefined,
                             }
                           : row,
                       ),
@@ -372,7 +390,7 @@ export function FileOperationDialog({
                 {action.kind !== "delete" && (
                   <PathField
                     aria-label={t(($) => $.files.targetNamed, {
-                      path: row.entry.path ?? row.entry.name,
+                      path: row.entry.path,
                     })}
                     rows={1}
                     value={row.targetPath}
@@ -380,12 +398,12 @@ export function FileOperationDialog({
                     onChange={(event) =>
                       updateRow(row, {
                         targetPath: event.target.value,
-                        version: undefined,
+                        targetVersion: undefined,
                       })
                     }
                   />
                 )}
-                {row.result && <FileResult result={row.result} />}
+                {row.result && <FileResult result={row.result} kind={action.kind} />}
                 {row.skipped && (
                   <p className="text-xs text-muted-foreground">{t(($) => $.common.skipped)}</p>
                 )}
@@ -393,24 +411,13 @@ export function FileOperationDialog({
                   <FileTargetActions
                     busy={busy}
                     checking={conflictBusy}
-                    replaceConfirmed={row.version !== undefined}
+                    replaceConfirmed={row.targetVersion !== undefined}
                     onInspect={() => void inspect(row)}
                     onSkip={() => updateRow(row, { skipped: true })}
                   />
                 )}
               </div>
             ))}
-            {progress && busy && (
-              <div role="status" className="space-y-1 text-xs text-muted-foreground">
-                <p>
-                  {progress.phase === "queued"
-                    ? t(($) => $.common.queued)
-                    : t(($) => $.files.completedItems, { count: progress.completedItems ?? 0 })}
-                  {!!progress.bytes && ` · ${formatBytes(progress.bytes)}`}
-                </p>
-                <p className="truncate">{progress.currentPath}</p>
-              </div>
-            )}
             {!!error && !itemResults && (
               <div role="alert" className="break-words text-sm text-destructive">
                 <ErrorNotice error={error} />
@@ -431,13 +438,13 @@ export function FileOperationDialog({
 
                   setCancelling(true);
 
-                  void cancelRequest(deviceId, request.id).catch((reason: unknown) => {
+                  void cancelRequest(deviceId, request).catch((reason: unknown) => {
                     setError(reason);
                     setCancelling(false);
                   });
                 }}
               >
-                {cancelling ? t(($) => $.common.cancelling) : t(($) => $.common.cancelOperation)}
+                {cancelling ? t(($) => $.common.cancelling) : t(($) => $.files.stopRemaining)}
               </Button>
             ) : (
               <Button variant="outline" onClick={onClose}>
@@ -465,10 +472,10 @@ export function FileOperationDialog({
           inspection={conflict.inspection}
           directory={conflict.row.entry.kind === "directory"}
           onClose={() => setConflict(undefined)}
-          onChoose={(targetPath, version) => {
+          onChoose={(targetPath, targetVersion) => {
             updateRow(conflict.row, {
               targetPath,
-              version,
+              targetVersion,
             });
 
             setConflict(undefined);
@@ -479,33 +486,44 @@ export function FileOperationDialog({
   );
 }
 
-function FileResult({ result }: { result: FileItemResult }): ReactNode {
+function FileResult({
+  result,
+  kind,
+}: {
+  result: FileItemResult;
+  kind: FileAction["kind"];
+}): ReactNode {
   const { t } = useTranslation();
-  const unknown = result.outcome === "unknown";
-  const hasDiagnostics = !!result.error || !!result.failures?.length;
+  const diagnostic = result.error ? apiError(result.error, result.outcome) : undefined;
 
-  const label =
-    unknown && hasDiagnostics ? t(($) => $.errors.unknown) : t(($) => $.files[result.outcome]);
+  if (result.outcome === "unknown") {
+    return (
+      <div className="text-xs text-destructive">
+        {t(($) => $.files.operationUnconfirmed)}
+        {diagnostic && <ErrorDetails error={diagnostic} />}
+      </div>
+    );
+  }
 
-  const diagnostic =
-    result.error && !result.failures?.length ? apiError(result.error, result.outcome) : undefined;
+  if (result.outcome === "partial") {
+    return (
+      <div className="text-xs text-destructive">
+        {diagnostic ? <ErrorNotice error={diagnostic} /> : t(($) => $.files.partial)}
+        {diagnostic?.code !== "directory_not_empty" && (
+          <p>
+            {kind === "delete" ? t(($) => $.files.checkRemaining) : t(($) => $.files.checkCopy)}
+          </p>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-1 text-xs">
       <p className={result.outcome === "succeeded" ? "text-muted-foreground" : "text-destructive"}>
-        {label}
+        {t(($) => $.files[result.outcome])}
       </p>
-      {!!result.completedItems && (
-        <p>{t(($) => $.files.completedItems, { count: result.completedItems })}</p>
-      )}
-      {diagnostic &&
-        (unknown ? <ErrorDetails error={diagnostic} /> : <ErrorNotice error={diagnostic} />)}
-      {result.failures?.map((failure, index) => (
-        <div key={index} className="break-all text-muted-foreground">
-          {failure.path}: <ErrorNotice error={apiError(failure.error, "failed")} />
-        </div>
-      ))}
-      {result.truncated && <p>{t(($) => $.files.errorsOmitted)}</p>}
+      {diagnostic && <ErrorNotice error={diagnostic} />}
     </div>
   );
 }

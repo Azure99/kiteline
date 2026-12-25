@@ -15,9 +15,11 @@ import {
   EditorSelection,
   EditorState,
   Text,
+  type StateEffect,
   type Transaction,
 } from "@codemirror/state";
 import { EditorView, drawSelection, keymap, lineNumbers } from "@codemirror/view";
+import { uncollapseUnchanged, unifiedMergeView } from "@codemirror/merge";
 import { standardKeymap } from "@codemirror/commands";
 import { syntaxHighlighting } from "@codemirror/language";
 import { openSearchPanel, SearchQuery, searchKeymap, setSearchQuery } from "@codemirror/search";
@@ -50,8 +52,39 @@ export interface ReadOnlyReaderHandle {
   applyTransactions(transactions: readonly Transaction[]): void;
 }
 
+// Expand matches in the search transaction so CodeMirror scrolls to the revealed text.
+const revealDraftMatch = EditorState.transactionExtender.of((transaction) => {
+  if (!transaction.isUserEvent("select.search")) {
+    return null;
+  }
+
+  const match = transaction.newSelection.main;
+  const effects: StateEffect<unknown>[] = [];
+
+  for (const decorations of transaction.startState.facet(EditorView.decorations)) {
+    if (typeof decorations === "function") {
+      continue;
+    }
+
+    decorations.between(match.from, match.to, (start, end, decoration) => {
+      // Collapsed lines replace a range. Deleted lines are widgets at a single position.
+      if (decoration.spec.block && start < end) {
+        effects.push(uncollapseUnchanged.of(start));
+      }
+    });
+  }
+
+  // CodeMirror already scrolls on Next and Previous. Select All only changes the selection.
+  if (effects.length && transaction.isUserEvent("select.search.matches")) {
+    effects.push(EditorView.scrollIntoView(match));
+  }
+
+  return { effects };
+});
+
 export function ReadOnlyReader({
   text,
+  originalText,
   path,
   label,
   location,
@@ -59,6 +92,7 @@ export function ReadOnlyReader({
   ref,
 }: {
   text: string | Text;
+  originalText?: string;
   path: string;
   label: string;
   location?: ReaderLocation;
@@ -100,6 +134,16 @@ export function ReadOnlyReader({
         extensions: [
           editorTheme,
           editorScrollRestoration,
+          originalText === undefined
+            ? []
+            : [
+                unifiedMergeView({
+                  original: originalText,
+                  mergeControls: false,
+                  collapseUnchanged: {},
+                }),
+                revealDraftMatch,
+              ],
           EditorState.readOnly.of(true),
           EditorView.editable.of(false),
           lineNumbers(),
@@ -126,7 +170,7 @@ export function ReadOnlyReader({
       editor.destroy();
       view.current = undefined;
     };
-  }, [path, appearance, phrases, language]);
+  }, [path, originalText, appearance, phrases, language]);
 
   useLayoutEffect(() => {
     const editor = view.current;

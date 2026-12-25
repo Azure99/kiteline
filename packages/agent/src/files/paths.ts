@@ -19,8 +19,10 @@ import {
   AppError,
   absolutePath,
   checkEntryName,
+  record,
   string,
   type Entry,
+  type FileSource,
 } from "@kiteline/shared/protocol";
 import { nativeDirectory } from "@kiteline/shared/node/paths";
 import { windowsNative } from "@kiteline/shared/windows/native";
@@ -49,6 +51,15 @@ export function relativePath(value: unknown): string {
   }
 
   return posix.normalize(path).replace(/\/$/, "") || ".";
+}
+
+export function fileSource(input: unknown): FileSource {
+  const source = record(input);
+
+  return {
+    path: relativePath(source.path),
+    version: string(source.version, "source version"),
+  };
 }
 
 export function entryName(value: unknown): string {
@@ -85,12 +96,11 @@ async function storedName(path: string, signal?: AbortSignal) {
   return entryName(output.toString());
 }
 
-// Resolve spelling only at request boundaries; traversal already supplies stored names.
+// Traversal supplies stored names. Only caller-provided names need spelling resolution.
 export async function logicalPath(
   root: string,
   input: string,
-  newLeaf = false,
-  signal?: AbortSignal,
+  { newLeaf, signal }: { newLeaf?: boolean; signal?: AbortSignal } = {},
 ) {
   const path = relativePath(input);
 
@@ -245,7 +255,28 @@ async function windowsRealPath(path: string) {
 }
 
 export async function realPath(path: string) {
-  return process.platform === "win32" ? windowsRealPath(path) : realpath(path);
+  if (process.platform === "win32") {
+    return windowsRealPath(path);
+  }
+
+  const resolved = await realpath(path, { encoding: "buffer" });
+
+  if (!isUtf8(resolved)) {
+    throw new AppError("unsupported", "Resolved path is not valid UTF-8");
+  }
+
+  return resolved.toString("utf8");
+}
+
+export async function resolveAndStatDirectory(input: string, signal?: AbortSignal) {
+  const path = await realPath(input);
+
+  signal?.throwIfAborted();
+  // POSIX realpath may skip a directory's search permission check before a ".." component.
+  const lookup = process.platform === "win32" ? path : input;
+  const info = await stat(lookup, { bigint: true });
+
+  return { path, info };
 }
 
 export function sameObject(a: BigIntStats, b: BigIntStats) {
@@ -268,14 +299,34 @@ export async function containsDirectory(info: BigIntStats, parent: string) {
   }
 }
 
-export function versionOf(parent: string, name: string, info: BigIntStats) {
-  return createHash("sha256")
-    .update(
-      [parent, name, info.mode, info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(
-        "\0",
-      ),
-    )
-    .digest("hex");
+interface EntryLocation {
+  parent: string;
+  parentInfo: BigIntStats;
+  name: string;
+}
+
+export function versionOf({ parent, parentInfo, name }: EntryLocation, info: BigIntStats) {
+  const identity = [
+    parent,
+    parentInfo.dev,
+    parentInfo.ino,
+    name,
+    info.dev,
+    info.ino,
+    info.mode,
+    info.size,
+    info.mtimeNs,
+    info.ctimeNs,
+  ];
+
+  // A separate --replace-version argument cannot start with the "-" used by base64url.
+  return createHash("sha256").update(identity.join("\0")).digest("base64");
+}
+
+export function checkSourceVersion(location: EntryLocation, info: BigIntStats, version: string) {
+  if (versionOf(location, info) !== version) {
+    throw new AppError("source_changed", "The selected item has changed. Select it again.");
+  }
 }
 
 export async function locate(root: string, path: string) {
@@ -294,11 +345,11 @@ export async function locate(root: string, path: string) {
 export async function protectRoot(root: string, path: string, info: BigIntStats) {
   if (
     path === "." ||
-    (info.isDirectory() && sameObject(info, await stat(root, { bigint: true })))
+    (info.isDirectory() && (await containsDirectory(info, await realPath(root))))
   ) {
     throw new AppError(
       "invalid_argument",
-      "Cannot rename, move, or delete the workspace root directory",
+      "Cannot rename, move, or delete the workspace root directory or its ancestors",
     );
   }
 }
@@ -315,7 +366,12 @@ function entryKind(info: BigIntStats): Entry["kind"] {
   return info.isSymbolicLink() ? "symlink" : "other";
 }
 
-export async function readEntry(parent: string, rawName: Buffer, path?: string): Promise<Entry> {
+export async function readEntry(
+  parent: string,
+  rawName: Buffer,
+  path: string,
+  parentInfo?: BigIntStats,
+): Promise<Entry> {
   const absolute = Buffer.concat([
     Buffer.from(parent.endsWith("/") ? parent : parent + "/"),
     rawName,
@@ -327,9 +383,8 @@ export async function readEntry(parent: string, rawName: Buffer, path?: string):
 
   return {
     name,
-    ...(valid
-      ? { path: path ?? join(parent, name) }
-      : { path: null, unavailableReason: "invalid_utf8" as const }),
+    ...(valid ? { path } : { path: null, unavailableReason: "invalid_utf8" as const }),
+    ...(valid && parentInfo && { version: versionOf({ parent, parentInfo, name }, info) }),
     kind: entryKind(info),
     size: Number(info.size),
     mtime: new Date(Number(info.mtimeMs)).toISOString(),
@@ -341,9 +396,22 @@ export async function readDirectoryEntry(
   parent: string,
   rawName: Buffer,
   path: string,
+  parentInfo?: BigIntStats,
 ): Promise<Entry> {
   if (process.platform !== "win32" || !isUtf8(rawName)) {
-    return readEntry(parent, rawName, path);
+    return readEntry(parent, rawName, path, parentInfo);
+  }
+
+  if (parentInfo) {
+    try {
+      return await readEntry(parent, rawName, path, parentInfo);
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+
+      if (!code || !["unsupported", "EBUSY", "EACCES", "EPERM"].includes(code)) {
+        throw error;
+      }
+    }
   }
 
   const name = rawName.toString("utf8");
@@ -352,14 +420,15 @@ export async function readDirectoryEntry(
   const info = await windowsNative().directoryEntry(toNamespacedPath(absolute));
   const link = windowsLinkType(info);
 
-  if (link === "unsupported") {
+  if (link === "unsupported" || parentInfo) {
     return {
       name,
       path: null,
       kind: "other",
       size: info.size,
       mtime: new Date(info.mtimeMs).toISOString(),
-      unavailableReason: "unsupported_reparse_point",
+      unavailableReason:
+        link === "unsupported" ? "unsupported_reparse_point" : "unavailable_metadata",
     };
   }
 

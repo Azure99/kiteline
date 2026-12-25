@@ -123,14 +123,20 @@ export async function checkRpcContracts(deviceId: string, target: GitTarget, met
 
   const write = await rpcReply(deviceId, "request-id", [
     "files.move",
-    { workspaceId: "w", items: [{ path: "a", targetPath: "b", collision: "error" }] },
+    {
+      workspaceId: "w",
+      items: [{ source: { path: "a", version: "listed" }, targetPath: "b", collision: "error" }],
+    },
   ]);
 
   write.result?.items.map((item) => item.outcome);
 
   const copied = await rpcReply(deviceId, "request-id", [
     "files.copy",
-    { workspaceId: "w", items: [{ path: "a", targetPath: "b", collision: "error" }] },
+    {
+      workspaceId: "w",
+      items: [{ source: { path: "a", version: "listed" }, targetPath: "b", collision: "error" }],
+    },
   ]);
 
   if (copied.outcome !== "succeeded") {
@@ -139,15 +145,19 @@ export async function checkRpcContracts(deviceId: string, target: GitTarget, met
 
   const deleted = await rpcReply(deviceId, "request-id", [
     "files.delete",
-    { workspaceId: "w", paths: ["a"] },
+    { workspaceId: "w", items: [{ path: "a", version: "listed" }] },
   ]);
 
   if (deleted.outcome !== "succeeded") {
     deleted.result?.items.map((item) => item.outcome);
   }
 
-  // @ts-expect-error file delete uses paths, not copy items
-  await rpcReply(deviceId, "request-id", ["files.delete", { workspaceId: "w", items: [] }]);
+  await rpcReply(deviceId, "request-id", [
+    "files.delete",
+    // @ts-expect-error file delete requires a version for each selected item
+    { workspaceId: "w", items: [{ path: "a" }] },
+  ]);
+
   const created = await rpcReply(deviceId, "request-id", ["sessions.create", { workspaceId: "w" }]);
 
   if (created.outcome === "succeeded") {

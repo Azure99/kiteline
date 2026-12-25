@@ -1,10 +1,17 @@
 import { agentLimits } from "../limits.js";
-import { opendir, mkdir, stat } from "node:fs/promises";
+import { opendir } from "node:fs/promises";
 import type { BigIntStats, Dir, Dirent } from "node:fs";
 import { basename, dirname, join, posix } from "node:path";
 import { AppError, type DirectoryListing, type Entry } from "@kiteline/shared/protocol";
-import { withPublicationLock } from "./publish.js";
-import { devicePath, entryName, readDirectoryEntry, realPath, sameObject } from "./paths.js";
+import { publishDirectory, withPublicationLock } from "./publish.js";
+import {
+  devicePath,
+  entryName,
+  readDirectoryEntry,
+  realPath,
+  resolveAndStatDirectory,
+  sameObject,
+} from "./paths.js";
 import { CursorTable, type CursorBudget } from "../cursor-budget.js";
 
 interface Cursor {
@@ -55,12 +62,12 @@ export class Directories {
     const items: Entry[] = [];
 
     try {
-      path = await realPath(path);
-      entryParent ??= path;
-      signal.throwIfAborted();
-      const info = await stat(path, { bigint: true });
+      const { path: resolved, info } = await resolveAndStatDirectory(path, signal);
 
       signal.throwIfAborted();
+      path = resolved;
+      entryParent ??= path;
+
       if (
         cursor.info &&
         (cursor.path !== path ||
@@ -104,7 +111,12 @@ export class Directories {
         let entry: Entry;
 
         try {
-          entry = await readDirectoryEntry(path, rawName, entryPath);
+          entry = await readDirectoryEntry(
+            path,
+            rawName,
+            entryPath,
+            options.entries === "relative" ? info : undefined,
+          );
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code === "ENOENT") {
             continue;
@@ -160,7 +172,7 @@ export class Directories {
       const target = join(await realPath(dirname(path)), name);
 
       signal?.throwIfAborted();
-      await mkdir(target);
+      await publishDirectory(target);
 
       return { path: target };
     }, signal);

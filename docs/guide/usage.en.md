@@ -225,13 +225,21 @@ File drafts are kept only in the current page's memory:
 - After a device or workspace is deleted, you can still edit, undo and copy, but cannot save, save as or download. Use “Copy text” to create a file in another workspace.
 - If a workspace shows a render error, use "Back to devices" to continue navigating. If the entire workbench shows an error page, drafts held in memory cannot be recovered.
 
+During a save, upload or copy, avoid staging unfinished temporary files with `git add -A`. See [Leftover files after writes](reference.en.md#leftover-files-after-writes).
+
 ### Save conflicts
 
-If saving encounters a disk version conflict, the workbench reads the current disk content and offers to overwrite that version, view the disk content, or cancel. Cancel keeps the draft. When viewing the disk content, you can also load the disk version and discard the draft.
+If another save to the same destination is pending or Kiteline detects a Git index lock in the worktree, the save is refused and your draft stays open. Even staging unrelated files can block a save. Wait for the operation to finish and check the file before trying again.
+
+If Git is missing, its configuration is invalid or it distrusts the repository owner, you can still save text, but Kiteline may miss an index lock. Other programs can change the file after the check. Avoid changing the same file in a terminal while saving.
+
+If the Git index stays locked, wait for Git and related tools to finish. Move aside only the `index.lock` file listed in “Diagnostic details” and only if you can confirm that nothing is using the lock. If in doubt, leave it alone.
+
+If the file changes before you save, compare the draft with the disk version. Cancel to keep your draft. Loading the disk version discards the draft.
 
 Overwrite applies only to the version read in the dialog. If that version changes again, the overwrite is rejected; check again before deciding. Overwrite is unavailable if the read fails. If the conflict dialog shows that the original file no longer exists, choose “Save as” and enter a new path.
 
-If a save result is unconfirmed, for example after losing connection during saving, use "Check disk content" to read the original target. An exact byte match with the last submitted content confirms the save and keeps any input made after submission. Otherwise, the draft remains unsaved, and the workbench does not resend automatically. Background refresh does not confirm that save.
+If the save result is still unknown after reconnecting, check the original target. Your draft stays open even if the text matches. The next save still checks against the last confirmed version.
 
 ### Search
 
@@ -263,11 +271,12 @@ Downloads use the browser's download manager; directories cannot be downloaded. 
 
 ### Organize files
 
-- Directory copies are recursive. Symbolic links are copied as links; hard links become independent files.
-- Moving within one filesystem renames the entry; moving across filesystems copies first, then deletes the source.
-- An existing destination makes that item fail. Files are not overwritten and directories are not merged; see [Name conflicts](#name-conflicts).
+If a selected entry is replaced or its attributes change, check it and select it again. A directory selection includes its entire contents, including files added or changed later.
 
-Deletion is permanent, with no trash. Directories are deleted recursively, including data on other filesystems mounted inside them; mount points may remain. Deleting a symbolic link removes only the link. FIFOs, sockets and device nodes cannot be copied, moved or deleted; directories containing them can only be partially deleted.
+- Copies include subdirectories and mounted contents. Symbolic links are copied as links. Hard links become independent files. Check permissions on the copy.
+- Moves require a direct rename. Use a terminal if a move across mount points fails. Directories are never overwritten or merged. See [Name conflicts](#name-conflicts).
+- Deletion is permanent, including the contents of directories. Unmount filesystems inside the directory first. Deleting a symbolic link removes only the link. The file tool cannot directly copy, move or delete FIFOs, sockets or device nodes.
+- Manage linked worktrees with `git worktree`. A direct copy may share the original index. Moving or deleting a worktree directly can invalidate Git's registration. Deleting the main repository also affects other worktrees.
 
 ### Name conflicts
 
@@ -278,7 +287,7 @@ When an upload, copy or move destination already exists, click "Resolve name con
 
 ### Results and cancellation
 
-Each result is "Completed", "Not completed" (not executed or confirmed failed, with no disk change), "Partially completed" (for example, only some files in a directory were processed), or "Result unconfirmed" (contact was lost during execution; inspect disk before deciding). Cancellation stops only work not yet started; completed work remains. Edit incomplete items and choose "Retry incomplete items".
+Results are per top-level selection. An error inside a directory stops work on that directory. Other selections continue. Stopping leaves completed changes in place. If the device loses its server connection, the current selection finishes and the rest do not start. Check the disk first if a result is unknown. Retry applies only to confirmed failures with a valid selection.
 
 ### Symbolic links
 

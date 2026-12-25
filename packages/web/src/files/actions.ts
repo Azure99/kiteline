@@ -1,7 +1,6 @@
-import type { CopyItem, FileItemResult, RpcArguments } from "@kiteline/shared/protocol";
+import type { CopyItem, FileItemResult, FileSource, RpcArguments } from "@kiteline/shared/protocol";
 import { apiError, ApiError, rpc, rpcReply } from "../lib/api";
 import type { WorkspaceTarget } from "../lib/navigation";
-import type { FileTarget } from "./content";
 import type { DraftStore } from "./drafts";
 
 export function blockedBySave(
@@ -15,7 +14,7 @@ export function blockedBySave(
   }
 
   for (const item of items) {
-    if (store.savingWithin(deviceId, workspaceId, item.path)) {
+    if (store.savingWithin(deviceId, workspaceId, item.source.path)) {
       return true;
     }
 
@@ -31,7 +30,7 @@ export function blockedBySave(
 
 export async function renameFile(
   store: DraftStore,
-  { deviceId, workspaceId, path }: FileTarget,
+  { deviceId, workspaceId, path, version }: WorkspaceTarget & FileSource,
   newName: string,
 ) {
   if (store.savingWithin(deviceId, workspaceId, path)) {
@@ -39,7 +38,12 @@ export async function renameFile(
   }
 
   const change = store.capture(deviceId, workspaceId, path);
-  const result = await rpc(deviceId, "files.rename", { workspaceId, path, newName });
+
+  const result = await rpc(deviceId, "files.rename", {
+    workspaceId,
+    source: { path, version },
+    newName,
+  });
 
   void store.rename(result.from, result.to, change);
 
@@ -51,14 +55,17 @@ export async function operateFiles(
   { deviceId, workspaceId }: WorkspaceTarget,
   kind: "copy" | "move" | "delete",
   items: readonly CopyItem[],
-  request: { id: string; signal: AbortSignal },
+  request: { id: string; signal?: AbortSignal },
 ): Promise<{ items: FileItemResult[]; error?: unknown }> {
-  const submitted = items.map((item) => ({ ...item }));
+  const submitted = items.map((item) => ({ ...item, source: { ...item.source } }));
 
   const changes = new Map(
     kind === "copy"
       ? []
-      : submitted.map((item) => [item.path, store.capture(deviceId, workspaceId, item.path)]),
+      : submitted.map(({ source }) => [
+          source.path,
+          store.capture(deviceId, workspaceId, source.path),
+        ]),
   );
 
   const params = { workspaceId, items: submitted };
@@ -67,7 +74,7 @@ export async function operateFiles(
   if (kind === "delete") {
     operation = [
       "files.delete",
-      { workspaceId, paths: submitted.map((item) => item.path) },
+      { workspaceId, items: submitted.map((item) => item.source) },
       request.signal,
     ];
   } else if (kind === "copy") {
@@ -89,9 +96,9 @@ export async function operateFiles(
     result =
       reply.result?.items ??
       submitted.map((item) => ({
-        path: item.path,
+        path: item.source.path,
         targetPath: item.targetPath,
-        outcome: reply.outcome,
+        outcome: reply.outcome === "partial" ? "unknown" : reply.outcome,
       }));
 
     if (reply.outcome !== "succeeded") {
@@ -99,7 +106,7 @@ export async function operateFiles(
     }
   } catch (reason) {
     result = submitted.map((item) => ({
-      path: item.path,
+      path: item.source.path,
       targetPath: item.targetPath,
       outcome: reason instanceof ApiError && reason.outcome !== "unknown" ? "failed" : "unknown",
     }));

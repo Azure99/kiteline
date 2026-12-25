@@ -29,18 +29,17 @@ export function parseWorkspaceEvent(
 }
 
 export function parseRequestProgress(message: Record<string, unknown>): FileProgress {
-  const { phase, currentPath, completedItems, bytes } = message;
+  const { phase, currentPath, completedItems } = message;
 
   if (
     (phase !== "queued" && phase !== "running") ||
     (currentPath !== undefined && typeof currentPath !== "string") ||
-    (completedItems !== undefined && typeof completedItems !== "number") ||
-    (bytes !== undefined && typeof bytes !== "number")
+    (completedItems !== undefined && typeof completedItems !== "number")
   ) {
     throw new AppError("invalid_argument", "Invalid request progress");
   }
 
-  return { phase, currentPath, completedItems, bytes };
+  return { phase, currentPath, completedItems };
 }
 
 export function parseTerminalNotice(message: Record<string, unknown>) {

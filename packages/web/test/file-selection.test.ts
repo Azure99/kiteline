@@ -1,18 +1,33 @@
 import { expect, test } from "vitest";
 import type { Entry, FileListing } from "@kiteline/shared/protocol";
-import { reconcileFileSelection } from "../src/files/selection";
+import {
+  reconcileFileSelection,
+  topLevelSelection,
+  type SelectedEntry,
+} from "../src/files/selection";
 
-function entry(path: string, kind: Entry["kind"] = "file"): Entry {
-  return { path, name: path.split("/").at(-1)!, kind };
+function entry(path: string, kind: Entry["kind"] = "file"): SelectedEntry {
+  return { path, name: path.split("/").at(-1)!, kind, version: "listed" };
 }
 
 function directory(path: string, items: Entry[]): FileListing {
   return { path, resolvedPath: `/project/${path}`, entries: { items, truncated: false } };
 }
 
-function select(...entries: Entry[]) {
-  return new Map(entries.map((entry) => [entry.path!, entry]));
+function select(...entries: SelectedEntry[]) {
+  return new Map(entries.map((entry) => [entry.path, entry]));
 }
+
+test("only selected directories subsume later or earlier descendants", () => {
+  const folder = entry("notes", "directory");
+  const link = entry("archive", "symlink");
+  const external = entry("archive/draft");
+  const other = entry("notes-two/draft");
+
+  expect(
+    topLevelSelection([entry("notes/a"), link, folder, entry("notes/b"), external, other]),
+  ).toEqual([link, folder, external, other]);
+});
 
 test("a complete refreshed directory removes deleted selections and keeps remaining files", () => {
   const beta = entry("notes/beta.txt");
@@ -52,19 +67,16 @@ test("pagination retains selected source objects outside the refreshed loaded wi
   }
 });
 
-test("a partial refresh updates selected source metadata without dropping other selections", () => {
-  const before = entry("notes/alpha.txt", "directory");
-  const after = entry("notes/alpha.txt", "symlink");
+test("a partial refresh drops a changed file and retains selections outside the loaded page", () => {
+  const before = entry("notes/alpha.txt");
+  const after = { ...before, version: "replaced" };
   const beta = entry("notes/beta.txt");
   const listing = directory("notes", [after]);
 
   listing.entries.truncated = true;
   listing.entries.nextCursor = "next-page";
 
-  expect([...reconcileFileSelection(select(before, beta), listing).values()]).toEqual([
-    after,
-    beta,
-  ]);
+  expect([...reconcileFileSelection(select(before, beta), listing).values()]).toEqual([beta]);
 });
 
 test("a directory refresh preserves its selected parent and sources in other directories", () => {
@@ -80,14 +92,14 @@ test("a directory refresh preserves its selected parent and sources in other dir
 });
 
 test("a directory replaced by a file no longer retains selected descendants", () => {
-  const replacement = entry("notes");
+  const replacement = { ...entry("notes"), version: "new file" };
 
   const next = reconcileFileSelection(
     select(entry("notes", "directory"), entry("notes/alpha.txt")),
     directory(".", [replacement]),
   );
 
-  expect([...next.values()]).toEqual([replacement]);
+  expect([...next.values()]).toEqual([]);
 });
 
 test("an incomplete root keeps selections beneath top-level directories outside its loaded window", () => {

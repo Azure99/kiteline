@@ -212,7 +212,7 @@ Windows 上支持 Windows PowerShell 5.1 Desktop 和 PowerShell 7.4 及以上 7.
 
 ### agent 管理的文件
 
-agent 数据目录中的 `agent.json`、`connection.json`、`temporary-files.json` 和 `tasks/` 由 agent 读写，不要手工编辑。工作区、快捷方式和“新会话滚屏行数”保存在 `agent.json` 中，在网页的工作区管理和“终端设置”中修改。
+agent 数据目录中的 `agent.json`、`connection.json` 和 `tasks/` 由 agent 读写，不要手工编辑。工作区、快捷方式和“新会话滚屏行数”保存在 `agent.json` 中，在网页的工作区管理和“终端设置”中修改。
 
 ## 限额
 
@@ -350,13 +350,16 @@ agent 数据目录中的 `agent.json`、`connection.json`、`temporary-files.jso
 | `agent.json`                       | 工作区、快捷方式、终端设置                                 |
 | `connection.json`                  | server 地址、设备 ID 和设备凭据，权限 `0600`               |
 | `config.json`                      | 手工创建的配置，见 [agent 配置文件](#agent-配置文件)       |
-| `temporary-files.json`             | 文件写入过程中的临时文件登记                               |
 | `tasks/`                           | 定时任务：`TASK_ID.json`、`RUN_ID.stdout`、`RUN_ID.stderr` |
 | `process.lock`                     | agent 运行或绑定时持有的锁                                 |
 | `run/`                             | 默认的运行目录                                             |
 | `launchd.log`、`launchd-error.log` | 使用 launchd 示例时的日志                                  |
 
 Linux 和 macOS 上，新建的数据目录权限为 `0700`，已有目录保留原权限；Windows 上只允许项目用户、SYSTEM 和管理员访问。备份设备时保留 `connection.json`、`agent.json`、`config.json` 和 `tasks/`。
+
+### 文件写入残留
+
+保存、上传或复制中断后，项目内可能留下 `.kiteline-<UUID>.tmp`。先保存工作，再停 agent。停机会结束这台设备上的全部终端和正在运行的定时任务。核对内容与来源后再处理残留文件。
 
 ### 运行目录
 

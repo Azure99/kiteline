@@ -1,6 +1,7 @@
 import type { BigIntStats } from "node:fs";
-import { AppError, type CopyItem } from "@kiteline/shared/protocol";
-import { entryInfo, locate, readEntry, sameObject, versionOf } from "./paths.js";
+import { posix } from "node:path";
+import { AppError, type CopyTarget } from "@kiteline/shared/protocol";
+import { entryInfo, locate, logicalPath, readEntry, sameObject, versionOf } from "./paths.js";
 
 export async function targetAgain(
   root: string,
@@ -18,9 +19,9 @@ export async function targetAgain(
 
 export async function checkTarget(
   target: Awaited<ReturnType<typeof locate>>,
-  item: Pick<CopyItem, "targetPath" | "collision" | "expectedTargetVersion">,
-  directory: boolean,
-) {
+  item: CopyTarget,
+  source?: BigIntStats,
+): Promise<BigIntStats | undefined> {
   let info: BigIntStats;
 
   try {
@@ -39,28 +40,36 @@ export async function checkTarget(
     return;
   }
 
-  const targetVersion = versionOf(target.parent, target.name, info);
+  const directoryConflict = source?.isDirectory() || info.isDirectory();
 
   if (
-    item.collision !== "replace" ||
-    directory ||
-    info.isDirectory() ||
-    targetVersion !== item.expectedTargetVersion
+    item.collision === "replace" &&
+    !directoryConflict &&
+    versionOf(target, info) === item.expectedTargetVersion
   ) {
-    throw new AppError(
-      "conflict",
-      info.isDirectory() || directory
-        ? "Directories cannot be replaced or merged"
-        : "Target already exists or has changed",
-      {
-        path: item.targetPath,
-        current: {
-          entry: await readEntry(target.parent, Buffer.from(target.name), item.targetPath),
-          targetVersion,
-        },
-      },
-    );
+    return info;
   }
 
-  return info;
+  let path = item.targetPath;
+  let name = target.name;
+
+  // A create request keeps the requested spelling until it collides with an existing entry.
+  if (path !== ".") {
+    name = await logicalPath(target.parent, name);
+    path = posix.join(posix.dirname(path), name);
+  }
+
+  throw new AppError(
+    "conflict",
+    directoryConflict
+      ? "Directories cannot be replaced or merged"
+      : "Target already exists or has changed",
+    {
+      path,
+      current: {
+        entry: await readEntry(target.parent, Buffer.from(name), path),
+        targetVersion: versionOf({ ...target, name }, info),
+      },
+    },
+  );
 }

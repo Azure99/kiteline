@@ -49,7 +49,7 @@ import { FileDetails } from "./file-details";
 import { FileNameDialog, type NameAction } from "./name-dialog";
 import { isWithin, movedPath, parentPath } from "./paths";
 import { useFileBrowser } from "./use-browser";
-import { reconcileFileSelection } from "./selection";
+import { reconcileFileSelection, topLevelSelection, type SelectedEntry } from "./selection";
 import type { DraftStore } from "./drafts";
 import { renameFile } from "./actions";
 import { fileNavigationView, showDraft } from "./navigation";
@@ -119,7 +119,7 @@ export function FileBrowser({
   const rootTree = !mobile && !reveal;
   const [expanded, setExpanded] = useState(new Set(["."]));
   // A paged refresh can move selected entries outside the currently loaded window.
-  const [selected, setSelected] = useState(new Map<string, Entry>());
+  const [selected, setSelected] = useState(new Map<string, SelectedEntry>());
   const [selecting, setSelecting] = useState(false);
   const [action, setAction] = useState<NameAction>();
   const [details, setDetails] = useState<Entry>();
@@ -387,24 +387,12 @@ export function FileBrowser({
 
   const selectedEntries = [...selected.values()];
 
-  const downloadable = selectedEntries.filter(
+  const selectedFilesAndLinks = selectedEntries.filter(
     (entry) => entry.kind === "file" || entry.kind === "symlink",
   );
 
-  function selectedAction(kind: FileAction["kind"]) {
-    const chosen = selectedEntries.filter(
-      (entry) =>
-        !selectedEntries.some(
-          (other) =>
-            other.path !== entry.path &&
-            other.kind === "directory" &&
-            isWithin(entry.path!, other.path!),
-        ),
-    );
-
-    if (chosen.length) {
-      onOperation({ kind, entries: chosen }, folder);
-    }
+  function operateOnSelection(kind: FileAction["kind"]) {
+    onOperation({ kind, entries: topLevelSelection(selectedEntries) }, folder);
   }
 
   const savingWithin = (path: string) => store.savingWithin(device.id, workspace.id, path);
@@ -675,11 +663,11 @@ export function FileBrowser({
             </span>
             <IconButton
               label={t(($) => $.files.downloadSelected)}
-              disabled={!enabled || !downloadable.length}
+              disabled={!enabled || !selectedFilesAndLinks.length}
               onClick={async () => {
                 // Blink drops excess downloads in its per-frame burst window. Await each gap
                 // so delayed timers cannot release the whole batch together.
-                for (const [index, entry] of downloadable.entries()) {
+                for (const [index, entry] of selectedFilesAndLinks.entries()) {
                   if (index) {
                     await new Promise((resolve) => setTimeout(resolve, downloadSpacingMs));
                   }
@@ -693,21 +681,21 @@ export function FileBrowser({
             <IconButton
               label={t(($) => $.files.copySelected)}
               disabled={!enabled}
-              onClick={() => selectedAction("copy")}
+              onClick={() => operateOnSelection("copy")}
             >
               <Copy />
             </IconButton>
             <IconButton
               label={t(($) => $.files.moveSelected)}
               disabled={!enabled || [...selected.keys()].some(savingWithin)}
-              onClick={() => selectedAction("move")}
+              onClick={() => operateOnSelection("move")}
             >
               <FolderInput />
             </IconButton>
             <IconButton
               label={t(($) => $.common.delete)}
               disabled={!enabled || [...selected.keys()].some(savingWithin)}
-              onClick={() => selectedAction("delete")}
+              onClick={() => operateOnSelection("delete")}
             >
               <Trash2 />
             </IconButton>
@@ -791,9 +779,9 @@ export function FileBrowser({
           workspaceId={workspace.id}
           targetOS={device.environment?.os}
           action={action}
-          blocked={action.kind === "rename" && savingWithin(action.entry.path!)}
-          rename={(path, name) =>
-            renameFile(store, { deviceId: device.id, workspaceId: workspace.id, path }, name)
+          blocked={action.kind === "rename" && savingWithin(action.entry.path)}
+          rename={({ path, version }, name) =>
+            renameFile(store, { ...target, path, version }, name)
           }
           onClose={() => setAction(undefined)}
           onDone={(result) => {

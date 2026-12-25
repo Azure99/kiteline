@@ -1,10 +1,10 @@
 import { windowsNative } from "@kiteline/shared/windows/native";
 import { tmpdir } from "node:os";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, assert, expect, test, vi } from "vitest";
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import { readFileSync } from "node:fs";
-import { promisify } from "node:util";
+import { format, promisify } from "node:util";
 import { once } from "node:events";
 import { syncBuiltinESMExports } from "node:module";
 import type { AddressInfo } from "node:net";
@@ -24,11 +24,19 @@ import {
   readdir,
   rename,
 } from "node:fs/promises";
-import { join } from "node:path";
-import { AppError, OperationError, limits, type FileItemResult } from "@kiteline/shared/protocol";
+import { basename, dirname, join } from "node:path";
+import {
+  AppError,
+  OperationError,
+  attachmentDirectoryName,
+  limits,
+  type FileItemResult,
+  type FileSource,
+  type CopyItem,
+} from "@kiteline/shared/protocol";
 import { withPublicationLock } from "../src/files/publish.js";
 import { FileOperations } from "../src/files/operations.js";
-import { TemporaryFiles, type StagedFile } from "../src/files/temporary.js";
+import * as staging from "../src/files/temporary.js";
 import { Files } from "../src/files/index.js";
 import { MetadataStore } from "../src/metadata.js";
 import { Directories } from "../src/files/directories.js";
@@ -38,7 +46,7 @@ import { TextFiles } from "../src/files/save.js";
 import { FileChannels } from "../src/files/channels.js";
 import * as renameFiles from "../src/files/rename.js";
 import * as fileReads from "../src/files/read.js";
-import { stateFiles, type AgentConfig } from "../src/config.js";
+import type { AgentConfig } from "../src/config.js";
 import { CursorBudget } from "../src/cursor-budget.js";
 
 const exec = promisify(execFile);
@@ -58,11 +66,12 @@ async function setup(changed: (workspaceId: string) => void = vi.fn()): Promise<
   metadata: MetadataStore;
   root: string;
   data: string;
-  temporary: TemporaryFiles;
   files: Files;
   binary: BinaryFiles;
   text: TextFiles;
   operations: FileOperations;
+  selectSource(path: string): Promise<FileSource>;
+  selectTransfer(path: string, targetPath: string): Promise<CopyItem[]>;
   id: string;
   run: (
     kind: "copy" | "move" | "delete",
@@ -79,25 +88,32 @@ async function setup(changed: (workspaceId: string) => void = vi.fn()): Promise<
   const config = testConfig(data);
   const metadata = new MetadataStore(config, () => {});
   const workspace = await metadata.add(root);
-  const temporary = new TemporaryFiles(data);
-
-  cleanups.push(() => temporary.close());
   const directories = new Directories(new CursorBudget());
 
   cleanups.push(() => directories.close());
-  const operations = new FileOperations(metadata, temporary, changed);
+  const operations = new FileOperations(metadata, changed);
 
   cleanups.push(() => operations.close());
+  const files = new Files(metadata, directories, changed);
+
+  async function selectSource(path: string) {
+    const { targetVersion } = await files.inspect(workspace.id, path);
+
+    return { path, version: targetVersion };
+  }
 
   return {
     config,
     metadata,
     root,
     data,
-    temporary,
-    files: new Files(metadata, directories, changed),
-    binary: new BinaryFiles(config, metadata, temporary),
-    text: new TextFiles(config, metadata, temporary),
+    files,
+    selectSource,
+    async selectTransfer(path, targetPath) {
+      return [{ source: await selectSource(path), targetPath, collision: "error" }];
+    },
+    binary: new BinaryFiles(config, metadata),
+    text: new TextFiles(config, metadata),
     operations,
     id: workspace.id,
     run: (
@@ -108,12 +124,10 @@ async function setup(changed: (workspaceId: string) => void = vi.fn()): Promise<
   };
 }
 
-const copy = (path: string, targetPath: string) => [{ path, targetPath, collision: "error" }];
+function observeNextFile(observe: (file: staging.StagedFile) => void) {
+  const create = staging.createStagedFile;
 
-function observeNextFile(temporary: TemporaryFiles, observe: (file: StagedFile) => void) {
-  const create = temporary.create.bind(temporary);
-
-  vi.spyOn(temporary, "create").mockImplementationOnce(async (...args) => {
+  vi.spyOn(staging, "createStagedFile").mockImplementationOnce(async (...args) => {
     const file = await create(...args);
 
     observe(file);
@@ -358,10 +372,6 @@ test.each(["cancel", "early start"])(
       await expect.poll(() => channels.count).toBe(0);
       expect(await readdir(f.root)).toEqual([]);
 
-      expect(JSON.parse(await readFile(join(f.data, stateFiles.temporaryFiles), "utf8"))).toEqual(
-        [],
-      );
-
       const next = await connect("next", "file.write", {
         path: "next",
         purpose: "upload",
@@ -387,7 +397,7 @@ test("file channel cleanup waits for the writing frame and staged disposal befor
   let written = false;
   let disposalStarted = false;
 
-  observeNextFile(f.temporary, (file) => {
+  observeNextFile((file) => {
     const write = file.write.bind(file);
 
     vi.spyOn(file, "write").mockImplementationOnce(async (...args) => {
@@ -447,7 +457,6 @@ test("file channel cleanup waits for the writing frame and staged disposal befor
     await closing;
     expect(channels.count).toBe(0);
     expect(await readdir(f.root)).toEqual([]);
-    expect(JSON.parse(await readFile(join(f.data, stateFiles.temporaryFiles), "utf8"))).toEqual([]);
 
     const next = await connect("next", "file.write", {
       path: "next",
@@ -584,7 +593,7 @@ test("empty downloads close their actual handle before ready is sent", async () 
 
 test("cancel settles while cleanup waits for a real publication owner and later removes temporary files", async () => {
   const changed = vi.fn();
-  const { root, id, operations, temporary } = await setup(changed);
+  const { root, id, operations, selectTransfer } = await setup(changed);
 
   await writeFile(join(root, "source"), Buffer.alloc(150000, 97));
   const controller = new AbortController();
@@ -596,7 +605,7 @@ test("cancel settles while cleanup waits for a real publication owner and later 
 
   let owner: Promise<void> | undefined;
 
-  observeNextFile(temporary, (file) => {
+  observeNextFile((file) => {
     const write = file.write.bind(file);
 
     vi.spyOn(file, "write").mockImplementationOnce(async (...args) => {
@@ -619,7 +628,7 @@ test("cancel settles while cleanup waits for a real publication owner and later 
 
   try {
     await expect(
-      operations.run("copy", id, copy("source", "target"), controller.signal),
+      operations.run("copy", id, await selectTransfer("source", "target"), controller.signal),
     ).rejects.toMatchObject({ outcome: "failed", code: "cancelled" });
 
     const pending = (await readdir(root)).filter((name) => name.startsWith(".kiteline-"));
@@ -649,7 +658,7 @@ test("cancel settles while cleanup waits for a real publication owner and later 
 test.each([1, 2])(
   "cancellation after confirmed publication uses business facts for %i selected items",
   async (count) => {
-    const { root, id, operations, temporary } = await setup();
+    const { root, id, operations, selectSource } = await setup();
 
     await writeFile(join(root, "source"), "confirmed");
     const controller = new AbortController();
@@ -659,7 +668,7 @@ test.each([1, 2])(
       release = resolve;
     });
 
-    observeNextFile(temporary, (file) => {
+    observeNextFile((file) => {
       const dispose = file.dispose.bind(file);
 
       vi.spyOn(file, "dispose").mockImplementationOnce(async () => {
@@ -673,11 +682,13 @@ test.each([1, 2])(
     let captured: unknown;
 
     try {
+      const source = await selectSource("source");
+
       const result = operations.run(
         "copy",
         id,
         Array.from({ length: count }, (_, i) => ({
-          path: "source",
+          source,
           targetPath: `target${i}`,
           collision: "error",
         })),
@@ -707,8 +718,204 @@ test.each([1, 2])(
   },
 );
 
+test.each(["save", "cancel"])(
+  "%s leaves a replacement at the temporary path untouched",
+  async (action) => {
+    const fixture = await setup();
+    const { root } = fixture;
+    const { connect, channels } = await channelServer(fixture);
+    const body = Buffer.from("draft");
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const moved = join(root, "moved");
+
+    const { socket, controls, closed } = await connect("write", "file.write", {
+      purpose: "save",
+      path: "note",
+      size: body.length,
+      createOnly: true,
+    });
+
+    await expect.poll(() => controls).toMatchObject([{ type: "ready" }]);
+    socket.send(JSON.stringify({ type: "start" }));
+    socket.send(body);
+    const [name] = await readdir(root);
+    const temporary = join(root, name!);
+
+    await expect.poll(() => readFile(temporary)).toEqual(body);
+    await rename(temporary, moved);
+    await writeFile(temporary, "replacement", { flag: "wx" });
+    if (action === "save") {
+      socket.send(JSON.stringify({ type: "end" }));
+      await closed;
+
+      expect(controls.at(-1)).toMatchObject({
+        type: "result",
+        reply: { outcome: "failed", error: { code: "conflict" } },
+      });
+    } else {
+      channels.cancel("write");
+      await closed;
+    }
+
+    await channels.close();
+    await expect(lstat(join(root, "note"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readFile(moved)).toEqual(body);
+    expect(await readFile(temporary, "utf8")).toBe("replacement");
+    const messages = logged.mock.calls.map((args) => format(...args));
+
+    expect(messages.join("\n")).toContain(temporary);
+  },
+);
+
+test("creating the attachment ignore file preserves a file that reuses the old name", async () => {
+  const { binary, id } = await setup();
+  const publish = renameFiles.renameEntry;
+  let reusedPath: string | undefined;
+
+  vi.spyOn(renameFiles, "renameEntry").mockImplementation(async (source, target, options) => {
+    await publish(source, target, options);
+
+    if (basename(target) === ".gitignore") {
+      await writeFile(source, "unrelated", { flag: "wx" });
+      reusedPath = source;
+    }
+  });
+
+  const attachment = await binary.prepareAttachment(
+    id,
+    "report.txt",
+    0,
+    new AbortController().signal,
+  );
+
+  await attachment.temporary.dispose();
+  assert.isDefined(reusedPath);
+  expect(await readFile(reusedPath, "utf8")).toBe("unrelated");
+});
+
+async function expectReplacementPreserved({
+  target,
+  originalContent,
+  create,
+}: {
+  target: string;
+  originalContent: string;
+  create: () => Promise<unknown>;
+}) {
+  const directory = dirname(target);
+  const moved = join(directory, "moved");
+  const open = fs.open;
+  let reusedPath: string | undefined;
+
+  vi.spyOn(fs, "open").mockImplementation(async (path, ...options) => {
+    const handle = await open(path, ...options);
+
+    if (typeof path === "string" && dirname(path) === directory) {
+      await rename(path, moved);
+      await writeFile(path, "unrelated", { flag: "wx" });
+      reusedPath = path;
+    }
+
+    return handle;
+  });
+
+  syncBuiltinESMExports();
+  await expect(create()).rejects.toMatchObject({ code: "conflict" });
+  assert.isDefined(reusedPath);
+  await expect(lstat(target)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await readFile(moved, "utf8")).toBe(originalContent);
+  expect(await readFile(reusedPath, "utf8")).toBe("unrelated");
+}
+
+test("a replacement cannot be published as the attachment ignore file", async () => {
+  const { root, id, binary } = await setup();
+  const signal = new AbortController().signal;
+
+  await expectReplacementPreserved({
+    target: join(await fs.realpath(root), attachmentDirectoryName, ".gitignore"),
+    originalContent: "*\n",
+    create: () => binary.prepareAttachment(id, "report.txt", 0, signal),
+  });
+});
+
+test.skipIf(process.platform !== "win32")(
+  "Windows rejects an empty file creation if its temporary file was replaced before verification",
+  async () => {
+    const { root, id, files } = await setup();
+    const name = "notes.txt";
+
+    await expectReplacementPreserved({
+      target: join(await fs.realpath(root), name),
+      originalContent: "",
+      create: () => files.create(id, name, "file"),
+    });
+  },
+);
+
+test("file operations leave paused uploads alone, including hard links with a different name", async () => {
+  const { root, id, files, run, binary, selectTransfer, selectSource } = await setup();
+  const signal = new AbortController().signal;
+  const first = Buffer.from("draft ");
+  const last = Buffer.from("contents");
+  const contents = Buffer.concat([first, last]);
+  const createOnly = true;
+  const expectedTargetVersion = undefined;
+
+  await mkdir(join(root, "archive"));
+
+  const upload = await binary.prepare(
+    id,
+    "archive/note",
+    contents.length,
+    createOnly,
+    expectedTargetVersion,
+    signal,
+  );
+
+  try {
+    await upload.temporary.write(first, signal);
+    const [name] = await readdir(join(root, "archive"));
+
+    assert.isDefined(name);
+    await link(join(root, "archive", name), join(root, "other-name"));
+
+    await expect(
+      files.rename(id, await selectSource(`archive/${name}`), "renamed", signal),
+    ).rejects.toMatchObject({ code: "busy" });
+
+    await expect(run("copy", await selectTransfer("other-name", "copy"))).rejects.toMatchObject({
+      code: "busy",
+      outcome: "failed",
+    });
+
+    await expect(run("copy", await selectTransfer("archive", "backup"))).rejects.toMatchObject({
+      code: "busy",
+      outcome: "partial",
+    });
+
+    expect(await readdir(join(root, "backup"))).toEqual([]);
+
+    await expect(run("delete", [await selectSource("archive")])).rejects.toMatchObject({
+      code: "busy",
+      outcome: "failed",
+    });
+
+    await upload.temporary.write(last, signal);
+    await binary.save(upload, signal);
+  } finally {
+    await upload.temporary.dispose();
+  }
+
+  expect(await readFile(join(root, "archive/note"))).toEqual(contents);
+  await files.rename(id, await selectSource("archive/note"), "renamed", signal);
+  expect(await readFile(join(root, "archive/renamed"))).toEqual(contents);
+
+  await run("copy", await selectTransfer("other-name", "copy"));
+  expect(await readFile(join(root, "copy"))).toEqual(contents);
+});
+
 test("upload can lose its access route without writing to a different target", async () => {
-  const { root, id, files, binary } = await setup();
+  const { root, id, files, binary, selectSource } = await setup();
   const signal = new AbortController().signal;
 
   await mkdir(join(root, "physical"));
@@ -717,7 +924,7 @@ test("upload can lose its access route without writing to a different target", a
 
   try {
     await upload.temporary.write(Buffer.from("data"), signal);
-    await files.rename(id, "route", "moved", signal);
+    await files.rename(id, await selectSource("route"), "moved", signal);
     await expect(binary.save(upload, signal)).rejects.toMatchObject({ code: "ENOENT" });
     await mkdir(join(root, "route"));
     await expect(binary.save(upload, signal)).rejects.toMatchObject({ code: "conflict" });
@@ -730,27 +937,38 @@ test("upload can lose its access route without writing to a different target", a
 });
 
 test("copy preserves regular permissions and links; explicit replacement changes the link entry only", async () => {
-  const { root, files, id, run } = await setup();
+  const { root, files, id, run, selectSource } = await setup();
+  const contents = Buffer.from([0, 1, 255, 10]);
+  const fileMode = 0o640;
 
   await mkdir(join(root, "source"));
-  await writeFile(join(root, "source/a"), Buffer.from([0, 1, 255, 10]));
-  await chmod(join(root, "source/a"), 0o640);
+  await mkdir(join(root, "target"));
+  await writeFile(join(root, "source/a"), contents);
+  await chmod(join(root, "source/a"), fileMode);
   await symlink("a", join(root, "source/link"));
   await symlink("missing", join(root, "source/dangling-link"));
-  await chmod(join(root, "source"), 0o750);
 
-  await expect(run("copy", copy("source", "target"))).resolves.toMatchObject({
-    items: [{ outcome: "succeeded", completedItems: 4 }],
-  });
+  const copies: CopyItem[] = [];
 
-  // Windows files use ACLs instead of POSIX directory modes.
-  if (process.platform !== "win32") {
-    expect((await stat(join(root, "target"))).mode & 0o777).toBe(0o750);
+  for (const name of ["a", "link", "dangling-link"]) {
+    copies.push({
+      source: await selectSource(`source/${name}`),
+      targetPath: `target/${name}`,
+      collision: "error",
+    });
   }
 
-  expect(await readFile(join(root, "target/a"))).toEqual(Buffer.from([0, 1, 255, 10]));
+  await expect(run("copy", copies)).resolves.toEqual({
+    items: copies.map(({ source, targetPath }) => ({
+      path: source.path,
+      targetPath,
+      outcome: "succeeded",
+    })),
+  });
+
+  expect(await readFile(join(root, "target/a"))).toEqual(contents);
   if (process.platform !== "win32") {
-    expect((await stat(join(root, "target/a"))).mode & 0o777).toBe(0o640);
+    expect((await stat(join(root, "target/a"))).mode & 0o777).toBe(fileMode);
   }
 
   expect(await readlink(join(root, "target/link"))).toBe("a");
@@ -761,7 +979,7 @@ test("copy preserves regular permissions and links; explicit replacement changes
 
   await run("copy", [
     {
-      path: "source/a",
+      source: await selectSource("source/a"),
       targetPath: "config",
       collision: "replace",
       expectedTargetVersion: inspection.targetVersion,
@@ -769,38 +987,200 @@ test("copy preserves regular permissions and links; explicit replacement changes
   ]);
 
   expect((await lstat(join(root, "config"))).isFile()).toBe(true);
+  expect(await readFile(join(root, "config"))).toEqual(contents);
   expect(await readFile(join(root, "shared"), "utf8")).toBe("keep");
+});
 
-  await expect(run("copy", copy("source", "target"))).rejects.toMatchObject({
-    outcome: "failed",
-    code: "conflict",
-  });
+test.each(["copy", "move"] as const)(
+  "%s rejects directory collisions, descendants and hard links to the source file",
+  async (kind) => {
+    const { root, files, id, run, selectSource, selectTransfer } = await setup();
 
-  await expect(run("copy", copy("source", "source/nested"))).rejects.toMatchObject({
+    await mkdir(join(root, "source"));
+    await mkdir(join(root, "target"));
+
+    await expect(run(kind, await selectTransfer("source", "target"))).rejects.toMatchObject({
+      outcome: "failed",
+      code: "conflict",
+    });
+
+    await expect(run(kind, await selectTransfer("source", "source/nested"))).rejects.toMatchObject({
+      outcome: "failed",
+      code: "invalid_argument",
+    });
+
+    await writeFile(join(root, "shared"), "keep");
+    await link(join(root, "shared"), join(root, "hard-link"));
+
+    await expect(
+      run(kind, [
+        {
+          source: await selectSource("shared"),
+          targetPath: "hard-link",
+          collision: "replace",
+          expectedTargetVersion: (await files.inspect(id, "hard-link")).targetVersion,
+        },
+      ]),
+    ).rejects.toMatchObject({ outcome: "failed", code: "invalid_argument" });
+
+    expect(await readFile(join(root, "shared"), "utf8")).toBe("keep");
+    expect((await stat(join(root, "hard-link"))).ino).toBe((await stat(join(root, "shared"))).ino);
+  },
+);
+
+test("deletion rejects a workspace ancestor reached through a parent link", async () => {
+  const { data, root, run, selectSource } = await setup();
+
+  await symlink(dirname(data), join(root, "parent"), "dir");
+  await writeFile(join(root, "keep"), "original");
+  const ancestor = await selectSource(`parent/${basename(data)}`);
+
+  await expect(run("delete", [ancestor])).rejects.toMatchObject({
     outcome: "failed",
     code: "invalid_argument",
   });
 
-  await link(join(root, "shared"), join(root, "hard-link"));
+  expect(await readFile(join(root, "keep"), "utf8")).toBe("original");
+});
+
+test.skipIf(process.platform === "win32")(
+  "copy stops at a FIFO, drops temporary owner access and continues with the next item",
+  async () => {
+    const { root, run, selectTransfer } = await setup();
+    const source = join(root, "source");
+    const directoryMode = 0o500;
+
+    await mkdir(source);
+    await exec("mkfifo", [join(source, "events")]);
+    await chmod(source, directoryMode);
+    await writeFile(join(root, "note"), "review");
+
+    cleanups.push(async () => {
+      await chmod(source, 0o700);
+      await chmod(join(root, "backup"), 0o700);
+    });
+
+    await expect(
+      run("copy", [
+        ...(await selectTransfer("source", "backup")),
+        ...(await selectTransfer("note", "copy")),
+      ]),
+    ).rejects.toMatchObject({
+      outcome: "partial",
+      result: {
+        items: [
+          { path: "source", outcome: "partial", error: { code: "unsupported" } },
+          { path: "note", outcome: "succeeded" },
+        ],
+      },
+    });
+
+    expect(await readdir(join(root, "backup"))).toEqual([]);
+    expect((await stat(join(root, "backup"))).mode & 0o777).toBe(directoryMode);
+    expect(await readFile(join(root, "copy"), "utf8")).toBe("review");
+  },
+);
+
+test("stopping a directory copy between publications reports the partial directory and skips later items", async () => {
+  const { root, operations, run, selectTransfer } = await setup();
+  const controller = new AbortController();
+
+  await mkdir(join(root, "archive"));
+  await writeFile(join(root, "archive/note"), "review");
+  await writeFile(join(root, "sibling"), "next");
+  observeNextFile(() => controller.abort(new AppError("cancelled", "Stop before publishing")));
 
   await expect(
-    run("move", [
-      {
-        path: "shared",
-        targetPath: "hard-link",
-        collision: "replace",
-        expectedTargetVersion: (await files.inspect(id, "hard-link")).targetVersion,
-      },
-    ]),
-  ).rejects.toMatchObject({ outcome: "failed", code: "invalid_argument" });
+    run(
+      "copy",
+      [
+        ...(await selectTransfer("archive", "backup")),
+        ...(await selectTransfer("sibling", "later")),
+      ],
+      controller.signal,
+    ),
+  ).rejects.toMatchObject({
+    outcome: "partial",
+    result: {
+      items: [
+        { path: "archive", outcome: "partial", error: { code: "cancelled" } },
+        { path: "sibling", outcome: "failed", error: { code: "cancelled" } },
+      ],
+    },
+  });
 
-  expect(await readFile(join(root, "shared"), "utf8")).toBe("keep");
+  await operations.close();
+  expect(await readdir(join(root, "backup"))).toEqual([]);
+  expect((await readdir(root)).sort()).toEqual(["archive", "backup", "sibling"]);
+});
+
+test("a replacement directory receives no temporary file while a child is being copied", async () => {
+  const { metadata, id, run, selectTransfer } = await setup();
+  const root = metadata.workspace(id).path;
+  const source = join(root, "archive/note");
+  const target = join(root, "backup");
+  const replacement = join(root, "replacement");
+  const previous = new Date("2026-06-01T12:00:00Z");
+
+  await mkdir(dirname(source));
+  await writeFile(source, "original");
+  await mkdir(replacement);
+  await writeFile(join(replacement, "keep"), "other content");
+
+  const open = fs.open;
+
+  vi.spyOn(fs, "open").mockImplementation(async (path, ...options) => {
+    if (path === source) {
+      await rename(target, join(root, "moved"));
+      await rename(replacement, target);
+      await fs.utimes(target, previous, previous);
+    }
+
+    return open(path, ...options);
+  });
+
+  syncBuiltinESMExports();
+
+  await expect(run("copy", await selectTransfer("archive", "backup"))).rejects.toMatchObject({
+    outcome: "partial",
+    code: "conflict",
+  });
+
+  // Creating and then cleaning up a temporary file also changes the directory's mtime.
+  expect((await stat(target)).mtimeMs).toBe(previous.getTime());
+  expect(await readdir(target)).toEqual(["keep"]);
+  expect(await readFile(join(target, "keep"), "utf8")).toBe("other content");
+  expect(await readdir(join(root, "moved"))).toEqual([]);
+});
+
+test("a change to a file during copying prevents publication and leaves the new content intact", async () => {
+  const { root, run, selectTransfer } = await setup();
+  const source = join(root, "review");
+
+  await writeFile(source, "merge");
+
+  observeNextFile((file) => {
+    const write = file.write.bind(file);
+
+    vi.spyOn(file, "write").mockImplementationOnce(async (...args) => {
+      await write(...args);
+      await writeFile(source, "hold for review");
+    });
+  });
+
+  await expect(run("copy", await selectTransfer("review", "backup"))).rejects.toMatchObject({
+    outcome: "failed",
+    code: "source_changed",
+  });
+
+  expect(await readFile(source, "utf8")).toBe("hold for review");
+  expect(await readdir(root)).toEqual(["review"]);
 });
 
 test.each(["file", "directory"])(
-  "same-filesystem %s moves retain the object and count one item",
+  "same-filesystem %s moves retain the object and report one completion",
   async (kind) => {
-    const { root, run } = await setup();
+    const { root, id, operations, selectTransfer } = await setup();
     const source = join(root, "source");
 
     if (kind === "directory") {
@@ -811,11 +1191,16 @@ test.each(["file", "directory"])(
     }
 
     const before = await lstat(source);
+    const progress = vi.fn();
+    const items = await selectTransfer("source", "target");
 
-    await expect(run("move", copy("source", "target"))).resolves.toMatchObject({
-      items: [{ outcome: "succeeded", completedItems: 1 }],
+    await expect(
+      operations.run("move", id, items, new AbortController().signal, { progress }),
+    ).resolves.toMatchObject({
+      items: [{ path: "source", targetPath: "target", outcome: "succeeded" }],
     });
 
+    expect(progress).toHaveBeenLastCalledWith(expect.objectContaining({ completedItems: 1 }));
     await expect(lstat(source)).rejects.toMatchObject({ code: "ENOENT" });
     expect((await lstat(join(root, "target"))).ino).toBe(before.ino);
 
@@ -828,11 +1213,11 @@ test.each(["file", "directory"])(
 test.each(["write", "close"] as const)(
   "temporary %s failure cleans up before copying returns",
   async (method) => {
-    const { root, temporary, run } = await setup();
+    const { root, run, selectTransfer } = await setup();
 
     await writeFile(join(root, "source"), "contents");
 
-    observeNextFile(temporary, (file) => {
+    observeNextFile((file) => {
       if (method === "write") {
         const write = file.write.bind(file);
 
@@ -850,10 +1235,10 @@ test.each(["write", "close"] as const)(
       }
     });
 
-    await expect(run("copy", copy("source", "target"))).rejects.toMatchObject({
+    await expect(run("copy", await selectTransfer("source", "target"))).rejects.toMatchObject({
       outcome: "failed",
       code: "io_error",
-      result: { items: [{ completedItems: 0 }] },
+      result: { items: [{ outcome: "failed", error: { code: "io_error" } }] },
     });
 
     expect(await readdir(root)).toEqual(["source"]);
@@ -861,11 +1246,11 @@ test.each(["write", "close"] as const)(
 );
 
 test("copy rechecks a competing target after reading and retains it", async () => {
-  const { root, temporary, run } = await setup();
+  const { root, run, selectTransfer } = await setup();
 
   await writeFile(join(root, "source"), "copied");
 
-  observeNextFile(temporary, (file) => {
+  observeNextFile((file) => {
     const close = file.handle.close.bind(file.handle);
 
     vi.spyOn(file.handle, "close").mockImplementationOnce(async () => {
@@ -874,7 +1259,7 @@ test("copy rechecks a competing target after reading and retains it", async () =
     });
   });
 
-  await expect(run("copy", copy("source", "target"))).rejects.toMatchObject({
+  await expect(run("copy", await selectTransfer("source", "target"))).rejects.toMatchObject({
     outcome: "failed",
     code: "conflict",
   });
@@ -883,8 +1268,8 @@ test("copy rechecks a competing target after reading and retains it", async () =
   expect((await readdir(root)).sort()).toEqual(["source", "target"]);
 });
 
-test("recursive failures retain successful siblings and deletion never follows a final symlink", async () => {
-  const { root, data, run } = await setup();
+test("a failed entry does not prevent copying or deleting selected siblings", async () => {
+  const { root, data, run, selectSource } = await setup();
 
   await mkdir(join(root, "source"));
   await writeFile(join(root, "source/a"), "A");
@@ -901,52 +1286,142 @@ test("recursive failures retain successful siblings and deletion never follows a
     await exec("mkfifo", [blocked]);
   }
 
-  await expect(run("copy", copy("source", "target"))).rejects.toMatchObject({
+  const blockedSource = await selectSource("source/pipe");
+  const file = await selectSource("source/a");
+
+  await expect(
+    run("copy", [
+      { source: blockedSource, targetPath: "blocked", collision: "error" },
+      { source: file, targetPath: "copy", collision: "error" },
+    ]),
+  ).rejects.toMatchObject({
     outcome: "partial",
-    result: { items: [{ outcome: "partial" }] },
+    result: { items: [{ outcome: "failed" }, { outcome: "succeeded" }] },
   });
 
-  expect(await readFile(join(root, "target/a"), "utf8")).toBe("A");
+  expect(await readFile(join(root, "copy"), "utf8")).toBe("A");
+  await expect(lstat(join(root, "blocked"))).rejects.toMatchObject({ code: "ENOENT" });
   await writeFile(join(data, "outside"), "keep");
   await symlink(join(data, "outside"), join(root, "source/link"));
-  await expect(run("delete", ["source"])).rejects.toMatchObject({ outcome: "partial" });
+
+  await expect(
+    run("delete", [blockedSource, file, await selectSource("source/link")]),
+  ).rejects.toMatchObject({
+    outcome: "partial",
+    result: {
+      items: [{ outcome: "failed" }, { outcome: "succeeded" }, { outcome: "succeeded" }],
+    },
+  });
+
   expect(await readFile(join(data, "outside"), "utf8")).toBe("keep");
-  await expect(lstat(join(root, "source/a"))).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await readdir(join(root, "source"))).toEqual(["pipe"]);
   const retained = await lstat(blocked);
 
   expect(process.platform === "win32" ? retained.isFile() : retained.isFIFO()).toBe(true);
 
-  await expect(run("delete", ["."])).rejects.toMatchObject({
+  await expect(run("delete", [await selectSource(".")])).rejects.toMatchObject({
     outcome: "failed",
     code: "invalid_argument",
   });
 });
 
-test("cancellation preserves published directory and stops scheduling its children", async () => {
-  const { root, operations, id } = await setup();
+test("deleting a directory preserves an empty replacement made during the workspace root check", async () => {
+  const { metadata, id, selectSource, run } = await setup();
+  const root = metadata.workspace(id).path;
+  const folder = join(root, "project", "archive");
+  const previous = join(root, "project", "previous");
 
-  await mkdir(join(root, "source"));
-  await writeFile(join(root, "source/a"), "A");
-  const controller = new AbortController();
+  await mkdir(folder, { recursive: true });
+  const selected = await selectSource("project/archive");
+  const readStat = fs.stat.bind(fs);
 
-  await expect(
-    operations.run("copy", id, copy("source", "target"), controller.signal, (progress) => {
-      if (progress.completedItems) {
-        controller.abort(new Error("cancel"));
-      }
-    }),
-  ).rejects.toMatchObject({ outcome: "partial" });
+  vi.spyOn(fs, "stat").mockImplementation(async (path, options) => {
+    const info = await readStat(path, options);
 
-  expect((await lstat(join(root, "target"))).isDirectory()).toBe(true);
-  await expect(lstat(join(root, "target/a"))).rejects.toMatchObject({ code: "ENOENT" });
+    if (path === root) {
+      await rename(folder, previous);
+      await mkdir(folder);
+    }
+
+    return info;
+  });
+
+  syncBuiltinESMExports();
+  await expect(run("delete", [selected])).rejects.toMatchObject({ code: "source_changed" });
+  expect(await readdir(folder)).toEqual([]);
+  expect(await readdir(previous)).toEqual([]);
 });
 
-// The fixture mounts Linux tmpfs and bind mounts and creates raw-byte symlinks.
+test("cancelling during unlink leaves that result unconfirmed and stops the next deletion", async () => {
+  const changed = vi.fn();
+  const { root, operations, id, selectSource } = await setup(changed);
+  const source = join(root, "first");
+
+  await writeFile(source, "removed before cancellation");
+  await writeFile(join(root, "next"), "keep");
+  const items = [await selectSource("first"), await selectSource("next")];
+  const unlink = fs.unlink.bind(fs);
+  const removed = gate();
+  const completion = gate();
+
+  vi.spyOn(fs, "unlink").mockImplementationOnce(async (path) => {
+    await unlink(path);
+    removed.resume();
+    await completion.wait;
+  });
+
+  syncBuiltinESMExports();
+  const controller = new AbortController();
+
+  try {
+    const response = operations.run("delete", id, items, controller.signal);
+    const rejected = response.catch((error: OperationError) => error);
+
+    await removed.wait;
+    controller.abort(new AppError("cancelled", "Cancel while unlink completion is held"));
+    const error = await rejected;
+
+    assert.instanceOf(error, OperationError);
+
+    expect(error).toMatchObject({
+      outcome: "unknown",
+      result: {
+        items: [
+          { path: "first", outcome: "unknown" },
+          { path: "next", outcome: "failed", error: { code: "cancelled" } },
+        ],
+      },
+    });
+
+    const snapshot = structuredClone(error.result);
+
+    await expect(lstat(source)).rejects.toMatchObject({ code: "ENOENT" });
+    let closed = false;
+
+    void operations.close().then(() => {
+      closed = true;
+    });
+
+    await Promise.resolve();
+    expect(closed).toBe(false);
+    expect(changed).not.toHaveBeenCalled();
+    completion.resume();
+    await operations.close();
+    expect(changed).toHaveBeenCalledExactlyOnceWith(id);
+    expect(error.result).toEqual(snapshot);
+    expect(await readFile(join(root, "next"), "utf8")).toBe("keep");
+  } finally {
+    completion.resume();
+    await operations.close();
+  }
+});
+
 test.skipIf(process.platform !== "linux")(
-  "cross-filesystem move publishes before deleting only its copied source; bind deletion enters visible data",
+  "moves require a direct rename and recursive deletion protects bind mounts and workspace roots",
   async (context) => {
-    const changed = vi.fn();
-    const { root, data, run, temporary, operations, id } = await setup(changed);
+    const { root, data, run, selectSource, selectTransfer, metadata, files, operations } =
+      await setup();
+
     const disk = join(root, "disk");
 
     await mkdir(disk);
@@ -967,209 +1442,151 @@ test.skipIf(process.platform !== "linux")(
     cleanups.push(async () => {
       await exec("umount", [disk]);
       expect((await stat(disk)).dev).toBe((await stat(root)).dev);
-      console.info("EXDEV fixture unmounted:", disk);
     });
 
-    const sourceDevice = (await stat(disk)).dev;
-    const targetDevice = (await stat(root)).dev;
+    expect((await stat(disk)).dev).not.toBe((await stat(root)).dev);
 
-    expect(sourceDevice).not.toBe(targetDevice);
-    console.info("EXDEV fixture:", { disk, root, sourceDevice, targetDevice });
+    const fileMode = 0o640;
+    const directoryMode = 0o750;
+    const rawTarget = Buffer.from([255]);
+
     await writeFile(join(disk, "source"), "cross-device");
-    await run("move", copy("disk/source", "moved"));
-    expect(await readFile(join(root, "moved"), "utf8")).toBe("cross-device");
-    await expect(lstat(join(disk, "source"))).rejects.toMatchObject({ code: "ENOENT" });
-    await symlink(Buffer.from([255]), join(disk, "link"));
-    await run("move", copy("disk/link", "moved-link"));
+    await symlink(rawTarget, join(disk, "link"));
+    await mkdir(join(disk, "directory"));
+    await chmod(join(disk, "directory"), directoryMode);
+    await writeFile(join(disk, "directory/child"), "directory contents");
+    await chmod(join(disk, "directory/child"), fileMode);
+    await writeFile(join(root, "existing"), "old content");
+    await writeFile(join(root, "sibling"), "move this file");
 
-    expect(await readlink(join(root, "moved-link"), { encoding: "buffer" })).toEqual(
-      Buffer.from([255]),
-    );
+    const replacement: CopyItem = {
+      source: await selectSource("disk/source"),
+      targetPath: "existing",
+      collision: "replace",
+      expectedTargetVersion: (await selectSource("existing")).version,
+    };
 
-    await symlink(disk, join(root, "disk-link"));
-    await run("move", copy("disk-link", "disk-link/relocated"));
-    expect(await readlink(join(disk, "relocated"))).toBe(disk);
-    await expect(lstat(join(root, "disk-link"))).rejects.toMatchObject({ code: "ENOENT" });
-    await mkdir(join(disk, "directory"), { mode: 0o750 });
-    await writeFile(join(disk, "directory/child"), "directory contents", { mode: 0o640 });
-    const directoryResult = await run("move", copy("disk/directory", "directory"));
+    const crossDevice = { outcome: "failed", error: { code: "cross_device" } };
 
-    expect(directoryResult).toMatchObject({
-      items: [{ outcome: "succeeded", completedItems: 2 }],
-    });
-
-    await expect(lstat(join(disk, "directory"))).rejects.toMatchObject({ code: "ENOENT" });
-    const directoryContent = await readFile(join(root, "directory/child"), "utf8");
-    const directoryMode = (await stat(join(root, "directory"))).mode & 0o777;
-    const childMode = (await stat(join(root, "directory/child"))).mode & 0o777;
-
-    expect(directoryContent).toBe("directory contents");
-    expect(directoryMode).toBe(0o750);
-    expect(childMode).toBe(0o640);
-
-    console.info("EXDEV directory result:", {
-      source: join(disk, "directory"),
-      target: join(root, "directory"),
-      sourceRemoved: true,
-      content: directoryContent,
-      directoryMode: directoryMode.toString(8),
-      childMode: childMode.toString(8),
-      completedItems: directoryResult.items[0]!.completedItems,
-    });
-
-    await mkdir(join(disk, "partial"));
-    await writeFile(join(disk, "partial/child"), "moved sibling");
-    await exec("mkfifo", [join(disk, "partial/pipe")]);
-
-    await expect(run("move", copy("disk/partial", "partial"))).rejects.toMatchObject({
+    await expect(
+      run("move", [
+        ...(await selectTransfer("disk/source", "new")),
+        replacement,
+        ...(await selectTransfer("disk/link", "moved-link")),
+        ...(await selectTransfer("disk/directory", "directory")),
+        ...(await selectTransfer("sibling", "moved")),
+      ]),
+    ).rejects.toMatchObject({
       outcome: "partial",
-      result: { items: [{ outcome: "partial", completedItems: 2 }] },
+      result: {
+        items: [crossDevice, crossDevice, crossDevice, crossDevice, { outcome: "succeeded" }],
+      },
     });
 
-    expect(await readFile(join(root, "partial/child"), "utf8")).toBe("moved sibling");
-    expect(await readdir(join(disk, "partial"))).toEqual(["pipe"]);
-    expect((await lstat(join(disk, "partial/pipe"))).isFIFO()).toBe(true);
-    expect(await readdir(join(root, "partial"))).toEqual(["child"]);
+    expect(await readFile(join(disk, "source"), "utf8")).toBe("cross-device");
+    expect(await readFile(join(root, "existing"), "utf8")).toBe("old content");
+    expect(await readlink(join(disk, "link"), { encoding: "buffer" })).toEqual(rawTarget);
+    expect(await readFile(join(disk, "directory/child"), "utf8")).toBe("directory contents");
+    expect((await stat(join(disk, "directory"))).mode & 0o777).toBe(directoryMode);
+    expect((await stat(join(disk, "directory/child"))).mode & 0o777).toBe(fileMode);
+    expect(await readFile(join(root, "moved"), "utf8")).toBe("move this file");
+    expect((await readdir(root)).sort()).toEqual(["disk", "existing", "moved"]);
 
-    for (const change of ["replace", "rewrite"]) {
-      const path = `changed-${change}`;
+    await run("copy", await selectTransfer("disk/directory/child", "copy"));
+    expect(await readFile(join(root, "copy"), "utf8")).toBe("directory contents");
+    expect((await stat(join(root, "copy"))).mode & 0o777).toBe(fileMode);
+    expect(await readFile(join(disk, "directory/child"), "utf8")).toBe("directory contents");
 
-      await writeFile(join(disk, path), "copied version");
+    const outside = join(data, "archive/outside");
+    const mounted = join(root, "project/data");
 
-      observeNextFile(temporary, (file) => {
-        const close = file.handle.close.bind(file.handle);
-
-        vi.spyOn(file.handle, "close").mockImplementationOnce(async () => {
-          await close();
-          if (change === "replace") {
-            await rename(join(disk, path), join(disk, `${path}-old`));
-          }
-
-          await writeFile(join(disk, path), "current source");
-        });
-      });
-
-      await expect(run("move", copy(`disk/${path}`, path))).rejects.toMatchObject({
-        outcome: "partial",
-        code: "conflict",
-        result: { items: [{ completedItems: 1 }] },
-      });
-
-      expect(await readFile(join(root, path), "utf8")).toBe("copied version");
-      expect(await readFile(join(disk, path), "utf8")).toBe("current source");
-      vi.restoreAllMocks();
-    }
-
-    const outside = join(data, "outside");
-
-    await mkdir(outside);
-    await writeFile(join(outside, "shared"), "delete");
-    const project = join(root, "project");
-
-    await mkdir(project);
-    const mounted = join(project, "data");
-
-    await mkdir(mounted);
+    await mkdir(outside, { recursive: true });
+    await mkdir(mounted, { recursive: true });
     await exec("mount", ["--bind", outside, mounted]);
     cleanups.push(() => exec("umount", [mounted]));
-    let result: unknown;
+    expect((await stat(mounted)).dev).toBe((await stat(root)).dev);
 
-    try {
-      await run("delete", ["project"]);
-    } catch (error) {
-      result = error;
-    }
+    const project = await selectSource("project");
 
-    expect(result).toBeInstanceOf(OperationError);
-    expect(result).toMatchObject({ outcome: "partial" });
-    await expect(lstat(join(outside, "shared"))).rejects.toMatchObject({ code: "ENOENT" });
-    expect((await stat(mounted)).isDirectory()).toBe(true);
+    await writeFile(join(outside, "shared"), "keep");
 
-    const source = join(disk, "unconfirmed-unlink");
+    await expect(
+      run("move", await selectTransfer("project/data/shared", "shared")),
+    ).rejects.toMatchObject({ outcome: "failed", code: "cross_device" });
 
-    await writeFile(source, "published before cancellation");
-    const unlink = fs.unlink.bind(fs);
-    let resume!: () => void;
+    await expect(
+      run("move", await selectTransfer("project", "disk/project")),
+    ).rejects.toMatchObject({ outcome: "failed", code: "cross_device" });
 
-    const gate = new Promise<void>((resolve) => {
-      resume = resolve;
+    await expect(run("delete", [project])).rejects.toMatchObject({
+      outcome: "failed",
+      code: "busy",
     });
 
-    let unlinked!: () => void;
+    await run("copy", await selectTransfer("project", "backup"));
+    expect(await readFile(join(root, "backup/data/shared"), "utf8")).toBe("keep");
+    expect(await readFile(join(outside, "shared"), "utf8")).toBe("keep");
+    expect(await readFile(join(mounted, "shared"), "utf8")).toBe("keep");
+    await expect(lstat(join(root, "shared"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(lstat(join(disk, "project"))).rejects.toMatchObject({ code: "ENOENT" });
 
-    const started = new Promise<void>((resolve) => {
-      unlinked = resolve;
-    });
+    // The original directory is also the workspace root, but its parent is outside the mount.
+    const workspace = await metadata.add(mounted);
 
-    vi.spyOn(fs, "unlink").mockImplementation(async (...args) => {
-      await unlink(...args);
-      if (args[0] === source) {
-        unlinked();
-        await gate;
-      }
-    });
+    await symlink(data, join(mounted, "parent"), "dir");
+    const archive = "parent/archive";
+    const { targetVersion } = await files.inspect(workspace.id, archive);
+    const items = [{ path: archive, version: targetVersion }];
 
-    syncBuiltinESMExports();
-    const controller = new AbortController();
-    const completedBefore = changed.mock.calls.length;
-    let snapshot: unknown;
+    await expect(
+      operations.run("delete", workspace.id, items, new AbortController().signal),
+    ).rejects.toMatchObject({ outcome: "failed", code: "invalid_argument" });
 
-    try {
-      const response = operations.run(
-        "move",
-        id,
-        copy("disk/unconfirmed-unlink", "confirmed-target"),
-        controller.signal,
-      );
-
-      const rejected = response.catch((error: OperationError) => error);
-
-      await started;
-      controller.abort(new AppError("cancelled", "Cancel while unlink completion is held"));
-      const error = await rejected;
-
-      expect(error).toMatchObject({
-        outcome: "unknown",
-        result: { items: [{ outcome: "unknown", completedItems: 1 }] },
-      });
-
-      expect(error).toBeInstanceOf(OperationError);
-      snapshot = structuredClone((error as OperationError).result);
-
-      expect(await readFile(join(root, "confirmed-target"), "utf8")).toBe(
-        "published before cancellation",
-      );
-
-      await expect(lstat(source)).rejects.toMatchObject({ code: "ENOENT" });
-      let closed = false;
-
-      void operations.close().then(() => {
-        closed = true;
-      });
-
-      await Promise.resolve();
-      expect(closed).toBe(false);
-      expect(changed).toHaveBeenCalledTimes(completedBefore);
-      resume();
-      await operations.close();
-      expect(changed).toHaveBeenCalledTimes(completedBefore + 1);
-      expect((error as OperationError).result).toEqual(snapshot);
-    } finally {
-      resume();
-      await operations.close();
-    }
-
-    console.info(
-      "EXDEV verified: file/link/directory moved; FIFO and changed sources retained; held unlink returned unknown and finished once",
-    );
+    expect(await readFile(join(mounted, "shared"), "utf8")).toBe("keep");
+    expect(await readlink(join(mounted, "parent"))).toBe(data);
   },
 );
 
 // POSIX links can retain target bytes that Windows Unicode paths cannot represent.
 test.skipIf(process.platform === "win32")("copy preserves raw-byte symlink targets", async () => {
-  const { root, run } = await setup();
+  const { root, run, selectTransfer } = await setup();
 
   await symlink(Buffer.from([255]), join(root, "source"));
-  await run("copy", copy("source", "target"));
+  await run("copy", await selectTransfer("source", "target"));
   expect(await readlink(join(root, "target"), { encoding: "buffer" })).toEqual(Buffer.from([255]));
+});
+
+test("losing control during a copy finishes the current directory but leaves the next selection untouched", async () => {
+  const { root, id, operations, selectTransfer } = await setup();
+  const connection = new AbortController();
+  const execution = new AbortController();
+  const source = join(root, "source");
+
+  await mkdir(source);
+  await writeFile(join(source, "first"), "alpha");
+  await writeFile(join(source, "second"), "beta");
+  await writeFile(join(root, "next"), "next");
+
+  const items = [
+    ...(await selectTransfer("source", "copy")),
+    ...(await selectTransfer("next", "unstarted")),
+  ];
+
+  observeNextFile(() => connection.abort(new AppError("offline", "Control disconnected")));
+
+  await expect(
+    operations.run("copy", id, items, connection.signal, { runningSignal: execution.signal }),
+  ).rejects.toMatchObject({
+    outcome: "partial",
+    result: {
+      items: [
+        { path: "source", outcome: "succeeded" },
+        { path: "next", outcome: "failed", error: { code: "offline" } },
+      ],
+    },
+  });
+
+  expect(await readFile(join(root, "copy", "first"), "utf8")).toBe("alpha");
+  expect(await readFile(join(root, "copy", "second"), "utf8")).toBe("beta");
+  await expect(lstat(join(root, "unstarted"))).rejects.toMatchObject({ code: "ENOENT" });
 });

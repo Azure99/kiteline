@@ -1,10 +1,18 @@
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
-import { open } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { constants, type BigIntStats } from "node:fs";
+import { lstat, open } from "node:fs/promises";
+import { gitRead } from "../git/process.js";
+import { commandLine } from "../git/format.js";
+import { dirname, join, resolve } from "node:path";
 import { AppError, limits, type SavedFile } from "@kiteline/shared/protocol";
 import { decodeText } from "@kiteline/shared/protocol/text";
-import { readExact, revisionOf, revisionDigest } from "./read.js";
+import {
+  checkIfFileChangedDuringRead,
+  readExact,
+  readTextTargetId,
+  revisionOf,
+  revisionDigest,
+} from "./read.js";
 import type { AgentConfig } from "../config.js";
 import type { MetadataStore } from "../metadata.js";
 import { withPublicationLock } from "./publish.js";
@@ -17,7 +25,7 @@ import {
   relativePath,
   versionOf,
 } from "./paths.js";
-import type { TemporaryFiles, StagedFile } from "./temporary.js";
+import { createStagedFile, type StagedFile } from "./temporary.js";
 
 export interface TextWrite {
   path: string;
@@ -25,7 +33,7 @@ export interface TextWrite {
   size: number;
   expectedRevision?: string;
   createOnly: boolean;
-  target: string;
+  textTargetId: string;
   temporary: StagedFile;
 }
 
@@ -33,7 +41,6 @@ export class TextFiles {
   constructor(
     private config: AgentConfig,
     private metadata: MetadataStore,
-    private temporary: TemporaryFiles,
   ) {}
 
   private absolute(workspaceId: string, path: string) {
@@ -57,7 +64,10 @@ export class TextFiles {
     }
 
     try {
-      path = await logicalPath(this.metadata.workspace(workspaceId).path, path, createOnly, signal);
+      path = await logicalPath(this.metadata.workspace(workspaceId).path, path, {
+        newLeaf: createOnly,
+        signal,
+      });
     } catch (error) {
       if (!createOnly && (error as NodeJS.ErrnoException).code === "ENOENT") {
         throw new AppError("conflict", "Original file no longer exists; save as a new file");
@@ -66,45 +76,50 @@ export class TextFiles {
       throw error;
     }
 
-    const absolute = this.absolute(workspaceId, path);
-    let target: string;
+    return withPublicationLock(async () => {
+      let target: string;
+      let textTargetId: string;
 
-    if (createOnly) {
-      const location = await locate(this.metadata.workspace(workspaceId).path, path);
+      if (createOnly) {
+        const location = await locate(this.metadata.workspace(workspaceId).path, path);
 
-      target = location.absolute;
-      try {
-        await entryInfo(target);
-        throw new AppError("conflict", "Target already exists");
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        target = location.absolute;
+        textTargetId = await readTextTargetId(target, location.parentInfo);
+
+        try {
+          await entryInfo(target);
+          throw new AppError("conflict", "Target already exists", { path });
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+            throw error;
+          }
+        }
+      } else {
+        try {
+          target = await realPath(this.absolute(workspaceId, path));
+          textTargetId = await readTextTargetId(target);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+            throw new AppError("conflict", "Original file no longer exists; save as a new file");
+          }
+
           throw error;
         }
       }
-    } else {
-      try {
-        target = await realPath(absolute);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-          throw new AppError("conflict", "Original file no longer exists; save as a new file");
-        }
 
-        throw error;
-      }
-    }
+      signal.throwIfAborted();
+      const temporary = await createStagedFile(dirname(target), target);
 
-    const parent = dirname(target);
-    const temporary = await this.temporary.create(parent, signal);
-
-    return {
-      workspaceId,
-      path,
-      size,
-      expectedRevision,
-      createOnly,
-      target,
-      temporary,
-    };
+      return {
+        workspaceId,
+        path,
+        size,
+        expectedRevision,
+        createOnly,
+        textTargetId,
+        temporary,
+      };
+    }, signal);
   }
 
   async save(item: TextWrite, signal: AbortSignal): Promise<SavedFile> {
@@ -115,17 +130,24 @@ export class TextFiles {
     const content = await readExact(item.temporary.handle, item.size, signal);
 
     decodeText(content);
-    const { dev } = await item.temporary.handle.stat({ bigint: true });
+
+    // Discover the lock path before checking the destination. Running Git after
+    // verification gave external edits an entire subprocess in which to go unnoticed.
+    const lock = await findIndexLock(item.temporary.directory, signal);
 
     return withPublicationLock(async () => {
       signal.throwIfAborted();
       let target: string;
-      let mode = 0o666 & ~process.umask();
+      let textTargetId: string;
+      let original: BigIntStats | undefined;
 
       if (item.createOnly) {
-        target = (await locate(this.metadata.workspace(item.workspaceId).path, item.path)).absolute;
+        const location = await locate(this.metadata.workspace(item.workspaceId).path, item.path);
+
+        target = location.absolute;
+        textTargetId = await readTextTargetId(target, location.parentInfo);
       } else {
-        let current: { resolvedPath: string; mode: number; revision: string };
+        let current;
 
         try {
           current = await this.currentVersion(item.workspaceId, item.path, signal);
@@ -141,35 +163,46 @@ export class TextFiles {
         }
 
         target = current.resolvedPath;
+        textTargetId = current.textTargetId;
         if (current.revision !== item.expectedRevision) {
           const location = await locate(this.metadata.workspace(item.workspaceId).path, item.path);
           const info = await entryInfo(location.absolute);
 
-          throw new AppError("conflict", "Disk content or link target has changed", {
+          throw new AppError("conflict", "File contents or location changed", {
             path: item.path,
             current: {
               entry: await readEntry(location.parent, Buffer.from(location.name), item.path),
-              targetVersion: versionOf(location.parent, location.name, info),
+              targetVersion: versionOf(location, info),
               revision: current.revision,
             },
           });
         }
 
-        mode = current.mode;
+        original = current.info;
       }
 
-      if (target !== item.target) {
-        throw new AppError("conflict", "Save target path has changed");
+      if (textTargetId !== item.textTargetId) {
+        throw new AppError("conflict", "Save location changed after preparation");
       }
 
-      await item.temporary.seal(mode);
+      const mode = original ? Number(original.mode & 0o777n) : 0o666 & ~process.umask();
+      const { dev } = await item.temporary.seal(mode);
+
+      if (original && (await checkIfFileChangedDuringRead(target, original, textTargetId))) {
+        throw new AppError("conflict", "File changed during verification");
+      }
+
+      if (lock) {
+        await rejectIndexLock(lock);
+      }
+
       signal.throwIfAborted();
       await item.temporary.publish(target, { replace: !item.createOnly });
 
       const result = {
         path: item.path,
         size: item.size,
-        revision: revisionOf(target, dev, content),
+        revision: revisionOf(textTargetId, dev, content),
       };
 
       return result;
@@ -187,6 +220,7 @@ export class TextFiles {
         throw new AppError("conflict", "Original file type has changed");
       }
 
+      const textTargetId = await readTextTargetId(resolvedPath);
       const hash = createHash("sha256");
       const block = Buffer.alloc(limits.dataChunkBytes);
       const size = Number(info.size);
@@ -210,19 +244,41 @@ export class TextFiles {
         offset += bytesRead;
       }
 
-      const after = await file.stat({ bigint: true });
-
-      if (after.size !== info.size || after.mtimeNs !== info.mtimeNs) {
-        throw new AppError("conflict", "File changed during verification");
-      }
-
       return {
         resolvedPath,
-        mode: Number(info.mode & 0o777n),
-        revision: revisionDigest(resolvedPath, info.dev, hash.digest()),
+        textTargetId,
+        info,
+        revision: revisionDigest(textTargetId, info.dev, hash.digest()),
       };
     } finally {
       await file.close();
     }
   }
+}
+
+async function findIndexLock(parent: string, signal: AbortSignal): Promise<string | undefined> {
+  // This path can belong to an undiscovered or linked worktree, even through a symlink.
+  try {
+    const index = await gitRead(parent, ["rev-parse", "--git-path", "index.lock"], signal);
+    const path = commandLine(index.bytes);
+
+    return path ? resolve(parent, path) : undefined;
+  } catch {
+    // Saving must also work without Git or with a configuration Git cannot read.
+    signal.throwIfAborted();
+  }
+}
+
+async function rejectIndexLock(lock: string): Promise<void> {
+  try {
+    await lstat(lock);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      return;
+    }
+
+    throw error;
+  }
+
+  throw new AppError("index_locked", `Git index lock exists: ${lock}`);
 }

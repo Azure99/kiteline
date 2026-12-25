@@ -63,6 +63,10 @@ RPC、文件写入和本机 IPC 返回 `Reply`，字段定义见 `packages/share
 | `permission_denied`     | 设备上的权限不足                                     | 403    |
 | `not_found`             | 目标不存在                                           | 404    |
 | `conflict`              | 目标已存在或状态已变化                               | 409    |
+| `source_changed`        | 选中的源或目录已经变化                               | 500    |
+| `directory_not_empty`   | 待删除的目录仍有内容                                 | 500    |
+| `cross_device`          | 无法跨文件系统直接改名移动                           | 500    |
+| `index_locked`          | 保存时检测到 Git 索引锁                              | 500    |
 | `limit_exceeded`        | 超过大小或数量限额                                   | 413    |
 | `version_mismatch`      | 版本不一致                                           | 426    |
 | `busy`                  | 达到并发上限、目标正忙或尝试次数过多                 | 429    |

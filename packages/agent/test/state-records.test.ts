@@ -1,60 +1,53 @@
 import { tmpdir } from "node:os";
+import { randomUUID } from "node:crypto";
 import { expect, test, vi } from "vitest";
 import fs from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
-import { TemporaryFiles } from "../src/files/temporary.js";
+import { Agent } from "../src/agent.js";
+import { testConfig } from "./support/config.js";
+import { listFileSource } from "./support/file-source.js";
 import { readInstallation } from "../src/install/paths.js";
 import { unixInstallationLayout } from "../src/install/layout.js";
 
-test("unreadable temporary records are logged and ignored; readable residual paths are removed", async () => {
-  const root = await fs.mkdtemp(join(tmpdir(), "kiteline-temporary-records-"));
-  const owner = new TemporaryFiles(root);
+test("startup and copy leave old temporary records and their reused paths untouched", async () => {
+  const root = await fs.mkdtemp(join(tmpdir(), "kl-write-"));
+  const workspace = join(root, "workspace");
+  const ledger = join(root, "temporary-files.json");
+  const name = `.kiteline-${randomUUID()}.tmp`;
+  const records = JSON.stringify([{ parent: workspace, name }]);
+
+  const agent = new Agent(testConfig(root), {
+    deviceId: "test",
+    deviceToken: "test",
+    server: "http://127.0.0.1:1",
+  });
 
   try {
-    const signal = new AbortController().signal;
+    await fs.mkdir(agent.config.runDir);
+    await fs.mkdir(workspace);
+    await fs.writeFile(ledger, records);
+    await fs.writeFile(join(workspace, name), "replacement");
+    await fs.writeFile(join(workspace, "source"), "content");
+    await agent.start();
+    const { id } = await agent.metadata.add(workspace);
+    const source = await listFileSource(agent, id, "source");
 
-    await owner.load();
-    const pending = await owner.create(root, signal);
+    await agent.dispatch(
+      "files.copy",
+      {
+        workspaceId: id,
+        items: [{ source, targetPath: "copy", collision: "error" }],
+      },
+      new AbortController().signal,
+    );
 
-    await pending.write(Buffer.from("pending"), signal);
-    await pending.handle.close();
-    await owner.close();
-    const path = join(root, "temporary-files.json");
-    const valid = await fs.readFile(path, "utf8");
-    const [record] = JSON.parse(valid) as { name: string; parent: string }[];
-    const pendingPath = join(record!.parent, record!.name);
-    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
-
-    for (const content of ["", "null"]) {
-      await fs.writeFile(path, content);
-      const restored = new TemporaryFiles(root);
-
-      try {
-        await restored.load();
-      } finally {
-        await restored.close();
-      }
-
-      expect(await fs.readFile(path, "utf8")).toBe(content);
-      expect(await fs.readFile(pendingPath, "utf8")).toBe("pending");
-    }
-
-    expect(logged).toHaveBeenCalledTimes(2);
-    logged.mockRestore();
-    await fs.writeFile(path, valid);
-    const restored = new TemporaryFiles(root);
-
-    try {
-      await restored.load();
-      await restored.close();
-      await expect(fs.readFile(pendingPath)).rejects.toMatchObject({ code: "ENOENT" });
-      expect(JSON.parse(await fs.readFile(path, "utf8"))).toEqual([]);
-    } finally {
-      await restored.close();
-    }
+    await agent.close();
+    expect(await fs.readFile(join(workspace, "copy"), "utf8")).toBe("content");
+    expect(await fs.readFile(join(workspace, name), "utf8")).toBe("replacement");
+    expect(await fs.readFile(ledger, "utf8")).toBe(records);
   } finally {
-    await owner.close();
+    await agent.close();
     await fs.rm(root, { recursive: true, force: true });
   }
 });

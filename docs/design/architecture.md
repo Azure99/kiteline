@@ -54,7 +54,6 @@ flowchart LR
 | 工作区、快捷方式、终端历史行数                 | agent 数据目录 `agent.json`            | 写盘成功后再报告快照                                                            |
 | 设备凭据                                       | `connection.json`                      | server 地址、设备 ID、设备令牌                                                  |
 | 可调配置                                       | `config.json`                          |                                                                                 |
-| 未清理的临时文件记录                           | `temporary-files.json`                 | 见[文件](files.md#整理操作)                                                     |
 | 定时任务定义、运行记录、输出                   | `tasks/`                               |                                                                                 |
 | 本机 IPC 端点                                  | 运行目录 `agent.sock`                  | Windows 用命名管道                                                              |
 | tmux socket 和配置                             | 运行目录 `<sessionId>/`                |                                                                                 |

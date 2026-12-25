@@ -8,6 +8,7 @@ import type {
   FileInspection,
   FileItemResult,
   FileListing,
+  FileSource,
   GitDiff,
   GitComparison,
   GitHistory,
@@ -165,10 +166,13 @@ interface RpcMethods extends GitWriteMethods {
   "files.list": Contract<FileParams & { cursor?: string }, FileListing>;
   "files.inspect": Contract<FileParams & { suggestCopyName?: boolean }, FileInspection>;
   "files.create": Contract<FileParams & { kind: "file" | "directory" }, Entry>;
-  "files.rename": Contract<FileParams & { newName: string }, { from: string; to: string }>;
+  "files.rename": Contract<
+    WorkspaceParams & { source: FileSource; newName: string },
+    { from: string; to: string }
+  >;
   "files.copy": Contract<WorkspaceParams & { items: CopyItem[] }, FileResults, FileResults>;
   "files.move": Contract<WorkspaceParams & { items: CopyItem[] }, FileResults, FileResults>;
-  "files.delete": Contract<WorkspaceParams & { paths: string[] }, FileResults, FileResults>;
+  "files.delete": Contract<WorkspaceParams & { items: FileSource[] }, FileResults, FileResults>;
   "files.search": Contract<
     WorkspaceParams & {
       mode: "name" | "content";

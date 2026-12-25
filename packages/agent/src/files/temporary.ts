@@ -1,26 +1,33 @@
 import { randomUUID } from "node:crypto";
-import { open, symlink, unlink, type FileHandle } from "node:fs/promises";
-import { join } from "node:path";
+import type { BigIntStats } from "node:fs";
+import { lstat, open, symlink, unlink, type FileHandle } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { AppError, OperationError } from "@kiteline/shared/protocol";
-import { atomicJson, readJson } from "@kiteline/shared/node/files";
-import { stateFiles } from "../config.js";
-import { withPublicationLock } from "./publish.js";
+import { sameObject } from "./paths.js";
+import { publicationPath, withPublicationLock } from "./publish.js";
 import { renameEntry } from "./rename.js";
 
-interface TemporaryRecord {
-  name: string;
-  parent: string;
+// Cancellation after close can leave the temporary file visible until cleanup takes the lock.
+const openWrites = new Map<BigIntStats, string | undefined>();
+
+export function rejectOpenWrite(info: BigIntStats) {
+  for (const identity of openWrites.keys()) {
+    if (sameObject(identity, info)) {
+      throw new AppError("busy", "A file is still being written");
+    }
+  }
 }
 
 export class StagedEntry {
   private publication: "unpublished" | "published" | "uncertain" = "unpublished";
-  constructor(
-    private readonly path: string,
-    private readonly remove: (published: boolean) => Promise<void>,
-  ) {}
+  constructor(protected readonly path: string) {}
 
   get mayHaveChangedTarget() {
     return this.publication !== "unpublished";
+  }
+
+  protected removeUnpublished() {
+    return unlink(this.path);
   }
 
   async publish(target: string, options: { replace: boolean }) {
@@ -36,19 +43,37 @@ export class StagedEntry {
     }
   }
 
-  dispose() {
-    return this.remove(this.publication === "published");
+  async dispose({ lock }: { lock: "acquire" | "held" } = { lock: "acquire" }) {
+    if (this.publication === "published") {
+      return;
+    }
+
+    try {
+      if (lock === "held") {
+        await this.removeUnpublished();
+      } else {
+        await withPublicationLock(() => this.removeUnpublished());
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        console.error("Temporary file cleanup:", this.path, error);
+      }
+    }
   }
 }
 
 export class StagedFile extends StagedEntry {
   private written = 0;
+  private identity?: BigIntStats;
   constructor(
     path: string,
     readonly handle: FileHandle,
-    remove: (published: boolean) => Promise<void>,
   ) {
-    super(path, remove);
+    super(path);
+  }
+
+  get directory() {
+    return dirname(this.path);
   }
 
   get bytesWritten() {
@@ -80,122 +105,129 @@ export class StagedFile extends StagedEntry {
 
   async seal(mode: number) {
     await this.handle.chmod(mode);
-    await this.handle.close();
+
+    return this.verifyAndClose();
   }
 
-  override async dispose() {
-    try {
-      await this.handle.close();
-    } finally {
-      await super.dispose();
+  async readIdentity() {
+    this.identity ??= await this.handle.stat({ bigint: true });
+
+    return this.identity;
+  }
+
+  private async verifyIdentity() {
+    // Keep the handle open until the locked check so a replacement cannot reuse its inode.
+    const identity = await this.readIdentity();
+    const current = await lstat(this.path, { bigint: true });
+
+    if (!sameObject(identity, current)) {
+      throw new AppError("conflict", "Temporary path now refers to another file");
     }
+
+    return identity;
+  }
+
+  async verifyAndClose() {
+    const identity = await this.verifyIdentity();
+
+    await this.handle.close();
+
+    return identity;
+  }
+
+  private unregisterWrite() {
+    if (this.identity) {
+      openWrites.delete(this.identity);
+    }
+  }
+
+  override async publish(target: string, options: { replace: boolean }) {
+    await super.publish(target, options);
+    this.unregisterWrite();
+  }
+
+  protected override async removeUnpublished() {
+    try {
+      await this.verifyIdentity();
+    } finally {
+      this.unregisterWrite();
+
+      await this.handle.close().catch((error: unknown) => {
+        console.error("Temporary file close:", this.path, error);
+      });
+    }
+
+    await super.removeUnpublished();
   }
 }
 
-export class TemporaryFiles {
-  private records: TemporaryRecord[] = [];
-  private path: string;
-  private startup?: Promise<void>;
-  constructor(dataDir: string) {
-    this.path = join(dataDir, stateFiles.temporaryFiles);
-  }
+function temporaryPath(parent: string) {
+  return join(parent, `.kiteline-${randomUUID()}.tmp`);
+}
 
-  async load() {
-    try {
-      const records = await readJson(this.path);
+// The caller holds the publication lock during creation and again during publication.
+export async function createStagedFile(parent: string, saveTarget?: string): Promise<StagedFile> {
+  const target = saveTarget && publicationPath(saveTarget);
 
-      if (!Array.isArray(records)) {
-        throw new Error("Temporary records must be an array");
-      }
-
-      this.records = records;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        console.error("Temporary file records:", this.path, error);
+  if (target) {
+    for (const pending of openWrites.values()) {
+      if (pending === target) {
+        throw new AppError("busy", "Another save to this file is in progress");
       }
     }
-
-    this.startup = Promise.all(
-      this.records.map((record) => withPublicationLock(() => this.removeLocked(record))),
-    ).then(() => {});
   }
 
-  async close() {
-    await this.startup;
+  const path = temporaryPath(parent);
+  const handle = await open(path, "wx+", 0o600);
+  const file = new StagedFile(path, handle);
+
+  try {
+    const identity = await file.readIdentity();
+
+    openWrites.set(identity, target);
+
+    return file;
+  } catch (error) {
+    await file.dispose({ lock: "held" });
+    throw error;
   }
+}
 
-  create(parent: string, signal: AbortSignal): Promise<StagedFile> {
-    return withPublicationLock(async () => {
-      const name = `.kiteline-${randomUUID()}.tmp`;
-      const path = join(parent, name);
-      const handle = await open(path, "wx+", 0o600);
-      const record = { parent, name };
+// The caller holds the publication lock through creation, rename and cleanup.
+export async function publishNewFile(
+  target: string,
+  { content, mode }: { content: string; mode?: number },
+): Promise<void> {
+  const path = temporaryPath(dirname(target));
+  const handle = await open(path, "wx", mode);
+  const temporary = new StagedFile(path, handle);
 
-      this.records.push(record);
-      try {
-        await atomicJson(this.path, this.records);
-
-        return new StagedFile(path, handle, (published) =>
-          withPublicationLock(() => this.removeLocked(record, published)),
-        );
-      } catch (error) {
-        await handle
-          .close()
-          .catch((closeError: unknown) => console.error("Temporary file close:", path, closeError));
-
-        await this.removeLocked(record);
-        throw error;
-      }
-    }, signal);
-  }
-
-  createLink(
-    parent: string,
-    target: string | Buffer,
-    signal: AbortSignal,
-    type?: "file" | "dir" | "junction",
-  ): Promise<StagedEntry> {
-    return withPublicationLock(async () => {
-      const name = `.kiteline-${randomUUID()}.tmp`;
-      const path = join(parent, name);
-
-      await symlink(target, path, type);
-      const record = { parent, name };
-
-      this.records.push(record);
-      try {
-        await atomicJson(this.path, this.records);
-
-        return new StagedEntry(path, (published) =>
-          withPublicationLock(() => this.removeLocked(record, published)),
-        );
-      } catch (error) {
-        await this.removeLocked(record);
-        throw error;
-      }
-    }, signal);
-  }
-
-  private async removeLocked(record: TemporaryRecord, published = false) {
-    try {
-      if (!published) {
-        try {
-          await unlink(join(record.parent, record.name));
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-            throw error;
-          }
-        }
-      }
-
-      const next = this.records.filter(
-        (item) => item.parent !== record.parent || item.name !== record.name,
-      );
-
-      await atomicJson(this.path, next);
-      this.records = next;
-    } catch (error) {
-      console.error("Temporary file cleanup:", record, error);
+  try {
+    if (content.length > 0) {
+      await handle.writeFile(content);
     }
+
+    await temporary.verifyAndClose();
+    await temporary.publish(target, { replace: false });
+  } finally {
+    await temporary.dispose({ lock: "held" });
+  }
+}
+
+// Keep the publication lock through the rename and any cleanup. A link has no open handle.
+export async function withStagedLink(
+  parent: string,
+  link: { target: Buffer; type?: "file" | "dir" | "junction" },
+  publish: (entry: StagedEntry) => Promise<void>,
+): Promise<void> {
+  const path = temporaryPath(parent);
+
+  await symlink(link.target, path, link.type);
+  const temporary = new StagedEntry(path);
+
+  try {
+    await publish(temporary);
+  } finally {
+    await temporary.dispose({ lock: "held" });
   }
 }

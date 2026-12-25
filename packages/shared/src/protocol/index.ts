@@ -116,11 +116,12 @@ export interface AgentEnvironment {
 export interface Entry {
   name: string;
   path: string | null;
+  version?: string;
   kind: "file" | "directory" | "symlink" | "other";
   size?: number;
   mtime?: string;
   linkTarget?: string;
-  unavailableReason?: "invalid_utf8" | "unsupported_reparse_point";
+  unavailableReason?: "invalid_utf8" | "unsupported_reparse_point" | "unavailable_metadata";
 }
 export interface Page<T> {
   items: T[];
@@ -300,21 +301,27 @@ export interface FileItemResult {
   targetPath?: string;
   outcome: Outcome;
   error?: KitelineError;
-  completedItems?: number;
-  failures?: PathError[];
-  truncated?: boolean;
 }
-export interface CopyItem {
+
+export interface FileSource {
   path: string;
+  version: string;
+}
+
+export interface CopyTarget {
   targetPath: string;
   collision: "error" | "replace";
   expectedTargetVersion?: string;
 }
+
+export interface CopyItem extends CopyTarget {
+  source: FileSource;
+}
+
 export interface FileProgress {
   phase: "queued" | "running";
   currentPath?: string;
   completedItems?: number;
-  bytes?: number;
 }
 
 export type WatchTarget =

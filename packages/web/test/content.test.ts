@@ -308,7 +308,7 @@ test.each([
   ["without its revision", { outcome: "succeeded", result: { path: target.path, size: 4 } }],
   ["with an incomplete error", { outcome: "failed", error: {} }],
   ["without its outcome", { error: diagnostic }],
-])("a save response %s stays unknown until Check and retains later edits", async (_name, reply) => {
+])("a save response %s stays unknown after Check and retains later edits", async (_name, reply) => {
   const wire = transport({ ...meta, revision: "saved" });
   const store = new DraftStore();
 
@@ -328,7 +328,7 @@ test.each([
     error: { code: "io_error", outcome: "unknown" },
   });
 
-  expect(draft.unknownSave).toMatchObject({ target, raw: "next" });
+  expect(draft.unknownSave).toEqual(target);
   expect(draft.baseText).toBe("base");
   expect(draft.revision).toBe("base");
   expect(draft.state!.doc.toString()).toBe("next later");
@@ -337,10 +337,14 @@ test.each([
   const read = await wire.transfer(1);
 
   read.response.resolve(new Response("next"));
-  expect(await checking).toMatchObject({ kind: "confirmed-save", disk: { raw: "next" } });
-  expect(draft.unknownSave).toBeUndefined();
-  expect(draft.baseText).toBe("next");
-  expect(draft.revision).toBe("saved");
+  expect(await checking).toMatchObject({
+    kind: "read",
+    disk: { raw: "next" },
+    unconfirmedSave: true,
+  });
+  expect(draft.unknownSave).toEqual(target);
+  expect(draft.baseText).toBe("base");
+  expect(draft.revision).toBe("base");
   expect(draft.state!.doc.toString()).toBe("next later");
   expect(isDirty(draft)).toBe(true);
   wire.expectCompleted(read.id);

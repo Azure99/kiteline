@@ -1,6 +1,7 @@
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { gitRepoFixture } from "./support/git.js";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import {
@@ -14,8 +15,7 @@ import { fileDownloadPath, fileWriteReply } from "@kiteline/shared/protocol/clie
 import { client } from "../../cli/src/client.js";
 import { serverFixture } from "../../server/test/fixture.js";
 import { Agent } from "../src/agent.js";
-import { stateFiles, type AgentConfig } from "../src/config.js";
-import { withPublicationLock } from "../src/files/publish.js";
+import type { AgentConfig } from "../src/config.js";
 import { testConfig } from "./support/config.js";
 
 const cleanups: (() => Promise<unknown>)[] = [];
@@ -34,7 +34,6 @@ async function fixture(): Promise<{
   workspacePath: string;
   target: (path: string) => { deviceId: string; workspaceId: string; path: string };
   put: (channelId: string, body: Buffer) => Promise<Reply<SavedFile | UploadedFile>>;
-  temporaryRecords: () => Promise<unknown>;
   online: () => "online" | "offline" | undefined;
 }> {
   const server = await serverFixture();
@@ -87,13 +86,7 @@ async function fixture(): Promise<{
       (response) => response.json() as Promise<Reply<SavedFile | UploadedFile>>,
     );
 
-  // This internal observer must not hold a Windows read handle across cleanup's rename.
-  const temporaryRecords = () =>
-    withPublicationLock(async () =>
-      JSON.parse(await readFile(join(config.dataDir, stateFiles.temporaryFiles), "utf8")),
-    );
-
-  return { api, agent, workspace, config, workspacePath, target, put, temporaryRecords, online };
+  return { api, agent, workspace, config, workspacePath, target, put, online };
 }
 
 test("attachment channels need no session and return their final dated relative paths", async () => {
@@ -124,7 +117,6 @@ test("attachment channels need no session and return their final dated relative 
 
     expect(await readFile(path)).toEqual(Buffer.from([0, 1, 2, 255]));
     paths.push(path);
-    await expect.poll(f.temporaryRecords).toEqual([]);
   }
 
   expect(new Set(paths).size).toBe(2);
@@ -171,7 +163,6 @@ test.each([
   });
 
   expect(await readFile(join(f.workspacePath, path))).toEqual(body);
-  await expect.poll(f.temporaryRecords).toEqual([]);
 
   const downloaded = await f.api.request(fileDownloadPath(f.target(path)), {}, async (response) => {
     expect(response.headers.get("content-length")).toBe(String(body.length));
@@ -216,7 +207,6 @@ test("real text reads provide the revision used by save and return the published
 
   expect(reply).toMatchObject({ outcome: "succeeded", result: { path, size: body.length } });
   expect(await readFile(join(f.workspacePath, path))).toEqual(body);
-  await expect.poll(f.temporaryRecords).toEqual([]);
   const again = await f.api.fileChannel(f.target(path), "file.read", { purpose: "text" });
 
   expect(again.meta.revision).not.toBe(read.meta.revision);
@@ -252,7 +242,7 @@ test("real prepare errors and save result conflicts retain the file and the cont
   ).rejects.toMatchObject({ code: "limit_exceeded" });
 
   expect(f.online()).toBe("online");
-  expect(await readdir(f.workspacePath)).toEqual([path]);
+  await expect.poll(() => readdir(f.workspacePath)).toEqual([path]);
   const read = await f.api.fileChannel(f.target(path), "file.read", { purpose: "text" });
 
   await f.api.request(`/api/channels/${read.channelId}/content`, {}, (response) => response.text());
@@ -273,8 +263,7 @@ test("real prepare errors and save result conflicts retain the file and the cont
   });
 
   expect(await readFile(join(f.workspacePath, path), "utf8")).toBe("external change");
-  await expect.poll(f.temporaryRecords).toEqual([]);
-  expect(await readdir(f.workspacePath)).toEqual([path]);
+  await expect.poll(() => readdir(f.workspacePath)).toEqual([path]);
   expect(f.online()).toBe("online");
 });
 
@@ -288,7 +277,6 @@ test("cancelling a real reservation cleans disk state before another write is ad
     createOnly: true,
   });
 
-  expect(await f.temporaryRecords()).toHaveLength(1);
   expect(await readdir(f.workspacePath)).toHaveLength(1);
 
   await expect(
@@ -300,7 +288,6 @@ test("cancelling a real reservation cleans disk state before another write is ad
   ).rejects.toMatchObject({ code: "busy" });
 
   await f.api.cancelChannel(ready.channelId);
-  await expect.poll(f.temporaryRecords).toEqual([]);
   await expect.poll(() => readdir(f.workspacePath)).toEqual([]);
 
   const next = await f.api.fileChannel(f.target("next"), "file.write", {
@@ -314,5 +301,70 @@ test("cancelling a real reservation cleans disk state before another write is ad
   });
 
   expect(await readFile(join(f.workspacePath, "next"))).toEqual(body);
-  await expect.poll(f.temporaryRecords).toEqual([]);
 });
+
+test.each(["ordinary", "linked"])(
+  "saving in an undiscovered %s worktree rechecks the actual Git index lock after a device reconnect",
+  async (kind) => {
+    const { workspacePath, agent, online, api, put, target } = await fixture();
+    const repo = join(workspacePath, "repository");
+
+    await mkdir(repo);
+    const git = await gitRepoFixture(repo);
+    const name = "budget.txt";
+    const original = "fifty";
+    const change = Buffer.from("seventy-five");
+
+    await writeFile(join(repo, name), original);
+    await git("add", name);
+    await git("commit", "-m", "original");
+    const folder = kind === "linked" ? "review" : "repository";
+    const worktree = join(workspacePath, folder);
+
+    if (kind === "linked") {
+      await git("worktree", "add", "-b", "review", worktree);
+    }
+
+    const gitDir = await git("-C", worktree, "rev-parse", "--absolute-git-dir");
+    const lock = join(gitDir.stdout.trim(), "index.lock");
+    const file = target(`${folder}/${name}`);
+    const read = await api.fileChannel(file, "file.read", { purpose: "text" });
+
+    await api.request(`/api/channels/${read.channelId}/content`, {}, (response) => response.text());
+
+    const prepare = () =>
+      api.fileChannel(file, "file.write", {
+        purpose: "save",
+        createOnly: false,
+        expectedRevision: read.meta.revision!,
+        size: change.length,
+      });
+
+    const pending = await prepare();
+
+    await writeFile(lock, "external Git");
+
+    await expect(put(pending.channelId, change)).resolves.toMatchObject({
+      outcome: "failed",
+      error: { code: "index_locked" },
+    });
+
+    agent.socket!.terminate();
+    await expect.poll(online).toBe("offline");
+    await expect.poll(online, { timeout: 8000 }).toBe("online");
+    const afterReconnect = await prepare();
+
+    await expect(put(afterReconnect.channelId, change)).resolves.toMatchObject({
+      outcome: "failed",
+      error: { code: "index_locked" },
+    });
+
+    expect(await readFile(join(worktree, name), "utf8")).toBe(original);
+    expect(await readFile(lock, "utf8")).toBe("external Git");
+    await rm(lock);
+    const retry = await prepare();
+
+    await expect(put(retry.channelId, change)).resolves.toMatchObject({ outcome: "succeeded" });
+    expect(await readFile(join(worktree, name))).toEqual(change);
+  },
+);

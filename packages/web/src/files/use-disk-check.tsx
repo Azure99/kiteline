@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactElement } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { ErrorNotice } from "../components/error-notice";
 import { Button } from "../components/ui/button";
@@ -46,13 +46,15 @@ export function useDraftDiskCheck({
   const inspection = useRef<AbortController | undefined>(undefined);
   const generation = useRef(0);
 
-  useLayoutEffect(
-    () => () => {
-      generation.current++;
-      inspection.current?.abort();
-    },
-    [],
-  );
+  const viewChanges = useRef<HTMLButtonElement>(null);
+
+  const close = useCallback(() => {
+    generation.current++;
+    inspection.current?.abort();
+    setDialog(undefined);
+  }, []);
+
+  useLayoutEffect(() => close, [close, draft.sourceVersion]);
 
   const busy = draft.operation?.kind;
   const available = !!(draft.path || draft.unknownSave);
@@ -62,12 +64,6 @@ export function useDraftDiskCheck({
     () => () => inspection.current?.abort(),
     [active, draft.path, draft.sourceVersion],
   );
-
-  function close(): void {
-    generation.current++;
-    inspection.current?.abort();
-    setDialog(undefined);
-  }
 
   async function check(intent: "inspect" | "resolve-conflict" = "inspect"): Promise<void> {
     if (disabled || draft.operation) {
@@ -80,17 +76,15 @@ export function useDraftDiskCheck({
     const previous = dialog;
     const showDiskText = previous?.showDiskText ?? !resolvingConflict;
 
-    if (resolvingConflict || previous) {
-      setDialog({ ...previous, showDiskText });
-    }
-
     const request = new AbortController();
 
     if (!confirmsWrite) {
       inspection.current = request;
     }
 
-    const result = confirmsWrite ? await store.check(draft) : await store.inspect(draft, request);
+    const result = confirmsWrite
+      ? await store.check(draft, resolvingConflict ? { ...draft } : draft.unknownSave)
+      : await store.inspect(draft, request);
 
     if (inspection.current === request) {
       inspection.current = undefined;
@@ -103,10 +97,6 @@ export function useDraftDiskCheck({
     switch (result.kind) {
       case "ignored":
         setDialog(previous);
-
-        return;
-      case "confirmed-save":
-        close();
 
         return;
       case "read": {
@@ -162,7 +152,7 @@ export function useDraftDiskCheck({
     if (result.kind === "saved") {
       close();
     } else if (result.kind === "conflict" || result.kind === "failed") {
-      setDialog({ ...dialog, error: result.error });
+      setDialog({ showDiskText: dialog.showDiskText, error: result.error });
     }
   }
 
@@ -199,6 +189,7 @@ export function useDraftDiskCheck({
       >
         {dialog && (
           <DialogContent
+            initialFocus={viewChanges}
             className={
               dialog.showDiskText
                 ? "h-[min(calc(var(--viewport-height)*0.85),760px)] max-w-[960px] max-desk:h-[calc(var(--viewport-height)*0.9)]"
@@ -214,7 +205,9 @@ export function useDraftDiskCheck({
                 <p className="text-sm">{t(($) => $.files.saveConflict)}</p>
               )}
               {busy === "checking" && <p role="status">{t(($) => $.files.checking)}</p>}
-              {dialog.showDiskText && dialog.disk && <DiskReader disk={dialog.disk} />}
+              {dialog.showDiskText && dialog.disk && (
+                <DiskReader disk={dialog.disk} draftText={draft.state!.doc.toString()} />
+              )}
               {!!dialog.error && (
                 <div role="alert" className="text-sm text-destructive">
                   <ErrorNotice error={dialog.error} />
@@ -243,13 +236,12 @@ export function useDraftDiskCheck({
                     {t(($) => $.files.saveAs)}
                   </Button>
                 )}
-              {!dialog.showDiskText && (
+              {!dialog.showDiskText && dialog.disk && (
                 <Button
-                  variant="outline"
-                  disabled={!dialog.disk}
+                  ref={viewChanges}
                   onClick={() => setDialog({ ...dialog, showDiskText: true })}
                 >
-                  {t(($) => $.files.viewDisk)}
+                  {t(($) => $.files.viewChanges)}
                 </Button>
               )}
               {dialog.showDiskText && dialog.disk && (
@@ -257,12 +249,15 @@ export function useDraftDiskCheck({
                   {t(($) => $.files.loadDisk)}
                 </Button>
               )}
-              <Button
-                disabled={!dialog.disk || !!dialog.error || !store.canSave(draft) || !!unavailable}
-                onClick={() => void overwrite()}
-              >
-                {t(($) => $.files.overwriteVersion)}
-              </Button>
+              {dialog.showDiskText && dialog.disk && (
+                <Button
+                  variant="destructive"
+                  disabled={!!dialog.error || !store.canSave(draft) || !!unavailable}
+                  onClick={() => void overwrite()}
+                >
+                  {t(($) => $.files.overwriteVersion)}
+                </Button>
+              )}
             </DialogFooter>
           </DialogContent>
         )}

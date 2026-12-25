@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState, type ReactElement } from "react";
+import { memo, useEffect, useMemo, useState, type ReactElement, type ReactNode } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { FileIcon } from "../components/file-icon";
@@ -27,16 +27,17 @@ import { formatBytes, unavailableEntryLabel } from "./format";
 import { FileGitMarker } from "../git/file-git-marker";
 import { fileGitMarker, type FileGitMarkers } from "../git/file-tree-status";
 import { deviceAbsolutePath } from "./paths";
+import { hasSourceVersion, type SelectedEntry } from "./selection";
 
 export interface FileExplorerActions {
   savingWithin(path: string): boolean;
   openFolder(path: string): void;
   openFile(entry: Entry, focusContent?: boolean): void;
-  select(entry: Entry): void;
-  rename(entry: Entry): void;
+  select(entry: SelectedEntry): void;
+  rename(entry: SelectedEntry): void;
   upload(path: string): void;
   newDirectory(path: string): void;
-  operate(kind: "copy" | "move" | "delete", entry: Entry): void;
+  operate(kind: "copy" | "move" | "delete", entry: SelectedEntry): void;
   download(entry: Entry): void;
   loadMore(path: string): void;
   details(entry: Entry): void;
@@ -119,17 +120,17 @@ export function FileExplorer({
   const busy = page?.busy ?? active;
   const rowStyle = useMemo(() => ({ paddingLeft: 8 + depth * 14 }), [depth]);
 
-  function menuItems(entry: Entry) {
+  function menuItems(entry: SelectedEntry) {
     return (
       <>
         <p className="max-w-72 break-all px-2 py-1 text-xs text-muted-foreground">{entry.path}</p>
         {entry.kind === "directory" && (
           <>
-            <MenuItem onClick={() => actions.upload(entry.path!)}>
+            <MenuItem onClick={() => actions.upload(entry.path)}>
               <Upload />
               {t(($) => $.files.uploadFiles)}
             </MenuItem>
-            <MenuItem onClick={() => actions.newDirectory(entry.path!)}>
+            <MenuItem onClick={() => actions.newDirectory(entry.path)}>
               <FolderPlus />
               {t(($) => $.files.newDirectory)}
             </MenuItem>
@@ -140,40 +141,37 @@ export function FileExplorer({
           {t(($) => $.files.details)}
         </MenuItem>
         {(entry.kind === "file" || entry.kind === "symlink") && (
-          <>
-            <MenuItem onClick={() => actions.download(entry)}>
-              <Download />
-              {t(($) => $.common.download)}
-            </MenuItem>
-          </>
+          <MenuItem onClick={() => actions.download(entry)}>
+            <Download />
+            {t(($) => $.common.download)}
+          </MenuItem>
         )}
-        <MenuItem
-          disabled={actions.savingWithin(entry.path!)}
-          onClick={() => actions.rename(entry)}
-        >
+        {entry.kind !== "other" && (
+          <MenuItem onClick={() => actions.operate("copy", entry)}>
+            <Copy />
+            {t(($) => $.common.copy)}
+          </MenuItem>
+        )}
+        <MenuItem disabled={actions.savingWithin(entry.path)} onClick={() => actions.rename(entry)}>
           <Pencil />
           {t(($) => $.common.rename)}
         </MenuItem>
-        <MenuItem onClick={() => actions.operate("copy", entry)}>
-          <Copy />
-          {t(($) => $.common.copy)}
-        </MenuItem>
         <MenuItem
-          disabled={actions.savingWithin(entry.path!)}
+          disabled={actions.savingWithin(entry.path)}
           onClick={() => actions.operate("move", entry)}
         >
           <FolderInput />
           {t(($) => $.common.move)}
         </MenuItem>
         <MenuItem
-          disabled={actions.savingWithin(entry.path!)}
+          disabled={actions.savingWithin(entry.path)}
           onClick={() => actions.operate("delete", entry)}
         >
           <Trash2 />
           {t(($) => $.common.delete)}
         </MenuItem>
         {entry.kind === "symlink" && (
-          <MenuItem onClick={() => actions.openFolder(entry.path!)}>
+          <MenuItem onClick={() => actions.openFolder(entry.path)}>
             <Folder />
             {t(($) => $.files.openLinkDirectory)}
           </MenuItem>
@@ -197,6 +195,7 @@ export function FileExplorer({
   return (
     <div aria-busy={busy}>
       {page?.listing?.entries.items.map((entry, index) => {
+        const selectable = hasSourceVersion(entry);
         const folder = entry.kind === "directory";
         let Icon: typeof File;
 
@@ -223,13 +222,13 @@ export function FileExplorer({
                     type="checkbox"
                     aria-label={t(($) => $.files.selectNamed, { name: entry.name })}
                     checked={!!entry.path && selected.has(entry.path)}
-                    disabled={!entry.path || disabled}
-                    onChange={() => actions.select(entry)}
+                    disabled={!selectable || disabled}
+                    onChange={() => selectable && actions.select(entry)}
                     className="size-4 accent-primary"
                   />
                 </label>
               )}
-              <ContextMenu disabled={!entry.path || disabled}>
+              <EntryContextMenu version={entry.version} disabled={!selectable || disabled}>
                 <ContextMenuTrigger
                   render={
                     <button
@@ -297,13 +296,13 @@ export function FileExplorer({
                     </button>
                   }
                 />
-                <ContextMenuContent>{entry.path && menuItems(entry)}</ContextMenuContent>
-              </ContextMenu>
+                <ContextMenuContent>{selectable && menuItems(entry)}</ContextMenuContent>
+              </EntryContextMenu>
 
-              {!!entry.path && (
+              {selectable && (
                 <EntryMenuTrigger
                   handle={menuHandle}
-                  path={entry.path}
+                  version={entry.version}
                   name={entry.name}
                   t={t}
                   disabled={disabled}
@@ -355,11 +354,11 @@ export function FileExplorer({
       )}
       <Menu handle={menuHandle}>
         {({ payload }) => {
-          const entry = page?.listing?.entries.items.find((item) => item.path === payload);
+          const entry = page?.listing?.entries.items.find((item) => item.version === payload);
 
           let content: ReactElement | null = null;
 
-          if (entry?.path) {
+          if (entry && hasSourceVersion(entry)) {
             content = menuItems(entry);
           } else if (payload) {
             content = <CloseMissingMenu handle={menuHandle} />;
@@ -372,15 +371,38 @@ export function FileExplorer({
   );
 }
 
+function EntryContextMenu({
+  version,
+  disabled,
+  children,
+}: {
+  version?: string;
+  disabled: boolean;
+  children: ReactNode;
+}) {
+  // Keep focus on the same row across refreshes without rerendering every sibling on open.
+  const [openedVersion, setOpenedVersion] = useState<string>();
+
+  return (
+    <ContextMenu
+      disabled={disabled}
+      open={!!version && version === openedVersion}
+      onOpenChange={(open) => setOpenedVersion(open ? version : undefined)}
+    >
+      {children}
+    </ContextMenu>
+  );
+}
+
 const EntryMenuTrigger = memo(function EntryMenuTrigger({
   handle,
-  path,
+  version,
   name,
   t,
   disabled,
 }: {
   handle: ReturnType<typeof createMenuHandle<string>>;
-  path: string;
+  version: string;
   name: string;
   t: TFunction;
   disabled: boolean;
@@ -388,7 +410,7 @@ const EntryMenuTrigger = memo(function EntryMenuTrigger({
   return (
     <MenuTrigger
       handle={handle}
-      payload={path}
+      payload={version}
       render={
         <Button
           variant="ghost"

@@ -9,6 +9,7 @@ import {
 import type { MetadataStore } from "../metadata.js";
 import type { Files } from "./index.js";
 import type { FileOperations } from "./operations.js";
+import { fileSource } from "./paths.js";
 import { searchFiles } from "./search.js";
 
 type FileMethod = Extract<RpcMethod, `files.${string}`>;
@@ -24,10 +25,17 @@ export async function fileRpc(
   context: {
     files: Files;
     operations: FileOperations;
+    runningSignal?: AbortSignal;
     metadata: MetadataStore;
   },
   progress?: (value: FileProgress) => void,
 ): Promise<RpcResult<FileMethod>> {
+  const runBatch = (kind: "copy" | "move" | "delete") =>
+    context.operations.run(kind, string(params.workspaceId), params.items, signal, {
+      progress,
+      runningSignal: context.runningSignal,
+    });
+
   switch (method) {
     case "files.search": {
       if (
@@ -49,29 +57,11 @@ export async function fileRpc(
     }
 
     case "files.copy":
-      return (await context.operations.run(
-        "copy",
-        string(params.workspaceId),
-        params.items,
-        signal,
-        progress,
-      )) satisfies RpcResult<typeof method>;
+      return runBatch("copy");
     case "files.move":
-      return (await context.operations.run(
-        "move",
-        string(params.workspaceId),
-        params.items,
-        signal,
-        progress,
-      )) satisfies RpcResult<typeof method>;
+      return runBatch("move");
     case "files.delete":
-      return (await context.operations.run(
-        "delete",
-        string(params.workspaceId),
-        params.paths,
-        signal,
-        progress,
-      )) satisfies RpcResult<typeof method>;
+      return runBatch("delete");
     case "files.list":
       return (await context.files.list(
         string(params.workspaceId),
@@ -96,7 +86,7 @@ export async function fileRpc(
     case "files.rename":
       return (await context.files.rename(
         string(params.workspaceId),
-        string(params.path),
+        fileSource(params.source),
         string(params.newName),
         signal,
       )) satisfies RpcResult<typeof method>;

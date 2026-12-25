@@ -1,4 +1,5 @@
-import { resolve } from "node:path";
+import { realPath } from "../files/paths.js";
+import { isAbsolute, resolve } from "node:path";
 import { string, type Workspace, type RpcMethod, type RpcResult } from "@kiteline/shared/protocol";
 import type { LocalMetadata } from "@kiteline/shared/protocol/ipc";
 import {
@@ -103,8 +104,19 @@ export async function terminalCli(
 
     switch (plan.command) {
       case "workspace add": {
+        let absolutePath = plan.path ?? ".";
+
+        if (process.platform === "win32") {
+          absolutePath = resolve(absolutePath);
+        } else if (!isAbsolute(absolutePath)) {
+          // Get the cwd without losing invalid bytes. Leave symlinks and .. for the agent.
+          const cwd = await realPath(".");
+
+          absolutePath = cwd === "/" ? `/${absolutePath}` : `${cwd}/${absolutePath}`;
+        }
+
         const reply = await request<Workspace>("workspaces.add", {
-          absolutePath: resolve(plan.path ?? process.cwd()),
+          absolutePath,
           name: plan.name,
         });
 

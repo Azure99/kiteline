@@ -63,7 +63,13 @@ test("Files preserves UTF-8 paths and browses accessible links outside its works
 
   expect(external.resolvedPath).toBe(join(data, "external"));
   expect(external.entries.items[0]?.path).toBe("link/visible");
-  await files.rename(id, "link/visible", "moved");
+
+  await files.rename(
+    id,
+    { path: "link/visible", version: external.entries.items[0]!.version! },
+    "moved",
+  );
+
   expect(await readFile(join(data, "external/moved"), "utf8")).toBe("outside");
 
   expect(() => files.create(id, "../escape", "file")).toThrow(
@@ -77,9 +83,12 @@ test("concurrent exclusive publications never replace an existing name or dangli
   await writeFile(join(root, "a"), "A");
   await writeFile(join(root, "b"), "B");
 
+  const first = { path: "a", version: (await files.inspect(id, "a")).targetVersion };
+  const second = { path: "b", version: (await files.inspect(id, "b")).targetVersion };
+
   const replies = await Promise.allSettled([
-    files.rename(id, "a", "target"),
-    files.rename(id, "b", "target"),
+    files.rename(id, first, "target"),
+    files.rename(id, second, "target"),
   ]);
 
   expect(replies.filter((result) => result.status === "fulfilled")).toHaveLength(1);
@@ -88,7 +97,7 @@ test("concurrent exclusive publications never replace an existing name or dangli
   await expect(files.create(id, "target", "file")).rejects.toMatchObject({ code: "EEXIST" });
   expect(await readFile(join(root, "target"), "utf8")).toBe("A");
   await symlink("missing", join(root, "dangling"));
-  await expect(files.rename(id, "b", "dangling")).rejects.toMatchObject({ code: "EEXIST" });
+  await expect(files.rename(id, second, "dangling")).rejects.toMatchObject({ code: "EEXIST" });
   await expect(files.create(id, "dangling", "file")).rejects.toMatchObject({ code: "EEXIST" });
   expect(await readlink(join(root, "dangling"))).toBe("missing");
   await expect(lstat(join(root, "missing"))).rejects.toMatchObject({ code: "ENOENT" });
@@ -101,12 +110,24 @@ test("concurrent exclusive publications never replace an existing name or dangli
 test("root protection applies to the directory entry and copy names use actual directory contents", async () => {
   const { files, id, root } = await setup();
 
-  await expect(files.rename(id, ".", "changed")).rejects.toMatchObject({
+  await expect(
+    files.rename(
+      id,
+      { path: ".", version: (await files.inspect(id, ".")).targetVersion },
+      "changed",
+    ),
+  ).rejects.toMatchObject({
     code: "invalid_argument",
   });
 
   await symlink(root, join(root, "self"));
-  await files.rename(id, "self", "alias");
+
+  await files.rename(
+    id,
+    { path: "self", version: (await files.inspect(id, "self")).targetVersion },
+    "alias",
+  );
+
   expect((await lstat(join(root, "alias"))).isSymbolicLink()).toBe(true);
   for (const name of ["config.json", "config (2).json", ".env"]) {
     await files.create(id, name, "file");

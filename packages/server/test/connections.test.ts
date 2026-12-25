@@ -182,7 +182,6 @@ test("subscribed workspace events and request progress retain their defined fiel
       phase: "running",
       currentPath: "",
       completedItems: 0,
-      bytes: 0,
     },
     { type: "workspace.changed", workspaceId: "work" },
     { type: "sessions.changed", workspaceId: "work" },

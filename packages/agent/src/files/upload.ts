@@ -1,14 +1,11 @@
 import { AppError, attachmentDirectoryName, type UploadedFile } from "@kiteline/shared/protocol";
-import { randomUUID } from "node:crypto";
-import { mkdir, open, unlink } from "node:fs/promises";
 import { join, posix } from "node:path";
 import type { AgentConfig } from "../config.js";
 import type { MetadataStore } from "../metadata.js";
-import { withPublicationLock } from "./publish.js";
+import { publishDirectory, withPublicationLock } from "./publish.js";
 import { checkTarget, targetAgain } from "./destination.js";
-import { renameEntry } from "./rename.js";
 import { entryInfo, entryName, locate, logicalPath, realPath } from "./paths.js";
-import type { StagedFile, TemporaryFiles } from "./temporary.js";
+import { createStagedFile, publishNewFile, type StagedFile } from "./temporary.js";
 
 const attachmentNameBytes = 255;
 
@@ -26,7 +23,6 @@ export class BinaryFiles {
   constructor(
     private config: AgentConfig,
     private metadata: MetadataStore,
-    private temporary: TemporaryFiles,
   ) {}
 
   async prepareAttachment(
@@ -47,18 +43,19 @@ export class BinaryFiles {
     const day = `${year}-${month}-${dayOfMonth}`;
     const path: string = posix.join(attachmentDirectoryName, day, attachmentName(name));
 
-    const target = await withPublicationLock(async () => {
+    return withPublicationLock<UploadWrite>(async () => {
       const directory: string = await attachmentDirectory(root, attachmentDirectoryName);
 
-      await attachmentIgnore(directory);
+      await ensureAttachmentIgnoreFile(directory);
       await attachmentDirectory(directory, day);
 
-      return locate(root, path);
+      const target = await locate(root, path);
+
+      signal.throwIfAborted();
+      const temporary = await createStagedFile(target.parent);
+
+      return { workspaceId, path, size, target, collision: "rename", temporary };
     }, signal);
-
-    const temporary = await this.temporary.create(target.parent, signal);
-
-    return { workspaceId, path, size, target, collision: "rename", temporary };
   }
 
   async prepare(
@@ -79,28 +76,26 @@ export class BinaryFiles {
 
     const root = this.metadata.workspace(workspaceId).path;
 
-    path = await logicalPath(root, path, createOnly, signal);
+    path = await logicalPath(root, path, { newLeaf: createOnly, signal });
     const collision = createOnly ? "error" : "replace";
 
-    const target = await withPublicationLock(async () => {
-      const location = await locate(root, path);
+    return withPublicationLock<UploadWrite>(async () => {
+      const target = await locate(root, path);
 
-      await checkTarget(location, { targetPath: path, collision, expectedTargetVersion }, false);
+      await checkTarget(target, { targetPath: path, collision, expectedTargetVersion });
+      signal.throwIfAborted();
+      const temporary = await createStagedFile(target.parent);
 
-      return location;
+      return {
+        workspaceId,
+        path,
+        target,
+        size,
+        collision,
+        expectedTargetVersion,
+        temporary,
+      };
     }, signal);
-
-    const temporary = await this.temporary.create(target.parent, signal);
-
-    return {
-      workspaceId,
-      path,
-      target,
-      size,
-      collision,
-      expectedTargetVersion,
-      temporary,
-    };
   }
 
   async save(item: UploadWrite, signal: AbortSignal): Promise<UploadedFile> {
@@ -134,15 +129,11 @@ export class BinaryFiles {
         }
       }
 
-      const target = await checkTarget(
-        current,
-        {
-          targetPath: path,
-          collision: item.collision === "replace" ? "replace" : "error",
-          expectedTargetVersion: item.expectedTargetVersion,
-        },
-        false,
-      );
+      const target = await checkTarget(current, {
+        targetPath: path,
+        collision: item.collision === "replace" ? "replace" : "error",
+        expectedTargetVersion: item.expectedTargetVersion,
+      });
 
       await item.temporary.seal(
         target?.isFile() ? Number(target.mode & 0o777n) : 0o666 & ~process.umask(),
@@ -212,7 +203,7 @@ async function attachmentDirectory(parent: string, name: string): Promise<string
   const absolute = join(parent, name);
 
   try {
-    await mkdir(absolute, { mode: 0o700 });
+    await publishDirectory(absolute, { mode: 0o700 });
   } catch (error) {
     const code = error instanceof Error && "code" in error ? error.code : undefined;
 
@@ -228,7 +219,7 @@ async function attachmentDirectory(parent: string, name: string): Promise<string
   return absolute;
 }
 
-async function attachmentIgnore(directory: string): Promise<void> {
+async function ensureAttachmentIgnoreFile(directory: string): Promise<void> {
   const ignore = await locate(directory, ".gitignore");
 
   try {
@@ -245,24 +236,5 @@ async function attachmentIgnore(directory: string): Promise<void> {
     }
   }
 
-  const temporary = await locate(directory, `.kiteline-ignore-${randomUUID()}.tmp`);
-  const file = await open(temporary.absolute, "wx", 0o600);
-
-  try {
-    try {
-      await file.writeFile("*\n");
-    } finally {
-      await file.close();
-    }
-
-    await renameEntry(temporary.absolute, ignore.absolute, { replace: false });
-  } finally {
-    await unlink(temporary.absolute).catch((error: unknown) => {
-      const code = error instanceof Error && "code" in error ? error.code : undefined;
-
-      if (code !== "ENOENT") {
-        console.error("Attachment ignore cleanup:", temporary.absolute, error);
-      }
-    });
-  }
+  await publishNewFile(ignore.absolute, { content: "*\n", mode: 0o600 });
 }

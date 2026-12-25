@@ -1508,7 +1508,7 @@ test.each(["succeeded", "unknown"] as const)(
 
           expect(checks).toHaveLength(outcome === "unknown" ? 1 : 0);
           if (outcome === "unknown") {
-            expect(draft.unknownSave?.target.path).toBe("a.txt");
+            expect(draft.unknownSave?.path).toBe("a.txt");
           }
 
           await vi.waitFor(() =>
@@ -1786,7 +1786,7 @@ test("an unknown save blocks an old independent inspection while its explicit co
         await setImmediate();
         expect(reads).toBe(1);
         expect(draft.operation).toBeUndefined();
-        expect(draft.unknownSave?.raw).toBe(saved.raw);
+        expect(draft.unknownSave?.path).toBe("a.txt");
         expect(await store.inspect(draft)).toEqual({ kind: "ignored" });
 
         const confirming = store.check(draft);
@@ -1799,10 +1799,10 @@ test("an unknown save blocks an old independent inspection while its explicit co
         expect(draft.operation).toBe(confirmation);
         releaseConfirmation();
         releaseConfirmation = undefined;
-        expect(await confirming).toMatchObject({ kind: "confirmed-save" });
-        expect(draft.unknownSave).toBeUndefined();
-        expect(draft.revision).toBe(saved.meta.revision);
-        expect(draft.error).toBeUndefined();
+        expect(await confirming).toMatchObject({ kind: "read", unconfirmedSave: true });
+        expect(draft.unknownSave?.path).toBe("a.txt");
+        expect(draft.revision).toBe("base");
+        expect(draft.error).toMatchObject({ outcome: "unknown" });
         expect(writes).toBe(1);
       } finally {
         releaseConfirmation?.();

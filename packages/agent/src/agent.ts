@@ -46,7 +46,6 @@ import { gitRpc, isGitMethod } from "./git/rpc.js";
 import { HttpChannels } from "./http/channels.js";
 import { listeningPorts } from "./http/ports.js";
 import { diagnose } from "./doctor.js";
-import { TemporaryFiles } from "./files/temporary.js";
 import { connectServer } from "./network.js";
 import { ScheduledTasks } from "./tasks/index.js";
 import { isScheduleMethod, scheduleRpc } from "./tasks/rpc.js";
@@ -124,9 +123,7 @@ export class Agent {
   readonly gitWrites: GitWriteQueue;
   readonly sessions: Sessions;
   private readonly files: Files;
-  private readonly textFiles: TextFiles;
   readonly schedules: ScheduledTasks;
-  private readonly temporaryFiles: TemporaryFiles;
   private readonly fileOperations: FileOperations;
   private readonly local: LocalServer;
   private readonly terminalChannels: TerminalChannels;
@@ -174,8 +171,8 @@ export class Agent {
     this.watches = new WorkspaceWatches(this.metadata, this.repos, (event) =>
       this.sendEvent(event),
     );
+
     this.gitWrites = new GitWriteQueue(this.repos);
-    this.temporaryFiles = new TemporaryFiles(config.dataDir);
     this.files = new Files(this.metadata, this.directories, this.notifyWritten);
 
     this.sessions = new Sessions(config, this.metadata, {
@@ -198,19 +195,13 @@ export class Agent {
         this.sendEvent({ type: "sessions.changed", workspaceId } satisfies AgentEvent),
     });
 
-    this.textFiles = new TextFiles(config, this.metadata, this.temporaryFiles);
-
-    this.fileOperations = new FileOperations(
-      this.metadata,
-      this.temporaryFiles,
-      this.notifyWritten,
-    );
+    this.fileOperations = new FileOperations(this.metadata, this.notifyWritten);
 
     this.terminalChannels = new TerminalChannels(this.sessions, config, identity);
 
     this.fileChannels = new FileChannels(
-      this.textFiles,
-      new BinaryFiles(config, this.metadata, this.temporaryFiles),
+      new TextFiles(config, this.metadata),
+      new BinaryFiles(config, this.metadata),
       this.metadata,
       config,
       identity,
@@ -276,11 +267,6 @@ export class Agent {
 
   private async initialize() {
     await this.metadata.load();
-    if (this.stopped) {
-      return;
-    }
-
-    await this.temporaryFiles.load();
     if (this.stopped) {
       return;
     }
@@ -789,7 +775,6 @@ export class Agent {
       Promise.allSettled([...this.inflight]),
     ]);
 
-    await finish(() => this.temporaryFiles.close());
     await finish(() => this.releaseConnectionCaches());
     if (errors.length) {
       throw new AggregateError(errors, "Agent cleanup failed");

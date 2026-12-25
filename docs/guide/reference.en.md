@@ -212,7 +212,7 @@ Lowering `tasksPerDevice` restricts only new tasks; existing tasks remain manage
 
 ### Agent-managed files
 
-The agent reads and writes `agent.json`, `connection.json`, `temporary-files.json` and `tasks/`; do not edit them manually. Workspace registrations, shortcuts and "Scrollback lines for new sessions" are in `agent.json`; change them through workspace management and "Terminal settings" in the web app.
+The agent reads and writes `agent.json`, `connection.json` and `tasks/`; do not edit them manually. Workspace registrations, shortcuts and "Scrollback lines for new sessions" are in `agent.json`; change them through workspace management and "Terminal settings" in the web app.
 
 ## Limits
 
@@ -350,13 +350,16 @@ Draft attachments are saved in `<workspace root>/.kiteline-attachments/YYYY-MM-D
 | `agent.json`                       | Workspaces, shortcuts and terminal settings                                               |
 | `connection.json`                  | Server address, device ID and credentials; permissions `0600`                             |
 | `config.json`                      | Manually created configuration; see [Agent configuration file](#agent-configuration-file) |
-| `temporary-files.json`             | Temporary-file registrations for file writes                                              |
 | `tasks/`                           | Scheduled tasks: `TASK_ID.json`, `RUN_ID.stdout`, `RUN_ID.stderr`                         |
 | `process.lock`                     | Lock held while running or binding the agent                                              |
 | `run/`                             | Default runtime directory                                                                 |
 | `launchd.log`, `launchd-error.log` | Logs when using the launchd example                                                       |
 
 On Linux and macOS, new data directories have permissions `0700`; existing directories keep their permissions. On Windows, only the project user, SYSTEM and administrators have access. Keep `connection.json`, `agent.json`, `config.json` and `tasks/` when backing up a device.
+
+### Leftover files after writes
+
+An interrupted save, upload or copy can leave `.kiteline-<UUID>.tmp` in the project. Save your work before stopping the agent. This ends all terminals and running scheduled tasks on this device. Check the contents and origin before removing anything.
 
 ### Runtime directory
 

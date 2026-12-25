@@ -5,6 +5,7 @@ import { getSystemErrorName } from "node:util";
 import { OperationError } from "@kiteline/shared/protocol";
 import { nativeDirectory } from "@kiteline/shared/node/paths";
 import { windowsNative } from "@kiteline/shared/windows/native";
+import { rejectReservedTarget } from "./publish.js";
 
 const helper = resolve(nativeDirectory, "bin/rename-noreplace");
 
@@ -15,6 +16,9 @@ export function renameEntry(
   target: string,
   { replace }: { replace: boolean },
 ): Promise<void> {
+  rejectReservedTarget(source);
+  rejectReservedTarget(target);
+
   if (process.platform === "win32") {
     return windowsNative().renameFile(toNamespacedPath(source), toNamespacedPath(target), replace);
   }

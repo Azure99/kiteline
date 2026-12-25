@@ -18,10 +18,11 @@ import {
   chmod,
   rm,
 } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { attachmentDirectoryName } from "@kiteline/shared/protocol";
+import { parse } from "@kiteline/shared/node/cli";
 import { testConfig } from "./support/config.js";
 import { MetadataStore } from "../src/metadata.js";
-import { TemporaryFiles } from "../src/files/temporary.js";
 import { BinaryFiles } from "../src/files/upload.js";
 import { readWorkspaceFile } from "../src/files/read.js";
 import { locate, versionOf } from "../src/files/paths.js";
@@ -51,8 +52,7 @@ async function setup(): Promise<{
   const config = testConfig(home, { limits: { editorBytes: 4 } });
   const metadata = new MetadataStore(config, () => {});
   const { id } = await metadata.add(root);
-  const temporary = new TemporaryFiles(home);
-  const files = new BinaryFiles(config, metadata, temporary);
+  const files = new BinaryFiles(config, metadata);
 
   return { home, root, config, id, files, signal: new AbortController().signal };
 }
@@ -327,13 +327,13 @@ test("attachment publication rejects a changed date directory", async () => {
 
 test("a partial ignore write cannot make the next attachment visible to ordinary Git staging", async () => {
   const { files, id, root, signal } = await setup();
-  const ignore = join(root, ".kiteline-attachments/.gitignore");
+  const ignore = join(root, attachmentDirectoryName, ".gitignore");
   const openFile = fs.open;
 
-  const opening = vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-    const file = await openFile(...args);
+  const opening = vi.spyOn(fs, "open").mockImplementation(async (path, ...options) => {
+    const file = await openFile(path, ...options);
 
-    if (typeof args[0] === "string" && args[0].includes(".kiteline-ignore-") && args[1] === "wx") {
+    if (typeof path === "string" && basename(dirname(path)) === attachmentDirectoryName) {
       const writeFile = file.writeFile.bind(file);
 
       file.writeFile = async () => {
@@ -380,15 +380,26 @@ test("binary upload is independent of text limits and replaces only the confirme
   await symlink("shared", join(root, "config"));
   const where = await locate(root, "config");
 
-  const version = versionOf(
-    where.parent,
-    where.name,
-    await lstat(where.absolute, { bigint: true }),
-  );
+  const version = versionOf(where, await lstat(where.absolute, { bigint: true }));
 
   await expect(files.prepare(id, "config", 300_000, true, undefined, signal)).rejects.toMatchObject(
-    { code: "conflict" },
+    {
+      code: "conflict",
+      details: { current: { targetVersion: version } },
+    },
   );
+
+  const command = parse([
+    "files",
+    "upload",
+    "config",
+    "--file",
+    "local",
+    "--replace-version",
+    version,
+  ]);
+
+  expect(command).toMatchObject({ command: "files upload", replaceVersion: version });
 
   const bytes = Buffer.alloc(300_000, 0xff);
   const upload = await files.prepare(id, "config", bytes.length, false, version, signal);
@@ -436,7 +447,7 @@ test.skipIf(process.platform === "win32").each([0o600, 0o755, undefined])(
       await chmod(path, mode);
       const where = await locate(root, "target");
 
-      version = versionOf(where.parent, where.name, await lstat(path, { bigint: true }));
+      version = versionOf(where, await lstat(path, { bigint: true }));
     }
 
     const upload = await files.prepare(id, "target", 5, mode === undefined, version, signal);
@@ -469,7 +480,7 @@ test("upload cancellation and changed targets leave no published or temporary fi
 
   await writeFile(path, "before", { mode: 0o600 });
   const where = await locate(root, "changed");
-  const version = versionOf(where.parent, where.name, await lstat(path, { bigint: true }));
+  const version = versionOf(where, await lstat(path, { bigint: true }));
   const changed = await files.prepare(id, "changed", 1, false, version, signal);
 
   await changed.temporary.write(Buffer.from("x"), signal);

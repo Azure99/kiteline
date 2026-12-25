@@ -1,7 +1,24 @@
-import type { Entry, FileListing } from "@kiteline/shared/protocol";
-import { childPath } from "./paths";
+import type { Entry, FileListing, FileSource } from "@kiteline/shared/protocol";
+import { childPath, isWithin } from "./paths";
 
-export function reconcileFileSelection(selected: Map<string, Entry>, listing: FileListing) {
+export type SelectedEntry = Entry & FileSource;
+
+export function hasSourceVersion(entry: Entry): entry is SelectedEntry {
+  return !!entry.path && !!entry.version;
+}
+
+export function topLevelSelection(selected: readonly SelectedEntry[]) {
+  const directories = selected.filter((entry) => entry.kind === "directory");
+
+  return selected.filter(
+    (entry) =>
+      !directories.some(
+        (parent) => parent.path !== entry.path && isWithin(entry.path, parent.path),
+      ),
+  );
+}
+
+export function reconcileFileSelection(selected: Map<string, SelectedEntry>, listing: FileListing) {
   if (!selected.size) {
     return selected;
   }
@@ -14,12 +31,12 @@ export function reconcileFileSelection(selected: Map<string, Entry>, listing: Fi
     const current = children.get(path);
 
     if (current) {
-      if (current !== entry) {
+      if (current.version !== entry.version) {
         if (next === selected) {
           next = new Map(selected);
         }
 
-        next.set(path, current);
+        next.delete(path);
       }
 
       continue;

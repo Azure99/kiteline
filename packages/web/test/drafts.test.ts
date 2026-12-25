@@ -311,7 +311,7 @@ test.each([
 );
 
 test.each(["failed", "unknown"] as const)(
-  "a save with outcome %s retains the mixed line ending notice until disk confirmation",
+  "a save with outcome %s retains the mixed line ending notice",
   async (outcome) => {
     const { store, draft } = await opened();
     const raw = "\uFEFFfirst\r\nsecond\n";
@@ -342,12 +342,14 @@ test.each(["failed", "unknown"] as const)(
       saved.meta.size = Buffer.byteLength(saved.raw);
       transport.read.mockResolvedValueOnce(saved);
 
-      expect(await store.check(draft)).toEqual({ kind: "confirmed-save", disk: saved });
-
-      expect(draft.format).toMatchObject({ bom: true, lineEnding: "lf" });
-      expect(draft.format.mixedLineEndings).toBeFalsy();
-      expect(draft.unknownSave).toBeUndefined();
-      expect(isDirty(draft)).toBe(false);
+      expect(await store.check(draft)).toEqual({
+        kind: "read",
+        disk: saved,
+        unconfirmedSave: true,
+      });
+      expect(draft.format).toMatchObject(decoded.format);
+      expect(draft.revision).toBe("mixed");
+      expect(isDirty(draft)).toBe(true);
     }
   },
 );
@@ -395,7 +397,7 @@ test("an unknown first save checks its submitted path and keeps subsequent edits
 
   expect(draft.path).toBe("");
   expect(draft.format.bom).toBe(false);
-  expect(draft.unknownSave?.target.path).toBe("dir/new.ps1");
+  expect(draft.unknownSave?.path).toBe("dir/new.ps1");
   const edited = draft.state!.update({ changes: { from: 4, insert: " later" } }).state;
 
   store.update(draft, edited);
@@ -405,23 +407,14 @@ test("an unknown first save checks its submitted path and keeps subsequent edits
   saved.meta.bom = true;
   saved.meta.size = 7;
   transport.read.mockResolvedValueOnce(saved);
-  expect(await store.check(draft)).toEqual({ kind: "confirmed-save", disk: saved });
+  expect(await store.check(draft)).toEqual({ kind: "read", disk: saved, unconfirmedSave: true });
   expect(transport.read.mock.calls[0]![0]).toEqual({ ...target, path: "dir/new.ps1" });
-  expect(draft.path).toBe("dir/new.ps1");
-  expect(draft.unknownSave).toBeUndefined();
+  expect(draft.path).toBe("");
   expect(draft.state).toBe(edited);
-  expect(draft.baseText).toBe("sent");
+  expect(draft.baseText).toBe("");
   expect(isDirty(draft)).toBe(true);
-  expect(draft.format.bom).toBe(true);
-  expect(draft.bytes).toBe(Buffer.byteLength("\uFEFFsent later"));
   expect(transport.write).toHaveBeenCalledTimes(1);
-  expect(written).toEqual([{ ...target, path: "dir/new.ps1" }]);
-  transport.read.mockResolvedValueOnce(saved);
-  expect(await store.check(draft)).toEqual({ kind: "read", disk: saved, unconfirmedSave: false });
-  expect(written).toHaveLength(1);
-  transport.write.mockResolvedValueOnce({ path: draft.path, revision: "second" });
-  expect(await store.save(draft)).toEqual({ kind: "saved" });
-  expect(Buffer.from(transport.write.mock.lastCall![1])).toEqual(Buffer.from("\uFEFFsent later"));
+  expect(written).toEqual([]);
 });
 
 test.each(["edited", "external", "noedit"])(
@@ -481,32 +474,16 @@ test.each(["edited", "external", "noedit"])(
         await writeFile(file, "third party");
       }
 
-      expect(await store.save(draft)).toMatchObject({
-        kind: mode === "external" ? "conflict" : "saved",
-      });
+      const review = await store.check(draft);
 
-      function expectedFileContents(): string {
-        if (mode === "edited") {
-          return "base A B";
-        }
-
-        return mode === "external" ? "third party" : "base A";
-      }
-
-      expect(await readFile(file, "utf8")).toBe(expectedFileContents());
-
+      expect(review).toMatchObject({ kind: "read", unconfirmedSave: true });
+      expect(draft.revision).toBe(revision("base"));
+      expect(await store.save(draft)).toMatchObject({ kind: "conflict" });
+      expect(await readFile(file, "utf8")).toBe(mode === "external" ? "third party" : "base A");
       expect(draft.state!.doc.toString()).toBe(mode === "noedit" ? "base A" : "base A B");
-      expect(isDirty(draft)).toBe(mode === "external");
-      expect(published).toBe(mode === "edited" ? 2 : 1);
-      expect(transport.write).toHaveBeenCalledTimes(mode === "noedit" ? 1 : 2);
-      expect(transport.read).toHaveBeenCalledTimes(1);
-      if (mode === "edited") {
-        expect(transport.write.mock.lastCall![2]).toBe(revision("base A"));
-      }
-
-      if (mode === "external") {
-        expect(draft.error).toMatchObject({ code: "conflict" });
-      }
+      expect(isDirty(draft)).toBe(true);
+      expect(published).toBe(1);
+      expect(transport.write.mock.lastCall![2]).toBe(revision("base"));
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
@@ -533,61 +510,6 @@ test("a lost save-as reply does not make a repeated save check the other target"
   expect(transport.write.mock.lastCall![2]).toBe("a-base");
   expect(draft.path).toBe("a.txt");
 });
-
-test.each(["conflict", "unknown"])(
-  "a repeated save reports a later %s after adopting its own write",
-  async (failure) => {
-    const { store, draft } = await lostSave();
-
-    store.update(draft, draft.state!.update({ changes: { from: 6, insert: " B" } }).state);
-
-    transport.read.mockResolvedValueOnce(
-      diskText({ path: "a.txt", text: "base A", revision: "own" }),
-    );
-
-    const error = new ApiError(
-      failure === "conflict" ? "conflict" : "io_error",
-      failure === "conflict" ? "Third party changed the file" : "Another reply was lost",
-      failure === "conflict" ? "failed" : "unknown",
-    );
-
-    transport.write.mockRejectedValueOnce(error);
-
-    expect(await store.save(draft)).toEqual({
-      kind: failure === "conflict" ? "conflict" : "failed",
-      error,
-    });
-
-    expect(draft.error).toBe(error);
-    expect(isDirty(draft)).toBe(true);
-    expect(transport.write.mock.lastCall![2]).toBe("own");
-    expect(transport.write).toHaveBeenCalledTimes(2);
-    expect(transport.read).toHaveBeenCalledTimes(1);
-    if (failure === "unknown") {
-      expect(draft.unknownSave).toMatchObject({ target, raw: "base A B" });
-    }
-  },
-);
-
-test.each(["io_error", "not_found"] as const)(
-  "a repeated save whose check reports %s preserves the draft without writing",
-  async (code) => {
-    const { store, draft } = await lostSave();
-    const unknown = draft.unknownSave;
-    const error = new ApiError(code, "The saved target could not be read");
-
-    transport.read.mockRejectedValueOnce(error);
-    transport.write.mockResolvedValueOnce({ path: "a.txt", revision: "unexpected" });
-    const result = await store.save(draft);
-
-    expect(transport.write).toHaveBeenCalledTimes(1);
-    expect(result).toEqual({ kind: "failed", error });
-    expect(draft.error).toBe(error);
-    expect(draft.unknownSave).toBe(unknown);
-    expect(draft.state!.doc.toString()).toBe("base A");
-    expect(isDirty(draft)).toBe(true);
-  },
-);
 
 test.each([
   { kind: "create", path: "copy.txt" },
@@ -622,41 +544,24 @@ test("a repeated save whose first request never reached disk keeps the original 
   expect(isDirty(draft)).toBe(false);
 });
 
-test("closing a draft during a repeated save's check prevents another write", async () => {
-  const { store, draft } = await lostSave();
-  const read = deferred<DiskText>();
+test("a delayed save receipt advances the baseline while preserving later edits", async () => {
+  const { store, draft } = await opened();
 
-  transport.read.mockReturnValueOnce(read.promise);
-  const saving = store.save(draft);
-
-  store.close(draft);
-  read.resolve(diskText({ path: "a.txt", text: "base A", revision: "own" }));
-  expect(await saving).toEqual({ kind: "ignored" });
-  expect(transport.write).toHaveBeenCalledTimes(1);
-});
-
-test("a repeated save includes typing during its check and keeps typing during its write", async () => {
-  const { store, draft } = await lostSave();
-
-  store.update(draft, draft.state!.update({ changes: { from: 6, insert: " B" } }).state);
-  const read = deferred<DiskText>();
-
-  transport.read.mockReturnValueOnce(read.promise);
+  store.update(draft, draft.state!.update({ changes: { from: 4, insert: " sent" } }).state);
   const reply = deferred<{ path: string; revision: string }>();
 
   transport.write.mockReturnValueOnce(reply.promise);
   const saving = store.save(draft);
 
-  store.update(draft, draft.state!.update({ changes: { from: 8, insert: " C" } }).state);
-  read.resolve(diskText({ path: "a.txt", text: "base A", revision: "own" }));
-  await vi.waitFor(() => expect(transport.write).toHaveBeenCalledTimes(2));
-  expect(Buffer.from(transport.write.mock.lastCall![1]).toString()).toBe("base A B C");
-  expect(transport.write.mock.lastCall![2]).toBe("own");
-  store.update(draft, draft.state!.update({ changes: { from: 10, insert: " D" } }).state);
-  reply.resolve({ path: "a.txt", revision: "saved" });
+  store.update(
+    draft,
+    draft.state!.update({ changes: { from: draft.state!.doc.length, insert: " later" } }).state,
+  );
+  reply.resolve({ path: draft.path, revision: "saved" });
   expect(await saving).toEqual({ kind: "saved" });
-  expect(draft.baseText).toBe("base A B C");
-  expect(draft.state!.doc.toString()).toBe("base A B C D");
+  expect(draft.baseText).toBe("base sent");
+  expect(draft.revision).toBe("saved");
+  expect(draft.state!.doc.toString()).toBe("base sent later");
   expect(isDirty(draft)).toBe(true);
 });
 
@@ -680,31 +585,6 @@ test.each([6, 7])("a new Windows script counts its BOM against a %i-byte limit",
     expect(Buffer.from(transport.write.mock.lastCall![1])).toEqual(Buffer.from("\uFEFFsent"));
     expect(draft.bytes).toBe(7);
   }
-});
-
-test("confirming a Windows script keeps later edits that now exceed capacity", async () => {
-  const { store, draft } = untitled("windows");
-
-  store.observeDevices([{ id: "device", editorBytes: 7 } as Device]);
-  store.update(draft, draft.state!.update({ changes: { from: 0, insert: "sent" } }).state);
-  transport.write.mockRejectedValueOnce(new ApiError("io_error", "lost response", "unknown"));
-  await store.save(draft, { kind: "create", path: "new.ps1" });
-  const edited = draft.state!.update({ changes: { from: 4, insert: "++" } }).state;
-
-  store.update(draft, edited);
-  const saved = diskText({ path: "new.ps1", text: "sent", revision: "first" });
-
-  saved.raw = "\uFEFFsent";
-  saved.meta.bom = true;
-  saved.meta.size = 7;
-  transport.read.mockResolvedValueOnce(saved);
-  await store.check(draft);
-  expect(draft.state).toBe(edited);
-  expect(draft.bytes).toBe(9);
-  expect(store.canSave(draft)).toBe(false);
-  expect(store.acceptEdit(draft, 7)).toBe(true);
-  store.update(draft, edited.update({ changes: { from: 4, to: 6 } }).state);
-  expect(store.canSave(draft)).toBe(true);
 });
 
 test("a different disk version after an unknown first save can be overwritten with a BOM", async () => {
@@ -1073,9 +953,9 @@ test("save retains later typing and unknown save-as checks its submitted target"
     expect.any(AbortSignal),
   );
 
-  expect(draft.path).toBe("copy.txt");
-  expect(draft.resolvedPath).toBe("/workspace/copy.txt");
-  expect(isDirty(draft)).toBe(false);
+  expect(draft.path).toBe("a.txt");
+  expect(draft.revision).toBe("saved");
+  expect(isDirty(draft)).toBe(true);
 });
 
 test.each([
@@ -1193,14 +1073,14 @@ test.each([
       });
 
       await expect(
-        renameFile(store, { ...target, path: paths.from }, paths.to),
+        renameFile(store, { ...target, path: paths.from, version: "listed" }, paths.to),
       ).rejects.toMatchObject({ code: "busy" });
 
       expect(store.savingWithin("device", "workspace", paths.from)).toBe(true);
       expect(store.savingWithin("other", "workspace", paths.from)).toBe(false);
       release.resolve();
       expect(await saving).toEqual({ kind: "saved" });
-      await renameFile(store, { ...target, path: paths.from }, paths.to);
+      await renameFile(store, { ...target, path: paths.from, version: "listed" }, paths.to);
       await vi.waitFor(() => expect(draft.operation).toBeUndefined());
       expect(draft.path).toBe(paths.final);
       expect(draft.baseRaw).toBe("sent");
@@ -1316,7 +1196,7 @@ test("rename completion updates its original drafts without navigating a differe
     ),
   );
 
-  const renaming = renameFile(store, target, "b.txt");
+  const renaming = renameFile(store, { ...target, version: "listed" }, "b.txt");
   const otherView = { pathname: "/devices/other", search: "" };
 
   vi.stubGlobal("location", otherView);
@@ -1348,7 +1228,7 @@ test("late rename does not migrate a closed draft or a later instance at the sam
     ),
   );
 
-  const renaming = renameFile(store, target, "b.txt");
+  const renaming = renameFile(store, { ...target, version: "listed" }, "b.txt");
 
   store.close(draft);
 
@@ -1376,7 +1256,10 @@ test("failed rename keeps the original draft path", async () => {
     ),
   );
 
-  await expect(renameFile(store, target, "b.txt")).rejects.toMatchObject({ code: "conflict" });
+  await expect(renameFile(store, { ...target, version: "listed" }, "b.txt")).rejects.toMatchObject({
+    code: "conflict",
+  });
+
   expect(draft.path).toBe("a.txt");
 });
 
@@ -1407,7 +1290,7 @@ test("late rename does not capture another draft saved into the old source path"
     ),
   );
 
-  const renaming = renameFile(store, target, "b.txt");
+  const renaming = renameFile(store, { ...target, version: "listed" }, "b.txt");
 
   transport.write.mockResolvedValueOnce({ path: "a.txt", revision: "new-a", size: 5 });
   expect(await store.save(other, { kind: "create", path: "a.txt" })).toEqual({ kind: "saved" });
@@ -1461,8 +1344,8 @@ test.each(["saved", "checked"])(
 
     await store.rename("a.txt", "b.txt", change);
     expect(draft.path).toBe("b.txt");
-    expect(other.path).toBe("a.txt");
-    expect(other.revision).toBe("new-a");
+    expect(other.path).toBe(mode === "saved" ? "a.txt" : "c.txt");
+    expect(other.revision).toBe(mode === "saved" ? "new-a" : "c-base");
     expect(other.state).toBe(state);
   },
 );
@@ -1525,7 +1408,7 @@ test("moving an unknown save source keeps its original snapshot and the editor",
   await store.rename("a.txt", "b.txt", change);
   expect(draft.path).toBe("b.txt");
   expect(draft.revision).toBe("a-base");
-  expect(draft.unknownSave).toMatchObject({ target: { path: "a.txt" }, raw: "sent" });
+  expect(draft.unknownSave).toMatchObject({ path: "a.txt" });
   expect(draft.baseText).toBe("base");
   expect(draft.diskChanged).toBe(true);
   expect(draft.state).toBe(state);
@@ -1555,7 +1438,7 @@ test("moving an unknown save-as target neither follows nor probes it", async () 
   expect(transport.read).not.toHaveBeenCalled();
   expect(draft.path).toBe("a.txt");
   expect(draft.unknownSave).toBe(unknown);
-  expect(draft.unknownSave?.target.path).toBe("copy.txt");
+  expect(draft.unknownSave?.path).toBe("copy.txt");
 });
 
 test("a late rename interrupts a later save but retains its fixed unknown snapshot", async () => {
@@ -1563,7 +1446,7 @@ test("a late rename interrupts a later save but retains its fixed unknown snapsh
   const reply = deferred<Response>();
 
   vi.stubGlobal("fetch", () => reply.promise);
-  const renaming = renameFile(store, target, "b.txt");
+  const renaming = renameFile(store, { ...target, version: "listed" }, "b.txt");
 
   transport.write.mockImplementationOnce(
     (_target, _bytes, _revision, signal) =>
@@ -1587,11 +1470,11 @@ test("a late rename interrupts a later save but retains its fixed unknown snapsh
   expect(await saving).toEqual({ kind: "ignored" });
   await vi.waitFor(() => expect(draft.operation).toBeUndefined());
   expect(draft.path).toBe("b.txt");
-  expect(draft.unknownSave).toMatchObject({ target: { path: "copy.txt" }, raw: "base" });
+  expect(draft.unknownSave).toMatchObject({ path: "copy.txt" });
   expect(isDirty(draft)).toBe(true);
 });
 
-test("a same-path create-only unknown confirmation takes ownership before an old move reply", async () => {
+test("explicitly reloading a same-path create-only target takes ownership before an old move reply", async () => {
   const { store, draft } = await opened();
   const change = store.capture("device", "workspace", "a.txt");
 
@@ -1602,7 +1485,13 @@ test("a same-path create-only unknown confirmation takes ownership before an old
     diskText({ path: "a.txt", text: "base", revision: "recreated" }),
   );
 
-  await store.check(draft);
+  const checked = await store.check(draft);
+
+  if (checked.kind !== "read") {
+    throw new Error("Expected to read the recreated file");
+  }
+
+  store.replaceSource(draft, checked.disk);
   await store.rename("a.txt", "b.txt", change);
   expect(draft.path).toBe("a.txt");
   expect(draft.revision).toBe("recreated");
@@ -2178,7 +2067,7 @@ test("observations cannot confirm an unknown save or replace a file beyond editi
   );
 
   await readDraft(store, draft, new AbortController().signal);
-  expect(draft.unknownSave).toMatchObject({ target, raw: "base" });
+  expect(draft.unknownSave).toEqual(target);
   expect(draft.revision).toBe("a-base");
   expect(isDirty(draft)).toBe(true);
 
@@ -2186,8 +2075,14 @@ test("observations cannot confirm an unknown save or replace a file beyond editi
     diskText({ path: "a.txt", text: "base", revision: "published" }),
   );
 
-  await store.check(draft);
-  expect(draft.unknownSave).toBeUndefined();
+  const checked = await store.check(draft);
+
+  expect(draft.unknownSave).toEqual(target);
+  if (checked.kind !== "read") {
+    throw new Error("Expected the disk version");
+  }
+
+  store.replaceSource(draft, checked.disk);
 
   transport.read.mockResolvedValueOnce(
     diskText({ path: "a.txt", text: "x".repeat(1025), revision: "too-large" }),

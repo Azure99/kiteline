@@ -20,6 +20,10 @@ export function uploadTargetLabel({
 }
 
 export function unavailableEntryLabel(reason: NonNullable<Entry["unavailableReason"]>) {
+  if (reason === "unavailable_metadata") {
+    return i18n.t(($) => $.files.unavailableMetadata);
+  }
+
   return reason === "invalid_utf8"
     ? i18n.t(($) => $.files.nameEncoding)
     : i18n.t(($) => $.files.unsupportedReparsePoint);

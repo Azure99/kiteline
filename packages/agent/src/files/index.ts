@@ -1,6 +1,5 @@
 import { agentLimits } from "../limits.js";
-import { randomUUID } from "node:crypto";
-import { mkdir, open, unlink } from "node:fs/promises";
+import { open } from "node:fs/promises";
 import { join, posix } from "node:path";
 import {
   AppError,
@@ -8,11 +7,13 @@ import {
   type Entry,
   type FileListing,
   type FileInspection,
+  type FileSource,
 } from "@kiteline/shared/protocol";
 import type { Directories } from "./directories.js";
 import type { MetadataStore } from "../metadata.js";
-import { withPublicationLock } from "./publish.js";
+import { publishDirectory, rejectReservedTarget, withPublicationLock } from "./publish.js";
 import {
+  checkSourceVersion,
   entryInfo,
   entryName,
   locate,
@@ -23,6 +24,7 @@ import {
   versionOf,
 } from "./paths.js";
 import { renameEntry } from "./rename.js";
+import { publishNewFile, rejectOpenWrite } from "./temporary.js";
 
 export class Files {
   constructor(
@@ -38,7 +40,7 @@ export class Files {
     signal?: AbortSignal,
   ): Promise<FileListing> {
     const root = this.metadata.workspace(workspaceId).path;
-    const path = await logicalPath(root, input, false, signal);
+    const path = await logicalPath(root, input, { signal });
 
     const result = await this.directories.list(join(root, path), {
       entries: "relative",
@@ -61,11 +63,11 @@ export class Files {
     signal?: AbortSignal,
   ): Promise<FileInspection> {
     const root = this.metadata.workspace(workspaceId).path;
-    const path = await logicalPath(root, input, false, signal);
+    const path = await logicalPath(root, input, { signal });
     const target = await locate(root, path);
     const info = await entryInfo(target.absolute);
     const entry = await readEntry(target.parent, Buffer.from(target.name), path);
-    const targetVersion = versionOf(target.parent, target.name, info);
+    const targetVersion = versionOf(target, info);
 
     if (!suggestCopyName) {
       return { entry, targetVersion };
@@ -112,30 +114,17 @@ export class Files {
     }
 
     return withPublicationLock(async () => {
-      path = await logicalPath(root, path, true, signal);
+      path = await logicalPath(root, path, { newLeaf: true, signal });
       const target = await locate(root, path);
 
       signal?.throwIfAborted();
       if (kind === "directory") {
-        await mkdir(target.absolute);
+        await publishDirectory(target.absolute);
       } else if (process.platform === "win32") {
         // Windows exclusive open can follow a dangling link; publish the directory entry instead.
-        const temporary = join(target.parent, `.kiteline-create-${randomUUID()}.tmp`);
-        const file = await open(temporary, "wx");
-
-        try {
-          await file.close();
-          await renameEntry(temporary, target.absolute, { replace: false });
-        } catch (error) {
-          await unlink(temporary).catch((cleanupError: unknown) => {
-            if ((cleanupError as NodeJS.ErrnoException).code !== "ENOENT") {
-              console.error("File creation cleanup:", temporary, cleanupError);
-            }
-          });
-
-          throw error;
-        }
+        await publishNewFile(target.absolute, { content: "" });
       } else {
+        rejectReservedTarget(target.absolute);
         const file = await open(target.absolute, "wx");
 
         try {
@@ -160,17 +149,24 @@ export class Files {
     }, signal).finally(() => this.notifyWritten(workspaceId));
   }
 
-  rename(workspaceId: string, input: string, newName: string, signal?: AbortSignal) {
+  rename(
+    workspaceId: string,
+    { path, version }: FileSource,
+    newName: string,
+    signal?: AbortSignal,
+  ) {
     const root = this.metadata.workspace(workspaceId).path;
-    const path = relativePath(input);
     const name = entryName(newName);
 
     return withPublicationLock(async () => {
-      const actual = await logicalPath(root, path, false, signal);
+      const actual = await logicalPath(root, path, { signal });
       const source = await locate(root, actual);
       const info = await entryInfo(source.absolute);
 
       await protectRoot(root, path, info);
+      checkSourceVersion(source, info, version);
+      rejectOpenWrite(info);
+
       const to = posix.join(posix.dirname(actual), name);
 
       if (actual === to) {

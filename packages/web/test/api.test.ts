@@ -101,7 +101,10 @@ test("HTTP failure categories keep connection reads separate from unknown writes
     });
 
     await expect(
-      rpc("lost", "files.delete", { workspaceId: "w", paths: ["file"] }),
+      rpc("lost", "files.delete", {
+        workspaceId: "w",
+        items: [{ path: "file", version: "listed" }],
+      }),
     ).rejects.toMatchObject({
       outcome: "unknown",
       category: "connection",
@@ -118,7 +121,7 @@ test("HTTP failure categories keep connection reads separate from unknown writes
     }
 
     await expect(
-      rpc("d", "files.delete", { workspaceId: "w", paths: ["file"] }),
+      rpc("d", "files.delete", { workspaceId: "w", items: [{ path: "file", version: "listed" }] }),
     ).rejects.toMatchObject({
       outcome: "partial",
       details: reply.error.details,

@@ -9,8 +9,9 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { Agent } from "../src/agent.js";
 import { privateDirectory } from "../src/config.js";
 import { testConfig } from "./support/config.js";
+import { listFileSource } from "./support/file-source.js";
 import { ScheduledTasks } from "../src/tasks/index.js";
-import { TemporaryFiles } from "../src/files/temporary.js";
+import { StagedFile } from "../src/files/temporary.js";
 import { Directories } from "../src/files/directories.js";
 import { Repositories } from "../src/git/repos.js";
 import { TerminalChannels } from "../src/terminal/channels.js";
@@ -151,7 +152,6 @@ test("agent shutdown waits for cancelled bulk cleanup and its completion notific
   });
 
   const changed = vi.spyOn(agent.watches, "notifyWritten").mockImplementation(() => {});
-  const temporaryClose = vi.spyOn(TemporaryFiles.prototype, "close");
 
   const cacheClose = [
     vi.spyOn(Directories.prototype, "close"),
@@ -166,34 +166,27 @@ test("agent shutdown waits for cancelled bulk cleanup and its completion notific
     resume = resolve;
   });
 
-  const create = TemporaryFiles.prototype.create;
+  const dispose = StagedFile.prototype.dispose;
 
-  const held = vi.spyOn(TemporaryFiles.prototype, "create").mockImplementationOnce(async function (
-    this: TemporaryFiles,
-    ...args
+  const held = vi.spyOn(StagedFile.prototype, "dispose").mockImplementationOnce(async function (
+    this: StagedFile,
   ) {
-    const file = await create.apply(this, args);
-    const dispose = file.dispose.bind(file);
-
-    file.dispose = async () => {
-      controller.abort(new AppError("cancelled", "Cancelled after publication"));
-      await gate;
-      await dispose();
-    };
-
-    return file;
+    controller.abort(new AppError("cancelled", "Cancelled after publication"));
+    await gate;
+    await dispose.call(this);
   });
 
   try {
     const workspace = await agent.metadata.add(root);
+    const source = await listFileSource(agent, workspace.id, "source");
 
     const response = agent.dispatch(
       "files.copy",
       {
         workspaceId: workspace.id,
         items: [
-          { path: "source", targetPath: "published", collision: "error" },
-          { path: "source", targetPath: "pending", collision: "error" },
+          { source, targetPath: "published", collision: "error" },
+          { source, targetPath: "pending", collision: "error" },
         ],
       },
       controller.signal,
@@ -220,14 +213,12 @@ test("agent shutdown waits for cancelled bulk cleanup and its completion notific
 
     await Promise.resolve();
     expect(closed).toBe(false);
-    expect(temporaryClose).not.toHaveBeenCalled();
     for (const close of cacheClose) {
       expect(close).not.toHaveBeenCalled();
     }
 
     resume();
     await closing;
-    expect(temporaryClose).toHaveBeenCalledOnce();
     for (const close of cacheClose) {
       expect(close).toHaveBeenCalledOnce();
     }
@@ -240,7 +231,6 @@ test("agent shutdown waits for cancelled bulk cleanup and its completion notific
     await agent.close();
     held.mockRestore();
     changed.mockRestore();
-    temporaryClose.mockRestore();
     for (const close of cacheClose) {
       close.mockRestore();
     }
@@ -322,7 +312,6 @@ test("shutdown settles every cleanup phase and owns cleanup after socket termina
   });
 
   const watches = vi.spyOn(agent.watches, "close");
-  const temporary = vi.spyOn(TemporaryFiles.prototype, "close");
   const logged = vi.spyOn(console, "error").mockImplementation(() => {});
 
   try {
@@ -349,7 +338,6 @@ test("shutdown settles every cleanup phase and owns cleanup after socket termina
     await expect.poll(() => files.mock.calls.length).toBe(1);
     expect(terminal).toHaveBeenCalledOnce();
     expect(http).toHaveBeenCalledOnce();
-    expect(temporary).not.toHaveBeenCalled();
     expect(directories).not.toHaveBeenCalled();
     expect(repos).not.toHaveBeenCalled();
     expect(watches).not.toHaveBeenCalled();
@@ -357,7 +345,6 @@ test("shutdown settles every cleanup phase and owns cleanup after socket termina
 
     releaseChannels();
     await expect.poll(() => repos.mock.calls.length).toBe(1);
-    expect(temporary).toHaveBeenCalledOnce();
     expect(directories).toHaveBeenCalledOnce();
     expect(watches).toHaveBeenCalledOnce();
     expect(finished).toBe(false);
@@ -377,7 +364,7 @@ test("shutdown settles every cleanup phase and owns cleanup after socket termina
       expect.arrayContaining([terminalFailure, httpFailure, directoryFailure]),
     );
 
-    for (const close of [terminal, http, files, temporary, directories, repos, watches]) {
+    for (const close of [terminal, http, files, directories, repos, watches]) {
       expect(close).toHaveBeenCalledOnce();
     }
 
@@ -386,7 +373,7 @@ test("shutdown settles every cleanup phase and owns cleanup after socket termina
     releaseChannels();
     releaseCaches();
     await agent.close().catch(() => {});
-    for (const spy of [terminal, http, files, temporary, directories, repos, watches, logged]) {
+    for (const spy of [terminal, http, files, directories, repos, watches, logged]) {
       spy.mockRestore();
     }
 
@@ -434,7 +421,6 @@ test("control disconnect reports cleanup failures without stopping local owners"
 
   const sessionClose = vi.spyOn(agent.sessions, "close");
   const taskClose = vi.spyOn(agent.schedules, "close");
-  const temporary = vi.spyOn(TemporaryFiles.prototype, "close");
   const logged = vi.spyOn(console, "error").mockImplementation(() => {});
   let release!: () => void;
 
@@ -490,7 +476,6 @@ test("control disconnect reports cleanup failures without stopping local owners"
 
     expect(sessionClose).not.toHaveBeenCalled();
     expect(taskClose).not.toHaveBeenCalled();
-    expect(temporary).not.toHaveBeenCalled();
     expect(await localRequest(agent.config, "sessions.list")).toEqual({ sessions: [] });
 
     await localRequest(agent.config, "tasks.create", {
@@ -510,16 +495,7 @@ test("control disconnect reports cleanup failures without stopping local owners"
   } finally {
     release();
     await agent.close();
-    for (const spy of [
-      http,
-      files,
-      directories,
-      sessionClose,
-      taskClose,
-      temporary,
-      logged,
-      observed,
-    ]) {
+    for (const spy of [http, files, directories, sessionClose, taskClose, logged, observed]) {
       spy.mockRestore();
     }
 

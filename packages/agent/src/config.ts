@@ -12,7 +12,6 @@ export const stateFiles = {
   metadata: "agent.json",
   connection: "connection.json",
   config: "config.json",
-  temporaryFiles: "temporary-files.json",
   tasks: "tasks",
 } as const;
 

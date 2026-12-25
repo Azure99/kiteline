@@ -132,9 +132,9 @@ agent 用设备令牌连接 `/api/agent/control`，握手期限 30 秒。重连�
 
 ### JSON 状态
 
-agent 的 JSON 状态（`agent.json`、`connection.json`、`temporary-files.json`、定时任务记录，以及 Linux 和 macOS 的安装记录）先以独占方式写入同目录的临时文件（`atomicJson()`，`packages/shared/src/node/files.ts`；临时文件名为 `<文件>.<UUID>.tmp`），再以重命名替换，读者只会看到完整的旧内容或新内容。写入后不调用 fsync，不保证断电后的持久性。
+agent 的 JSON 状态（`agent.json`、`connection.json`、定时任务记录，以及 Linux 和 macOS 的安装记录）先以独占方式写入同目录的临时文件（`atomicJson()`，`packages/shared/src/node/files.ts`；临时文件名为 `<文件>.<UUID>.tmp`），再以重命名替换，读者只会看到完整的旧内容或新内容。写入后不调用 fsync，不保证断电后的持久性。
 
-读取时，`agent.json`、`connection.json`、`config.json`、定时任务记录和安装记录为空文件、损坏的 JSON 或不支持的结构时，agent 报告错误并保留原文件。`temporary-files.json` 例外：读取失败时只记录日志并按空登记处理，下一次创建临时文件时被改写（见[临时文件](files.md#保存)）。
+读取时，`agent.json`、`connection.json`、`config.json`、定时任务记录和安装记录为空文件、损坏的 JSON 或不支持的结构时，agent 报告错误并保留原文件。
 
 ## check 与 doctor
 

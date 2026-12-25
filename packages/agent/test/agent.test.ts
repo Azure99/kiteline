@@ -8,6 +8,7 @@ import { createServer as createHttpServer } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { join } from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
+import { listFileSource } from "./support/file-source.js";
 import { Agent } from "../src/agent.js";
 import { privateDirectory } from "../src/config.js";
 import { testConfig } from "./support/config.js";
@@ -736,6 +737,8 @@ test("copy, move and delete outlive the RPC timeout and still cancel while publi
 
     peer.send(JSON.stringify({ type: "welcome", connectionId: "test", serverVersion: appVersion }));
 
+    const original = await listFileSource(agent, workspace.id, "source");
+
     const copy = (id: string) =>
       peer.send(
         JSON.stringify({
@@ -744,27 +747,25 @@ test("copy, move and delete outlive the RPC timeout and still cancel while publi
           method: "files.copy",
           params: {
             workspaceId: workspace.id,
-            items: [{ path: "source", targetPath: id, collision: "error" }],
+            items: [{ source: original, targetPath: id, collision: "error" }],
           },
         }),
       );
 
     const operations = [
-      {
-        method: "files.copy",
-        params: { items: [{ path: "source", targetPath: "waited-copy", collision: "error" }] },
-        path: "waited-copy",
-      },
-      {
-        method: "files.move",
-        params: { items: [{ path: "waited-copy", targetPath: "waited-move", collision: "error" }] },
-        path: "waited-move",
-      },
-      { method: "files.delete", params: { paths: ["waited-move"] }, path: "waited-move" },
+      { method: "files.copy", from: "source", path: "waited-copy" },
+      { method: "files.move", from: "waited-copy", path: "waited-move" },
+      { method: "files.delete", from: "waited-move", path: "waited-move" },
     ];
 
     for (const operation of operations) {
       const id = operation.method;
+      const source = await listFileSource(agent, workspace.id, operation.from);
+
+      const items =
+        id === "files.delete"
+          ? [source]
+          : [{ source, targetPath: operation.path, collision: "error" }];
 
       await hold();
 
@@ -773,15 +774,11 @@ test("copy, move and delete outlive the RPC timeout and still cancel while publi
           type: "rpc.request",
           id,
           method: operation.method,
-          params: { workspaceId: workspace.id, ...operation.params },
+          params: { workspaceId: workspace.id, items },
         }),
       );
 
-      const signal = () =>
-        signalFor(
-          operation.method.slice("files.".length),
-          operation.params.items ?? operation.params.paths,
-        );
+      const signal = () => signalFor(operation.method.slice("files.".length), items);
 
       await expect.poll(signal).toBeDefined();
       await new Promise((resolve) => setTimeout(resolve, 200));
@@ -813,7 +810,7 @@ test("copy, move and delete outlive the RPC timeout and still cancel while publi
     copy("cancelled");
 
     const copySignal = (targetPath: string) =>
-      signalFor("copy", [{ path: "source", targetPath, collision: "error" }]);
+      signalFor("copy", [{ source: original, targetPath, collision: "error" }]);
 
     await expect.poll(() => copySignal("cancelled")).toBeDefined();
     peer.send(JSON.stringify({ type: "rpc.cancel", id: "cancelled" }));

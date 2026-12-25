@@ -35,7 +35,7 @@ function open(store: DraftStore, path: string) {
 }
 
 function item(path: string, targetPath = `moved/${path}`): CopyItem {
-  return { path, targetPath, collision: "error" };
+  return { source: { path, version: "listed" }, targetPath, collision: "error" };
 }
 
 beforeEach(() => {
@@ -105,7 +105,7 @@ test("move checks replacement targets but leaves other destinations and workspac
       outcome: "succeeded",
       result: {
         items: request.params.items.map((item: CopyItem) => ({
-          path: item.path,
+          path: item.source.path,
           targetPath: item.targetPath,
           outcome: "succeeded",
         })),
@@ -118,7 +118,7 @@ test("move checks replacement targets but leaves other destinations and workspac
 
   for (const path of ["source/a.txt", "source", "destination/copy.txt", "destination"]) {
     const replacement: CopyItem = {
-      path: "unrelated.txt",
+      source: item("unrelated.txt").source,
       targetPath: path,
       collision: "replace",
       expectedTargetVersion: "confirmed",
@@ -143,7 +143,7 @@ test("move checks replacement targets but leaves other destinations and workspac
   for (const { scope, items } of allowed) {
     expect(await operateFiles(store, scope, "move", items, request)).toEqual({
       items: items.map((item) => ({
-        path: item.path,
+        path: item.source.path,
         targetPath: item.targetPath,
         outcome: "succeeded",
       })),
@@ -179,7 +179,7 @@ test("move fixes the submitted batch and drafts, preserving the editor before di
   const items = [item("dir", "moved")];
   const running = operateFiles(store, target, "move", items, { id: "move", signal: abort.signal });
 
-  items[0]!.path = "different";
+  items[0]!.source.path = "different";
   items[0]!.targetPath = "elsewhere";
   items.push(item("extra"));
   const later = open(store, "dir/later.txt");
@@ -263,7 +263,7 @@ test.each(["move", "delete"] as const)(
     await vi.waitFor(() => expect(draft.operation).toBeUndefined());
     expect(draft.path).toBe(kind === "move" ? "moved/a.txt" : "a.txt");
     expect(draft.missing).toBe(kind === "delete");
-    expect(draft.unknownSave).toMatchObject({ target: { path: "copy.txt" }, raw: "base" });
+    expect(draft.unknownSave).toMatchObject({ path: "copy.txt" });
     expect(isDirty(draft)).toBe(true);
   },
 );
@@ -440,7 +440,7 @@ test.each([
       if (request.method === "files.delete") {
         expect(request.params).toEqual({
           workspaceId: target.workspaceId,
-          paths: ["a.txt", "b.txt"],
+          items: [item("a.txt").source, item("b.txt").source],
         });
 
         return Response.json({ id: request.id, outcome, error });

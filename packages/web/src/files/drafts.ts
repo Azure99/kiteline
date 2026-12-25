@@ -20,12 +20,6 @@ type DraftNotice =
   | "deletedDraft"
   | "missingDraft";
 
-interface SaveSnapshot {
-  target: FileTarget;
-  raw: string;
-  replacesSource: boolean;
-}
-
 type SaveTarget =
   | { kind: "create"; path: string }
   | { kind: "overwrite"; path: string; revision: string };
@@ -35,7 +29,6 @@ type SaveResult = { kind: "ignored" | "saved" } | { kind: "conflict" | "failed";
 type CheckResult =
   | { kind: "ignored" }
   | { kind: "read"; disk: DiskText; unconfirmedSave: boolean }
-  | { kind: "confirmed-save"; disk: DiskText }
   | { kind: "failed"; error: unknown };
 
 export interface DraftRequest {
@@ -64,12 +57,12 @@ export interface Draft extends FileTarget {
   };
   operation?: { request: DraftRequest } & (
     | { kind: "checking" }
-    | { kind: "saving"; snapshot: SaveSnapshot }
+    | { kind: "saving"; target: FileTarget }
   );
   error?: unknown; // Explicit operation failure, retained for the user's next action.
   observationError?: unknown; // Post-move source check failure; does not replace an operation error.
   notice?: DraftNotice;
-  unknownSave?: SaveSnapshot; // Unconfirmed publication checked against its original target.
+  unknownSave?: FileTarget; // Unconfirmed publication checked against its original target.
   missing?: boolean;
   diskChanged?: boolean;
   diskActivity: number; // Invalidates background reads when a foreground operation changes disk facts.
@@ -244,7 +237,7 @@ export class DraftStore {
         draft.deviceId === deviceId &&
         draft.workspaceId === workspaceId &&
         draft.operation?.kind === "saving" &&
-        (isWithin(draft.path, path) || isWithin(draft.operation.snapshot.target.path, path)),
+        (isWithin(draft.path, path) || isWithin(draft.operation.target.path, path)),
     );
   }
 
@@ -477,22 +470,6 @@ export class DraftStore {
     const finishReads = readController.beginWrite(deviceFilesResource(draft.deviceId));
 
     try {
-      if (!target && draft.unknownSave?.target.path === draft.path) {
-        const checked = await this.check(draft);
-
-        if (checked.kind === "ignored" || checked.kind === "failed") {
-          return checked;
-        }
-
-        if (checked.kind === "confirmed-save" && !isDirty(draft)) {
-          return { kind: "saved" };
-        }
-
-        if (!this.canSave(draft) || !this.has(draft)) {
-          return { kind: "ignored" };
-        }
-      }
-
       target ??=
         draft.path && draft.revision !== undefined
           ? { kind: "overwrite", path: draft.path, revision: draft.revision }
@@ -527,13 +504,14 @@ export class DraftStore {
       const raw = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
       const request = new AbortController();
 
-      const pending: SaveSnapshot = {
-        target: { deviceId: draft.deviceId, workspaceId: draft.workspaceId, path },
-        raw,
-        replacesSource: path === draft.path && target.kind === "overwrite",
+      const pending: FileTarget = {
+        deviceId: draft.deviceId,
+        workspaceId: draft.workspaceId,
+        path,
       };
+      const replacesSource = path === draft.path && target.kind === "overwrite";
 
-      draft.operation = { kind: "saving", request, snapshot: pending };
+      draft.operation = { kind: "saving", request, target: pending };
       draft.error = undefined;
       this.changed();
       try {
@@ -543,7 +521,7 @@ export class DraftStore {
           target.kind === "overwrite" ? target.revision : undefined,
           request.signal,
           (path) => {
-            pending.target.path = path;
+            pending.path = path;
           },
         );
 
@@ -565,7 +543,7 @@ export class DraftStore {
           raw,
           format: { ...format, mixedLineEndings: false },
           revision: saved.revision,
-          replacesSource: pending.replacesSource,
+          replacesSource,
         });
 
         return { kind: "saved" };
@@ -637,43 +615,28 @@ export class DraftStore {
     }
   }
 
-  async check(draft: Draft): Promise<CheckResult> {
+  async check(
+    draft: Draft,
+    target: FileTarget | undefined = draft.unknownSave,
+  ): Promise<CheckResult> {
     if (draft.operation || !this.has(draft)) {
       return { kind: "ignored" };
     }
 
     draft.diskActivity++;
     const path = draft.path;
-    const unknown = draft.unknownSave;
     const request = new AbortController();
 
     draft.operation = { kind: "checking", request };
     this.changed();
     try {
-      const disk = await readText(unknown?.target ?? { ...draft }, request.signal);
+      const disk = await readText(target ?? { ...draft }, request.signal);
 
       if (!this.has(draft) || draft.operation?.request !== request || draft.path !== path) {
         return { kind: "ignored" };
       }
 
-      if (unknown && disk.raw === unknown.raw) {
-        this.updateSavedBaseline(draft, {
-          path: disk.target.path,
-          text: disk.text,
-          raw: disk.raw,
-          format: disk.meta as TextFormat,
-          revision: disk.meta.revision,
-          replacesSource: unknown.replacesSource,
-        });
-
-        draft.resolvedPath = disk.meta.resolvedPath;
-        draft.error = undefined;
-        emit("kiteline:file-written", disk.target);
-
-        return { kind: "confirmed-save", disk };
-      }
-
-      return { kind: "read", disk, unconfirmedSave: unknown !== undefined };
+      return { kind: "read", disk, unconfirmedSave: draft.unknownSave !== undefined };
     } catch (error) {
       if (!this.has(draft) || draft.operation?.request !== request || draft.path !== path) {
         return { kind: "ignored" };
@@ -888,7 +851,7 @@ export class DraftStore {
     const operation = draft.operation;
 
     if (operation?.kind === "saving") {
-      draft.unknownSave = operation.snapshot;
+      draft.unknownSave = operation.target;
     }
 
     operation?.request.abort();
