@@ -306,7 +306,7 @@ sudo systemctl start kiteline-server
 
 ## Upgrade the server
 
-Read the [target version's release notes](https://github.com/Azure99/kiteline/releases) first, checking changes to deployment files, environment variables and configuration, and any manual steps. Upgrade the server before the agents. A [backup](#backup-and-restore) is recommended first. Stopping or restarting the server does not affect terminals or scheduled tasks on devices. Agents with a matching version reconnect automatically when the server returns.
+Upgrade the server before the agents. A [backup](#backup-and-restore) is recommended first. Stopping or restarting the server does not affect terminals or scheduled tasks on devices. Agents with a matching version reconnect automatically when the server returns.
 
 For Docker, run the following in the deployment directory to upgrade to the latest stable release. If `.env` or your shell environment sets `KITELINE_VERSION`, remove that override or change it to the target version first. The `curl` command replaces `compose.yaml`. If you customized it, download to `compose.yaml.new` instead (`curl -fsSL -o compose.yaml.new …`), merge your settings, then replace the original file before starting.
 

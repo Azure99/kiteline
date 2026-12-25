@@ -306,7 +306,7 @@ sudo systemctl start kiteline-server
 
 ## 升级 server
 
-先阅读[目标版本的 Release 说明](https://github.com/Azure99/kiteline/releases)，核对部署文件、环境变量、配置的变化和需要的手工步骤。先升级 server，再升级各设备的 agent；升级前建议先[备份](#备份与恢复)。停止和重启 server 不影响设备上的终端和定时任务；server 恢复后，版本相同的 agent 自动重新连接。
+先升级 server，再升级各设备的 agent；升级前建议先[备份](#备份与恢复)。停止和重启 server 不影响设备上的终端和定时任务；server 恢复后，版本相同的 agent 自动重新连接。
 
 Docker 部署在部署目录中执行下面的命令，升级到最新正式版。如果 `.env` 或 Shell 环境中设置了 `KITELINE_VERSION`，先删除这个覆盖或将其改为目标版本。`curl` 会替换 `compose.yaml`；如果修改过该文件，先下载到 `compose.yaml.new`（`curl -fsSL -o compose.yaml.new …`），合并自定义设置后替换原文件，再启动。
 

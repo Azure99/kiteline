@@ -50,4 +50,6 @@ Most changes need no documentation change. Before adding a sentence, decide wher
 
 State each fact once and link to it; [the reference](docs/guide/reference.md) owns commands, environment variables, limits, and file locations. Say what the software does not do only when the reader would otherwise act wrongly. Keep license notices and source attribution.
 
+Describe only the current version. Leave changelogs, release notes, migration notes and comparisons with older behavior to Git history.
+
 When a change makes existing text wrong, fix it; when it makes text unnecessary, delete it. Keep each guide aligned with its `.en.md` counterpart. The web app links to guide headings (search `docs/guide/` in `packages/web/src/`); update those links when renaming a heading or moving a section.
