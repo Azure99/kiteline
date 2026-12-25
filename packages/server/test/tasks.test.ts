@@ -258,7 +258,7 @@ test("startup storage faults replace active summaries without exposing local dia
       .toBe("active");
 
     await agent.close();
-    const path = join(config.dataDir, "tasks", "LOCAL_ONLY_SENTINEL.json");
+    const path = join(config.dataDir, "tasks", "bad-file.json");
 
     await writeFile(path, "invalid JSON with LOCAL_ONLY_SENTINEL");
     agent = new Agent(config, { ...f.identity, server: f.origin });
@@ -270,7 +270,7 @@ test("startup storage faults replace active summaries without exposing local dia
 
     await expect
       .poll(async () => (await f.summaries())[0])
-      .toMatchObject({ snapshot: { revision: 0, storageError: true, items: [] } });
+      .toMatchObject({ snapshot: { revision: 0, storageError: "bad-file.json", items: [] } });
 
     const reply = await f.rpc("tasks.get", { taskId: "good" });
 
@@ -378,7 +378,6 @@ test("summary DWORD results, ownership, revision and nested whitelist are indepe
       id: "task",
       name: "Task",
       state: "active",
-      reviewRunId: "review",
       nextRunAt: null,
       onceStatus: "consumed",
       currentRun,
@@ -448,7 +447,7 @@ test("summary DWORD results, ownership, revision and nested whitelist are indepe
       JSON.stringify({
         type: "tasks.snapshot",
         revision: 0,
-        storageError: true,
+        storageError: "bad-file.json",
         items: snapshot.items,
         diagnostic: "LOCAL_ONLY_SENTINEL",
       }),
@@ -456,7 +455,7 @@ test("summary DWORD results, ownership, revision and nested whitelist are indepe
 
     await expect
       .poll(async () => (await f.summaries())[0]?.snapshot)
-      .toEqual({ revision: 0, storageError: true, items: [] });
+      .toEqual({ revision: 0, storageError: "bad-file.json", items: [] });
   } finally {
     for (const socket of sockets) {
       socket.terminate();
@@ -487,18 +486,18 @@ test("task summary envelopes and nested runs retain their object boundaries", ()
     expect.objectContaining({ code: "invalid_argument" }),
   );
 
-  expect(() => projectTaskSnapshot({ ...snapshot, items: null, storageError: true })).toThrow(
-    expect.objectContaining({ code: "invalid_argument" }),
-  );
+  expect(() =>
+    projectTaskSnapshot({ ...snapshot, items: null, storageError: "bad-file.json" }),
+  ).toThrow(expect.objectContaining({ code: "invalid_argument" }));
 
   expect(projectTaskSnapshot(snapshot)).toEqual(snapshot);
 
   expect(
     projectTaskSnapshot({
       revision: 0,
-      storageError: false,
+      storageError: "bad-file.json",
       items: [null, { ...item, currentRun: [] }],
       diagnostic: "LOCAL_ONLY_SENTINEL",
     }),
-  ).toEqual({ revision: 0, storageError: true, items: [] });
+  ).toEqual({ revision: 0, storageError: "bad-file.json", items: [] });
 });

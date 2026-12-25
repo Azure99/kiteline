@@ -24,6 +24,7 @@ import {
   type FileProgress,
   type RpcResult,
   type RpcMethod,
+  type TaskSnapshot,
 } from "@kiteline/shared/protocol";
 import type { AgentConfig, Identity } from "./config.js";
 import { MetadataStore } from "./metadata.js";
@@ -142,6 +143,7 @@ export class Agent {
   private readonly inflight = new Set<Promise<unknown>>();
   socket?: WebSocket;
   private connectionId?: string;
+  private sendingTasks?: WebSocket;
   private serverVersion?: string;
   private connectionError?: string;
   private reconnect?: NodeJS.Timeout;
@@ -158,11 +160,7 @@ export class Agent {
       this.sendEvent({ type: "metadata.snapshot", snapshot }),
     );
 
-    this.schedules = new ScheduledTasks(config, (snapshot) => {
-      if (this.connectionId) {
-        this.sendEvent({ type: "tasks.snapshot", ...snapshot });
-      }
-    });
+    this.schedules = new ScheduledTasks(config, (snapshot) => this.sendTaskSnapshot(snapshot));
 
     this.repos = new Repositories(this.metadata, this.cursorBudget, () =>
       this.watches.syncSubscriptions(),
@@ -305,6 +303,33 @@ export class Agent {
     }
   }
 
+  private sendTaskSnapshot(snapshot: TaskSnapshot): void {
+    const socket = this.socket;
+
+    if (!socket || !this.connectionId || this.sendingTasks === socket) {
+      return;
+    }
+
+    // A newer snapshot supersedes all changes made while the socket is draining.
+    const status = this.send({ type: "tasks.snapshot", ...snapshot }, () => {
+      if (this.sendingTasks !== socket) {
+        return;
+      }
+
+      this.sendingTasks = undefined;
+
+      if (this.socket === socket && this.schedules.snapshotRevision !== snapshot.revision) {
+        this.sendTaskSnapshot(this.schedules.snapshot());
+      }
+    });
+
+    if (status === "sent") {
+      this.sendingTasks = socket;
+    } else if (status === "too_large") {
+      console.error("Control message dropped (tasks.snapshot): size limit exceeded");
+    }
+  }
+
   private connect() {
     if (this.stopped) {
       return;
@@ -413,7 +438,7 @@ export class Agent {
       this.connectionId = string(message.connectionId);
       this.connectionError = undefined;
       this.delay = reconnectBaseDelayMs;
-      this.sendEvent({ type: "tasks.snapshot", ...this.schedules.snapshot() });
+      this.sendTaskSnapshot(this.schedules.snapshot());
     } else if (message.type === "channel.open") {
       if (message.connectionId !== this.connectionId) {
         throw new AppError("conflict", "Stale control connection");

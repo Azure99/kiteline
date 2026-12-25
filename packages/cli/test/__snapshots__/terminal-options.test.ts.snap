@@ -162,8 +162,7 @@ Commands:
   schedule run           run TASK_ID [--run-id ID]
   schedule pause         pause TASK_ID
   schedule resume        resume TASK_ID
-  schedule acknowledge   acknowledge TASK_ID --run-id RUN_ID
-  schedule delete        delete TASK_ID [--yes] [--acknowledge-run RUN_ID]
+  schedule delete        delete TASK_ID [--yes]
   schedule runs          runs TASK_ID [--offset N]
   schedule status        status RUN_ID
   schedule stop          stop RUN_ID

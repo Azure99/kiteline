@@ -4,31 +4,33 @@ export const taskTextLimits = {
 } as const;
 export const taskOutputReadBytes = 32 * 1024;
 
-type TaskValues = {
-  state: "active" | "paused";
-  runState:
-    | "starting"
-    | "running"
-    | "stopping"
-    | "succeeded"
-    | "failed"
-    | "stopped"
-    | "skipped"
-    | "unknown";
-  trigger: "scheduled" | "manual";
-  onceStatus: "pending" | "consumed" | "missed";
-  reasonCode:
-    | "missed"
-    | "overlap"
-    | "capacity"
-    | "start_failed"
-    | "exit_nonzero"
-    | "requested_stop"
-    | "agent_stop"
-    | "unconfirmed";
-};
+export const taskValues = {
+  state: ["active", "paused"],
+  runState: [
+    "starting",
+    "running",
+    "stopping",
+    "succeeded",
+    "failed",
+    "stopped",
+    "skipped",
+    "unknown",
+  ],
+  trigger: ["scheduled", "manual"],
+  onceStatus: ["pending", "consumed", "missed"],
+  reasonCode: [
+    "missed",
+    "overlap",
+    "capacity",
+    "start_failed",
+    "exit_nonzero",
+    "requested_stop",
+    "agent_stop",
+    "unconfirmed",
+  ],
+} as const;
 
-type TaskValue<K extends keyof TaskValues> = TaskValues[K];
+type TaskValue<K extends keyof typeof taskValues> = (typeof taskValues)[K][number];
 
 export type TaskSchedule = { kind: "cron"; expression: string } | { kind: "once"; at: string };
 
@@ -60,7 +62,6 @@ export interface ScheduledTask extends Required<ScheduledTaskInput> {
   id: string;
   revision: number;
   state: TaskValue<"state">;
-  reviewRunId?: string;
   nextRunAt: string | null;
   onceStatus?: TaskValue<"onceStatus">;
 }
@@ -90,7 +91,6 @@ export interface ScheduledTaskSummary {
   id: string;
   name: string;
   state: ScheduledTask["state"];
-  reviewRunId?: string;
   nextRunAt: string | null;
   onceStatus?: ScheduledTask["onceStatus"];
   currentRun?: TaskRunSummary;
@@ -99,7 +99,7 @@ export interface ScheduledTaskSummary {
 
 export interface TaskSnapshot {
   revision: number;
-  storageError?: true;
+  storageError?: string;
   items: ScheduledTaskSummary[];
 }
 
@@ -152,13 +152,13 @@ export function taskRunSummary(run: TaskRunSummary): TaskRunSummary {
 }
 
 export function taskSummary(task: ScheduledTaskSummary): ScheduledTaskSummary {
-  const { id, name, state, reviewRunId, nextRunAt, onceStatus, currentRun, latestRun } = task;
+  const { id, name, state, nextRunAt, onceStatus, currentRun, latestRun } = task;
 
   return {
     id,
     name,
     state,
-    reviewRunId,
+
     nextRunAt,
     onceStatus,
     currentRun: currentRun === undefined ? undefined : taskRunSummary(currentRun),

@@ -141,18 +141,9 @@ export async function diagnose(
   const schedules = runtime.schedules;
   const scheduleErrors = [schedules.loadError, ...schedules.failures].filter(Boolean).join("; ");
 
-  const scheduleDetail: string = `ready=${!schedules.loadError}; tasks=${schedules.tasks}; active=${schedules.active}; needs_review=${schedules.needsReview}${scheduleErrors ? `; ${scheduleErrors}` : ""}`;
-  let scheduleStatus: Item["status"];
+  const scheduleDetail: string = `ready=${!schedules.loadError}; tasks=${schedules.tasks}; active=${schedules.active}${scheduleErrors ? `; ${scheduleErrors}` : ""}`;
 
-  if (scheduleErrors) {
-    scheduleStatus = "error";
-  } else if (schedules.needsReview) {
-    scheduleStatus = "warn";
-  } else {
-    scheduleStatus = "ok";
-  }
-
-  add("Scheduled Tasks", scheduleDetail, scheduleStatus);
+  add("Scheduled Tasks", scheduleDetail, scheduleErrors ? "error" : "ok");
 
   for (const session of runtime.sessions) {
     add(

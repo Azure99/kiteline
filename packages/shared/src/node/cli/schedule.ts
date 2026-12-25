@@ -64,13 +64,9 @@ const scheduleDefinitions = {
     syntax: "resume TASK_ID",
     options: {},
   },
-  acknowledge: {
-    syntax: "acknowledge TASK_ID --run-id RUN_ID",
-    options: { "run-id": { type: "string" } },
-  },
   delete: {
-    syntax: "delete TASK_ID [--yes] [--acknowledge-run RUN_ID]",
-    options: { yes: { type: "boolean" }, "acknowledge-run": { type: "string" } },
+    syntax: "delete TASK_ID [--yes]",
+    options: { yes: { type: "boolean" } },
   },
   runs: {
     syntax: "runs TASK_ID [--offset N]",
@@ -126,7 +122,8 @@ offset. Missed occurrences are skipped, not replayed. The default saved timezone
 the device timezone; it does not follow your browser or override the command's TZ.
 The default cwd is the agent user's HOME. --cwd must be an existing absolute directory.
 The configured Shell runs non-interactively with stdin closed, inheriting the agent's
-environment, credentials and PATH (not this CLI's environment or cwd).
+environment, credentials and PATH. The command receives KITELINE_TASK_ID and
+KITELINE_TASK_REVISION from the accepted task.
 Linux/macOS use SHELL -c COMMAND. Windows uses PowerShell with
 -NoProfile -NonInteractive -Command COMMAND.
 There is no PTY, interactive approval, automatic retry or default runtime limit.
@@ -142,12 +139,11 @@ Windows terminates the Job immediately. Poll status until it ends.
 Keep commands in the foreground. Normal agent stop stops in-flight runs;
 saved definitions and results remain. Stop the agent before upgrading;
 upgrades refuse an installation still in use.
-After an abnormal restart, unknown runs require review: reviewRunId blocks both
-automatic and manual runs. acknowledge --run-id confirms the displayed ID and keeps
-the task paused. Then use ordinary resume to enable its schedule.
-delete removes a task and retained results, not files created by its command. Stop
-active runs first; unresolved unknown runs also require --acknowledge-run. --yes
-is required without an interactive terminal.
+Interrupted runs become unknown on restart. They free their slots and the next
+schedule runs normally. The previous command might still be running. Paused tasks
+stay paused. Inspect the results before starting another run by hand.
+delete removes a task and retained results. Stop active runs first. Files created by
+the command remain. Use --yes without an interactive terminal.
 
 Results: list and runs return bounded pages with offset/total; use --offset for more.
 status includes the command's exitCode/signal. output --limit accepts 4 to ${taskOutputReadBytes} bytes.
@@ -176,9 +172,8 @@ Examples (create examples below use Linux/macOS syntax):
   kiteline-agent schedule runs TASK_ID --json
   kiteline-agent schedule pause TASK_ID --json
   kiteline-agent schedule stop MY_RUN_ID --json
-  kiteline-agent schedule acknowledge TASK_ID --run-id UNKNOWN_RUN_ID --json
   kiteline-agent schedule resume TASK_ID --json
-  kiteline-agent schedule delete TASK_ID --yes --acknowledge-run UNKNOWN_RUN_ID --json
+  kiteline-agent schedule delete TASK_ID --yes --json
 `;
 }
 
@@ -381,24 +376,6 @@ export function parseSchedulePlan(args: string[]): SchedulePlan {
       };
     }
 
-    case "acknowledge": {
-      const { values, positionals } = parse(scheduleDefinitions.acknowledge, 1);
-      const runId = values["run-id"];
-
-      if (!runId) {
-        throw new Error("--run-id is required");
-      }
-
-      const taskId = positionals[0]!;
-
-      return {
-        taskId,
-        runId,
-        verification: commandLine("local", ["schedule", "show", taskId]),
-        execute: (request) => request("tasks.acknowledge", { taskId, runId }),
-      };
-    }
-
     case "delete": {
       const { values, positionals } = parse(scheduleDefinitions.delete, 1);
       const taskId = positionals[0]!;
@@ -407,8 +384,7 @@ export function parseSchedulePlan(args: string[]): SchedulePlan {
         taskId,
         verification: commandLine("local", ["schedule", "show", taskId]),
         confirmId: values.yes ? undefined : taskId,
-        execute: (request) =>
-          request("tasks.delete", { taskId, acknowledgeRunId: values["acknowledge-run"] }),
+        execute: (request) => request("tasks.delete", { taskId }),
       };
     }
 

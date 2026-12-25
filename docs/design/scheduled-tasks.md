@@ -8,9 +8,9 @@
 
 ### 任务
 
-任务字段见 `packages/shared/src/protocol/tasks.ts` 的 `ScheduledTask`。创建时省略 `cwd` 则保存项目用户的 HOME，省略 `timezone` 则保存 agent 进程的时区。修订号从 1 开始；没有待核查运行时不带 `reviewRunId`。暂停、待核查、单次计划已消耗或已错过时，`nextRunAt` 为 `null`。单次计划的状态变化见[调度](#调度)。
+任务字段见 `packages/shared/src/protocol/tasks.ts` 的 `ScheduledTask`。创建时省略 `cwd` 则保存项目用户的 HOME，省略 `timezone` 则保存 agent 进程的时区。修订号从 1 开始。暂停、单次计划已消耗或已错过时，`nextRunAt` 为 `null`。单次计划的状态变化见[调度](#调度)。
 
-修改定义、暂停、恢复、确认核查，以及 agent 启动时把未结束运行标为待核查，都会使 `revision` 加 1；运行的开始、结束和输出增长不改变它。`tasks.update` 必须携带 `expectedRevision`，与当前值不同时返回 `conflict`，定义保持不变。
+修改定义、暂停或恢复都会使 `revision` 加 1；运行的开始、结束和输出增长不改变它。`tasks.update` 必须携带 `expectedRevision`，与当前值不同时返回 `conflict`，定义保持不变。
 
 创建和修改时，agent 用 `realpath` 解析 `cwd` 并确认它是目录；`cwd` 与原值相同时跳过检查，所以只改其他字段时目录可以暂时不可达。执行时目录不可达，这次运行以 `start_failed` 失败，agent 不改用其他目录。
 
@@ -46,19 +46,19 @@ ID 直接用作文件名，因此唯一性按 ASCII 大小写不敏感判断：�
 - **计算下一次。** `nextOccurrence()` 返回严格晚于 `max(当前时间, lastScheduledAt)` 的第一个发生点。`lastScheduledAt` 记录最近处理过的计划时刻并持久保存，系统时钟回拨后不会再次接纳已处理的时刻。预览（`tasks.preview`）、创建校验和实际定时使用同一个函数。
 - **定时器。** 过时的回调不能启动命令，早于计划时刻触发时重新等待。
 - **不补跑。** agent 启动或任务恢复时从当前时间向后计算，停机期间错过的周期时刻不逐条记录。
-- **单次计划状态。** 定时触发后 `onceStatus` 变为 `consumed`，因重叠或名额不足而跳过时也是如此；因超时而跳过时变为 `missed`。单次时刻在暂停期间或 agent 停机期间过去时，agent 在下一次加载、修改、暂停、恢复或确认核查时把它标为 `missed`，并补记一条 `skipped`/`missed` 运行。手动运行不改变 `onceStatus`。修改计划（或修改周期计划的时区）会清除 `lastScheduledAt`，单次计划回到 `pending`。
+- **单次计划状态。** 定时触发后 `onceStatus` 变为 `consumed`，因重叠或名额不足而跳过时也是如此；因超时而跳过时变为 `missed`。单次时刻在暂停期间或 agent 停机期间过去时，agent 在下一次加载、修改、暂停或恢复时把它标为 `missed`，并补记一条 `skipped`/`missed` 运行。手动运行不改变 `onceStatus`。修改计划（或修改周期计划的时区）会清除 `lastScheduledAt`，单次计划回到 `pending`。
 
 ## 接纳与并发
 
 所有改变任务状态的操作在 `ScheduledTasks` 的同一个串行队列中执行。手动接纳不推进计划或重设定时器，已到期的定时回调仍按原发生点处理。接纳必须保持以下边界：
 
-- 待核查任务不能接纳新运行，返回 `busy` 并带 `reviewRunId`；重复运行 ID 返回 `conflict`。运行名额包括正在执行的进程、进行中记录和待核查运行，同一 ID 只计一次。
-- 同一任务不重叠，设备容量不足时不启动。手动运行因此返回 `busy`，不写记录；定时触发则保存 `skipped` 及原因，超出迟到容差也按跳过处理，并继续计算下次时刻。
+- 只有本进程管理的运行占设备名额。重复运行 ID 返回 `conflict`。
+- 已知同一任务仍在运行或设备容量不足时不启动。手动运行因此返回 `busy`，不写记录；定时触发则保存 `skipped` 及原因，超出迟到容差也按跳过处理，并继续计算下次时刻。
 - 启动前完成[记录留存](#记录留存)整理并持久保存 `starting` 记录，保存失败则不启动命令。命令启动失败时保存 `failed`/`start_failed`。启动后保存失败时，RPC 返回 `unknown`，因为命令可能已经运行；调用方可用 `result` 中的 `taskId` 和 `runId` 查询结果。
 
 不排队：重叠或名额不足的运行要么跳过，要么返回 `busy`，不会等待，也不会让已有运行让位。
 
-`tasks.run` 和 `runs.stop` 成功只表示请求已被接纳，命令结果要通过 `runs.get` 查询。接纳之后，运行与发起请求的连接无关：取消 RPC、关闭网页、CLI 退出、server 断开或设备被删除，都不影响已接纳的运行和设备本地的定时。取消 RPC 只在操作还没开始执行时生效。
+`tasks.run` 和 `runs.stop` 成功只表示请求已被接纳，命令结果要通过 `runs.get` 查询。接纳之后，运行与发起请求的连接无关：取消 RPC、关闭网页、CLI 退出、server 断开或设备被删除，都不影响已接纳的运行和设备本地的定时。手动运行在排队时和写入 `starting` 前检查取消。开始写入后，即使调用方在写入期间断开，接纳记录一旦发布，agent 仍继续启动命令。
 
 删除有进行中运行的任务返回 `busy`；任务数量达到 `tasksPerDevice` 时创建返回 `limit_exceeded`。调低 `tasksPerDevice` 只限制新建，已有任务照常管理。
 
@@ -86,24 +86,17 @@ ID 直接用作文件名，因此唯一性按 ASCII 大小写不敏感判断：�
 | `<runId>.stdout` | 这次运行的标准输出，权限 0600                              |
 | `<runId>.stderr` | 这次运行的标准错误，权限 0600                              |
 
-JSON 按 [JSON 状态](agent-lifecycle.md#目录与权限)的规则原子写入（`atomicJson()`）。输出文件以独占方式创建，只由这次运行写入。同一数据目录只运行一个 agent 实例。
+任务 JSON 通过 [原子替换](agent-lifecycle.md#json-状态)发布，改名前刷写文件。为避免命令已经执行而接纳记录还未落盘，Linux 和 macOS 在启动命令前还要同步目录。Windows 未同步目录。输出文件以独占方式创建，只由这次运行写入。同一数据目录只运行一个 agent 实例。
 
 **启动加载。** agent 在开放任务 RPC 和设置定时器之前完成以下步骤：
 
-1. 读取全部 `*.json`。读取全部输出文件的实际大小。
-2. 在保存或删除任何文件之前，规范化每个任务：输出字节数按实际文件大小重算（文件变小时标记 `truncated`）；处于 `starting`、`running` 或 `stopping` 的运行记为 `unknown`/`unconfirmed`，任务设为 `paused`，`reviewRunId` 设为这次运行的 ID；处理过期的单次计划；计算 `nextRunAt`。
-3. 保存规范化后的记录，整理历史，删除残留的 `.tmp` 文件和不属于任何记录的输出文件，然后设置定时器。
+1. 读取并验证全部计划、运行记录和输出文件的归属，统计实际字节数。历史参数只需可展示，现行计划即使暂停也要能计算。
+2. 在保存或删除任何文件之前，规范化每个任务：输出字节数按实际文件大小重算（文件变小时标记 `truncated`）；处于 `starting`、`running` 或 `stopping` 的运行记为 `unknown`/`unconfirmed`。处理过期的单次计划，根据当前时间和已处理的时刻重新计算 `nextRunAt`，这个派生值不写入任务文件。
+3. 只写回发生变化的记录，整理历史，删除残留的 `.tmp` 文件和不属于任何记录的输出文件，然后设置定时器。
 
-第 1、2 步出现任何错误时，整个任务子系统停用：所有任务 RPC（包括读取和预览）返回 `io_error`，消息固定为 `Scheduled task storage is unavailable`；摘要报告 `storageError`；磁盘上的文件保持原样；agent 的其他功能照常运行。详细原因在 agent 日志和 `kiteline-agent doctor` 中。修复后重启 agent 才会重新加载。
+第 1、2 步出现任何错误时，整个任务子系统停用：所有任务 RPC（包括读取和预览）返回 `io_error`，消息固定为 `Scheduled task storage is unavailable`；摘要用 `storageError` 标出出错的文件或目录名；磁盘上的文件保持原样；agent 的其他功能照常运行。详细原因在 agent 日志和 `kiteline-agent doctor` 中。修复后需要重启 agent 才会重新加载，重启会结束该设备上的全部终端和正在运行的定时任务。
 
-**核查。** agent 不根据旧 PID 查找或结束进程，异常退出前启动的命令可能仍在运行，所以未结束的运行一律记为 `unknown`，由拥有者核查。`reviewRunId` 存在期间：
-
-- 定时不触发，手动运行返回 `busy`，`tasks.resume` 返回 `conflict`；
-- `tasks.acknowledge` 必须携带等于当前 `reviewRunId` 的 `runId`，否则返回 `conflict`（details 带当前值）；成功后清除 `reviewRunId`，任务保持 `paused`，之后用 `tasks.resume` 恢复计划；
-- `tasks.delete` 必须携带 `acknowledgeRunId` 且等于当前 `reviewRunId`；
-- 这条运行记录保持 `unknown`，占用一个运行名额，不会因留存整理被删除。
-
-操作步骤见 [agent 重启后的核查](../guide/scheduled-tasks.md#agent-重启后的核查)。
+**中断。** 加载计划时保留原有暂停状态。旧 PID 可能被复用，agent 不据此认定旧命令仍在运行或尝试结束它。无法确认的命令可能与下次执行重叠，详见[重启后的核查](../guide/scheduled-tasks.md#agent-重启后的核查)。
 
 **保存失败。** 运行结果、跳过记录等已经确定的事实保存失败时，agent 保留内存中的结果并照常发布摘要，在 `kiteline-agent doctor` 中报告未保存的任务，下一次成功保存该任务时一并写入。这类失败不阻止后续的修改、接纳和留存整理。agent 停止时仍有未保存的事实，停止过程以错误结束。输出写入失败记入 `output.error`，不改变命令的退出结果。
 
@@ -111,8 +104,8 @@ JSON 按 [JSON 状态](agent-lifecycle.md#目录与权限)的规则原子写入�
 
 留存、输出容量及并发由 agent 配置文件的 `limits` 控制，配置项与数值见[限额](../guide/reference.md#限额)。这里说明调整和回收的后果。
 
-- **按任务整理。** 运行结束、接纳新运行、修改、暂停、恢复和确认核查之后，agent 只保留该任务最新的 `taskHistoryRuns` 条已结束运行，更早的记录连同输出文件一起删除。进行中的运行和 `reviewRunId` 对应的运行不计入、不删除。
-- **跨任务腾空间。** 启动新运行前，agent 可能按接纳时间从旧到新删除各任务（含本任务）的已结束运行及其输出，只删除不在核查中的记录。目标是为新运行在单次和全设备输出上限内腾出空间；如果全部可删除的输出仍不能达到目标，则一条也不删，新运行的输出可能被截断，甚至一字节也写不进去。
+- **按任务整理。** 运行结束、接纳新运行、修改、暂停和恢复之后，agent 只保留该任务最新的 `taskHistoryRuns` 条已结束运行，更早的记录连同输出文件一起删除。进行中的运行不计入、不删除。同一任务因重叠产生的跳过记录排在当前运行之后，让当前运行的最终结果优先保留。
+- **跨任务腾空间。** 启动新运行前，agent 可能按接纳时间从旧到新删除各任务（含本任务）的已结束运行及其输出。目标是为新运行在单次和全设备输出上限内腾出空间；如果全部可删除的输出仍不能达到目标，则一条也不删，新运行的输出可能被截断，甚至一字节也写不进去。
 - **调低上限。** 新的上限只约束之后的写入，agent 不截短已有输出文件。
 - **残留输出。** 删除运行时先改写 JSON 记录，再删除输出文件。没删掉的输出文件继续计入合计用量，并继续占用它的运行 ID，直到下一次接纳前清理成功。删除任务时输出文件删除失败，结果为 `partial`，`result` 为 `{removed:true}`。
 
@@ -124,9 +117,9 @@ JSON 按 [JSON 状态](agent-lifecycle.md#目录与权限)的规则原子写入�
 
 server 在设备当前控制连接的内存中保留任务摘要，供在线列表读取和通知网页刷新。连接关闭或替换后丢弃摘要，不保存离线副本。
 
-- **发送。** agent 在每次收到 `welcome` 后，以及连接期间每次任务状态变化后，发送 `tasks.snapshot`。摘要的 `revision` 是 agent 内存中的计数器，每次变化加 1，agent 重启后从 0 开始。输出增长不产生摘要。
+- **发送。** agent 在每次收到 `welcome` 后，以及连接期间每次任务状态变化后，发送 `tasks.snapshot`。每条连接同时只写一份摘要，写完后如有变化，直接发送最新一份。摘要的 `revision` 是 agent 内存中的计数器，每次变化加 1，agent 重启后从 0 开始。输出增长不产生摘要。
 - **内容。** 摘要类型见 `packages/shared/src/protocol/tasks.ts` 的 `ScheduledTaskSummary` 与 `TaskRunSummary`。命令、工作目录、诊断文本和输出不在其中。
-- **接收。** server 用 `projectTaskSnapshot()`（`packages/server/src/task-summary.ts`）投影允许的字段，带 `storageError` 时保存错误标记和空列表。server 只接受设备当前控制连接发来的摘要：每条连接的第一份摘要整体替换已有摘要，之后只接受 `revision` 更大的摘要。
+- **接收。** server 用 `projectTaskSnapshot()`（`packages/server/src/task-summary.ts`）投影允许的字段，带 `storageError` 时保存出错的文件或目录名和空列表。server 只接受设备当前控制连接发来的摘要：每条连接的第一份摘要整体替换已有摘要，之后只接受 `revision` 更大的摘要。
 - **通知。** 接受新摘要后，向有该设备权限的网页事件连接发送 `tasks.changed`，网页收到后重新读取。
 - **读取。** `GET /api/tasks` 只返回有权访问、当前在线且已经报告摘要的设备，可按设备筛选；类型见 `DeviceTaskSummary`。存储故障以 `storageError` 返回，不当作空任务。
 - **详细数据。** 定义、运行列表和输出只通过设备 RPC 读取，经 server 内存转发，不写入 SQLite 或设备快照。

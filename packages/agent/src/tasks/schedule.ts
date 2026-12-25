@@ -5,6 +5,8 @@ import { devicePath, realPath } from "../files/paths.js";
 import { windowsNative } from "@kiteline/shared/windows/native";
 import {
   AppError,
+  checkUnicode,
+  integer,
   record,
   string,
   taskTextLimits,
@@ -22,6 +24,10 @@ export function checkFileId(value: unknown, name = "taskId") {
   return id;
 }
 
+export function checkTaskRevision(value: unknown, field = "revision"): number {
+  return integer(value, field, 1, Number.MAX_SAFE_INTEGER);
+}
+
 function text(value: unknown, name: string, bytes: number) {
   const result = string(value, name, bytes);
 
@@ -32,11 +38,12 @@ function text(value: unknown, name: string, bytes: number) {
   return result;
 }
 
-export function checkTimezone(value?: unknown) {
-  const zone =
-    value === undefined
-      ? Intl.DateTimeFormat().resolvedOptions().timeZone
-      : string(value, "timezone", 128);
+function defaultTimezone(): string {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone;
+}
+
+export function checkTimezone(value: unknown): string {
+  const zone = string(value, "timezone", 128);
 
   if (/^[+-]/.test(zone)) {
     throw new AppError("invalid_argument", "Use an IANA timezone, not a fixed offset");
@@ -69,15 +76,19 @@ export function checkSchedule(value: unknown): TaskSchedule {
       at,
     );
 
+    const instant = new Date(at);
+    const utcYear = instant.getUTCFullYear();
+    const fourDigitYear = utcYear >= 0 && utcYear <= 9999;
+
     if (
       !match ||
-      !Number.isFinite(Date.parse(at)) ||
+      !fourDigitYear ||
       new Date(match[1] + "Z").toISOString().slice(0, 19) !== match[1]
     ) {
       throw new AppError("invalid_argument", "Use an ISO timestamp with a timezone offset");
     }
 
-    return { kind: "once", at: new Date(at).toISOString() };
+    return { kind: "once", at: instant.toISOString() };
   }
 
   throw new AppError("invalid_argument", "Unknown schedule kind");
@@ -150,7 +161,7 @@ export function nextOccurrence(schedule: TaskSchedule, timezone: string, after: 
   }
 }
 
-export function previewSchedule(input: unknown, timezone?: unknown) {
+export function previewSchedule(input: unknown, timezone: unknown = defaultTimezone()) {
   const schedule = checkSchedule(input);
   const zone = checkTimezone(timezone);
   const nextRunAts: string[] = [];
@@ -178,22 +189,23 @@ function readDefaultTaskWorkingDirectory(): string {
   return process.platform === "win32" ? windowsNative().identity().home : homedir();
 }
 
-function taskFields(value: unknown): Required<ScheduledTaskInput> {
-  const input = record(value);
+export function checkTaskFields(input: Record<string, unknown>): Required<ScheduledTaskInput> {
   const name = text(input.name, "name", taskTextLimits.nameBytes);
   const command = text(input.command, "command", taskTextLimits.commandBytes);
+
+  checkUnicode(command, "Command");
+
   const schedule = checkSchedule(input.schedule);
   const timezone = checkTimezone(input.timezone);
-
-  const cwd: string = devicePath(
-    input.cwd === undefined ? readDefaultTaskWorkingDirectory() : input.cwd,
-  );
+  const cwd = devicePath(input.cwd);
 
   return { name, command, schedule, timezone, cwd };
 }
 
 export async function checkTaskInput(value: unknown, previousCwd?: string) {
-  const fields = taskFields(value);
+  const input = record(value);
+  const { cwd = readDefaultTaskWorkingDirectory(), timezone = defaultTimezone() } = input;
+  const fields = checkTaskFields({ ...input, cwd, timezone });
 
   if (fields.cwd === previousCwd) {
     return fields;

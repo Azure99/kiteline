@@ -533,12 +533,12 @@ export function asError(error: unknown): KitelineError {
   };
 }
 
-function checkPathUnicode(value: string) {
+export function checkUnicode(value: string, field: string): void {
   for (const character of value) {
     const codePoint = character.codePointAt(0)!;
 
     if (codePoint >= 0xd800 && codePoint <= 0xdfff) {
-      throw new AppError("invalid_argument", "Path or name must contain valid Unicode");
+      throw new AppError("invalid_argument", `${field} must contain valid Unicode`);
     }
   }
 }
@@ -550,7 +550,7 @@ export function checkEntryName(value: unknown, os: AgentEnvironment["os"] | unde
     throw new AppError("invalid_argument", "Enter a single file or directory name");
   }
 
-  checkPathUnicode(name);
+  checkUnicode(name, "Path or name");
   if (os === "windows") {
     windowsName(name);
   }
@@ -574,7 +574,7 @@ function windowsName(value: string) {
 export function absolutePath(value: unknown, os: AgentEnvironment["os"]) {
   const path = string(value, "absolute path");
 
-  checkPathUnicode(path);
+  checkUnicode(path, "Path or name");
   if (os !== "windows") {
     if (!path.startsWith("/")) {
       throw new AppError("invalid_argument", "An absolute directory path is required");

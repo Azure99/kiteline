@@ -2,7 +2,7 @@ import { useRead } from "../lib/use-read";
 import { useDeviceDisplayStates } from "../devices/use-device-connection-status";
 import { useEffect, useRef, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, ChevronRight, Pause, Pencil, Play, RefreshCw, Trash2 } from "lucide-react";
+import { ChevronRight, Pause, Pencil, Play, RefreshCw, Trash2 } from "lucide-react";
 import type { ScheduledTask, TaskRunSummary } from "@kiteline/shared/protocol";
 import { ApiError, rpc } from "../lib/api";
 import { newId } from "../lib/id";
@@ -12,24 +12,6 @@ import { ErrorNotice } from "../components/error-notice";
 import { taskTime } from "./form";
 import { taskResource } from "./read-resource";
 import { TaskHistory, type TaskHistoryResult } from "./task-history";
-
-type TaskStateAction = "acknowledge" | "pause" | "resume";
-
-function taskStateAction(task: ScheduledTask): TaskStateAction {
-  if (task.reviewRunId) {
-    return "acknowledge";
-  }
-
-  return task.state === "active" ? "pause" : "resume";
-}
-
-function taskStateIcon(action: TaskStateAction): ReactElement {
-  if (action === "acknowledge") {
-    return <Check />;
-  }
-
-  return action === "pause" ? <Pause /> : <Play />;
-}
 
 export function runStateClass(run: TaskRunSummary): string | undefined {
   if (run.state === "failed") {
@@ -107,30 +89,17 @@ export function TaskDetail({
     void refresh();
   }
 
-  function taskStateLabel(action: TaskStateAction): string {
-    if (action === "acknowledge") {
-      return t(($) => $.schedules.confirmReview);
-    }
-
-    return t(($) => $.schedules[action]);
-  }
-
-  async function act(kind: "run" | "pause" | "resume" | "acknowledge" | "delete"): Promise<void> {
+  async function act(kind: "run" | "pause" | "resume" | "delete"): Promise<void> {
     if (!task || busy || !online) {
       return;
     }
 
-    const confirmation = [
-      kind === "delete" ? t(($) => $.schedules.deleteConfirm, { name: task.name }) : "",
-      (kind === "delete" || kind === "acknowledge") && task.reviewRunId
-        ? t(($) => $.schedules.acknowledge, { id: task.reviewRunId })
-        : "",
-    ]
-      .filter(Boolean)
-      .join("\n");
+    if (kind === "delete") {
+      const confirmation = t(($) => $.schedules.deleteConfirm, { name: task.name });
 
-    if (confirmation && !window.confirm(confirmation)) {
-      return;
+      if (!window.confirm(confirmation)) {
+        return;
+      }
     }
 
     const runId = kind === "run" ? newId() : undefined;
@@ -148,10 +117,8 @@ export function TaskDetail({
         await rpc(deviceId, "tasks.pause", { taskId });
       } else if (kind === "resume") {
         await rpc(deviceId, "tasks.resume", { taskId });
-      } else if (kind === "acknowledge" && task.reviewRunId) {
-        await rpc(deviceId, "tasks.acknowledge", { taskId, runId: task.reviewRunId });
       } else if (kind === "delete") {
-        await rpc(deviceId, "tasks.delete", { taskId, acknowledgeRunId: task.reviewRunId });
+        await rpc(deviceId, "tasks.delete", { taskId });
         if (alive.current) {
           onDelete();
         }
@@ -166,6 +133,8 @@ export function TaskDetail({
       void finish();
     }
   }
+
+  const stateAction = task?.state === "active" ? "pause" : "resume";
 
   return (
     <div className="scroll-area min-h-0 flex-1 space-y-4 overflow-auto p-4">
@@ -194,25 +163,20 @@ export function TaskDetail({
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="min-w-0 flex-1 break-words text-base font-semibold">{task.name}</h2>
             <span className="text-xs text-muted-foreground">
-              {task.reviewRunId
-                ? t(($) => $.schedules.reviewRequired)
-                : t(($) => $.schedules[`state_${task.state}`])}
+              {t(($) => $.schedules[`state_${task.state}`])}
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-1">
-            <Button
-              disabled={!online || busy || !!uncertainRun || !!task.reviewRunId}
-              onClick={() => void act("run")}
-            >
+            <Button disabled={!online || busy || !!uncertainRun} onClick={() => void act("run")}>
               <Play />
               {t(($) => $.schedules.run)}
             </Button>
             <IconButton
               disabled={!online || busy}
-              label={taskStateLabel(taskStateAction(task))}
-              onClick={() => void act(taskStateAction(task))}
+              label={t(($) => $.schedules[stateAction])}
+              onClick={() => void act(stateAction)}
             >
-              {taskStateIcon(taskStateAction(task))}
+              {stateAction === "pause" ? <Pause /> : <Play />}
             </IconButton>
             <IconButton
               disabled={!online || busy}
@@ -229,17 +193,6 @@ export function TaskDetail({
               <Trash2 />
             </IconButton>
           </div>
-          {task.reviewRunId && (
-            <p role="status" className="text-sm text-destructive">
-              {t(($) => $.schedules.pendingReview)}{" "}
-              <button
-                className="break-all underline"
-                onClick={() => task.reviewRunId && onRun(task.reviewRunId)}
-              >
-                {task.reviewRunId}
-              </button>
-            </p>
-          )}
           {!!actionError && (
             <div role="alert" className="break-words text-sm text-destructive">
               <ErrorNotice error={actionError} />

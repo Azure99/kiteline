@@ -284,7 +284,7 @@ agent 数据目录中的 `agent.json`、`connection.json` 和 `tasks/` 由 agent
 | 项目                     | 值                           | 配置                   |
 | ------------------------ | ---------------------------- | ---------------------- |
 | 每台设备的任务数         | 100                          | `tasksPerDevice`       |
-| 每台设备同时运行         | 4，待核查的运行也占名额      | `taskRunsPerDevice`    |
+| 每台设备同时运行         | 4                            | `taskRunsPerDevice`    |
 | 每个任务保留的已结束记录 | 20，含已跳过的记录           | `taskHistoryRuns`      |
 | 每次运行的输出           | 1 MiB，stdout 与 stderr 合计 | `taskOutputBytes`      |
 | 设备上保留的输出总量     | 128 MiB                      | `taskOutputTotalBytes` |
@@ -425,7 +425,7 @@ agent 正在运行时，`kiteline-agent doctor` 会显示 server 连接状态和
 | 本机读取命令报 `failed [offline]`                                                                                                   | 本机 agent 连接不可用，可能未运行或用户、运行目录不一致                         | 核对用户和[目录](#agent-环境变量)，未运行时启动 agent；输出含义见[终端与工作区](#终端与工作区) |
 | `Device channel limit reached`                                                                                                      | 该设备上同时打开的终端显示、文件传输和开发服务请求达到上限                      | 关闭不用的终端显示和页面                                                                       |
 | agent 异常退出后留下终端会话                                                                                                        | agent 被强制结束或崩溃时不清理终端会话                                          | 见[清理遗留的终端会话](#清理遗留的终端会话)                                                    |
-| “此设备的任务存储不可用。”                                                                                                          | agent 无法读取 `tasks/` 中的文件                                                | 见 [agent 重启后的核查](scheduled-tasks.md#agent-重启后的核查)                                 |
+| “此设备已停止调度。”                                                                                                                | agent 无法读取 `tasks/` 中的文件                                                | 见 [agent 重启后的核查](scheduled-tasks.md#agent-重启后的核查)                                 |
 
 ### 清理遗留的终端会话
 

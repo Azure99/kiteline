@@ -6,7 +6,10 @@ const signal = new AbortController().signal;
 
 await tasks.load();
 await tasks.create("crash", input, signal);
-await tasks.setPaused("crash", paused, signal);
+if (paused) {
+  await tasks.setState("crash", "paused", signal);
+}
+
 const run = await tasks.start("crash", "unknown", signal);
 
 console.log(JSON.stringify(run));

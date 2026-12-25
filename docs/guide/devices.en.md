@@ -43,7 +43,7 @@ The command downloads the agent release matching the server, verifies SHA-256, a
 
 If the device still appears as registered after binding, check whether the setup command is still running. You can add a workspace once the device is online.
 
-Press Ctrl-C to stop a foreground agent. Closing the terminal also requests shutdown on Linux and macOS. The agent tries to end its terminal sessions and active scheduled-task runs. On Windows, closing the PowerShell window directly or signing out forces the agent to exit without cleanup. [Review active runs at the next startup](scheduled-tasks.en.md#review-after-an-agent-restart). If cleanup fails or is skipped, check for [leftover terminal sessions](reference.en.md#clean-up-leftover-terminal-sessions).
+Press Ctrl-C to stop a foreground agent. Closing the terminal also requests shutdown on Linux and macOS. The agent tries to end its terminal sessions and active scheduled-task runs. On Windows, closing the PowerShell window directly or signing out forces the agent to exit without cleanup. [Unfinished runs become unknown at startup](scheduled-tasks.en.md#review-after-an-agent-restart). If cleanup fails or is skipped, check for [leftover terminal sessions](reference.en.md#clean-up-leftover-terminal-sessions).
 
 To start again later, no rebinding is needed. Run as the project user:
 

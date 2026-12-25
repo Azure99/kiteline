@@ -1,10 +1,22 @@
 import { lstat, open, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { asError, type TaskOutput, type TaskRun } from "@kiteline/shared/protocol";
+import { checkFileId } from "./schedule.js";
 
 type OutputBytes = Pick<TaskRun["output"], "stdoutBytes" | "stderrBytes">;
 
-const outputSuffix = /\.(stdout|stderr)$/;
+export class TaskOutputLoadError extends Error {
+  constructor(
+    readonly path: string,
+    cause: unknown,
+  ) {
+    super(asError(cause).message, { cause });
+  }
+}
+
+export type OutputSizes = ReadonlyMap<string, OutputBytes>;
+
+const outputSuffix = /\.(?:stdout|stderr)$/i;
 
 export class TaskOutputs {
   private readonly sizes = new Map<string, number>();
@@ -21,8 +33,9 @@ export class TaskOutputs {
     return join(this.directory, `${id}.${stream}`);
   }
 
-  async load(files: string[]) {
+  async load(files: string[], runsById: ReadonlyMap<string, TaskRun>): Promise<OutputSizes> {
     const outputs = new Map<string, OutputBytes>();
+    const unclaimed = new Map<string, string>();
 
     for (const file of files) {
       const match = outputSuffix.exec(file);
@@ -34,6 +47,22 @@ export class TaskOutputs {
       const path = join(this.directory, file);
 
       try {
+        const suffix = match[0];
+
+        if (suffix !== suffix.toLowerCase()) {
+          throw new Error("Output extension must be .stdout or .stderr");
+        }
+
+        const id = checkFileId(file.slice(0, match.index), "runId");
+        const runKey = id.toLowerCase();
+        const known = runsById.get(runKey)?.id ?? unclaimed.get(runKey);
+
+        if (known === undefined) {
+          unclaimed.set(runKey, id);
+        } else if (known !== id) {
+          throw new Error(`Output conflicts with run ID: ${known}`);
+        }
+
         if (!(await lstat(path)).isFile()) {
           throw new Error("Output is not a regular file");
         }
@@ -41,9 +70,8 @@ export class TaskOutputs {
         const output = await open(path, "r");
 
         try {
-          const id = file.replace(outputSuffix, "");
           const bytes = outputs.get(id) ?? { stdoutBytes: 0, stderrBytes: 0 };
-          const key = match[1] === "stdout" ? "stdoutBytes" : "stderrBytes";
+          const key = suffix === ".stdout" ? "stdoutBytes" : "stderrBytes";
 
           bytes[key] = (await output.stat()).size;
           outputs.set(id, bytes);
@@ -51,12 +79,16 @@ export class TaskOutputs {
           await output.close();
         }
       } catch (error) {
-        throw new Error(`${path}: ${asError(error).message}`, { cause: error });
+        throw new TaskOutputLoadError(path, error);
       }
     }
 
     for (const [id, bytes] of outputs) {
       this.adjustBytes(id, bytes.stdoutBytes + bytes.stderrBytes);
+    }
+
+    for (const id of unclaimed.values()) {
+      this.markResidual(id);
     }
 
     return outputs;

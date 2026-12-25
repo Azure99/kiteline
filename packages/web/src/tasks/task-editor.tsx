@@ -59,7 +59,9 @@ export function TaskEditor({
   const [deviceId, setDeviceId] = useState(initialDeviceId ?? manageableIds[0] ?? "");
   const device = devices.find((d) => d.id === deviceId);
   const enabled = manageableIds.includes(deviceId);
-  const [taskId] = useState(() => task?.id ?? newId());
+  const [generatedId] = useState(newId);
+  const [customId, setCustomId] = useState("");
+  const taskId = task?.id ?? (customId || generatedId);
   const resource = taskResource({ deviceId, taskId });
   const [baseline, setBaseline] = useState(task);
   const [name, setName] = useState(task?.name ?? "");
@@ -77,8 +79,12 @@ export function TaskEditor({
   const [currentError, setCurrentError] = useState<unknown>();
   const currentRequest = useRef<AbortController>(undefined);
   const [busy, setBusy] = useState(false);
-  const [uncertain, setUncertain] = useState(false);
-  const [conflict, setConflict] = useState(false);
+
+  const requestError =
+    error?.kind === "request" && error.cause instanceof ApiError ? error.cause : undefined;
+
+  const uncertain = requestError?.outcome === "unknown";
+  const conflict = !!baseline && requestError?.code === "conflict";
   const alive = useRef(true);
 
   useEffect(() => {
@@ -141,6 +147,7 @@ export function TaskEditor({
 
     currentRequest.current = request;
     setReadingCurrent(true);
+    setCurrent(undefined);
     setCurrentError(undefined);
     try {
       const result = await requestOnRecovery({
@@ -152,21 +159,13 @@ export function TaskEditor({
         return;
       }
 
-      setBaseline(result);
       setCurrent(result);
-      if (!baseline) {
-        if (!cwd) {
-          setCwd(result.cwd);
-        }
 
-        if (!timezone) {
-          setTimezone(result.timezone);
-        }
+      // A task with this ID could have existed before the unconfirmed creation.
+      if (baseline) {
+        setBaseline(result);
+        setError(undefined);
       }
-
-      setUncertain(false);
-      setConflict(false);
-      setError(undefined);
     } catch (cause) {
       if (alive.current && currentRequest.current === request) {
         setCurrentError(cause);
@@ -223,13 +222,6 @@ export function TaskEditor({
       }
     } catch (cause) {
       setError({ kind: "request", cause });
-      if (cause instanceof ApiError && cause.outcome === "unknown") {
-        setUncertain(true);
-      }
-
-      if (cause instanceof ApiError && cause.code === "conflict") {
-        setConflict(true);
-      }
     } finally {
       setBusy(false);
       void finish();
@@ -309,6 +301,18 @@ export function TaskEditor({
                   {textSize.nameTooLong && ` · ${t(($) => $.schedules.textTooLong)}`}
                 </p>
               </label>
+              {!task && (
+                <label className="block space-y-1 text-sm">
+                  <span>{t(($) => $.schedules.taskId)}</span>
+                  <Input
+                    value={customId}
+                    onChange={(event) => setCustomId(event.target.value)}
+                    placeholder={generatedId}
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                </label>
+              )}
               <label className="block space-y-1 text-sm">
                 <span>{t(($) => $.schedules.schedule)}</span>
                 <select
@@ -466,69 +470,75 @@ export function TaskEditor({
               )}
             </fieldset>
           </div>
-          {!!error && (
-            <div className="max-h-40 overflow-auto px-5 pb-3 text-sm text-destructive" role="alert">
-              {error.kind === "cwdRequired" ? (
-                t(($) => $.schedules.cwdRequired)
-              ) : (
-                <ErrorNotice error={error.cause} />
-              )}
-              {(uncertain || conflict) && (
-                <div className="mt-2 space-y-2">
-                  <p>
-                    {uncertain
-                      ? `${t(($) => $.schedules.taskId)}: ${taskId}`
-                      : t(($) => $.schedules.conflict)}
-                  </p>
-                  <Button
-                    variant="outline"
-                    disabled={busy || readingCurrent || !enabled}
-                    onClick={readCurrent}
-                  >
-                    {uncertain
-                      ? t(($) => $.schedules.queryResult)
-                      : t(($) => $.schedules.readCurrent)}
-                  </Button>
-                </div>
-              )}
-            </div>
-          )}
-          {!!currentError && (
-            <div className="px-5 pb-3 text-sm text-destructive" role="alert">
-              <ErrorNotice error={currentError} />
-            </div>
-          )}
-          {current && (
-            <details className="max-h-40 overflow-auto px-5 pb-3 text-xs">
-              <summary>{t(($) => $.schedules.currentDefinition)}</summary>
-              <dl className="space-y-2 break-words">
-                <div>
-                  <dt>{t(($) => $.common.name)}</dt>
-                  <dd>{current.name}</dd>
-                </div>
-                <div>
-                  <dt>{t(($) => $.schedules.command)}</dt>
-                  <dd className="whitespace-pre-wrap font-mono">{current.command}</dd>
-                </div>
-                <div>
-                  <dt>{t(($) => $.schedules.cwd)}</dt>
-                  <dd>{current.cwd}</dd>
-                </div>
-                <div>
-                  <dt>{t(($) => $.schedules.schedule)}</dt>
-                  <dd>
-                    {current.schedule.kind === "cron"
-                      ? current.schedule.expression
-                      : taskTime(current.schedule.at, i18n.resolvedLanguage)}
-                  </dd>
-                </div>
-                <div>
-                  <dt>{t(($) => $.schedules.timezone)}</dt>
-                  <dd>{current.timezone}</dd>
-                </div>
-              </dl>
-            </details>
-          )}
+          <div className="scroll-area max-h-[min(16rem,40dvh)] shrink-0 overflow-auto break-words px-5">
+            {!!error && (
+              <div className="pb-3 text-sm text-destructive" role="alert">
+                {error.kind === "cwdRequired" ? (
+                  t(($) => $.schedules.cwdRequired)
+                ) : (
+                  <ErrorNotice error={error.cause} />
+                )}
+                {(uncertain || conflict) && (
+                  <div className="mt-2 space-y-2">
+                    <p>
+                      {uncertain
+                        ? `${t(($) => $.schedules.taskId)}: ${taskId}`
+                        : t(($) => $.schedules.conflict)}
+                    </p>
+                    <Button
+                      variant="outline"
+                      disabled={busy || readingCurrent || !enabled}
+                      onClick={readCurrent}
+                    >
+                      {uncertain
+                        ? t(($) => $.schedules.queryResult)
+                        : t(($) => $.schedules.readCurrent)}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
+            {!!currentError && (
+              <div className="pb-3 text-sm text-destructive" role="alert">
+                <ErrorNotice error={currentError} />
+              </div>
+            )}
+            {current && (
+              <details className="pb-3 text-xs">
+                <summary>
+                  {baseline
+                    ? t(($) => $.schedules.currentDefinition)
+                    : t(($) => $.schedules.unconfirmedDefinition)}
+                </summary>
+                <dl className="space-y-2 break-words">
+                  <div>
+                    <dt>{t(($) => $.common.name)}</dt>
+                    <dd>{current.name}</dd>
+                  </div>
+                  <div>
+                    <dt>{t(($) => $.schedules.command)}</dt>
+                    <dd className="whitespace-pre-wrap font-mono">{current.command}</dd>
+                  </div>
+                  <div>
+                    <dt>{t(($) => $.schedules.cwd)}</dt>
+                    <dd>{current.cwd}</dd>
+                  </div>
+                  <div>
+                    <dt>{t(($) => $.schedules.schedule)}</dt>
+                    <dd>
+                      {current.schedule.kind === "cron"
+                        ? current.schedule.expression
+                        : taskTime(current.schedule.at, i18n.resolvedLanguage)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>{t(($) => $.schedules.timezone)}</dt>
+                    <dd>{current.timezone}</dd>
+                  </div>
+                </dl>
+              </details>
+            )}
+          </div>
           <DialogFooter>
             <Button variant="outline" disabled={busy} onClick={onClose}>
               {t(($) => $.common.cancel)}

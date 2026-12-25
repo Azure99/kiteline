@@ -106,36 +106,53 @@ function blockFile(path: string) {
   mkdirSync(path);
 }
 
-test("scheduled commands drop terminal target IDs while retaining the user's environment", async () => {
+test("scheduled commands receive the accepted task identity without terminal IDs", async () => {
   const f = await fixture();
 
   const workspaceKey =
     process.platform === "win32" ? "kiteline_workspace_id" : "KITELINE_WORKSPACE_ID";
 
+  const taskKey = process.platform === "win32" ? "kiteline_task_id" : "KITELINE_TASK_ID";
+
+  vi.stubEnv(taskKey, "inherited-task");
+  vi.stubEnv("KITELINE_TASK_REVISION", "inherited-revision");
   vi.stubEnv(workspaceKey, "stale-workspace");
   vi.stubEnv("KITELINE_SESSION_ID", "stale-session");
   vi.stubEnv("KITELINE_TASK_ENV_TEST", "retain-this");
   vi.stubEnv("NODE_OPTIONS", "--no-warnings");
 
-  const expected = {
-    home: process.env.HOME,
-    path: process.env.PATH,
-    custom: "retain-this",
-    node: "--no-warnings",
-  };
-
   try {
-    const command = nodeCommand(
-      `process.stdout.write(JSON.stringify({workspace:process.env.KITELINE_WORKSPACE_ID,session:process.env.KITELINE_SESSION_ID,home:process.env.HOME,path:process.env.PATH,custom:process.env.KITELINE_TASK_ENV_TEST,node:process.env.NODE_OPTIONS}))`,
-    );
+    const command = nodeCommand(`
+      process.stdout.write(JSON.stringify({
+        taskId: process.env.KITELINE_TASK_ID,
+        taskRevision: process.env.KITELINE_TASK_REVISION,
+        workspace: process.env.KITELINE_WORKSPACE_ID,
+        session: process.env.KITELINE_SESSION_ID,
+        home: process.env.HOME,
+        path: process.env.PATH,
+        custom: process.env.KITELINE_TASK_ENV_TEST,
+        node: process.env.NODE_OPTIONS,
+      }));
+    `);
 
     const task = await f.tasks.create("environment", input(f.root, command), signal);
+    const edited = await f.tasks.update(task.id, task.revision, { name: "Renamed" }, signal);
     const run = await f.tasks.start(task.id, "env-run", signal);
 
     expect(await finished(f.tasks, run.id)).toMatchObject({ state: "succeeded", exitCode: 0 });
-    const output = await f.tasks.output(run.id, "stdout", 0, 16384, signal);
+    const output = await f.tasks.output(run.id, "stdout", 0, taskLimits.outputReadBytes, signal);
 
-    expect(JSON.parse(output.text)).toEqual(expected);
+    expect(JSON.parse(output.text)).toEqual({
+      taskId: task.id,
+      taskRevision: String(edited.revision),
+      home: process.env.HOME,
+      path: process.env.PATH,
+      custom: "retain-this",
+      node: "--no-warnings",
+    });
+
+    expect(process.env[taskKey]).toBe("inherited-task");
+    expect(process.env.KITELINE_TASK_REVISION).toBe("inherited-revision");
     expect(process.env[workspaceKey]).toBe("stale-workspace");
     expect(process.env.KITELINE_SESSION_ID).toBe("stale-session");
   } finally {
@@ -208,7 +225,7 @@ test("case-equivalent identities are rejected while original IDs survive restart
     expect(restored.get("ReviewTask").id).toBe("ReviewTask");
     expect(restored.getRun("ReviewRun").taskId).toBe("ReviewTask");
     expect((await restored.output("ReviewRun", "stdout", 0, 32, signal)).text).toBe("result");
-    await restored.delete("ReviewTask", undefined, signal);
+    await restored.delete("ReviewTask", signal);
     await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
 
     await expect(readFile(join(f.root, "tasks", "ReviewRun.stdout"))).rejects.toMatchObject({
@@ -251,7 +268,7 @@ test("scheduled command admission, pause, immutable parameters, revision and bou
       code: "conflict",
     });
 
-    const paused = await f.tasks.setPaused(task.id, true, signal);
+    const paused = await f.tasks.setState(task.id, "paused", signal);
 
     await expect(
       f.tasks.update(task.id, task.revision, { name: "stale" }, signal),
@@ -308,7 +325,7 @@ test("scheduled command admission, pause, immutable parameters, revision and bou
     await expect.poll(() => f.tasks.listRuns(task.id).total).toBe(2);
     expect(() => f.tasks.getRun("empty-first")).toThrow("does not exist or has been cleaned up");
     expect(f.tasks.getRun("empty-second").output.stdoutBytes).toBe(0);
-    await f.tasks.delete(task.id, undefined, signal);
+    await f.tasks.delete(task.id, signal);
     expect(f.tasks.list().total).toBe(0);
   } finally {
     await f.close();
@@ -348,7 +365,12 @@ test("RPC updates preserve every input field and runs keep the full acceptance s
       { name: "Changed" },
       { command: nodeCommand("process.stdout.write('new')") },
       { cwd },
-      { timezone: checkTimezone() === "Asia/Tokyo" ? "Asia/Shanghai" : "Asia/Tokyo" },
+      {
+        timezone:
+          Intl.DateTimeFormat().resolvedOptions().timeZone === "Asia/Tokyo"
+            ? "Asia/Shanghai"
+            : "Asia/Tokyo",
+      },
       { schedule: { kind: "cron", expression: "30 12 1 1 *" } },
     ];
 
@@ -368,7 +390,7 @@ test("RPC updates preserve every input field and runs keep the full acceptance s
       expect(current).toMatchObject({ ...expectedInput, revision });
       const stored = JSON.parse(await readFile(join(f.root, "tasks", "task.json"), "utf8"));
 
-      expect(stored.task).toEqual(JSON.parse(JSON.stringify(current)));
+      expect(stored.task).toEqual(JSON.parse(JSON.stringify({ ...current, nextRunAt: undefined })));
 
       expect(f.tasks.getRun(originalRun.id)).toMatchObject({
         state: "running",
@@ -397,7 +419,11 @@ test("RPC updates preserve every input field and runs keep the full acceptance s
 
     const reset = await f.tasks.update(task.id, revision, { timezone: undefined }, signal);
 
-    expectedInput = { ...expectedInput, timezone: checkTimezone() };
+    expectedInput = {
+      ...expectedInput,
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    };
+
     revision++;
     expect(reset).toMatchObject({ ...expectedInput, revision });
     await writeFile(join(f.root, "release"), "");
@@ -539,9 +565,9 @@ test("one-shot timers skip overlaps and persist consumption independently of man
         signal,
       );
 
-      await restored.setPaused(expired.id, true, signal);
+      await restored.setState(expired.id, "paused", signal);
       await vi.advanceTimersByTimeAsync(200);
-      await restored.setPaused(expired.id, false, signal);
+      await restored.setState(expired.id, "active", signal);
       expect(restored.get(expired.id)).toMatchObject({ onceStatus: "missed", nextRunAt: null });
       await restored.start(expired.id, "after-missed", signal);
       expect((await finished(restored, "after-missed")).state).toBe("succeeded");
@@ -700,10 +726,11 @@ test.each(["before starting", "after starting"] as const)(
 
       await restoreFile(path);
       blocked = false;
-      await f.tasks.setPaused("scheduled", true, signal);
+      await f.tasks.setState("scheduled", "paused", signal);
       const stored = JSON.parse(await readFile(path, "utf8"));
 
-      expect(stored).toMatchObject({ lastScheduledAt: at, task: { onceStatus, nextRunAt: null } });
+      expect(stored).toMatchObject({ lastScheduledAt: at, task: { onceStatus } });
+      expect(f.tasks.get("scheduled").nextRunAt).toBeNull();
       expect(stored.runs).toEqual([JSON.parse(JSON.stringify(result))]);
       expect(f.tasks.status().failures).toEqual([]);
     } finally {
@@ -751,9 +778,10 @@ test("failed cron admission advances to the next occurrence without inventing a 
 
     expect(JSON.parse(await readFile(path, "utf8"))).toMatchObject({
       lastScheduledAt: task.nextRunAt,
-      task: { nextRunAt },
       runs: [],
     });
+
+    expect(f.tasks.get("cron").nextRunAt).toBe(nextRunAt);
 
     expect(f.tasks.status().failures).toEqual([]);
   } finally {
@@ -799,7 +827,7 @@ test("a failed overlap write retains consumed once status and skipped history af
 
     expect(f.tasks.listRuns("task").items).toContainEqual(expect.objectContaining(skipped));
     await restoreFile(path);
-    await f.tasks.setPaused("task", true, signal);
+    await f.tasks.setState("task", "paused", signal);
     expect(f.tasks.status().failures).toEqual([]);
     vi.useRealTimers();
     await f.tasks.close();
@@ -825,7 +853,7 @@ test("management of expired paused one-shot tasks keeps skipped history bounded"
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   try {
     await f.tasks.create("paused", input(f.root), signal);
-    await f.tasks.setPaused("paused", true, signal);
+    await f.tasks.setState("paused", "paused", signal);
     for (let index = 0; index < 4; index++) {
       await f.tasks.update(
         "paused",
@@ -836,7 +864,7 @@ test("management of expired paused one-shot tasks keeps skipped history bounded"
 
       await vi.advanceTimersByTimeAsync(220);
       if (index % 2) {
-        await f.tasks.setPaused("paused", true, signal);
+        await f.tasks.setState("paused", "paused", signal);
       } else {
         await f.tasks.update(
           "paused",
@@ -1469,7 +1497,7 @@ test.skipIf(process.platform !== "linux" || !["x64", "arm64"].includes(process.a
 
       await restoreFile(path);
       blocked = false;
-      await f.tasks.setPaused("task", true, signal);
+      await f.tasks.setState("task", "paused", signal);
       expect(f.tasks.listRuns("task").items.map((run) => run.id)).toEqual([result.id]);
       expect(JSON.parse(await readFile(path, "utf8")).runs).toEqual([result]);
       expect(f.tasks.status().failures).toEqual([]);
@@ -1693,7 +1721,7 @@ test("active output prevents eviction that cannot reclaim a full run budget", as
   }
 });
 
-test.each(["broken JSON", "invalid schedule"])(
+test.each(["broken JSON", "invalid schedule", "invalid UTF-8", "missing cwd", "misplaced run"])(
   "%s disables every task RPC before any startup write while the real agent stays usable",
   async (failure) => {
     const f = await fixture();
@@ -1726,8 +1754,22 @@ test.each(["broken JSON", "invalid schedule"])(
       } else {
         const invalid = JSON.parse(await readFile(path, "utf8"));
 
-        invalid.task.schedule = { kind: "cron", expression: "invalid" };
-        await writeFile(path, JSON.stringify(invalid));
+        if (failure === "missing cwd") {
+          delete invalid.task.cwd;
+        } else if (failure === "misplaced run") {
+          invalid.runs = good.runs;
+        } else if (failure === "invalid schedule") {
+          invalid.task.state = "paused";
+          invalid.task.schedule = { kind: "cron", expression: "99 0 * * *" };
+        }
+
+        const contents = Buffer.from(JSON.stringify(invalid));
+
+        if (failure === "invalid UTF-8") {
+          contents[contents.indexOf(invalid.task.name)] = 0xff;
+        }
+
+        await writeFile(path, contents);
       }
 
       await writeFile(join(f.root, "tasks", "unclaimed.stdout"), "Do not delete");
@@ -1769,7 +1811,12 @@ test.each(["broken JSON", "invalid schedule"])(
           });
         }
 
-        expect(agent.schedules.snapshot()).toEqual({ revision: 0, storageError: true, items: [] });
+        expect(agent.schedules.snapshot()).toEqual({
+          revision: 0,
+          storageError: "invalid.json",
+          items: [],
+        });
+
         expect(agent.schedules.status().loadError).toContain(`${path}:`);
         expect(agent.schedules.status().failures).toEqual([]);
         if (attempt === 0) {
@@ -1834,7 +1881,7 @@ test("output scan failures identify the output path and leave startup files unch
     await restored.load();
     expect(restored.status().loadError).toBe(`${outputPath}: Output is not a regular file`);
     expect(restored.status().failures).toEqual([]);
-    expect(restored.snapshot()).toEqual({ revision: 0, storageError: true, items: [] });
+    expect(restored.snapshot()).toEqual({ revision: 0, storageError: "invalid.stdout", items: [] });
     expect(await readFile(statePath, "utf8")).toBe(before);
     expect(await readFile(temporaryPath, "utf8")).toBe("unpublished");
     expect((await lstat(outputPath)).isDirectory()).toBe(true);
@@ -1901,7 +1948,7 @@ test("historical parameters are read without revalidating execution", async () =
   }
 });
 
-test("a stored lossy cwd rejects updates even when only another field changes", async () => {
+test("a stored lossy cwd disables scheduling without rewriting the record", async () => {
   const f = await fixture();
   let restored: ScheduledTasks | undefined;
 
@@ -1918,16 +1965,8 @@ test("a stored lossy cwd rejects updates even when only another field changes", 
     await restored.load();
     const stored = await readFile(path, "utf8");
 
-    await expect(
-      restored.update(task.id, task.revision, { name: "Changed" }, signal),
-    ).rejects.toMatchObject({ code: "invalid_argument" });
-
-    expect(restored.get(task.id)).toMatchObject({
-      name: task.name,
-      cwd: value.task.cwd,
-      revision: task.revision,
-    });
-
+    expect(restored.snapshot().storageError).toBe(`${task.id}.json`);
+    expect(restored.status().loadError).toContain("valid Unicode");
     expect(await readFile(path, "utf8")).toBe(stored);
   } finally {
     await restored?.close();
@@ -2031,7 +2070,7 @@ test.each(["starting", "running"] as const)(
       );
 
       await restoreFile(path);
-      await f.tasks.setPaused("task", true, signal);
+      await f.tasks.setState("task", "paused", signal);
       const stored = JSON.parse(await readFile(path, "utf8"));
 
       expect(stored.runs[0].state).toBe(phase === "starting" ? "stopped" : "succeeded");
@@ -2115,7 +2154,7 @@ test("cross-task save failures stay with the reclaimed task until it is saved or
     );
 
     await vi.advanceTimersByTimeAsync(1000);
-    await f.tasks.setPaused("manual", true, signal);
+    await f.tasks.setState("manual", "paused", signal);
 
     expect(f.tasks.listRuns("scheduled").items).toMatchObject([
       { state: "skipped", reasonCode: "missed", scheduledAt: at },
@@ -2149,7 +2188,7 @@ test("cross-task save failures stay with the reclaimed task until it is saved or
     await restoreFile(path);
     blocked = false;
     observeSave = true;
-    await f.tasks.setPaused("old", true, signal);
+    await f.tasks.setState("old", "paused", signal);
     observeSave = false;
     expect(savedStatus).toMatchObject({ loadError: undefined, failures: [] });
     expect(f.tasks.listRuns("old").total).toBe(1);
@@ -2162,14 +2201,14 @@ test("cross-task save failures stay with the reclaimed task until it is saved or
       code: blockedFileErrorCode,
     });
 
-    await expect(f.tasks.delete("old", undefined, signal)).rejects.toMatchObject({
+    await expect(f.tasks.delete("old", signal)).rejects.toMatchObject({
       code: "ERR_FS_EISDIR",
     });
 
     expect(f.tasks.status().failures).toEqual([retentionFailure]);
     await restoreFile(path);
     blocked = false;
-    await expect(f.tasks.delete("old", undefined, signal)).resolves.toEqual({ removed: true });
+    await expect(f.tasks.delete("old", signal)).resolves.toEqual({ removed: true });
     expect(f.tasks.status().failures).toEqual([]);
 
     await expect(readFile(join(f.root, "tasks", "old-run.stdout"))).rejects.toMatchObject({
@@ -2278,7 +2317,7 @@ test("output cleanup failure is reported only by run while task history remains 
     });
 
     await restoreFile(path);
-    await restored.setPaused("task", true, signal);
+    await restored.setState("task", "paused", signal);
     expect(restored.listRuns("task").items.map((run) => run.id)).toEqual(["third"]);
 
     expect(restored.status().failures).toEqual([
@@ -2356,7 +2395,7 @@ test("retention save failures belong to the task until its next successful save"
     injectFailure = false;
     await restoreFile(path);
     blocked = false;
-    await f.tasks.setPaused("task", true, signal);
+    await f.tasks.setState("task", "paused", signal);
     expect(f.tasks.listRuns("task").items.map((run) => run.id)).toEqual(["second"]);
     expect(f.tasks.status().failures).toEqual([]);
 
@@ -2480,15 +2519,12 @@ test("cross-task reclamation clears the saved task failure before later terminal
     observeTerminal = true;
     await writeFile(join(f.root, "release"), "");
     await expect.poll(() => f.tasks.status().active).toBe(0);
-    expect(terminalObservations).toHaveLength(1);
-    expect(terminalObservations[0]!.runs).toHaveLength(2);
+    for (const observation of terminalObservations) {
+      expect(observation.status).toMatchObject({ loadError: undefined, failures: [] });
+    }
 
-    expect(terminalObservations[0]!.status).toMatchObject({
-      loadError: undefined,
-      failures: [],
-    });
-
-    expect(f.tasks.listRuns("task").items).toMatchObject([{ reasonCode: "overlap" }]);
+    expect(terminalObservations.at(-1)?.runs).toEqual(["active"]);
+    expect(f.tasks.listRuns("task").items).toMatchObject([{ id: "active", state: "succeeded" }]);
   } finally {
     injectFailure = false;
     observeTerminal = false;
@@ -2518,7 +2554,7 @@ test("partial task deletion diagnoses only failed outputs and reserves every unr
 
     blockFile(path);
 
-    await expect(f.tasks.delete("task", undefined, signal)).rejects.toMatchObject({
+    await expect(f.tasks.delete("task", signal)).rejects.toMatchObject({
       outcome: "partial",
       result: { removed: true },
     });
@@ -2614,7 +2650,7 @@ test("partial output deletion releases the removed stream before a later retry s
     await expect.poll(() => f.tasks.status().active).toBe(0);
     blockFile(stderrPath);
 
-    await expect(f.tasks.delete("old", undefined, signal)).rejects.toMatchObject({
+    await expect(f.tasks.delete("old", signal)).rejects.toMatchObject({
       outcome: "partial",
       result: { removed: true },
     });
@@ -2796,9 +2832,46 @@ test("doctor CLI exits according to report errors independently of host health",
   }
 });
 
+test("a legacy review pause survives migration and can be resumed without occupying a slot", async () => {
+  const f = await fixture({ taskRunsPerDevice: 1 });
+  const restored = new ScheduledTasks(f.config, () => {});
+
+  try {
+    const task = await f.tasks.create("daily", input(f.root), signal);
+
+    await f.tasks.start(task.id, "prior", signal);
+    const prior = await finished(f.tasks, "prior");
+
+    await f.tasks.close();
+
+    const path = join(f.root, "tasks", "daily.json");
+    const paused = { ...task, state: "paused", nextRunAt: null, reviewRunId: prior.id };
+
+    const interrupted = {
+      ...prior,
+      state: "unknown",
+      reasonCode: "unconfirmed",
+      exitCode: undefined,
+    };
+
+    await writeFile(path, JSON.stringify({ task: paused, runs: [interrupted] }));
+    await restored.load();
+
+    expect(restored.get(task.id)).toMatchObject({ state: "paused", nextRunAt: null });
+    expect(restored.getRun(prior.id).state).toBe("unknown");
+
+    await restored.start(task.id, "manual", signal);
+    expect((await finished(restored, "manual")).state).toBe("succeeded");
+    expect((await restored.setState(task.id, "active", signal)).nextRunAt).not.toBeNull();
+  } finally {
+    await restored.close();
+    await f.close();
+  }
+});
+
 // Cleanup addresses an orphaned POSIX process group by negative PID.
 test.skipIf(process.platform === "win32").each([false, true])(
-  "abnormal owner exit (paused=%s) requires review and stays paused after acknowledgement",
+  "abnormal owner exit (paused=%s) preserves the schedule state and releases the device slot",
   async (paused) => {
     const f = await fixture({ taskRunsPerDevice: 1, taskHistoryRuns: 1 });
     let child;
@@ -2829,35 +2902,19 @@ test.skipIf(process.platform === "win32").each([false, true])(
       await once(child, "close");
       restored = new ScheduledTasks(f.config, () => {});
       await restored.load();
-      expect(restored.get("crash")).toMatchObject({ state: "paused", reviewRunId: "unknown" });
+      const recovered = restored.get("crash");
+
+      expect(recovered.state).toBe(paused ? "paused" : "active");
+      expect(recovered.nextRunAt).toEqual(paused ? null : expect.any(String));
       expect(restored.getRun("unknown").state).toBe("unknown");
-
-      await expect(restored.start("crash", "blocked", signal)).rejects.toMatchObject({
-        code: "busy",
-      });
-
-      await expect(restored.setPaused("crash", false, signal)).rejects.toMatchObject({
-        code: "conflict",
-      });
-
-      await expect(restored.delete("crash", undefined, signal)).rejects.toMatchObject({
-        code: "conflict",
-      });
-
-      await expect(restored.acknowledge("crash", "wrong", signal)).rejects.toMatchObject({
-        code: "conflict",
-      });
-
       await restored.create("other", input(f.root), signal);
-
-      await expect(restored.start("other", "capacity", signal)).rejects.toMatchObject({
-        code: "busy",
-      });
+      await restored.start("other", "available", signal);
+      expect((await finished(restored, "available")).state).toBe("succeeded");
 
       await restored.update(
         "crash",
         restored.get("crash").revision,
-        { command: nodeCommand("process.stdout.write('after-review')") },
+        { command: nodeCommand("process.stdout.write('after-restart')") },
         signal,
       );
 
@@ -2867,24 +2924,9 @@ test.skipIf(process.platform === "win32").each([false, true])(
         group = undefined;
       }
 
-      const checked = await restored.acknowledge("crash", "unknown", signal);
-
-      expect(checked.state).toBe("paused");
-      expect(checked.reviewRunId).toBeUndefined();
-      await restored.setPaused("crash", false, signal);
-
-      await expect(restored.acknowledge("crash", "unknown", signal)).rejects.toMatchObject({
-        code: "conflict",
-      });
-
-      await expect(restored.delete("crash", "unknown", signal)).rejects.toMatchObject({
-        code: "conflict",
-      });
-
-      expect(restored.get("crash").state).toBe("active");
-      await restored.start("crash", "after-review", signal);
-      expect((await finished(restored, "after-review")).state).toBe("succeeded");
-      await restored.delete("crash", undefined, signal);
+      await restored.start("crash", "after-restart", signal);
+      expect((await finished(restored, "after-restart")).state).toBe("succeeded");
+      await restored.delete("crash", signal);
       expect(restored.list().total).toBe(1);
     } finally {
       child?.kill("SIGKILL");
@@ -2916,7 +2958,7 @@ test("state write failure does not prevent normal shutdown stopping real command
     const run = await f.tasks.start("active", "running", signal);
 
     blockFile(join(f.root, "tasks", "active.json"));
-    await expect(f.tasks.setPaused("active", true, signal)).rejects.toThrow();
+    await expect(f.tasks.setState("active", "paused", signal)).rejects.toThrow();
 
     await expect(f.tasks.start("active", "blocked", signal)).rejects.toMatchObject({
       code: "busy",
@@ -3077,7 +3119,6 @@ test("CLI help and usage precede config while execution errors retain generated 
       "run",
       "pause",
       "resume",
-      "acknowledge",
       "runs",
       "status",
       "output",
@@ -3224,7 +3265,7 @@ test("offline CLI help, usage and socket management share the same task and exec
     const help = await cli("/path/that/does/not/exist", ["create", "--help"]);
 
     expect(help.code).toBe(0);
-    expect(help.stdout).toContain("--acknowledge-run");
+    expect(help.stdout).not.toContain("acknowledge");
     expect((await cli(f.root, ["create", "--json"])).code).toBe(2);
     expect((await cli(f.root, ["list", "--json"])).code).toBe(1);
     await local.start();
@@ -3480,111 +3521,6 @@ test("CLI can query actual create and run mutations after losing confirmation wi
     await f.close();
   }
 });
-
-test.each([true, false])(
-  "acknowledge json=%s verification reads the changed task after losing confirmation",
-  async (structured) => {
-    const f = await fixture();
-
-    await mkdir(f.config.runDir);
-    let restored: ScheduledTasks | undefined;
-    let loseConfirmation = false;
-    const requests: string[] = [];
-
-    const local = new LocalServer(f.config, async (method, params, requestSignal) => {
-      if (!restored) {
-        throw new Error("Task recovery fixture has not loaded");
-      }
-
-      if (!isScheduleMethod(method)) {
-        throw new Error(`Unexpected schedule RPC method: ${method}`);
-      }
-
-      requests.push(method);
-      const result = await scheduleRpc(restored, method, params, requestSignal);
-
-      loseConfirmation = method === "tasks.acknowledge";
-
-      return result;
-    });
-
-    const end = ServerResponse.prototype.end;
-
-    const replies = vi.spyOn(ServerResponse.prototype, "end").mockImplementation(function (
-      this: ServerResponse,
-      ...args: Parameters<typeof end>
-    ) {
-      if (loseConfirmation) {
-        loseConfirmation = false;
-        this.destroy();
-
-        return this;
-      }
-
-      return end.apply(this, args);
-    });
-
-    try {
-      await f.tasks.create("task", input(f.root, nodeCommand("process.exitCode = 0")), signal);
-      await f.tasks.start("task", "run", signal);
-      await finished(f.tasks, "run");
-      await f.tasks.close();
-      const path = join(f.root, "tasks", "task.json");
-      const saved = JSON.parse(await readFile(path, "utf8")) as { runs: TaskRun[] };
-      // Reuse a real saved run as the active record left by an interrupted owner.
-      const run = saved.runs[0]!;
-
-      run.state = "running";
-      run.endedAt = undefined;
-      run.exitCode = undefined;
-      run.signal = undefined;
-      run.reasonCode = undefined;
-      await writeFile(path, JSON.stringify(saved));
-      restored = new ScheduledTasks(f.config, () => {});
-      await restored.load();
-      expect(restored.get("task")).toMatchObject({ state: "paused", reviewRunId: "run" });
-      const priorRun = structuredClone(restored.getRun("run"));
-
-      expect(priorRun.state).toBe("unknown");
-      await local.start();
-
-      const reply = await cli(f.root, [
-        "acknowledge",
-        "task",
-        "--run-id",
-        "run",
-        ...(structured ? ["--json"] : []),
-      ]);
-
-      expect(reply.code).toBe(3);
-
-      const command: string | undefined = structured
-        ? reply.json().verification
-        : reply.stderr
-            .split("\n")
-            .find((line) => line.startsWith("Verification command: "))
-            ?.slice("Verification command: ".length);
-
-      if (!command) {
-        throw new Error("Expected the printed verification command");
-      }
-
-      const observed = await printedCli(f.root, f.config.runDir, command);
-      const task = JSON.parse(observed.stdout);
-
-      expect(task).toMatchObject({ id: "task", state: "paused" });
-      expect(task).not.toHaveProperty("reviewRunId");
-      expect(restored.getRun("run")).toEqual(priorRun);
-      expect(requests).toEqual(["tasks.acknowledge", "tasks.get"]);
-      expect(observed.stderr).toBe("");
-    } finally {
-      replies.mockRestore();
-      await local.close();
-      await restored?.close();
-      await f.close();
-    }
-  },
-);
 
 test.each(["--help", "-h"])(
   "printed schedule status queries the actual run ID %s through the entry",
@@ -3937,9 +3873,9 @@ test.each(["delete", "pause"] as const)(
       );
 
       if (action === "delete") {
-        await f.tasks.delete("first", undefined, signal);
+        await f.tasks.delete("first", signal);
       } else {
-        await f.tasks.setPaused("first", true, signal);
+        await f.tasks.setState("first", "paused", signal);
       }
 
       await vi.advanceTimersByTimeAsync(1500);

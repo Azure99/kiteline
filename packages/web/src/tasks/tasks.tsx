@@ -135,8 +135,8 @@ export function TasksPage({
 
     if (group.snapshot.storageError) {
       return (
-        <p role="status" className="p-3 text-sm text-destructive">
-          {t(($) => $.schedules.storageError)}
+        <p role="status" className="break-all p-3 text-sm text-destructive">
+          {t(($) => $.schedules.storageError, { file: group.snapshot.storageError })}
         </p>
       );
     }
@@ -161,9 +161,7 @@ export function TasksPage({
             {task.name}
           </span>
           <span className="block truncate text-xs text-muted-foreground">
-            {task.reviewRunId
-              ? t(($) => $.schedules.reviewRequired)
-              : t(($) => $.schedules[`state_${task.state}`])}
+            {t(($) => $.schedules[`state_${task.state}`])}
             {result && (
               <>
                 {" · "}
@@ -188,8 +186,8 @@ export function TasksPage({
   function renderTaskDetail(): ReactElement {
     if (storageError) {
       return (
-        <p role="status" className="p-4 text-sm text-destructive">
-          {t(($) => $.schedules.storageError)}
+        <p role="status" className="break-all p-4 text-sm text-destructive">
+          {t(($) => $.schedules.storageError, { file: storageError })}
         </p>
       );
     }

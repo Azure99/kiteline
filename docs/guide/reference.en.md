@@ -281,18 +281,18 @@ Writes include stage, unstage, discard, commit, branch operations, fetch, pull, 
 
 ### Scheduled tasks
 
-| Item                               | Value                                    | Configuration          |
-| ---------------------------------- | ---------------------------------------- | ---------------------- |
-| Tasks per device                   | 100                                      | `tasksPerDevice`       |
-| Concurrent runs per device         | 4; runs needing review also occupy slots | `taskRunsPerDevice`    |
-| Finished records retained per task | 20, including skipped records            | `taskHistoryRuns`      |
-| Output per run                     | 1 MiB combined stdout and stderr         | `taskOutputBytes`      |
-| Total retained output per device   | 128 MiB                                  | `taskOutputTotalBytes` |
-| Task name                          | 256 bytes (UTF-8)                        | Fixed                  |
-| Command                            | 16 KiB                                   | Fixed                  |
-| Cron expression                    | 256 characters                           | Fixed                  |
-| Scheduled-time lateness tolerance  | 5 seconds                                | Fixed                  |
-| TERM-to-KILL stop grace period     | 5 seconds                                | Fixed                  |
+| Item                               | Value                            | Configuration          |
+| ---------------------------------- | -------------------------------- | ---------------------- |
+| Tasks per device                   | 100                              | `tasksPerDevice`       |
+| Concurrent runs per device         | 4                                | `taskRunsPerDevice`    |
+| Finished records retained per task | 20, including skipped records    | `taskHistoryRuns`      |
+| Output per run                     | 1 MiB combined stdout and stderr | `taskOutputBytes`      |
+| Total retained output per device   | 128 MiB                          | `taskOutputTotalBytes` |
+| Task name                          | 256 bytes (UTF-8)                | Fixed                  |
+| Command                            | 16 KiB                           | Fixed                  |
+| Cron expression                    | 256 characters                   | Fixed                  |
+| Scheduled-time lateness tolerance  | 5 seconds                        | Fixed                  |
+| TERM-to-KILL stop grace period     | 5 seconds                        | Fixed                  |
 
 ### Connections and requests
 
@@ -425,7 +425,7 @@ Original errors are in English; this table quotes their key parts.
 | A local read command reports `failed [offline]`                                                                                        | The local agent connection is unavailable; the agent may be stopped, or the user or runtime directory may differ | Check the user and [directories](#agent-environment-variables); start the agent if it is not running. See [output rules](#terminals-and-workspaces) |
 | `Device channel limit reached`                                                                                                         | Simultaneous terminal displays, file transfers and development requests reach the device limit                   | Close unused terminal displays and pages                                                                                                            |
 | Terminal sessions remain after abnormal agent exit                                                                                     | Forced termination or crash does not clean up sessions                                                           | See [Clean up leftover terminal sessions](#clean-up-leftover-terminal-sessions)                                                                     |
-| "Scheduled task storage is unavailable on this device."                                                                                | Agent cannot read files in `tasks/`                                                                              | See [Review after an agent restart](scheduled-tasks.en.md#review-after-an-agent-restart)                                                            |
+| "Scheduling stopped on this device."                                                                                                   | Agent cannot read files in `tasks/`                                                                              | See [Review after an agent restart](scheduled-tasks.en.md#review-after-an-agent-restart)                                                            |
 
 ### Clean up leftover terminal sessions
 

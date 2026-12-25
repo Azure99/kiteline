@@ -2,6 +2,7 @@ import {
   AppError,
   integer,
   record,
+  string,
   taskSummary,
   type ScheduledTaskSummary,
   type TaskSnapshot,
@@ -16,7 +17,7 @@ export function projectTaskSnapshot(value: unknown): TaskSnapshot {
   }
 
   if (input.storageError !== undefined) {
-    return { revision, storageError: true, items: [] };
+    return { revision, storageError: string(input.storageError, "storageError"), items: [] };
   }
 
   const items = input.items.map((value): ScheduledTaskSummary => {

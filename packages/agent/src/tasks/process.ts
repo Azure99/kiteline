@@ -37,23 +37,28 @@ export class TaskProcess {
     run: TaskRun,
     outputs: ReturnType<TaskOutputs["forRun"]>,
   ): Promise<TaskProcess> {
-    let environment: NodeJS.ProcessEnv = { ...process.env };
+    const environment =
+      process.platform === "win32" ? internalNodeEnvironment() : { ...process.env };
 
-    if (process.platform === "win32") {
-      environment = internalNodeEnvironment();
-    }
+    const taskIdentity = {
+      KITELINE_TASK_ID: run.taskId,
+      KITELINE_TASK_REVISION: String(run.parameters.taskRevision),
+    };
+
+    const identityNames = new Set([
+      ...Object.values(terminalIdentityEnvironmentNames),
+      ...Object.keys(taskIdentity),
+    ]);
 
     for (const key of Object.keys(environment)) {
       const name = process.platform === "win32" ? key.toUpperCase() : key;
 
-      const terminalIdentity = Object.values(terminalIdentityEnvironmentNames).some(
-        (identityName) => identityName === name,
-      );
-
-      if (terminalIdentity) {
+      if (identityNames.has(name)) {
         delete environment[key];
       }
     }
+
+    Object.assign(environment, taskIdentity);
 
     const child =
       process.platform === "win32"

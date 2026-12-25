@@ -33,11 +33,6 @@ export function scheduleRpc(
   const offset = () =>
     params.offset === undefined ? 0 : integer(params.offset, "offset", 0, Number.MAX_SAFE_INTEGER);
 
-  const acknowledge = () =>
-    params.acknowledgeRunId === undefined
-      ? undefined
-      : checkFileId(params.acknowledgeRunId, "acknowledgeRunId");
-
   switch (method) {
     case "tasks.list":
       return tasks.list(offset()) satisfies RpcResult<typeof method>;
@@ -67,21 +62,15 @@ export function scheduleRpc(
     }
 
     case "tasks.pause":
-      return tasks.setPaused(checkFileId(params.taskId), true, signal) satisfies Promise<
+      return tasks.setState(checkFileId(params.taskId), "paused", signal) satisfies Promise<
         RpcResult<typeof method>
       >;
     case "tasks.resume":
-      return tasks.setPaused(checkFileId(params.taskId), false, signal) satisfies Promise<
+      return tasks.setState(checkFileId(params.taskId), "active", signal) satisfies Promise<
         RpcResult<typeof method>
       >;
-    case "tasks.acknowledge":
-      return tasks.acknowledge(
-        checkFileId(params.taskId),
-        checkFileId(params.runId, "runId"),
-        signal,
-      ) satisfies Promise<RpcResult<typeof method>>;
     case "tasks.delete":
-      return tasks.delete(checkFileId(params.taskId), acknowledge(), signal) satisfies Promise<
+      return tasks.delete(checkFileId(params.taskId), signal) satisfies Promise<
         RpcResult<typeof method>
       >;
     case "tasks.run":

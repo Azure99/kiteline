@@ -1,7 +1,8 @@
 import { taskLimits } from "../limits.js";
+import { platform } from "node:process";
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, readdir, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, mkdir, open, readFile, readdir, rm } from "node:fs/promises";
+import { basename, join } from "node:path";
 import {
   AppError,
   OperationError,
@@ -16,25 +17,36 @@ import {
   type TaskRun,
   type TaskSnapshot,
 } from "@kiteline/shared/protocol";
-import { atomicJson, readJson } from "@kiteline/shared/node/files";
+import { atomicJson } from "@kiteline/shared/node/files";
 import { stateFiles, type AgentConfig } from "../config.js";
-import { checkTaskInput, nextOccurrence, previewSchedule } from "./schedule.js";
+import { checkTaskInput, checkTaskRevision, nextOccurrence } from "./schedule.js";
 import { TaskProcess } from "./process.js";
-import { TaskOutputs } from "./outputs.js";
+import { TaskOutputs, TaskOutputLoadError, type OutputSizes } from "./outputs.js";
 import { taskRecord, type TaskRecord } from "./record.js";
 
 type SkipReason = "missed" | "overlap" | "capacity";
 
-function removableRuns(record: TaskRecord) {
-  return record.runs.filter(
-    (run) => !taskRunActive(run.state) && run.id !== record.task.reviewRunId,
-  );
+function removableRuns(record: TaskRecord): TaskRun[] {
+  return record.runs.filter((run) => !taskRunActive(run.state));
 }
 
-function skipRun(run: TaskRun, reason: SkipReason) {
+function currentRun(record: TaskRecord): TaskRun | undefined {
+  const latest = record.runs.at(-1);
+
+  return latest && taskRunActive(latest.state) ? latest : undefined;
+}
+
+function recordSkippedRun(record: TaskRecord, run: TaskRun, reason: SkipReason): void {
   run.state = "skipped";
   run.reasonCode = reason;
   run.endedAt = new Date().toISOString();
+
+  // The active command will finish after this skip. Keep its place across page reads and pruning.
+  if (currentRun(record)) {
+    record.runs.splice(-1, 0, run);
+  } else {
+    record.runs.push(run);
+  }
 }
 
 export class ScheduledTasks {
@@ -49,7 +61,7 @@ export class ScheduledTasks {
 
   private queue: Promise<unknown> = Promise.resolve();
   private closing = false;
-  private loadError?: string;
+  private loadError?: { path: string; reason: string };
   private readonly pending = new Map<string, string>();
   private readonly retentionErrors = new Map<string, string>();
   private readonly startupCleanupErrors: string[] = [];
@@ -119,7 +131,9 @@ export class ScheduledTasks {
   }
 
   private async persistCandidateThenPublish(record: TaskRecord) {
-    await atomicJson(this.statePath(record.task.id), record);
+    const task = { ...record.task, nextRunAt: undefined };
+
+    await atomicJson(this.statePath(task.id), { ...record, task }, { flush: true });
     this.pending.delete(record.task.id);
     // The task file is writable again. A save does not finish retention; a later failed removal
     // reports again.
@@ -155,16 +169,6 @@ export class ScheduledTasks {
     }
   }
 
-  private occupiedRuns() {
-    return new Set([
-      ...this.executions.keys(),
-      ...[...this.records.values()].flatMap(({ task, runs }) => [
-        ...(task.reviewRunId ? [task.reviewRunId] : []),
-        ...runs.filter((run) => taskRunActive(run.state)).map((run) => run.id),
-      ]),
-    ]);
-  }
-
   private async attemptRetention(action: () => Promise<void>) {
     try {
       await action();
@@ -173,75 +177,119 @@ export class ScheduledTasks {
     }
   }
 
-  async load() {
+  private applyRecovery(record: TaskRecord, outputs: OutputSizes): boolean {
+    const now = Date.now();
+    let changed = this.recordMissedOnce(record, now);
+
+    for (const run of record.runs) {
+      const output = outputs.get(run.id);
+
+      for (const key of ["stdoutBytes", "stderrBytes"] as const) {
+        const bytes = output?.[key] ?? 0;
+
+        if (bytes === run.output[key]) {
+          continue;
+        }
+
+        if (bytes < run.output[key]) {
+          run.output.truncated = true;
+        }
+
+        run.output[key] = bytes;
+        changed = true;
+      }
+    }
+
+    // Older agents could leave skips after the interrupted command.
+    const activeIndex = record.runs.findIndex((run) => taskRunActive(run.state));
+
+    if (activeIndex >= 0) {
+      const interrupted = record.runs[activeIndex]!;
+
+      record.runs.splice(activeIndex, 1);
+      record.runs.push(interrupted);
+      interrupted.state = "unknown";
+      interrupted.reasonCode = "unconfirmed";
+      interrupted.endedAt = new Date().toISOString();
+      changed = true;
+    }
+
+    this.updateNextRunTime(record, now);
+
+    return changed;
+  }
+
+  async load(): Promise<void> {
     let files: string[];
-    const candidates: TaskRecord[] = [];
-    let scannedOutputs: Awaited<ReturnType<TaskOutputs["load"]>>;
-    let source: string | undefined = this.directory;
+    const candidates = new Map<string, TaskRecord>();
+    const runsById = new Map<string, TaskRun>();
+    const recovered: TaskRecord[] = [];
+    let source = this.directory;
 
     try {
       await mkdir(this.directory, { recursive: true, mode: 0o700 });
       files = await readdir(this.directory);
-      for (const file of files.filter((name) => name.endsWith(".json"))) {
+      for (const file of files.filter((name) => /\.json$/i.test(name))) {
         source = join(this.directory, file);
         if (!(await lstat(source)).isFile()) {
           throw new Error("Task state is not a regular file");
         }
 
-        candidates.push(taskRecord(await readJson(source), file));
-      }
+        const bytes = await readFile(source);
+        const contents = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        const candidate = taskRecord(JSON.parse(contents), file);
+        const taskKey = candidate.task.id.toLowerCase();
+        const other = candidates.get(taskKey);
 
-      source = undefined;
-      scannedOutputs = await this.outputs.load(files);
-      // Normalize every candidate before saving records or removing any files.
-      for (const record of candidates) {
-        source = this.statePath(record.task.id);
-        for (const run of record.runs) {
-          const output = scannedOutputs.get(run.id);
-
-          for (const key of ["stdoutBytes", "stderrBytes"] as const) {
-            const bytes = output?.[key] ?? 0;
-
-            if (bytes < run.output[key]) {
-              run.output.truncated = true;
-            }
-
-            run.output[key] = bytes;
-          }
-
-          if (taskRunActive(run.state)) {
-            run.state = "unknown";
-            run.reasonCode = "unconfirmed";
-            run.endedAt = new Date().toISOString();
-            record.task.state = "paused";
-            record.task.reviewRunId = run.id;
-            record.task.revision++;
-          }
+        if (other) {
+          throw new Error(`Task ID conflicts with ${other.task.id}.json`);
         }
 
-        this.recordMissedOnce(record);
-        this.updateNextRunTime(record);
+        for (const run of candidate.runs) {
+          const runKey = run.id.toLowerCase();
+          const existing = runsById.get(runKey);
+
+          if (existing) {
+            throw new Error(`Run ID ${run.id} already belongs to ${existing.taskId}.json`);
+          }
+
+          runsById.set(runKey, run);
+        }
+
+        candidates.set(taskKey, candidate);
+      }
+
+      const scannedOutputs = await this.outputs.load(files, runsById);
+
+      // Normalize every candidate before saving records or removing any files.
+      for (const record of candidates.values()) {
+        source = this.statePath(record.task.id);
+
+        if (this.applyRecovery(record, scannedOutputs)) {
+          recovered.push(record);
+        }
       }
     } catch (error) {
-      this.loadError = source ? `${source}: ${asError(error).message}` : asError(error).message;
-      console.error("Scheduled task storage:", this.loadError);
+      const path = error instanceof TaskOutputLoadError ? error.path : source;
+      const reason = asError(error).message;
+
+      this.loadError = { path, reason };
+      console.error("Scheduled task storage:", path, reason);
 
       return;
     }
 
-    for (const candidate of candidates) {
+    for (const candidate of candidates.values()) {
       this.records.set(candidate.task.id, candidate);
     }
 
-    for (const record of candidates) {
+    for (const record of recovered) {
       await this.persistFactsAndPublish(record);
-      await this.attemptRetention(() => this.pruneHistory(record.task.id));
     }
 
-    // A crash can leave an unpublished atomic file or output whose record was already removed.
-    const retained = new Set(
-      [...this.records.values()].flatMap((item) => item.runs.map((run) => run.id)),
-    );
+    for (const record of candidates.values()) {
+      await this.attemptRetention(() => this.pruneHistory(record.task.id));
+    }
 
     for (const file of files.filter((name) => name.endsWith(".tmp"))) {
       try {
@@ -254,19 +302,13 @@ export class ScheduledTasks {
       }
     }
 
-    for (const id of scannedOutputs.keys()) {
-      if (!retained.has(id)) {
-        this.outputs.markResidual(id);
-      }
-    }
-
     await this.outputs.removeResiduals();
     this.armTimer();
   }
 
   status() {
     return {
-      loadError: this.loadError,
+      loadError: this.loadError && `${this.loadError.path}: ${this.loadError.reason}`,
       failures: [
         ...[...this.pending].map(([id, error]) => `${id} not persisted: ${error}`),
         ...[...this.retentionErrors].map(([id, error]) => `${id} retention failed: ${error}`),
@@ -275,20 +317,24 @@ export class ScheduledTasks {
       ],
       tasks: this.records.size,
       active: this.executions.size,
-      needsReview: [...this.records.values()].filter((item) => item.task.reviewRunId).length,
     };
   }
 
   private summary(record: TaskRecord): ScheduledTaskSummary {
-    const current = record.runs.find((run) => taskRunActive(run.state));
-    const latest = record.runs.at(-1);
+    return taskSummary({
+      ...record.task,
+      currentRun: currentRun(record),
+      latestRun: record.runs.at(-1),
+    });
+  }
 
-    return taskSummary({ ...record.task, currentRun: current, latestRun: latest });
+  get snapshotRevision(): number {
+    return this.revision;
   }
 
   snapshot(): TaskSnapshot {
     if (this.loadError) {
-      return { revision: this.revision, storageError: true, items: [] };
+      return { revision: this.revision, storageError: basename(this.loadError.path), items: [] };
     }
 
     return {
@@ -347,8 +393,6 @@ export class ScheduledTasks {
 
       const parameters = await checkTaskInput(input);
 
-      previewSchedule(parameters.schedule, parameters.timezone);
-
       const record: TaskRecord = {
         task: {
           ...parameters,
@@ -389,61 +433,47 @@ export class ScheduledTasks {
         record.task.cwd,
       );
 
-      if (
+      const replacesSchedule =
         changes.schedule !== undefined ||
-        (changes.timezone !== undefined && parameters.schedule.kind === "cron")
-      ) {
-        previewSchedule(parameters.schedule, parameters.timezone);
+        (changes.timezone !== undefined && parameters.schedule.kind === "cron");
+
+      return this.commitDefinition(record, { parameters, replacesSchedule, signal });
+    }, signal);
+  }
+
+  setState(id: string, state: TaskRecord["task"]["state"], signal: AbortSignal) {
+    return this.serial(async () => {
+      this.writable();
+      const record = structuredClone(this.record(id));
+
+      record.task.state = state;
+
+      return this.commitDefinition(record);
+    }, signal);
+  }
+
+  private async commitDefinition(
+    record: TaskRecord,
+    edit?: {
+      parameters: Required<ScheduledTaskInput>;
+      replacesSchedule: boolean;
+      signal: AbortSignal;
+    },
+  ) {
+    const now = Date.now();
+
+    this.recordMissedOnce(record, now);
+    if (edit) {
+      Object.assign(record.task, edit.parameters);
+      if (edit.replacesSchedule) {
         record.lastScheduledAt = undefined;
-        record.task.onceStatus = parameters.schedule.kind === "once" ? "pending" : undefined;
+        record.task.onceStatus = record.task.schedule.kind === "once" ? "pending" : undefined;
       }
+    }
 
-      Object.assign(record.task, parameters);
-
-      return this.commitDefinition(record, signal);
-    }, signal);
-  }
-
-  setPaused(id: string, paused: boolean, signal: AbortSignal) {
-    return this.serial(async () => {
-      this.writable();
-      const record = structuredClone(this.record(id));
-
-      if (!paused && record.task.reviewRunId) {
-        throw new AppError("conflict", "Acknowledge the unfinished run before resuming", {
-          reviewRunId: record.task.reviewRunId,
-        });
-      }
-
-      record.task.state = paused ? "paused" : "active";
-
-      return this.commitDefinition(record);
-    }, signal);
-  }
-
-  acknowledge(id: string, runId: string, signal: AbortSignal) {
-    return this.serial(async () => {
-      this.writable();
-      const record = structuredClone(this.record(id));
-
-      if (record.task.reviewRunId !== runId) {
-        throw new AppError("conflict", "The pending review changed; read the current run ID", {
-          reviewRunId: record.task.reviewRunId,
-        });
-      }
-
-      record.task.reviewRunId = undefined;
-      record.task.state = "paused";
-
-      return this.commitDefinition(record);
-    }, signal);
-  }
-
-  private async commitDefinition(record: TaskRecord, signal?: AbortSignal) {
-    record.task.revision++;
-    this.recordMissedOnce(record);
-    this.updateNextRunTime(record);
-    signal?.throwIfAborted();
+    record.task.revision = checkTaskRevision(record.task.revision + 1);
+    this.updateNextRunTime(record, now);
+    edit?.signal.throwIfAborted();
     await this.persistCandidateThenPublish(record);
     await this.attemptRetention(() => this.pruneHistory(record.task.id));
     this.armTimer();
@@ -451,22 +481,13 @@ export class ScheduledTasks {
     return this.get(record.task.id);
   }
 
-  delete(id: string, acknowledgeRunId: string | undefined, signal: AbortSignal) {
+  delete(id: string, signal: AbortSignal) {
     return this.serial(async () => {
       this.writable();
       const record = this.record(id);
 
       if (record.runs.some((run) => taskRunActive(run.state) || this.executions.has(run.id))) {
         throw new AppError("busy", "Stop the current run before deleting this task");
-      }
-
-      if (
-        (record.task.reviewRunId || acknowledgeRunId) &&
-        acknowledgeRunId !== record.task.reviewRunId
-      ) {
-        throw new AppError("conflict", "Acknowledge the unfinished run before deleting this task", {
-          reviewRunId: record.task.reviewRunId,
-        });
       }
 
       await rm(this.statePath(id));
@@ -491,16 +512,23 @@ export class ScheduledTasks {
     }, signal);
   }
 
-  private updateNextRunTime(record: TaskRecord) {
-    const task = record.task;
-    const after = new Date(Math.max(Date.now(), Date.parse(record.lastScheduledAt ?? "") || 0));
+  private updateNextRunTime(record: TaskRecord, now = Date.now()) {
+    const { task } = record;
 
-    task.nextRunAt =
-      task.state === "active" &&
-      !task.reviewRunId &&
-      (task.schedule.kind === "cron" || task.onceStatus === "pending")
-        ? (nextOccurrence(task.schedule, task.timezone, after)?.toISOString() ?? null)
-        : null;
+    if (task.schedule.kind === "once" && task.onceStatus !== "pending") {
+      task.nextRunAt = null;
+
+      return;
+    }
+
+    const after = record.lastScheduledAt ? Math.max(now, Date.parse(record.lastScheduledAt)) : now;
+    const next = nextOccurrence(task.schedule, task.timezone, new Date(after));
+
+    if (!next) {
+      throw new AppError("invalid_argument", "Schedule has no future occurrence");
+    }
+
+    task.nextRunAt = task.state === "active" ? next.toISOString() : null;
   }
 
   private armTimer() {
@@ -564,7 +592,7 @@ export class ScheduledTasks {
       }
 
       current.lastScheduledAt = scheduledAt;
-      this.recordMissedOnce(current);
+      this.recordMissedOnce(current, Date.now());
       this.updateNextRunTime(current);
       await this.persistFactsAndPublish(current);
       this.armTimer();
@@ -584,20 +612,21 @@ export class ScheduledTasks {
     };
   }
 
-  private recordMissedOnce(record: TaskRecord) {
+  private recordMissedOnce(record: TaskRecord, now: number): boolean {
     if (
       record.task.schedule.kind !== "once" ||
       record.task.onceStatus !== "pending" ||
-      Date.parse(record.task.schedule.at) > Date.now()
+      Date.parse(record.task.schedule.at) > now
     ) {
-      return;
+      return false;
     }
 
     record.task.onceStatus = "missed";
     const run = this.newRun(record, randomUUID(), record.task.schedule.at);
 
-    skipRun(run, "missed");
-    record.runs.push(run);
+    recordSkippedRun(record, run, "missed");
+
+    return true;
   }
 
   start(id: string, runId: string, signal: AbortSignal) {
@@ -616,6 +645,9 @@ export class ScheduledTasks {
 
       const prepared = await this.prepareStorageForRun(id);
 
+      // Publishing "starting" accepts the run even if its caller disconnects during the write.
+      signal.throwIfAborted();
+      this.writable();
       prepared.runs.push(run);
       await this.persistCandidateThenPublish(prepared);
 
@@ -626,12 +658,6 @@ export class ScheduledTasks {
   private recordForAdmission(id: string, runId: string) {
     this.writable();
     const record = structuredClone(this.record(id));
-
-    if (record.task.reviewRunId) {
-      throw new AppError("busy", "Review the unfinished run before starting another", {
-        reviewRunId: record.task.reviewRunId,
-      });
-    }
 
     const key = runId.toLowerCase();
 
@@ -648,11 +674,11 @@ export class ScheduledTasks {
   }
 
   private runBlockReason(record: TaskRecord): "overlap" | "capacity" | undefined {
-    if (record.runs.some((run) => taskRunActive(run.state))) {
+    if (currentRun(record)) {
       return "overlap";
     }
 
-    if (this.occupiedRuns().size >= this.config.limits.taskRunsPerDevice) {
+    if (this.executions.size >= this.config.limits.taskRunsPerDevice) {
       return "capacity";
     }
   }
@@ -677,8 +703,7 @@ export class ScheduledTasks {
 
     if (reason) {
       this.consumeScheduledOccurrence(record, scheduledAt, reason);
-      skipRun(run, reason);
-      record.runs.push(run);
+      recordSkippedRun(record, run, reason);
       this.updateNextRunTime(record);
       await this.persistFactsAndPublish(record);
       this.armTimer();
@@ -689,6 +714,7 @@ export class ScheduledTasks {
 
     const prepared = await this.prepareStorageForRun(id);
 
+    this.writable();
     this.consumeScheduledOccurrence(prepared, scheduledAt);
     prepared.runs.push(run);
     this.updateNextRunTime(prepared);
@@ -704,12 +730,23 @@ export class ScheduledTasks {
     }
   }
 
-  private async spawnAndPersistStartFacts(run: TaskRun) {
+  private async spawnAndPersistStartFacts(run: TaskRun): Promise<TaskRun> {
     const id = run.taskId;
     const runId = run.id;
     let process: TaskProcess;
 
     try {
+      // Persist the admission rename before the command can cause external effects.
+      if (platform !== "win32") {
+        const directory = await open(this.directory, "r");
+
+        try {
+          await directory.sync();
+        } finally {
+          await directory.close();
+        }
+      }
+
       process = await TaskProcess.start(this.config.shell, run, this.outputs.forRun(runId));
     } catch (error) {
       const failed = structuredClone(this.record(id));

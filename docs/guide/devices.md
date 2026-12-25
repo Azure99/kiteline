@@ -43,7 +43,7 @@ Windows 上通过 WinSW 后台运行时，服务必须使用安装时记录的�
 
 绑定后如果网页只显示“已登记”，先检查接入命令是否仍在运行。设备在线后就可以添加工作区。
 
-按 Ctrl-C 停止前台 agent。Linux 和 macOS 上关闭终端也会触发停止。agent 会尝试结束终端会话和正在执行的定时任务。Windows 上直接关闭 PowerShell 窗口或注销会强制结束 agent，跳过清理，正在执行的定时任务需要在下次启动时[核查](scheduled-tasks.md#agent-重启后的核查)。清理失败或被跳过时，请检查[遗留的终端会话](reference.md#清理遗留的终端会话)。
+按 Ctrl-C 停止前台 agent。Linux 和 macOS 上关闭终端也会触发停止。agent 会尝试结束终端会话和正在执行的定时任务。Windows 上直接关闭 PowerShell 窗口或注销会强制结束 agent，跳过清理，未结束的运行将在下次启动时标为[未知](scheduled-tasks.md#agent-重启后的核查)。清理失败或被跳过时，请检查[遗留的终端会话](reference.md#清理遗留的终端会话)。
 
 以后再次启动不需要重新绑定，以项目用户执行：
 

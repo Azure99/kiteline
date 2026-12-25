@@ -113,8 +113,7 @@ interface RpcMethods extends GitWriteMethods {
   >;
   "tasks.pause": Contract<{ taskId: string }, ScheduledTask>;
   "tasks.resume": Contract<{ taskId: string }, ScheduledTask>;
-  "tasks.acknowledge": Contract<{ taskId: string; runId: string }, ScheduledTask>;
-  "tasks.delete": Contract<{ taskId: string; acknowledgeRunId?: string }, { removed: true }>;
+  "tasks.delete": Contract<{ taskId: string }, { removed: true }>;
   "tasks.run": Contract<{ taskId: string; runId: string }, TaskRun>;
   "runs.list": Contract<
     { taskId: string; offset?: number },
@@ -241,7 +240,6 @@ export const rpcTraits = {
   "tasks.update": write,
   "tasks.pause": write,
   "tasks.resume": write,
-  "tasks.acknowledge": write,
   "tasks.delete": write,
   "tasks.run": write,
   "runs.list": read,

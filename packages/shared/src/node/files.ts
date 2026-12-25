@@ -7,11 +7,15 @@ export async function readJson(path: string): Promise<unknown> {
   return JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
 }
 
-export async function atomicJson(path: string, value: unknown) {
+export async function atomicJson(
+  path: string,
+  value: unknown,
+  { flush = false }: { flush?: boolean } = {},
+): Promise<void> {
   const temporary = path + "." + randomUUID() + ".tmp";
 
   try {
-    await writeFile(temporary, JSON.stringify(value) + "\n", { flag: "wx", mode: 0o600 });
+    await writeFile(temporary, JSON.stringify(value) + "\n", { flag: "wx", mode: 0o600, flush });
     await rename(temporary, path);
   } catch (error) {
     await rm(temporary, { force: true }).catch((cleanup: unknown) =>
