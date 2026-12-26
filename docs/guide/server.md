@@ -416,7 +416,7 @@ sudo systemctl start kiteline-server
 
 ## 升级 server
 
-先升级 server，再升级各设备的 agent；升级前建议先[备份](#备份与恢复)。停止和重启 server 不影响设备上的终端和定时任务；server 恢复后，版本相同的 agent 自动重新连接。
+先停止写入并[备份](#备份与恢复)，保留旧版安装包或镜像、部署文件和环境配置。先升级 server，再升级各设备的 agent。停止和重启 server 不影响设备上的终端和定时任务；server 恢复后，版本相同的 agent 自动重新连接。
 
 Docker 部署在部署目录中执行下面的命令，升级到最新正式版。如果 `.env` 或 Shell 环境中设置了 `KITELINE_VERSION`，先删除这个覆盖或将其改为目标版本。`curl` 会替换 `compose.yaml`；如果修改过该文件，先下载到 `compose.yaml.new`（`curl -fsSL -o compose.yaml.new …`），合并自定义设置后替换原文件，再启动。
 
@@ -429,20 +429,39 @@ docker compose up -d
 原生：
 
 ```sh
+(
+set -e
 KITELINE_VERSION=X.Y.Z  # 替换为新版本
 KITELINE_ARCH=amd64     # ARM64 主机改为 arm64
 name="kiteline-server-$KITELINE_VERSION-linux-$KITELINE_ARCH"
 curl -fLO "https://github.com/Azure99/kiteline/releases/download/v$KITELINE_VERSION/$name.tar.gz"
 curl -fLO "https://github.com/Azure99/kiteline/releases/download/v$KITELINE_VERSION/$name.tar.gz.sha256"
 sha256sum -c "$name.tar.gz.sha256"
+stage=$(sudo mktemp -d /opt/kiteline-server-upgrade.XXXXXX)
+echo "$stage"
+sudo install -d -m 755 "$stage/new"
+sudo tar -xzf "$name.tar.gz" --no-same-owner --strip-components=1 -C "$stage/new"
+sudo "$stage/new/bin/kiteline-server" --version
 sudo systemctl stop kiteline-server
-sudo mv /opt/kiteline-server /opt/kiteline-server.previous
-sudo mkdir /opt/kiteline-server
-sudo tar -xzf "$name.tar.gz" --no-same-owner --strip-components=1 -C /opt/kiteline-server
+sudo mv -T /opt/kiteline-server "$stage/previous"
+if ! sudo mv -T "$stage/new" /opt/kiteline-server; then
+    sudo mv -T "$stage/previous" /opt/kiteline-server
+    sudo systemctl start kiteline-server
+    exit 1
+fi
 sudo systemctl start kiteline-server
 curl -fsS http://127.0.0.1:8080/healthz
+)
 ```
 
-`healthz` 显示新版本后，删除旧程序目录：`sudo rm -rf /opt/kiteline-server.previous`。新版本 tag 中的 `deploy/systemd/kiteline-server.service` 有变化时，同时替换 unit 并执行 `sudo systemctl daemon-reload`。
+记下输出的暂存目录，旧程序保留在其中的 `previous/` 下。若新版本的 `deploy/systemd/kiteline-server.service` 有变化，同时更新 unit 并执行 `sudo systemctl daemon-reload`。确认 `healthz` 显示目标版本后再升级设备。
 
 server 升级后刷新浏览器。agent 版本与 server 不同的设备显示“版本不匹配”，在升级 agent 之前无法连接，设备上的终端和定时任务继续运行。然后按[升级 agent](devices.md#升级-agent) 升级各设备。
+
+### 回退 server
+
+前提是升级前已停机保存同一时点的程序、部署配置、server 和各设备数据。
+
+1. 隔离外部访问，停止 server 和已升级的 agent，另存当前数据。回退会丢失备份之后的更改，也可能恢复已撤销的登录、CLI 凭据和设备。
+2. Docker 部署恢复原 `compose.yaml`、`.env` 和镜像版本。原生部署把现有程序目录改名留存，将旧程序移回原位。若中途断电，改按[原生部署](#原生部署)从重新校验过的旧包解到空目录，再恢复原环境和 unit 配置。
+3. 新版启动过或无法确定时，在启动旧版前按[备份与恢复](#备份与恢复)恢复同一份旧版数据。核对 `healthz` 和访问权限，恢复各设备的[对应版本与备份](devices.md#中断恢复和回退)，再开放外部访问。

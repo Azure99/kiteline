@@ -5,9 +5,13 @@ fail() {
     printf '%s\n' "$*" >&2
     exit 1
 }
-server='' version='' code='' platform=''
+server='' version='' code='' platform='' upgrade=no
 while [ "$#" -gt 0 ]; do
     case "$1" in
+    --upgrade)
+        upgrade=yes
+        shift
+        ;;
     --server | --version | --code | --platform)
         [ "$#" -ge 2 ] || fail "Missing value: $1"
         case "$1" in
@@ -27,7 +31,12 @@ http://*) protocols='=http,https' ;;
 *) fail "An HTTP or HTTPS server URL is required" ;;
 esac
 case "$version" in '' | *[!0-9A-Za-z.+-]*) fail "Invalid release version" ;; esac
-[ -n "$code" ] || fail "Missing binding code; generate a new connection command in the web app"
+if [ "$upgrade" = yes ]; then
+    [ -z "$code" ] || fail "Upgrade does not accept a binding code"
+    [ -t 0 ] || fail "Run the upgrade in an interactive terminal or SSH session"
+else
+    [ -n "$code" ] || fail "Missing binding code; generate a new connection command in the web app"
+fi
 case "$platform:$(uname -s)" in
 linux:Linux | macos:Darwin) ;;
 *) fail "Selected platform does not match this device" ;;
@@ -61,10 +70,16 @@ for tool in $tools; do
     command -v "$tool" >/dev/null 2>&1 || fail "Missing $tool. Base dependencies: $(install_hint) (use root or sudo for package installation)"
 done
 checksum() {
-    if [ "$platform" = macos ]; then /usr/bin/shasum -a 256 -c "$1"; else sha256sum -c "$1"; fi
+    if [ "$platform" = macos ]; then
+        /usr/bin/shasum -a 256 "$1"
+    else
+        sha256sum "$1"
+    fi
 }
-[ -z "${KITELINE_AGENT_HOME+x}${KITELINE_AGENT_RUN_DIR+x}" ] || fail "The connection command uses the installation configuration. Unset KITELINE_AGENT_HOME/KITELINE_AGENT_RUN_DIR environment overrides; configure existing custom directories in /etc/kiteline-agent.env."
-user=$(id -un)
+if [ "$upgrade" = no ]; then
+    [ -z "${KITELINE_AGENT_HOME+x}${KITELINE_AGENT_RUN_DIR+x}" ] || fail "The connection command uses the installation configuration. Unset KITELINE_AGENT_HOME/KITELINE_AGENT_RUN_DIR environment overrides; configure existing custom directories in /etc/kiteline-agent.env."
+    user=$(id -un)
+fi
 if [ "$(id -u)" -ne 0 ]; then
     command -v sudo >/dev/null 2>&1 || fail "The installer requires sudo. Ask an administrator to install sudo, or manually install the complete agent package."
 fi
@@ -72,7 +87,10 @@ as_root() {
     if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo -- "$@"; fi
 }
 agent=/usr/local/bin/kiteline-agent
-if [ ! -e /etc/kiteline-agent.json ]; then
+if [ "$upgrade" = yes ] && [ ! -x "$agent" ]; then
+    fail "No working installation found. Check the installation record and recovery instructions."
+fi
+if [ "$upgrade" = yes ] || [ ! -e /etc/kiteline-agent.json ]; then
     temporary=$(mktemp -d /var/tmp/kiteline-agent-install.XXXXXX)
     trap 'rm -rf "$temporary"' EXIT
     trap 'exit 129' HUP
@@ -82,15 +100,24 @@ if [ ! -e /etc/kiteline-agent.json ]; then
     base="$server/downloads/agent/$version/$name.tar.gz"
     curl --fail --show-error --location --proto "$protocols" --proto-redir "$protocols" "$base" -o "$temporary/$name.tar.gz"
     curl --fail --show-error --location --proto "$protocols" --proto-redir "$protocols" "$base.sha256" -o "$temporary/$name.tar.gz.sha256"
-    (cd "$temporary" && checksum "$name.tar.gz.sha256")
+    expected=$(cat "$temporary/$name.tar.gz.sha256")
+    actual=$(cd "$temporary" && checksum "$name.tar.gz")
+    [ "$expected" = "$actual" ] || fail "Package SHA256 verification failed"
     tar -xpzf "$temporary/$name.tar.gz" -C "$temporary" --no-same-owner
     package="$temporary/$name"
     [ "$("$package/bin/kiteline-agent" --version)" = "$version" ] || fail "Package version mismatch"
-    "$package/bin/kiteline-agent" check
+    if [ "$upgrade" = no ]; then
+        "$package/bin/kiteline-agent" check
+    fi
     kiteline_interrupted=0
     trap 'kiteline_interrupted=129' HUP
     trap 'kiteline_interrupted=130' INT
     trap 'kiteline_interrupted=143' TERM
+    if [ "$upgrade" = yes ]; then
+        # The installed entry would run the old release's upgrade code.
+        as_root "$package/bin/kiteline-agent" upgrade --archive "$temporary/$name.tar.gz"
+        exit "$kiteline_interrupted"
+    fi
     as_root "$package/bin/kiteline-agent" install --user "$user"
     [ "$kiteline_interrupted" -eq 0 ] || exit "$kiteline_interrupted"
     rm -rf "$temporary"

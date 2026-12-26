@@ -85,7 +85,7 @@ async function runAgent(): Promise<void> {
       return;
     }
 
-    releaseState = await lockAgentState(config.dataDir);
+    releaseState = await lockAgentState(config.dataDir, { runDir: config.runDir });
     if (stopping) {
       return;
     }

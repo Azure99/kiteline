@@ -226,22 +226,42 @@ export async function writeLauncher(path: string, contents: string) {
   }
 }
 
-export async function replaceProgram(
-  current: string,
-  replacement: string,
-  previous: string,
-  publish: () => Promise<void>,
-) {
-  await rename(current, previous);
+export async function replaceProgram({
+  current,
+  replacement,
+  previous,
+  publishLauncher,
+}: {
+  current: string;
+  replacement: string;
+  previous: string;
+  publishLauncher: () => Promise<void>;
+}): Promise<void> {
+  // An interrupted upgrade can leave the program in a previous maintenance directory.
+  const hadProgram = await exists(current);
+  let movedNew = false;
+
+  if (hadProgram) {
+    await rename(current, previous);
+  }
+
   try {
     await rename(replacement, current);
-    await publish();
+    movedNew = true;
+    await publishLauncher();
   } catch (error) {
     const errors = [error];
 
-    await cleanup(errors, "replacement program", () =>
-      rm(current, { recursive: true, force: true }),
-    );
+    if (movedNew) {
+      await cleanup(errors, "replacement program", () => rename(current, replacement));
+    }
+
+    if (!hadProgram) {
+      throw failures(
+        `Upgrade failed with no previous program in place. Check ${current} before retrying with the verified package`,
+        errors,
+      );
+    }
 
     await cleanup(errors, "previous program restore", () => rename(previous, current));
     throw failures(
@@ -429,12 +449,15 @@ async function upgrade({
     use = await lockInstallation();
     await command("chown", ["-h", "-R", "-P", "0:0", replacement]);
 
-    await replaceProgram(unixInstallationLayout.directory, replacement, previous, () =>
-      writeLauncher(unixInstallationLayout.launcherFile, newLauncher),
-    );
+    await replaceProgram({
+      current: unixInstallationLayout.directory,
+      replacement,
+      previous,
+      publishLauncher: () => writeLauncher(unixInstallationLayout.launcherFile, newLauncher),
+    });
 
     completion = `Upgraded to ${version}; not started. Run kiteline-agent run as ${installation.user}, or start it using your external manager.`;
-    await rm(previous, { recursive: true });
+    await rm(previous, { recursive: true, force: true });
   } catch (error) {
     errors.push(error);
   } finally {

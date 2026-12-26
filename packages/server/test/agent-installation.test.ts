@@ -13,6 +13,7 @@ import {
   serveAgentInstallation,
   upgradeCommand,
 } from "../src/agent-installation.js";
+import { failure } from "../src/http.js";
 
 const execute = promisify(execFile);
 const cleanup: (() => Promise<void>)[] = [];
@@ -36,39 +37,38 @@ test.skipIf(process.platform !== "linux")(
       { mode: 0o755 },
     );
 
-    await writeFile(`${root}/curl`, `#!/bin/sh\nprintf called > '${root}/download'\nexit 1\n`, {
-      mode: 0o755,
-    });
+    let origin = "";
+    const requests: string[] = [];
 
     const server = createServer((request, response) => {
-      void serveAgentInstallation(request.url!, root, "http://127.0.0.1", request, response);
-    });
+      requests.push(request.url!);
 
-    server.listen(0, "127.0.0.1");
-    await once(server, "listening");
-    cleanup.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
-    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    const upgrade = await (await fetch(origin + "/upgrade.sh")).text();
+      void serveAgentInstallation(request.url!, root, origin, request, response).catch(
+        (error: unknown) => {
+          failure(response, error);
+        },
+      );
+    });
 
     const install = await readFile(
       new URL("../../../installer/install.sh", import.meta.url),
       "utf8",
     );
 
-    for (const [name, script, args] of [
-      [
-        "install",
-        install,
-        `--server ${origin} --version ${appVersion} --platform macos --code normal-test`,
-      ],
-      ["upgrade", upgrade, `--version ${appVersion} --platform macos`],
-    ]) {
-      const file = `${root}/${name}.sh`;
+    await writeFile(join(root, "install.sh"), install);
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    cleanup.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
-      await writeFile(file, script!);
+    const commands = [
+      installationCommands(origin, "normal-test").macos.install,
+      upgradeCommand(origin).commands.macos,
+    ];
 
+    for (const command of commands) {
       await expect(
-        execute("script", ["-qefc", `sh '${file}' ${args}`, "/dev/null"], {
+        execute("script", ["-qefc", command, "/dev/null"], {
           env: { ...process.env, PATH: `${root}:${process.env.PATH}` },
           timeout: 5000,
         }),
@@ -76,9 +76,9 @@ test.skipIf(process.platform !== "linux")(
         code: 1,
         stdout: expect.stringContaining("No agent archive is available for this architecture"),
       });
-
-      await expect(readFile(`${root}/download`)).rejects.toMatchObject({ code: "ENOENT" });
     }
+
+    expect(requests).toEqual(["/connect.sh", "/install.sh", "/upgrade.sh", "/install.sh"]);
   },
 );
 

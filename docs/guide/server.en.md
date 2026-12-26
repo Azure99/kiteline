@@ -416,7 +416,7 @@ sudo systemctl start kiteline-server
 
 ## Upgrade the server
 
-Upgrade the server before the agents. A [backup](#backup-and-restore) is recommended first. Stopping or restarting the server does not affect terminals or scheduled tasks on devices. Agents with a matching version reconnect automatically when the server returns.
+Stop writes and take an [offline backup](#backup-and-restore). Keep the old archive or image, deployment files and environment settings. Upgrade the server before the agents. Stopping or restarting the server does not affect terminals or scheduled tasks on devices. Agents with a matching version reconnect automatically when the server returns.
 
 For Docker, run the following in the deployment directory to upgrade to the latest stable release. If `.env` or your shell environment sets `KITELINE_VERSION`, remove that override or change it to the target version first. The `curl` command replaces `compose.yaml`. If you customized it, download to `compose.yaml.new` instead (`curl -fsSL -o compose.yaml.new …`), merge your settings, then replace the original file before starting.
 
@@ -429,20 +429,39 @@ docker compose up -d
 Native:
 
 ```sh
+(
+set -e
 KITELINE_VERSION=X.Y.Z  # Replace with the new version
 KITELINE_ARCH=amd64     # Use arm64 on an ARM64 host
 name="kiteline-server-$KITELINE_VERSION-linux-$KITELINE_ARCH"
 curl -fLO "https://github.com/Azure99/kiteline/releases/download/v$KITELINE_VERSION/$name.tar.gz"
 curl -fLO "https://github.com/Azure99/kiteline/releases/download/v$KITELINE_VERSION/$name.tar.gz.sha256"
 sha256sum -c "$name.tar.gz.sha256"
+stage=$(sudo mktemp -d /opt/kiteline-server-upgrade.XXXXXX)
+echo "$stage"
+sudo install -d -m 755 "$stage/new"
+sudo tar -xzf "$name.tar.gz" --no-same-owner --strip-components=1 -C "$stage/new"
+sudo "$stage/new/bin/kiteline-server" --version
 sudo systemctl stop kiteline-server
-sudo mv /opt/kiteline-server /opt/kiteline-server.previous
-sudo mkdir /opt/kiteline-server
-sudo tar -xzf "$name.tar.gz" --no-same-owner --strip-components=1 -C /opt/kiteline-server
+sudo mv -T /opt/kiteline-server "$stage/previous"
+if ! sudo mv -T "$stage/new" /opt/kiteline-server; then
+    sudo mv -T "$stage/previous" /opt/kiteline-server
+    sudo systemctl start kiteline-server
+    exit 1
+fi
 sudo systemctl start kiteline-server
 curl -fsS http://127.0.0.1:8080/healthz
+)
 ```
 
-After `healthz` shows the new version, remove the old installation directory: `sudo rm -rf /opt/kiteline-server.previous`. If `deploy/systemd/kiteline-server.service` changed in the new tag, also replace the unit and run `sudo systemctl daemon-reload`.
+Note the printed staging directory. It contains the old program in `previous/`. If the new release changes `deploy/systemd/kiteline-server.service`, update the unit and run `sudo systemctl daemon-reload`. Check that `healthz` shows the target version before proceeding.
 
 Refresh the browser after upgrading the server. Devices whose agent version differs from the server display "Version mismatch" and cannot connect until their agents are upgraded. Their terminals and scheduled tasks keep running. Follow [Upgrade the agent](devices.en.md#upgrade-the-agent) for each device.
+
+### Roll back the server
+
+You need a complete offline copy from before the upgrade, including the programs, deployment configuration, server data and data on each device.
+
+1. Isolate the deployment from outside traffic, stop the server and upgraded agents, and save the current data separately. Rolling back loses changes since the backup and may restore revoked logins, CLI credentials and devices.
+2. For Docker, restore the original `compose.yaml`, `.env` and image version. For a native installation, rename the current program directory for safekeeping and move the old program back into place. After a power interruption, follow [Native deployment](#native-deployment) to recheck the old archive and extract into an empty directory. Restore the original environment and service unit.
+3. If the new server started or you are unsure, [restore its matching pre-upgrade backup](#backup-and-restore) before starting the old server. Check `healthz` and permissions, then [restore matching agent versions and backups](devices.en.md#interruption-recovery-and-rollback) before reopening external access.

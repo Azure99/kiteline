@@ -1,6 +1,8 @@
-import { constants } from "node:fs";
+import { constants, lstatSync, type BigIntStats } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { shellQuote } from "@kiteline/shared/template";
 import { windowsNative } from "@kiteline/shared/windows/native";
 import { sameObject } from "./files/paths.js";
 import { lockFileDescriptor } from "./install/paths.js";
@@ -8,6 +10,10 @@ import { lockFileDescriptor } from "./install/paths.js";
 type ReleaseLock = () => Promise<void>;
 
 const stateLockName = "process.lock";
+const unixRuntimeLockName = "agent.sock.lock";
+
+// v0.5.0 refreshes lock directories every five seconds. A missed refresh cannot prove exit.
+const legacyLockObservationMs = 6_000;
 
 export function lockAgentRuntime(runDir: string): Promise<ReleaseLock> {
   if (process.platform === "win32") {
@@ -18,10 +24,13 @@ export function lockAgentRuntime(runDir: string): Promise<ReleaseLock> {
     });
   }
 
-  return lockUnixAgentFile(join(runDir, "agent.sock.lock"));
+  return lockUnixAgentFile(join(runDir, unixRuntimeLockName));
 }
 
-export function lockAgentState(dataDir: string): Promise<ReleaseLock> {
+export function lockAgentState(
+  dataDir: string,
+  options?: { runDir: string },
+): Promise<ReleaseLock> {
   if (process.platform === "win32") {
     return lockWindowsDirectory({
       directory: dataDir,
@@ -30,12 +39,67 @@ export function lockAgentState(dataDir: string): Promise<ReleaseLock> {
     });
   }
 
-  return lockUnixAgentFile(join(dataDir, stateLockName));
+  return lockUnixAgentFile(join(dataDir, stateLockName), options);
 }
 
-async function lockUnixAgentFile(path: string): Promise<ReleaseLock> {
+async function diagnoseLegacyLocks(paths: string[]): Promise<never> {
+  const directories = new Map<string, BigIntStats>();
+
+  for (const path of paths) {
+    const lock = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+
+    if (lock?.isDirectory()) {
+      directories.set(path, lock);
+    }
+  }
+
+  const stop =
+    "Disable automatic restarts and stop all old agent instances and bind commands first.";
+
+  if (directories.size === 0) {
+    throw new Error(`The old agent lock directory disappeared. ${stop} Then retry.`);
+  }
+
+  await delay(legacyLockObservationMs);
+
+  for (const [path, before] of directories) {
+    const after = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+
+    if (!after || !sameObject(before, after) || before.mtimeNs !== after.mtimeNs) {
+      throw new Error(
+        `The old agent lock directory at ${path} changed. An older agent may still be running. ${stop} Then retry.`,
+      );
+    }
+  }
+
+  const targets = [...directories.keys()].map(shellQuote).join(" ");
+
+  throw new Error(
+    [
+      "Found a lock from an older agent (v0.5.0). Cannot tell whether it is still running.",
+      stop,
+      "A suspended process can still own a lock. Only after confirming all have exited, remove the empty lock directories and retry.",
+      `rmdir ${targets}`,
+    ].join("\n"),
+  );
+}
+
+async function lockUnixAgentFile(path: string, options?: { runDir: string }): Promise<ReleaseLock> {
   const flags = constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK;
-  const file = await open(path, flags, 0o600);
+
+  const file = await open(path, flags, 0o600).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "EISDIR") {
+      throw error;
+    }
+
+    const paths = [path];
+
+    if (options) {
+      paths.push(join(options.runDir, unixRuntimeLockName));
+    }
+
+    return diagnoseLegacyLocks(paths);
+  });
 
   try {
     await lockFileDescriptor(file.fd, `Agent directory is already locked: ${path}`);

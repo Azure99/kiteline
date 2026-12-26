@@ -243,7 +243,7 @@ export LANG=en_US.UTF-8  # macOS
 
 不要在 Kiteline 的终端里执行升级；停止 agent 会结束这些终端，请用独立终端或 SSH。
 
-本机 CLI、agent 和 server 必须使用同一版本。混用时本机请求会返回 `version_mismatch`。先[升级 server](server.md#升级-server)，再升级显示“版本不匹配”的每台设备。
+本机 CLI、agent 和 server 必须使用同一版本。混用时本机请求会返回 `version_mismatch`。先[升级 server](server.md#升级-server)，再升级显示“版本不匹配”的每台设备。升级后用 `kiteline-agent --version` 确认当前命令的版本。
 
 直接运行解包目录的用户按[手工换包](#手工换包)更新；系统目录安装使用下面的网页命令或手工升级命令。
 
@@ -256,6 +256,10 @@ export LANG=en_US.UTF-8  # macOS
 
 停止 agent 时，它会尝试结束终端会话和定时任务运行。若停止时报清理失败，先检查[遗留的终端会话](reference.md#清理遗留的终端会话)。绑定、配置、工作区、定时任务定义和保留的运行记录都会保留。
 
+若提示被占用，用项目账户运行 `kiteline-agent doctor` 查看在线 agent 的 PID，核对服务状态和其他终端。Linux 可以用 `sudo fuser -v /opt/.kiteline-agent-use.lock`，macOS 可以用 `sudo lsof /opt/.kiteline-agent-use.lock` 查看仍打开使用锁的进程。Windows 在任务管理器的“详细信息”里显示“命令行”，检查指向安装目录的进程。先核对身份，按原启动方式停止，不要删除锁文件。
+
+停机后按[文件位置](reference.md#文件位置)保存安装记录、目录配置和完整数据目录，包含 `tasks/` 和运行记录。保留旧版完整包和校验文件，妥善保护备份中的凭据。升级成功前不要恢复自动重启。
+
 ### 手工换包
 
 按 Ctrl-C 停止旧 agent，等命令结束后，再按[手工安装](devices-advanced.md#手工安装)下载、校验与 server 同版的完整发布包，解到新目录。以同一项目用户使用新包入口执行 `check` 和 `run`，沿用原数据目录与运行目录设置，不重新绑定。绑定、配置、定时任务定义和保留的运行记录继续使用原数据；工作区文件仍在原位置。
@@ -264,29 +268,42 @@ export LANG=en_US.UTF-8  # macOS
 
 ### 用网页命令升级
 
-在设备页的“升级 agent”中复制升级命令，到设备上的交互式终端或 SSH 会话执行；平台未知时先选择平台。命令从当前入口下载与 server 版本相同的发布包并校验：Linux 和 macOS 上用 sudo 执行升级；Windows 上在 PowerShell 中执行，确认 UAC 提示后在新的管理员窗口中升级。升级前提示 `Type yes to continue:`，输入 `yes` 继续。server 版本在复制命令之后又变化时，命令提示 `The server release changed` 并停止，重新复制即可。
+在设备页的“升级 agent”中复制升级命令，到设备上的交互式终端或 SSH 会话执行；先确认平台和运行方式，涉及服务时按自己的服务名和路径修改示例。命令从当前入口下载与 server 版本相同的发布包并校验：Linux 和 macOS 上用 sudo 执行升级；Windows 上在 PowerShell 中执行，确认 UAC 提示后在新的管理员窗口中升级。升级前提示 `Type yes to continue:`，输入 `yes` 继续。server 版本在复制命令之后又变化时，命令提示 `The server release changed` 并停止，重新复制即可。
 
 升级不改变绑定和保存的 server 地址。升级成功后 agent 不会自动启动（输出中有 `not started`），按平时的方式启动：前台执行 `kiteline-agent run`，或启动服务。
 
 ### 手工升级
 
-把新版本的发布包和对应的 `.sha256` 文件下载到同一目录（下载方法同[手工安装](devices-advanced.md#手工安装)），然后执行：
+按[手工安装](devices-advanced.md#手工安装)下载并校验目标版本，解到新目录即可，跳过安装和绑定。使用新包内的入口升级。直接调用已安装的 `kiteline-agent upgrade` 会执行旧版升级代码。
+
+Linux 和 macOS 沿用前面的 `name` 变量。在 Windows 上用管理员 PowerShell 进入下载目录，按实际名称设置 `$package`。
 
 ```sh
-sudo /usr/local/bin/kiteline-agent upgrade --archive "$PWD/kiteline-agent-X.Y.Z-linux-amd64.tar.gz"
+sudo "./$name/bin/kiteline-agent" upgrade --archive "$PWD/$name.tar.gz"
 ```
 
 ```powershell
-# 在管理员 PowerShell 中执行，使用新包内的维护脚本
-Set-Location 'C:\Users\PROJECT_USER\Downloads'
 $package = 'kiteline-agent-X.Y.Z-windows-amd64'
-$expected = (Get-Content -LiteralPath "$package.zip.sha256").Split(' ')[0]
-if ((Get-FileHash -LiteralPath "$package.zip" -Algorithm SHA256).Hash -ine $expected) { throw 'Package SHA256 verification failed' }
-Expand-Archive -LiteralPath "$package.zip" -DestinationPath .
 & (Join-Path $PSHOME $(if ($PSVersionTable.PSVersion.Major -eq 5) { 'powershell.exe' } else { 'pwsh.exe' })) -NoProfile -ExecutionPolicy Bypass -File ".\$package\bin\kiteline-agent.ps1" upgrade --archive "$PWD\$package.zip"
 ```
 
-版本号和文件名按实际下载的发布包修改。加 `--yes` 跳过确认。替换程序失败时，升级会尝试恢复旧程序；恢复也失败时，输出会给出备份位置。
+加 `--yes` 可跳过确认。发布前失败且旧程序仍在或已恢复时，可直接启动旧版。若提示升级已生效但清理失败，先用 `kiteline-agent --version` 核对当前版本，再检查提示中的备份路径。
+
+### 中断恢复和回退
+
+强杀、断电或自动恢复失败后，先[停止所有使用者](#升级-agent)，另存当前现场。确认安装目录、数据路径和项目账户，保留隐藏的维护目录供排查。不要把新旧程序合并。
+
+**继续升级。** 系统安装的记录、目录配置和数据完好时，即使程序目录已被移走，也可以用新包再次[手工升级](#手工升级)。已安装的命令入口还在时，也可以重跑[网页升级命令](#用网页命令升级)。旧维护目录中的备份会保留。直接运行解包目录时按[手工换包](#手工换包)操作。若安装记录丢失或损坏，先从停机备份核实项目账户及目录配置，再从下面第 3 步开始重装。
+
+**回退旧版**
+
+1. 隔离网络，按[回退 server](server.md#回退-server)恢复同一时间点的服务和设备备份。将当前数据目录改名留存，在原位恢复停机副本和权限。不要恢复锁、socket 和会话文件。若运行与数据共用目录，只排除运行文件和锁。备份之后的工作区登记、任务修改和运行记录会丢失。即使使用相同的运行编号，再次手动执行也可能重复产生副作用。
+2. 检查地址、凭据和授权，避免恢复已撤销的访问。备份不会撤销命令对项目或外部系统的修改。如不确定哪些任务已执行，先把 `tasks/` 整体移出，核对后停机放回。
+3. 系统安装以管理员身份将以下三项中仍存在的分别在原目录改名留存。保留同级锁和服务配置。Linux 和 macOS 保留 `/etc/kiteline-agent.env`。直接运行解包目录的用户跳过后续系统安装步骤，按[手工换包](#手工换包)恢复。
+   - Linux、macOS 的三项是 `/opt/kiteline-agent`、`/usr/local/bin/kiteline-agent`、`/etc/kiteline-agent.json`。
+   - Windows 的三项是 `%ProgramFiles%\kiteline-agent`、`%ProgramData%\kiteline-agent\kiteline-agent.ps1`、`%ProgramData%\kiteline-agent\installation.json`。
+4. 按[手工安装](devices-advanced.md#手工安装)重新校验完整包，解到空目录，执行包内入口的 `install --user 原项目账户`。Windows 如曾自定义目录，按旧安装记录补上 `--data-dir` 和 `--run-dir`。确认目录和身份无误，已有绑定无需重新绑定。
+5. 以原项目账户运行 `kiteline-agent --version` 和 `kiteline-agent check`。检查通过后执行 `kiteline-agent run` 或启动原服务，核对设备、工作区、计划的暂停状态和最近一次运行结果。
 
 ## 卸载
 

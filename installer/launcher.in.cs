@@ -329,7 +329,7 @@ public sealed class __KITELINE_LAUNCHER_TYPE__ : IDisposable {
     if (!LockFileEx(handle, flags, 0, 1, 0, ref overlap)) {
       int error = Marshal.GetLastWin32Error();
       CloseHandle(handle);
-      throw new Win32Exception(error, "Installation is busy; no running process was stopped");
+      throw new Win32Exception(error, "Installation is busy. Check kiteline-agent doctor and Services. Stop the agent and close other kiteline-agent commands before retrying.");
     }
     return new Lease(handle);
   }

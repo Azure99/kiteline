@@ -491,34 +491,30 @@ import(url.pathToFileURL(process.argv[1]).href).catch((error) => {
             Test-KitelineCancellation $Guard
             New-KitelineUseFile $UseFile
             $useLease = $Guard.Lock($UseFile, $false)
-            $oldPublic = [IO.File]::ReadAllText($Public)
             Test-KitelineCancellation $Guard
 
             $movedNew = $false
             $movedOld = $false
-            $publishedNew = $false
-            # Undo only the moves that completed; rewrite the old entry only if the new one was
-            # published, so an unpublished upgrade keeps the original entry's file identity.
             try {
-                [IO.Directory]::Move($Program, $previous)
-                $movedOld = $true
+                if (Test-KitelineExists $Program) {
+                    [IO.Directory]::Move($Program, $previous)
+                    $movedOld = $true
+                }
                 [IO.Directory]::Move($replacement, $Program)
                 $movedNew = $true
-                Write-KitelineAtomic $Public $newPublic
-                $publishedNew = $true
                 Update-KitelineMachinePath $Program $true
+                [__KITELINE_LAUNCHER_TYPE__]::NotifyEnvironment()
+                Write-KitelineAtomic $Public $newPublic
             } catch {
                 $primary = $_.Exception
                 try {
                     if ($movedNew) { [IO.Directory]::Move($Program, $replacement) }
                     if ($movedOld) { [IO.Directory]::Move($previous, $Program) }
-                    if ($publishedNew) { Write-KitelineAtomic $Public $oldPublic }
                 } catch {
                     throw [AggregateException]::new('Installation and rollback failed', [Exception[]]@($primary, $_.Exception))
                 }
                 throw $primary
             }
-            [__KITELINE_LAUNCHER_TYPE__]::NotifyEnvironment()
             try { Remove-KitelineTree $previous }
             catch {
                 throw [IO.IOException]::new("Upgrade applied, but cleanup of previous program files failed at ${previous}: $($_.Exception.Message)", $_.Exception)

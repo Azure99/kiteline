@@ -223,11 +223,7 @@ test("installer resources stream GET/HEAD, reject other methods and never fall b
 
     expect(response.status).toBe(200);
 
-    expect(script).toContain(
-      path === "/upgrade.sh"
-        ? `${origin}/downloads/agent/${appVersion}/`
-        : `${origin}/install.${path.endsWith(".ps1") ? "ps1" : "sh"}`,
-    );
+    expect(script).toContain(`${origin}/install.${path.endsWith(".ps1") ? "ps1" : "sh"}`);
 
     expect(script).toContain(appVersion);
     expect(response.headers.get("content-disposition")).toContain(`filename="${path.slice(1)}"`);

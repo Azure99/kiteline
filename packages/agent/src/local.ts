@@ -19,6 +19,7 @@ import {
   type Reply,
 } from "@kiteline/shared/protocol";
 import type { AgentConfig } from "./config.js";
+import type { DoctorReport } from "./doctor.js";
 import { checkRunDir } from "./terminal/paths.js";
 import { agentLimits } from "./limits.js";
 
@@ -82,13 +83,6 @@ export class LocalServer {
           throw new AppError("not_found", "Unknown local endpoint");
         }
 
-        if (request.url !== versionedRpcEndpoint) {
-          throw new AppError(
-            "version_mismatch",
-            "Use kiteline-agent from the same release as the running agent.",
-          );
-        }
-
         const chunks: Buffer[] = [];
         let bytes = 0;
 
@@ -105,11 +99,24 @@ export class LocalServer {
 
         const body = record(JSON.parse(Buffer.concat(chunks).toString()));
 
-        const result = await this.dispatch(
-          string(body.method),
-          record(body.params),
-          controller.signal,
-        );
+        let result: unknown;
+
+        if (request.url === versionedRpcEndpoint) {
+          result = await this.dispatch(string(body.method), record(body.params), controller.signal);
+        } else {
+          const detail = "Use kiteline-agent from the same release as the running agent.";
+
+          if (request.url !== rpcEndpoint || body.method !== "doctor") {
+            throw new AppError("version_mismatch", detail);
+          }
+
+          // Legacy doctor treats every RPC failure as a reason to try offline checks and can exit 0.
+          result = {
+            items: [
+              { name: "Local connection", status: "error", detail: "version_mismatch: " + detail },
+            ],
+          } satisfies DoctorReport;
+        }
 
         response.setHeader("content-type", "application/json");
         response.end(JSON.stringify({ id: "local", outcome: "succeeded", result }));

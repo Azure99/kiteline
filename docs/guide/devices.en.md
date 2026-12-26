@@ -243,7 +243,7 @@ Choose one line. `LC_ALL` and `LC_CTYPE` override `LANG`; change them too if set
 
 Run upgrades outside Kiteline terminals, for example over SSH; stopping the agent ends its terminals.
 
-The local CLI, agent and server must use the same version. Mixed local commands fail with `version_mismatch`. [Upgrade the server](server.en.md#upgrade-the-server) first, then each device showing "Version mismatch".
+The local CLI, agent and server must use the same version. Mixed local commands fail with `version_mismatch`. [Upgrade the server](server.en.md#upgrade-the-server) first, then each device showing "Version mismatch". Verify the active command with `kiteline-agent --version`.
 
 If you run directly from an extracted directory, use [Manual package replacement](#manual-package-replacement). For a system installation, use the web or manual upgrade commands below.
 
@@ -256,6 +256,10 @@ Before upgrading a system installation, stop all processes using it, or the upgr
 
 During shutdown, the agent tries to end its terminal sessions and scheduled-task runs. If shutdown reports a cleanup failure, check for [leftover terminal sessions](reference.en.md#clean-up-leftover-terminal-sessions) before proceeding. Binding, configuration, workspaces, task definitions and retained run records are kept.
 
+If the installation is busy, run `kiteline-agent doctor` as the project user for the running agent PID. Check the service manager and other terminals. On Linux, `sudo fuser -v /opt/.kiteline-agent-use.lock` lists processes with the use lock open. On macOS, use `sudo lsof /opt/.kiteline-agent-use.lock`. On Windows, display the Command line column in Task Manager's Details tab and check for processes using the installation. Verify the owner and stop it through its usual manager. Leave lock files in place.
+
+Once stopped, back up the [installation record, directory settings and entire data directory](reference.en.md#file-locations), including `tasks/` and run history. Keep the old archive and checksum and protect the credentials in the backup. Leave automatic restarts disabled until the upgrade succeeds.
+
 ### Manual package replacement
 
 Press Ctrl-C to stop the old agent and wait for the command to finish. Follow [Manual installation](devices-advanced.en.md#manual-installation) to download and verify the complete package matching the server, and extract it into a new directory. As the same project user, run `check` and `run` through the new package entry, retaining the original data and runtime directory settings without binding again. Binding, configuration, task definitions and retained run records continue to use the original data; workspace files stay in their original locations.
@@ -264,29 +268,42 @@ Use a new directory when re-extracting the same version too, rather than merging
 
 ### Upgrade using the web command
 
-Copy the command from "Upgrade agent" on the device page and run it in an interactive terminal or SSH session on the device. If the platform is unknown, select it first. The command downloads and verifies the agent release matching the server from the current origin: on Linux and macOS, upgrading uses sudo; on Windows, run it in PowerShell and confirm UAC to upgrade in a new administrator window. At `Type yes to continue:`, enter `yes`. If the server version changes after you copy the command, it stops with `The server release changed`; copy a new command.
+Copy the command from "Upgrade agent" on the device page and run it in an interactive terminal or SSH session on the device. Confirm the platform and startup method. Adapt service examples to your actual service name and path. The command downloads and verifies the agent release matching the server from the current origin: on Linux and macOS, upgrading uses sudo; on Windows, run it in PowerShell and confirm UAC to upgrade in a new administrator window. At `Type yes to continue:`, enter `yes`. If the server version changes after you copy the command, it stops with `The server release changed`; copy a new command.
 
 Upgrading does not change the binding or saved server address. The agent does not start automatically after a successful upgrade (the output includes `not started`). Start it as usual: run `kiteline-agent run` in the foreground, or start its service.
 
 ### Manual upgrade
 
-Download the new package and its `.sha256` file into the same directory (as in [Manual installation](devices-advanced.en.md#manual-installation)), then run:
+Follow [Manual installation](devices-advanced.en.md#manual-installation) to download and verify the target archive and extract it into a new directory. Skip installation and binding. Run the upgrade from that archive. Calling the installed `kiteline-agent upgrade` runs the old release's upgrade code.
+
+On Linux and macOS, keep the `name` variable from the download steps. On Windows, open administrator PowerShell in the download directory and set `$package` to the actual directory name.
 
 ```sh
-sudo /usr/local/bin/kiteline-agent upgrade --archive "$PWD/kiteline-agent-X.Y.Z-linux-amd64.tar.gz"
+sudo "./$name/bin/kiteline-agent" upgrade --archive "$PWD/$name.tar.gz"
 ```
 
 ```powershell
-# Run in administrator PowerShell, using the new package’s maintenance script
-Set-Location 'C:\Users\PROJECT_USER\Downloads'
 $package = 'kiteline-agent-X.Y.Z-windows-amd64'
-$expected = (Get-Content -LiteralPath "$package.zip.sha256").Split(' ')[0]
-if ((Get-FileHash -LiteralPath "$package.zip" -Algorithm SHA256).Hash -ine $expected) { throw 'Package SHA256 verification failed' }
-Expand-Archive -LiteralPath "$package.zip" -DestinationPath .
 & (Join-Path $PSHOME $(if ($PSVersionTable.PSVersion.Major -eq 5) { 'powershell.exe' } else { 'pwsh.exe' })) -NoProfile -ExecutionPolicy Bypass -File ".\$package\bin\kiteline-agent.ps1" upgrade --archive "$PWD\$package.zip"
 ```
 
-Adjust the version and filename to the downloaded package. Add `--yes` to skip confirmation. If replacing the program fails, the upgrade attempts to restore the previous installation; if restoration fails, the output gives the backup location.
+Add `--yes` to skip confirmation. If publication failed and the previous installation is intact or restored, you can start it directly. If the upgrade applied but cleanup failed, check `kiteline-agent --version` before inspecting the reported backup path.
+
+### Interruption recovery and rollback
+
+After a forced stop, power failure or failed automatic recovery, [stop all users of the installation](#upgrade-the-agent) and preserve the current state separately. Verify the installation, data paths and project account. Keep hidden maintenance directories for inspection. Avoid merging program trees.
+
+**Finish upgrading.** If the system installation record, directory settings and data are intact, repeat the [manual upgrade](#manual-upgrade) from the new package, even if the program directory has been moved away. If the installed launcher is still present, you can also repeat the [web upgrade command](#upgrade-using-the-web-command). Backups in earlier maintenance directories stay in place. For an extracted installation, use [Manual package replacement](#manual-package-replacement). If the installation record is missing or damaged, verify the project account and directory settings against the offline backup and reinstall starting at step 3 below.
+
+**Roll back to an earlier release**
+
+1. Isolate the deployment from the network and [restore the server](server.en.md#roll-back-the-server) and agent backups from the same point in time. Rename the current data directory for safekeeping, then restore the offline copy and permissions to the original path. Exclude locks, sockets and session files. If the directories coincide, exclude only runtime files and locks. Workspace registrations, task changes and run history since the backup will be lost. Manually running a task again can repeat its effects even with the same run ID.
+2. Check addresses, credentials and permissions for revoked access. Restoring a backup does not undo changes to projects or external systems. If task effects are uncertain, set `tasks/` aside as a unit until you reconcile them, then stop the agent before restoring it.
+3. As administrator, rename each remaining item below in place. Keep sibling locks and service configuration. On Linux and macOS retain `/etc/kiteline-agent.env`. If running directly from an archive, skip the remaining system installation steps and use [Manual package replacement](#manual-package-replacement).
+   - Linux and macOS use `/opt/kiteline-agent`, `/usr/local/bin/kiteline-agent` and `/etc/kiteline-agent.json`.
+   - Windows uses `%ProgramFiles%\kiteline-agent`, `%ProgramData%\kiteline-agent\kiteline-agent.ps1` and `%ProgramData%\kiteline-agent\installation.json`.
+4. Follow [Manual installation](devices-advanced.en.md#manual-installation) to verify the full archive again, extract into an empty directory and run the package entry with `install --user PROJECT_USER`. On Windows, pass any custom `--data-dir` and `--run-dir` from the saved installation record. Verify the paths and account. Keep any existing binding.
+5. As the original project user, run `kiteline-agent --version` and `kiteline-agent check`. If the checks pass, run `kiteline-agent run` or start the original service. Verify the device, workspaces, paused schedules and most recent results.
 
 ## Uninstall
 

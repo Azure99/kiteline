@@ -67,7 +67,7 @@ export function installationCommands(entryOrigin: string, code: string) {
   };
 }
 
-function connectionScript(entryOrigin: string) {
+function unixScript(entryOrigin: string, template: string) {
   const values: Record<string, string> = {
     __KITELINE_CURL__: curlCommand(entryOrigin),
     __KITELINE_INSTALL_URL__: shellQuote(entryOrigin + "/install.sh"),
@@ -75,7 +75,7 @@ function connectionScript(entryOrigin: string) {
     __KITELINE_VERSION__: shellQuote(appVersion),
   };
 
-  return renderValues(connectionTemplate, values);
+  return renderValues(template, values);
 }
 
 export function upgradeCommand(entryOrigin: string) {
@@ -104,17 +104,6 @@ function windowsScript(entryOrigin: string, mode: "Connect" | "Upgrade") {
   };
 
   return renderValues(windowsTemplate, values);
-}
-
-function upgradeScript(entryOrigin: string) {
-  const values: Record<string, string> = {
-    __KITELINE_VERSION__: shellQuote(appVersion),
-    __KITELINE_ARCHIVE_VERSION__: appVersion,
-    __KITELINE_DOWNLOAD_URL__: shellQuote(entryOrigin + "/downloads/agent/" + appVersion + "/"),
-    __KITELINE_CURL__: curlCommand(entryOrigin),
-  };
-
-  return renderValues(upgradeTemplate, values);
 }
 
 export async function serveAgentInstallation(
@@ -147,9 +136,9 @@ export async function serveAgentInstallation(
     let script: string;
 
     if (path === "/connect.sh") {
-      script = connectionScript(entryOrigin);
+      script = unixScript(entryOrigin, connectionTemplate);
     } else if (path === "/upgrade.sh") {
-      script = upgradeScript(entryOrigin);
+      script = unixScript(entryOrigin, upgradeTemplate);
     } else {
       script = windowsScript(entryOrigin, path === "/connect.ps1" ? "Connect" : "Upgrade");
     }

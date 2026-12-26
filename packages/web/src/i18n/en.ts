@@ -354,7 +354,37 @@ export const en = {
     copyUpgrade: "Copy upgrade command",
     upgradeTarget: "Target version {{version}}",
     upgradeHint:
-      "Run outside Kiteline's terminal, such as over SSH: stop the agent first, then start it again after upgrading.",
+      "Use a terminal outside Kiteline or SSH. Stopping the agent ends terminals and running scheduled tasks on this device.",
+    upgradeMode: "Current installation and startup method",
+    chooseMode: "Choose a method",
+    installedForeground: "System install, foreground",
+    installedService: "System install, service",
+    unpacked: "Run from an unpacked archive",
+    stopForeground: "Press Ctrl-C in the original window and wait for the agent to exit.",
+    stopService:
+      "Stop the service and suspend automatic restarts. Adapt the {{manager}} examples to your service name or path.",
+    stopContainer:
+      "In the Compose directory on the host, run docker compose stop agent using your service name.",
+    waitForCommands: "Wait for other commands using this installation to exit.",
+    upgradeUnix: "Run in a terminal with sudo or root access. Check the version, then enter yes.",
+    upgradeWindows: "Run in PowerShell, approve elevation, check the version and enter yes.",
+    upgradeBusy: "Is the installation busy?",
+    findAgent:
+      "Run kiteline-agent doctor as the project user for the running PID. Check the service manager and other terminals for kiteline-agent commands. Retry once they exit.",
+    startForeground:
+      "After a successful upgrade, run kiteline-agent run as the original project user.",
+    startService: "After a successful upgrade, start the service and restore its restart policy.",
+    buildContainer:
+      "Set the KITELINE_VERSION build argument to {{version}} and run docker compose build agent.",
+    startContainer:
+      "Once the build succeeds, keep the same volumes and run docker compose up -d agent.",
+    unpackUpgrade:
+      "Download the archive and checksum for the device architecture, verify SHA-256 and unpack into a new directory.",
+    macQuarantine:
+      "If macOS blocks startup, confirm the source and checksum before removing the quarantine attribute from the unpacked directory.",
+    startUnpacked:
+      "As the original project user, enter the new package directory and keep the same data and runtime settings. Run {{entry}} run.",
+    verifyUpgrade: "Check that the device is online with the matching version.",
     bind: "Connect device",
     generating: "Generating",
     deviceOnline: "{{name}} is online",

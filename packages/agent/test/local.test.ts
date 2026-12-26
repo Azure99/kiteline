@@ -49,7 +49,18 @@ test.skipIf(process.platform === "win32")(
       });
     }
 
-    expect(await send("/rpc", "doctor")).toMatchObject({ outcome: "failed" });
+    expect(await send("/rpc?appVersion=older", "doctor")).toMatchObject({
+      outcome: "failed",
+      error: { code: "version_mismatch" },
+    });
+
+    expect(await send("/rpc", "doctor")).toMatchObject({
+      outcome: "succeeded",
+      result: {
+        items: [{ status: "error", detail: expect.stringContaining("version_mismatch") }],
+      },
+    });
+
     expect(calls).toEqual([]);
   },
 );

@@ -2,6 +2,7 @@ import { tmpdir } from "node:os";
 import { afterEach, expect, test } from "vitest";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
+import { utimesSync } from "node:fs";
 import {
   access,
   chmod,
@@ -15,6 +16,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { agentLauncher } from "../../../scripts/agent-launcher.js";
 import { lockFileDescriptor } from "../src/install/paths.js";
 import { replaceProgram, writeLauncher } from "../src/install/commands.js";
@@ -199,6 +201,65 @@ test("application state excludes another owner until cleanup releases it", async
   )();
 });
 
+// The previous Unix agent refreshed its lock directories every five seconds.
+const legacyRefreshMs = 5_000;
+
+test.skipIf(process.platform === "win32")(
+  "startup suggests removing old lock directories only when no refresh is observed",
+  { timeout: 3 * legacyRefreshMs },
+  async (): Promise<void> => {
+    const dataDir = await directory();
+    const runDir = join(dataDir, "runtime with spaces");
+    const stateLock = join(dataDir, "process.lock");
+    const runtimeLock = join(runDir, "agent.sock.lock");
+    const liveDir = await directory();
+    const liveLock = join(liveDir, "process.lock");
+
+    await mkdir(stateLock);
+    await mkdir(runtimeLock, { recursive: true });
+    await mkdir(liveLock);
+
+    const args = [fileURLToPath(new URL("../dist/main.js", import.meta.url)), "run"];
+
+    const interrupted = child(process.execPath, args, {
+      ...process.env,
+      KITELINE_AGENT_HOME: dataDir,
+      KITELINE_AGENT_RUN_DIR: runDir,
+    });
+
+    const running = child(process.execPath, args, {
+      ...process.env,
+      KITELINE_AGENT_HOME: liveDir,
+      KITELINE_AGENT_RUN_DIR: liveDir,
+    });
+
+    const refresh = setInterval((): void => {
+      const now = new Date();
+
+      utimesSync(liveLock, now, now);
+    }, legacyRefreshMs);
+
+    try {
+      await Promise.all([interrupted.closed, running.closed]);
+
+      expect(interrupted.process.exitCode).toBe(1);
+      expect(interrupted.output()).toContain("Cannot tell whether it is still running");
+      expect(interrupted.output()).toContain("after confirming all have exited");
+      expect(interrupted.output()).toContain(`rmdir '${stateLock}' '${runtimeLock}'`);
+
+      expect(running.process.exitCode).toBe(1);
+      expect(running.output()).toContain("stop all old agent instances");
+      expect(running.output()).not.toContain("rmdir");
+
+      for (const path of [stateLock, runtimeLock, liveLock]) {
+        expect((await lstat(path)).isDirectory()).toBe(true);
+      }
+    } finally {
+      clearInterval(refresh);
+    }
+  },
+);
+
 // The Linux installed launcher inherits flock descriptors across exec.
 test.skipIf(process.platform !== "linux")(
   "every installed command holds a shared lock before loading program files",
@@ -308,9 +369,14 @@ test("program rollback restores the old tree when replacement publication fails"
   await writeFile(join(current, "version"), "old");
 
   // The second rename fails before any replacement is published.
-  await expect(replaceProgram(current, replacement, previous, async () => {})).rejects.toThrow(
-    "previous program was restored",
-  );
+  await expect(
+    replaceProgram({
+      current,
+      replacement,
+      previous,
+      publishLauncher: async () => {},
+    }),
+  ).rejects.toThrow("previous program was restored");
 
   expect(await readFile(join(current, "version"), "utf8")).toBe("old");
 });
@@ -327,12 +393,52 @@ test("program rollback restores the old tree when launcher publication fails", a
   await writeFile(join(replacement, "version"), "new");
 
   await expect(
-    replaceProgram(current, replacement, previous, () =>
-      writeLauncher(join(root, "missing-directory", "launcher"), "new launcher"),
-    ),
+    replaceProgram({
+      current,
+      replacement,
+      previous,
+      publishLauncher: () =>
+        writeLauncher(join(root, "missing-directory", "launcher"), "new launcher"),
+    }),
   ).rejects.toThrow("previous program was restored");
 
   expect(await readFile(join(current, "version"), "utf8")).toBe("old");
+  await expect(access(previous)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+test("retrying an interrupted upgrade republishes the program and launcher together", async (): Promise<void> => {
+  const root = await directory();
+  const current = join(root, "program");
+  const replacement = join(root, "new");
+  const previous = join(root, "previous");
+  const launcher = join(root, "launcher");
+
+  await mkdir(replacement);
+  await writeFile(join(replacement, "version"), "new");
+  await writeFile(launcher, "old launcher");
+
+  await expect(
+    replaceProgram({
+      current,
+      replacement,
+      previous,
+      publishLauncher: () =>
+        writeLauncher(join(root, "missing-directory", "launcher"), "new launcher"),
+    }),
+  ).rejects.toThrow("no previous program in place");
+
+  await expect(access(current)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await readFile(launcher, "utf8")).toBe("old launcher");
+
+  await replaceProgram({
+    current,
+    replacement,
+    previous,
+    publishLauncher: () => writeLauncher(launcher, "new launcher"),
+  });
+
+  expect(await readFile(join(current, "version"), "utf8")).toBe("new");
+  expect(await readFile(launcher, "utf8")).toBe("new launcher");
   await expect(access(previous)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
