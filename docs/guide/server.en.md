@@ -59,24 +59,27 @@ Inside the container, the server runs as `kiteline` (UID 1000, GID 1000). Its da
 
 Native deployment runs the server with systemd. Run the following commands in order, in the same shell on the server host, as a user with sudo access. Later steps use the variables set in step 1.
 
-1. Install runtime libraries, download the release package and checksum file, and verify the package:
+1. Select the release version and architecture, then install the runtime libraries. Replace `X.Y.Z` with the version to deploy, and `amd64` with `arm64` on an ARM64 host.
 
    ```sh
-   KITELINE_VERSION=X.Y.Z  # Replace with the version to deploy
-   KITELINE_ARCH=amd64     # Use arm64 on an ARM64 host
-   name="kiteline-server-$KITELINE_VERSION-linux-$KITELINE_ARCH"
+   KITELINE_VERSION=X.Y.Z
+   KITELINE_ARCH=amd64
    sudo apt-get update && sudo apt-get install -y curl libstdc++6 libatomic1
+   ```
+
+2. Download the package and its checksum. Extract it into `/opt/kiteline-server` only if verification succeeds. Stop here on error.
+
+   ```sh
+   (
+   set -e
+   name="kiteline-server-$KITELINE_VERSION-linux-$KITELINE_ARCH"
    curl -fLO "https://github.com/Azure99/kiteline/releases/download/v$KITELINE_VERSION/$name.tar.gz"
    curl -fLO "https://github.com/Azure99/kiteline/releases/download/v$KITELINE_VERSION/$name.tar.gz.sha256"
    sha256sum -c "$name.tar.gz.sha256"
-   ```
-
-2. Extract into the installation directory `/opt/kiteline-server`. The package contains a top-level `kiteline-server-<version>-linux-<architecture>/` directory, so strip one component:
-
-   ```sh
-   sudo mkdir /opt/kiteline-server
+   sudo mkdir -m 755 /opt/kiteline-server
    sudo tar -xzf "$name.tar.gz" --no-same-owner --strip-components=1 -C /opt/kiteline-server
    /opt/kiteline-server/bin/kiteline-server --version
+   )
    ```
 
 3. Create a dedicated system user, `kiteline`, and a data directory it owns:
@@ -113,19 +116,16 @@ If the server is on a remote host and listens only on `127.0.0.1`, you can use S
 
 ## LAN access and ports
 
-To allow other machines on your LAN to access the server directly over HTTP:
+Direct HTTP sends passwords, login cookies, terminal content and files in plain text. Use [HTTPS](#https-and-reverse-proxies) on untrusted networks.
 
-- Docker: add `KITELINE_HTTP_BIND=0.0.0.0` to `.env`, optionally add a different port such as `KITELINE_HTTP_PORT=9080`, then run `docker compose up -d`.
-- Native: add `KITELINE_LISTEN_ADDR=0.0.0.0:8080` to `/etc/kiteline-server.env`, then run `sudo systemctl restart kiteline-server`.
+To allow HTTP access on a trusted LAN, bind to the server's LAN address. Replace `192.168.1.10` with that address.
 
-Other machines can then open `http://SERVER_IP:8080` (using the actual port).
+- Docker publishes ports in a way that can bypass ufw or firewalld rules. Set `KITELINE_HTTP_BIND=192.168.1.10` in `.env` and run `docker compose up -d`. To change the port, also set `KITELINE_HTTP_PORT`, for example to `9080`.
+- Native deployments use `KITELINE_LISTEN_ADDR=192.168.1.10:8080` in `/etc/kiteline-server.env`. Run `sudo systemctl restart kiteline-server` and allow the port through the firewall for your LAN.
 
-- For native deployment, allow the port through the host firewall.
-- Docker-published ports bypass ufw and firewalld inbound rules. If the host has a public IP address, set `KITELINE_HTTP_BIND` to its LAN address (for example `192.168.1.10`), rather than `0.0.0.0`, which would expose the port publicly.
+Open `http://192.168.1.10:8080` from another machine, using the actual address and port. Binding to `0.0.0.0` also exposes the port on any public IPv4 interface.
 
-Always include a port in `KITELINE_LISTEN_ADDR` (see the format in [Reference](reference.en.md#server-environment-variables)). Omitting it makes the server listen on port 80, and startup fails because `kiteline` cannot bind ports below 1024. Browsers refuse connections to some ports, such as 6000 and 6665 through 6669; choose a commonly used port.
-
-Direct HTTP access sends passwords, login cookies, terminal content and files in plain text. Use HTTPS across untrusted networks.
+Include the port in [`KITELINE_LISTEN_ADDR`](reference.en.md#server-environment-variables). Omitting it selects port 80. On systems that restrict ports below 1024, the service user may lack permission to bind to it. Browsers also block some ports, including 6000 and 6665 through 6669.
 
 ## HTTPS and reverse proxies
 
@@ -263,45 +263,155 @@ To reset the password, replace `setup-token` in the middle command with `reset-p
 
 ## Backup and restore
 
-The server data directory stores the owner password, login sessions, CLI credentials and device registrations. Device binding credentials, workspace registrations and scheduled tasks are in each device's agent data directory (see [File locations](reference.en.md#file-locations)); back these up separately on the device. Back up project files using your existing process.
+These commands back up the owner password, login sessions, CLI credentials and device registrations on the server. Back up each device's [agent data directory](reference.en.md#file-locations) separately for its binding credentials, workspaces and scheduled tasks. Use your usual backup process for project files.
 
-Stop the server and back up the entire data directory for a consistent copy.
+The examples assume the default data directory. Run Docker commands in the original deployment directory with the same Compose project and data mount. If your native installation mounts `/var/lib/kiteline` separately, switch mounts as appropriate for your system. You cannot rename a mount point.
 
-Restoring first deletes everything in the current data directory, then extracts the backup. The owner password, login sessions, CLI credentials and device registrations return to their state at backup time. Devices bound since the backup cannot connect and must be [bound again](devices.en.md#bind-again). Devices deleted since the backup reappear in the list and can be deleted again in the web app.
+### Back up with the server stopped
 
-Docker (run in the deployment directory): the backup and restore commands below use the default volume `kiteline_server-data`. If you changed the data mount, replace that volume name in both commands with the actual volume name or the absolute host-directory path.
+Run one of the following blocks. Each backup gets a new private directory under your home directory. The command prints the full path to the completed archive.
+
+Docker
 
 ```sh
+(
+set -e
+umask 077
+dir=$(mktemp -d "$HOME/kiteline-backup.XXXXXX")
 docker compose stop server
-docker run --rm -v kiteline_server-data:/data:ro -v "$PWD":/backup ubuntu:24.04 \
-  tar -czf /backup/kiteline-server-data.tar.gz -C /data .
+docker compose run --rm --no-deps -T --entrypoint sh server -ec '
+  cd /var/lib/kiteline
+  { test ! -L kiteline.sqlite && test -f kiteline.sqlite && test -s kiteline.sqlite; } ||
+    { echo "kiteline.sqlite failed the file check. No backup was created. The server is still stopped." >&2; exit 1; }
+  tar -czf - --exclude="./.kiteline-restore.*" .' > "$dir/data.part"
+mv "$dir/data.part" "$dir/data.tar.gz"
+echo "$dir/data.tar.gz"
 docker compose start server
+)
 ```
 
-Restore (clears the current data directory first):
+Native
 
 ```sh
+(
+set -e
+umask 077
+dir=$(mktemp -d "$HOME/kiteline-backup.XXXXXX")
+sudo systemctl stop kiteline-server
+sudo -u kiteline sh -ec '
+  cd /var/lib/kiteline
+  { test ! -L kiteline.sqlite && test -f kiteline.sqlite && test -s kiteline.sqlite; } ||
+    { echo "kiteline.sqlite failed the file check. No backup was created. The server is still stopped." >&2; exit 1; }
+  tar -czf - .' > "$dir/data.part"
+mv "$dir/data.part" "$dir/data.tar.gz"
+echo "$dir/data.tar.gz"
+sudo systemctl start kiteline-server
+)
+```
+
+**Stop on error or if no path is printed. Never use `data.part` as a backup.** If the server is down, run `docker compose start server` or `sudo systemctl start kiteline-server` to bring it back up. Check the logs to diagnose the failure.
+
+### Restore from a backup
+
+**Block external access until you finish verification.** Restoring reverts the server data to its state at backup time. Logins, CLI credentials and devices revoked since then may regain access. Use only a trusted offline backup and allow space for both copies.
+
+Set `BACKUP` to the full path of your archive. The commands extract into a new directory and check for a nonempty regular database file before stopping the server. **Record the location printed for the original data.** Keep it until you confirm the restore. If extraction or the file check fails, the server stays up. Do not proceed if no location was printed.
+
+Docker keeps both copies on the same volume. Subsequent backups exclude the saved `.kiteline-restore.*` directories.
+
+```sh
+(
+set -e
+BACKUP=/path/to/data.tar.gz
+target=$(docker compose run --rm --no-deps -T --entrypoint sh server -ec '
+  cd /var/lib/kiteline
+  new=$(mktemp -d .kiteline-restore.XXXXXX)
+  trap "rm -rf -- $new" EXIT
+  tar --no-overwrite-dir -xzf - -C "$new"
+  db="$new/kiteline.sqlite"
+  { test ! -L "$db" && test -f "$db" && test -s "$db"; } ||
+    { echo "kiteline.sqlite in the backup failed the file check. The service was not stopped and the original data was not replaced." >&2; exit 1; }
+  echo "$new"
+  trap - EXIT' < "$BACKUP")
 docker compose stop server
-docker run --rm -v kiteline_server-data:/data -v "$PWD":/backup ubuntu:24.04 \
-  sh -c 'find /data -mindepth 1 -delete && tar -xzf /backup/kiteline-server-data.tar.gz -C /data'
-docker compose start server
+docker compose run --rm --no-deps -T --entrypoint sh server -ec '
+  cd /var/lib/kiteline
+  test -f "$1/kiteline.sqlite" ||
+    { echo "kiteline.sqlite was not found there. No data was moved. The server is still stopped." >&2; exit 1; }
+  old=$(mktemp -d .kiteline-restore.XXXXXX)
+  echo "Original data: $old"
+  find . -mindepth 1 -maxdepth 1 ! -name ".kiteline-restore.*" -exec mv -t "$old" {} +
+  find "$1" -mindepth 1 -maxdepth 1 -exec mv -t . {} +
+  rmdir "$1"' sh "$target"
+docker compose up -d server
+)
 ```
 
-Native:
+Native
 
 ```sh
+(
+set -e
+BACKUP=/path/to/data.tar.gz
+target=$(sudo mktemp -d /var/lib/kiteline-restore.XXXXXX)
+trap 'sudo rm -rf -- "$target"' EXIT
+sudo chown kiteline:kiteline "$target"
+sudo -u kiteline tar --no-overwrite-dir -xzf - -C "$target" < "$BACKUP"
+db="$target/kiteline.sqlite"
+{ sudo test ! -L "$db" && sudo test -f "$db" && sudo test -s "$db"; } ||
+  { echo 'kiteline.sqlite in the backup failed the file check. The service was not stopped and the original data was not replaced.' >&2; exit 1; }
+trap - EXIT
+old=$(sudo mktemp -d /var/lib/kiteline-before.XXXXXX)
+echo "Original data: $old/data"
 sudo systemctl stop kiteline-server
-sudo tar -czf kiteline-server-data.tar.gz -C /var/lib/kiteline .
+sudo mv -T /var/lib/kiteline "$old/data"
+sudo mv -T "$target" /var/lib/kiteline
 sudo systemctl start kiteline-server
+)
 ```
 
-Restore (clears the current data directory first):
+**Verify the restore.** Check the version with [`healthz`](reference.en.md#health-check). Sign in again with the owner password from the time of the backup and check the device list and CLI credentials. If you see the setup page, do not set a new password. Remove devices and revoke credentials that should no longer have access. To invalidate all restored sessions and CLI credentials, [reset the password](#reset-the-setup-token-or-password). Reopen access only after verification. Devices first bound after the backup must be [bound again](devices.en.md#bind-again).
+
+**Switch back.** If the switch completed but startup or verification failed, keep external access blocked. Substitute the original data location you recorded for the example value below. Run the matching block and verify again. If a file move itself failed, keep the server stopped and inspect both directories for missing files before starting it. Otherwise the server could start with an empty database.
+
+Docker
 
 ```sh
+(
+set -e
+target=.kiteline-restore.aBC123
+docker compose stop server
+docker compose run --rm --no-deps -T --entrypoint sh server -ec '
+  cd /var/lib/kiteline
+  test -f "$1/kiteline.sqlite" ||
+    { echo "kiteline.sqlite was not found there. No data was moved. The server is still stopped." >&2; exit 1; }
+  old=$(mktemp -d .kiteline-restore.XXXXXX)
+  echo "Original data: $old"
+  find . -mindepth 1 -maxdepth 1 ! -name ".kiteline-restore.*" -exec mv -t "$old" {} +
+  find "$1" -mindepth 1 -maxdepth 1 -exec mv -t . {} +
+  rmdir "$1"' sh "$target"
+docker compose up -d server
+)
+```
+
+Native
+
+```sh
+(
+set -e
+target=/var/lib/kiteline-before.aBC123/data
+if ! sudo test -f "$target/kiteline.sqlite"; then
+  echo 'kiteline.sqlite was not found there. No data was moved and no stop command was issued. Current service state follows.' >&2
+  sudo systemctl is-active kiteline-server >&2
+  exit 1
+fi
+old=$(sudo mktemp -d /var/lib/kiteline-before.XXXXXX)
+echo "Original data: $old/data"
 sudo systemctl stop kiteline-server
-sudo find /var/lib/kiteline -mindepth 1 -delete
-sudo tar -xzf kiteline-server-data.tar.gz -C /var/lib/kiteline
+sudo mv -T /var/lib/kiteline "$old/data"
+sudo mv -T "$target" /var/lib/kiteline
 sudo systemctl start kiteline-server
+)
 ```
 
 ## Upgrade the server

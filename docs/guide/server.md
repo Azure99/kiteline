@@ -59,24 +59,27 @@ Compose 默认使用官方 GHCR 镜像，Docker 自动选择主机架构。在 `
 
 原生部署用 systemd 运行 server。以下命令在 server 主机上，以能使用 sudo 的用户在同一个 Shell 中依次执行，后面的步骤会用到第 1 步设置的变量。
 
-1. 安装运行库，下载发布包和校验文件并校验：
+1. 指定版本和架构，安装运行库。把 `X.Y.Z` 换成要部署的版本，ARM64 主机把 `amd64` 改为 `arm64`。
 
    ```sh
-   KITELINE_VERSION=X.Y.Z  # 替换为要部署的版本
-   KITELINE_ARCH=amd64     # ARM64 主机改为 arm64
-   name="kiteline-server-$KITELINE_VERSION-linux-$KITELINE_ARCH"
+   KITELINE_VERSION=X.Y.Z
+   KITELINE_ARCH=amd64
    sudo apt-get update && sudo apt-get install -y curl libstdc++6 libatomic1
+   ```
+
+2. 下载发布包和校验文件，校验通过后解压到 `/opt/kiteline-server`。报错时不要继续。
+
+   ```sh
+   (
+   set -e
+   name="kiteline-server-$KITELINE_VERSION-linux-$KITELINE_ARCH"
    curl -fLO "https://github.com/Azure99/kiteline/releases/download/v$KITELINE_VERSION/$name.tar.gz"
    curl -fLO "https://github.com/Azure99/kiteline/releases/download/v$KITELINE_VERSION/$name.tar.gz.sha256"
    sha256sum -c "$name.tar.gz.sha256"
-   ```
-
-2. 解压到程序目录 `/opt/kiteline-server`。包内有一层顶层目录 `kiteline-server-<版本>-linux-<架构>/`，所以解压时去掉一层：
-
-   ```sh
-   sudo mkdir /opt/kiteline-server
+   sudo mkdir -m 755 /opt/kiteline-server
    sudo tar -xzf "$name.tar.gz" --no-same-owner --strip-components=1 -C /opt/kiteline-server
    /opt/kiteline-server/bin/kiteline-server --version
+   )
    ```
 
 3. 创建专用系统用户 `kiteline` 和归它所有的数据目录：
@@ -113,19 +116,16 @@ server 在远程主机上、又只监听 `127.0.0.1` 时，可以先用 SSH 端�
 
 ## 局域网访问与端口
 
-让局域网中的其他机器直接通过 HTTP 访问 server：
+HTTP 直连时，密码、登录 Cookie、终端内容和文件都以明文传输。经过不可信网络时请使用 [HTTPS](#https-与反向代理)。
 
-- Docker：在 `.env` 中加入 `KITELINE_HTTP_BIND=0.0.0.0`，需要换端口时再加入 `KITELINE_HTTP_PORT=9080` 之类的设置，然后执行 `docker compose up -d`。
-- 原生：在 `/etc/kiteline-server.env` 中加入 `KITELINE_LISTEN_ADDR=0.0.0.0:8080`，然后执行 `sudo systemctl restart kiteline-server`。
+在可信的局域网内可以直接用 HTTP。把示例中的 `192.168.1.10` 换成 server 主机的局域网地址。
 
-之后从其他机器打开 `http://SERVER_IP:8080`（按实际端口）。
+- Docker 发布的端口可能绕过 ufw 或 firewalld 的入站规则。在 `.env` 中设置 `KITELINE_HTTP_BIND=192.168.1.10`，需要换端口时再设置 `KITELINE_HTTP_PORT=9080` 等，然后执行 `docker compose up -d`。
+- 原生部署在 `/etc/kiteline-server.env` 中设置 `KITELINE_LISTEN_ADDR=192.168.1.10:8080`，执行 `sudo systemctl restart kiteline-server`，并在主机防火墙上对局域网放行该端口。
 
-- 原生部署时，主机防火墙需要放行该端口。
-- Docker 发布的端口不受 ufw、firewalld 入站规则的限制。主机有公网地址时，把 `KITELINE_HTTP_BIND` 设为局域网地址（例如 `192.168.1.10`），不要用 `0.0.0.0`，否则端口会暴露到公网。
+之后从其他机器打开 `http://192.168.1.10:8080`（替换为实际地址和端口）。主机有公网 IPv4 地址时，绑定到 `0.0.0.0` 会把端口同时开放到公网。
 
-`KITELINE_LISTEN_ADDR` 始终写明端口（格式见[参考](reference.md#server-环境变量)）：省略端口时 server 监听 80 端口，而 `kiteline` 用户没有权限监听 1024 以下的端口，启动会失败。浏览器会拒绝访问少数端口（例如 6000、6665 至 6669），请选用常见的端口。
-
-HTTP 直连时，密码、登录 Cookie、终端内容和文件都以明文传输。经过不可信网络访问时使用 HTTPS。
+[`KITELINE_LISTEN_ADDR`](reference.md#server-环境变量) 要写明端口。省略端口时会监听 80，系统限制 1024 以下端口时服务用户可能没有权限。浏览器也会拒绝访问少数端口，例如 6000、6665 至 6669。
 
 ## HTTPS 与反向代理
 
@@ -263,45 +263,155 @@ sudo systemctl start kiteline-server
 
 ## 备份与恢复
 
-server 数据目录保存拥有者密码、登录会话、CLI 凭据和设备登记。设备的绑定凭据、工作区登记和定时任务保存在各设备的 agent 数据目录中（见[文件位置](reference.md#文件位置)），需要在设备上另行备份；项目文件按你原有的方式备份。
+这里备份 server 上的拥有者密码、登录会话、CLI 凭据和设备登记。各设备的绑定凭据、工作区登记和定时任务要另行备份 [agent 数据目录](reference.md#文件位置)。项目文件按原有方式备份。
 
-停止 server 后备份整个数据目录，可以得到一致的副本。
+下例使用默认数据目录，Docker 命令在原部署目录中执行，沿用原 Compose 项目和数据挂载。原生部署若把 `/var/lib/kiteline` 单独挂载，不能直接改名，请按实际挂载方式切换目录。
 
-恢复会先删除当前数据目录中的全部内容，再解开备份：拥有者密码、登录会话、CLI 凭据和设备登记都回到备份时的状态。备份之后绑定的设备无法再连接，需要[重新绑定](devices.md#重新绑定)；备份之后删除的设备会重新出现在列表中，可以在网页再次删除。
+### 停机备份
 
-Docker（在部署目录中执行）：下面的备份和恢复命令使用默认卷 `kiteline_server-data`。改过数据挂载时，把两处该卷名换成实际卷名或宿主机目录的绝对路径。
+选用一组命令。每次都在主目录下新建私有目录，成功后打印备份的完整路径。
 
-```sh
-docker compose stop server
-docker run --rm -v kiteline_server-data:/data:ro -v "$PWD":/backup ubuntu:24.04 \
-  tar -czf /backup/kiteline-server-data.tar.gz -C /data .
-docker compose start server
-```
-
-恢复（会先清空当前数据目录）：
+Docker：
 
 ```sh
+(
+set -e
+umask 077
+dir=$(mktemp -d "$HOME/kiteline-backup.XXXXXX")
 docker compose stop server
-docker run --rm -v kiteline_server-data:/data -v "$PWD":/backup ubuntu:24.04 \
-  sh -c 'find /data -mindepth 1 -delete && tar -xzf /backup/kiteline-server-data.tar.gz -C /data'
+docker compose run --rm --no-deps -T --entrypoint sh server -ec '
+  cd /var/lib/kiteline
+  { test ! -L kiteline.sqlite && test -f kiteline.sqlite && test -s kiteline.sqlite; } ||
+    { echo "kiteline.sqlite 未通过文件检查，没有生成备份。server 仍处于停止状态。" >&2; exit 1; }
+  tar -czf - --exclude="./.kiteline-restore.*" .' > "$dir/data.part"
+mv "$dir/data.part" "$dir/data.tar.gz"
+echo "$dir/data.tar.gz"
 docker compose start server
+)
 ```
 
 原生：
 
 ```sh
+(
+set -e
+umask 077
+dir=$(mktemp -d "$HOME/kiteline-backup.XXXXXX")
 sudo systemctl stop kiteline-server
-sudo tar -czf kiteline-server-data.tar.gz -C /var/lib/kiteline .
+sudo -u kiteline sh -ec '
+  cd /var/lib/kiteline
+  { test ! -L kiteline.sqlite && test -f kiteline.sqlite && test -s kiteline.sqlite; } ||
+    { echo "kiteline.sqlite 未通过文件检查，没有生成备份。server 仍处于停止状态。" >&2; exit 1; }
+  tar -czf - .' > "$dir/data.part"
+mv "$dir/data.part" "$dir/data.tar.gz"
+echo "$dir/data.tar.gz"
 sudo systemctl start kiteline-server
+)
 ```
 
-恢复（会先清空当前数据目录）：
+**报错或未打印路径就停下，不要使用 `data.part`。** 若服务已停，执行这组命令中的 `docker compose start server` 或 `sudo systemctl start kiteline-server` 恢复服务，检查日志后再处理失败原因。
+
+### 从备份恢复
+
+**先隔离外部访问，直到核验完成。** server 数据会回到备份时的状态，当时有效、后来撤销的登录、CLI 凭据和设备可能重新生效。只用可信的停机备份，给新旧两份数据留足空间。
+
+把 `BACKUP` 改成备份文件的完整路径。以下命令在新目录中解压，先检查数据库是非空普通文件，再停机切换。**记下输出的原数据位置**，确认恢复成功前不要删除。解压或检查失败时不会停机。未打印原数据位置就停下，不要继续。
+
+Docker 在同一个卷内切换，后续备份会排除卷中保留的 `.kiteline-restore.*` 目录：
 
 ```sh
+(
+set -e
+BACKUP=/path/to/data.tar.gz
+target=$(docker compose run --rm --no-deps -T --entrypoint sh server -ec '
+  cd /var/lib/kiteline
+  new=$(mktemp -d .kiteline-restore.XXXXXX)
+  trap "rm -rf -- $new" EXIT
+  tar --no-overwrite-dir -xzf - -C "$new"
+  db="$new/kiteline.sqlite"
+  { test ! -L "$db" && test -f "$db" && test -s "$db"; } ||
+    { echo "备份中的 kiteline.sqlite 未通过文件检查。没有停服，也没有替换原数据。" >&2; exit 1; }
+  echo "$new"
+  trap - EXIT' < "$BACKUP")
+docker compose stop server
+docker compose run --rm --no-deps -T --entrypoint sh server -ec '
+  cd /var/lib/kiteline
+  test -f "$1/kiteline.sqlite" ||
+    { echo "指定位置没有 kiteline.sqlite，没有移动任何数据。server 仍处于停止状态。" >&2; exit 1; }
+  old=$(mktemp -d .kiteline-restore.XXXXXX)
+  echo "原数据位置：$old"
+  find . -mindepth 1 -maxdepth 1 ! -name ".kiteline-restore.*" -exec mv -t "$old" {} +
+  find "$1" -mindepth 1 -maxdepth 1 -exec mv -t . {} +
+  rmdir "$1"' sh "$target"
+docker compose up -d server
+)
+```
+
+原生：
+
+```sh
+(
+set -e
+BACKUP=/path/to/data.tar.gz
+target=$(sudo mktemp -d /var/lib/kiteline-restore.XXXXXX)
+trap 'sudo rm -rf -- "$target"' EXIT
+sudo chown kiteline:kiteline "$target"
+sudo -u kiteline tar --no-overwrite-dir -xzf - -C "$target" < "$BACKUP"
+db="$target/kiteline.sqlite"
+{ sudo test ! -L "$db" && sudo test -f "$db" && sudo test -s "$db"; } ||
+  { echo '备份中的 kiteline.sqlite 未通过文件检查。没有停服，也没有替换原数据。' >&2; exit 1; }
+trap - EXIT
+old=$(sudo mktemp -d /var/lib/kiteline-before.XXXXXX)
+echo "原数据位置：$old/data"
 sudo systemctl stop kiteline-server
-sudo find /var/lib/kiteline -mindepth 1 -delete
-sudo tar -xzf kiteline-server-data.tar.gz -C /var/lib/kiteline
+sudo mv -T /var/lib/kiteline "$old/data"
+sudo mv -T "$target" /var/lib/kiteline
 sudo systemctl start kiteline-server
+)
+```
+
+**核验。** 查 [`healthz`](reference.md#健康检查) 确认版本，用备份时的拥有者密码重新登录，核对设备列表和 CLI 凭据。若出现初始化页面，不要设置新密码。再次移除不应有权限的设备、撤销不应有效的凭据。要使恢复出来的所有登录和 CLI 凭据失效，可[重置密码](#重置初始化-token-与密码)。确认无误后再开放访问。备份后才绑定的设备需要[重新绑定](devices.md#重新绑定)。
+
+**切回。** 切换已完成，但启动失败或核验不符时，保持隔离。用刚才记下的原数据位置替换下面的示例值，执行对应的一组命令，再核验。若移动文件时就报错，先保持停机，检查新旧目录中的文件是否齐全，不要启动空库。
+
+Docker：
+
+```sh
+(
+set -e
+target=.kiteline-restore.aBC123
+docker compose stop server
+docker compose run --rm --no-deps -T --entrypoint sh server -ec '
+  cd /var/lib/kiteline
+  test -f "$1/kiteline.sqlite" ||
+    { echo "指定位置没有 kiteline.sqlite，没有移动任何数据。server 仍处于停止状态。" >&2; exit 1; }
+  old=$(mktemp -d .kiteline-restore.XXXXXX)
+  echo "原数据位置：$old"
+  find . -mindepth 1 -maxdepth 1 ! -name ".kiteline-restore.*" -exec mv -t "$old" {} +
+  find "$1" -mindepth 1 -maxdepth 1 -exec mv -t . {} +
+  rmdir "$1"' sh "$target"
+docker compose up -d server
+)
+```
+
+原生：
+
+```sh
+(
+set -e
+target=/var/lib/kiteline-before.aBC123/data
+if ! sudo test -f "$target/kiteline.sqlite"; then
+  echo '指定位置没有 kiteline.sqlite。未移动数据，未执行停服。当前服务状态如下。' >&2
+  sudo systemctl is-active kiteline-server >&2
+  exit 1
+fi
+old=$(sudo mktemp -d /var/lib/kiteline-before.XXXXXX)
+echo "原数据位置：$old/data"
+sudo systemctl stop kiteline-server
+sudo mv -T /var/lib/kiteline "$old/data"
+sudo mv -T "$target" /var/lib/kiteline
+sudo systemctl start kiteline-server
+)
 ```
 
 ## 升级 server
