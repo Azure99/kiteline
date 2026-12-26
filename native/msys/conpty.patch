@@ -39,7 +39,26 @@
    release_attach_mutex ();
    CloseHandle (hpcon_local.hWritePipe);
  }
-@@ -3017,6 +3040,13 @@
+@@ -2427,10 +2450,15 @@
+       len = nlen;
+       for (size_t i = 0, j = 0; i < len; i++)
+ 	{
+-	  process_sig_state r = process_sigs (buf[i], get_ttyp (), this);
+-	  if (r != done_with_debugger)
++	  /* process_sigs scans the process table. Native Ctrl-C has its own
++	     console path even if VINTR is remapped or ISIG is off. */
++	  char c = buf[i];
++	  const bool signal_key = c == '\003' || CCEQ (ti.c_cc[VINTR], c)
++	    || CCEQ (ti.c_cc[VQUIT], c) || CCEQ (ti.c_cc[VSUSP], c);
++
++	  if (!signal_key
++	      || process_sigs (c, get_ttyp (), this) != done_with_debugger)
+ 	    {
+-	      char c = buf[i];
+ 	      /* Workaround for pseudo console in Windows 11 */
+ 	      if (!(cons_mode & ENABLE_VIRTUAL_TERMINAL_INPUT))
+ 		/* Undesired backspace conversion in pseudo console does
+@@ -3017,6 +3045,13 @@
  	    else if ((state == 4 && outbuf[i] == '\a')
  		     || (state == 5 && outbuf[i] == '\\'))
  	      {
@@ -53,7 +72,7 @@
  		memmove (&outbuf[start_at], &outbuf[i+1], rlen-i-1);
  		rlen = wlen = start_at + rlen - i - 1;
  		state = 0;
-@@ -3586,15 +3616,15 @@
+@@ -3586,15 +3621,15 @@
        };
        const DWORD inherit_cursor = 1;
        hpcon = NULL;
@@ -78,7 +97,7 @@
  	  goto fallback;
  	}
  
-@@ -3794,10 +3824,9 @@
+@@ -3794,10 +3829,9 @@
  cleanup_pseudo_console:
    if (hpcon)
      {
@@ -92,7 +111,7 @@
      }
  fallback:
    get_ttyp ()->switch_to_nat_pipe = switch_to_nat_pipe_orig;
-@@ -3928,9 +3957,10 @@
+@@ -3928,9 +3962,10 @@
  	  hp->hWritePipe = ttyp->h_pcon_write_pipe;
  	  hp->hConDrvReference = ttyp->h_pcon_condrv_reference;
  	  hp->hConHostProcess = ttyp->h_pcon_conhost_process;
