@@ -197,7 +197,10 @@ async function runGit(
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0", ...options.env };
 
   for (const name of Object.keys(env)) {
-    if (repositoryEnvironment.has(process.platform === "win32" ? name.toUpperCase() : name)) {
+    const key: string = process.platform === "win32" ? name.toUpperCase() : name;
+
+    // Only `git config` honors GIT_CONFIG. Reads must see the settings used by the write.
+    if (repositoryEnvironment.has(key) || (request.kind === "read" && key === "GIT_CONFIG")) {
       delete env[name];
     }
   }

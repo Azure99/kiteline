@@ -4,8 +4,22 @@ export function isUntracked(entry: GitEntry) {
   return entry.indexStatus === "?";
 }
 
-export function isStagedChange(entry: GitEntry) {
-  return !entry.conflict && entry.indexStatus !== "." && !isUntracked(entry);
+export type GitChangeSide = "staged" | "worktree" | "conflict";
+
+export function isGitChangeOnSide(entry: GitEntry, side: GitChangeSide) {
+  if (side === "conflict") {
+    return entry.conflict;
+  }
+
+  if (entry.conflict) {
+    return false;
+  }
+
+  if (side === "staged") {
+    return entry.indexStatus !== "." && !isUntracked(entry);
+  }
+
+  return entry.worktreeStatus !== ".";
 }
 
 export function indexRenameSource(entry: GitEntry) {

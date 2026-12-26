@@ -4,9 +4,11 @@ import { join } from "node:path";
 import {
   AppError,
   indexRenameSource,
+  isGitChangeOnSide,
   isUntracked,
   type DiffSummary,
   type GitDiff,
+  type GitEntry,
   type GitPath,
   type Repo,
 } from "@kiteline/shared/protocol";
@@ -204,19 +206,15 @@ export async function workingDiff(
   signal: AbortSignal,
 ): Promise<GitDiff> {
   path = relativePath(path);
-  let selected: Parameters<Parameters<typeof readStatus>[2]>[0] | undefined;
+  let selected: GitEntry | undefined;
 
   await readStatus(repo, signal, (entry) => {
-    if (entry.path === path) {
+    if (entry.path === path && isGitChangeOnSide(entry, side)) {
       selected = entry;
     }
   });
 
-  if (
-    !selected ||
-    (side === "staged" && [".", "?"].includes(selected.indexStatus)) ||
-    (side === "worktree" && selected.worktreeStatus === ".")
-  ) {
+  if (!selected) {
     throw new AppError("conflict", "Selected change no longer applies; refresh", {
       reason: "change_unavailable",
     });

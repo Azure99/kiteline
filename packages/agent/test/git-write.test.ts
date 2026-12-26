@@ -1,12 +1,17 @@
 import type { Repositories } from "../src/git/repos.js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { promisify } from "node:util";
 import {
   chmod,
+  link,
   mkdtemp,
   mkdir,
   writeFile,
+  readdir,
   readFile,
   rm,
   rename,
@@ -20,6 +25,7 @@ import { testConfig } from "./support/config.js";
 import {
   gitRepoFixture,
   isolateGitEnvironment,
+  selectChanges,
   workspaceFixture,
   gitFilename,
 } from "./support/git.js";
@@ -88,8 +94,16 @@ async function setup(): Promise<{
       await mkdir(join(root, path, ".."), { recursive: true });
       await writeFile(join(root, path), content);
     },
-    stage: (paths: string[]) => stagePaths(repo, paths, signal()),
-    unstage: (paths: string[]) => unstagePaths(repo, paths, signal()),
+    stage: async (paths) => {
+      const page = await status(repo, 0, undefined, signal());
+
+      return stagePaths(repo, selectChanges(page, paths, "stage"), signal());
+    },
+    unstage: async (paths) => {
+      const page = await status(repo, 0, undefined, signal());
+
+      return unstagePaths(repo, selectChanges(page, paths, "unstage"), signal());
+    },
   };
 }
 
@@ -110,6 +124,55 @@ test("stage and unstage exact names on unborn HEAD, keeping other staged data", 
   await expect(readFile(join(root, name))).rejects.toMatchObject({ code: "ENOENT" });
   expect(await cli("ls-files", "-z")).toBe("third\0");
 });
+
+test("unstaging checks the selected HEAD entry but tolerates an unrelated commit", async () => {
+  const { repo, cli, write } = await setup();
+
+  await write("policy", "limit 25\n");
+  await cli("add", "policy");
+  await cli("commit", "-m", "original policy");
+  await write("policy", "limit 50\n");
+  await cli("add", "policy");
+  const page = await status(repo, 0, undefined, signal());
+  const selected = selectChanges(page, ["policy"], "unstage");
+
+  await cli("switch", "-c", "other");
+  await expect(unstagePaths(repo, selected, signal())).rejects.toMatchObject({ code: "conflict" });
+  await cli("switch", "main");
+  await write("policy", "limit 100\n");
+  await cli("commit", "--only", "-m", "different policy", "--", "policy");
+  await write("policy", "limit 50\n");
+  await cli("add", "policy");
+  await expect(unstagePaths(repo, selected, signal())).rejects.toMatchObject({ code: "conflict" });
+  expect(await cli("show", ":policy")).toBe("limit 50\n");
+
+  const current = await status(repo, 0, undefined, signal());
+
+  await write("notes", "unrelated\n");
+  await cli("add", "notes");
+  await cli("commit", "--only", "-m", "notes", "--", "notes");
+  await unstagePaths(repo, selectChanges(current, ["policy"], "unstage"), signal());
+  expect(await cli("show", ":policy")).toBe("limit 100\n");
+});
+
+test.skipIf(process.platform === "win32")(
+  "staging rejects an untracked file replaced by a symlink even when the list token is unchanged",
+  async () => {
+    const { root, repo, cli, write } = await setup();
+
+    await write("policy", "limit 50\n");
+    const page = await status(repo, 0, undefined, signal());
+    const selected = selectChanges(page, ["policy"], "stage");
+
+    await rm(join(root, "policy"));
+    await symlink("other-policy", join(root, "policy"));
+    const updated = await status(repo, 0, undefined, signal());
+
+    expect(updated.listToken).toBe(page.listToken);
+    await expect(stagePaths(repo, selected, signal())).rejects.toMatchObject({ code: "conflict" });
+    expect(await cli("ls-files")).toBe("");
+  },
+);
 
 // Windows: the direct POSIX Git wrapper and PATH fixture are not ported.
 test.skipIf(process.platform === "win32").each(["file", "symlink", "untracked"])(
@@ -223,13 +286,9 @@ git diff --cached --name-only > hook-seen
     for (const selected of [repo, linkedRepo]) {
       await writeFile(join(selected.rootPath, "selected.txt"), selected.rootPath + "\n");
 
-      expect(
-        (await status(selected, 0, undefined, signal())).entries.some(
-          (entry) => entry.path === "selected.txt",
-        ),
-      ).toBe(true);
+      const page = await status(selected, 0, undefined, signal());
 
-      await stagePaths(selected, ["selected.txt"], signal());
+      await stagePaths(selected, selectChanges(page, ["selected.txt"], "stage"), signal());
       await commit(selected, "selected", (await observeIndex(selected, signal())).token, signal());
 
       const actual = await exec("git", ["log", "-1", "--format=%an <%ae>: %s"], {
@@ -514,7 +573,7 @@ test("exact index actions allow related removals in the same batch and preserve 
   expect(await cli("show", ":config-other/deep/file")).toBe("independent staged change");
 });
 
-test("rename actions and discard token preserve independent old-path data until explicitly reviewed", async () => {
+test("discarding a rename protects a replacement at the old path without blocking separate changes", async () => {
   const { root, cli, repo, write, stage, unstage } = await setup();
 
   await write("old", "one\ntwo\nthree\n");
@@ -532,30 +591,147 @@ test("rename actions and discard token preserve independent old-path data until 
 
   await discard(repo, work.paths, "worktree", work.reviewToken, signal());
   expect(await readFile(join(root, "old"), "utf8")).toBe("independent");
+
+  await expect(reviewDiscard(repo, ["new"], "all", signal())).rejects.toMatchObject({
+    code: "conflict",
+    details: { blockedPaths: ["old"] },
+  });
+
+  await rename(join(root, "old"), join(root, "backup"));
   const all = await reviewDiscard(repo, ["new"], "all", signal());
 
   expect(all.paths).toEqual(["new", "old"]);
-  await write("old", "changed after review");
+  await link(join(root, "new"), join(root, "old"));
   const beforeIndex = await cli("ls-files", "--stage", "-z");
   const beforeNew = await readFile(join(root, "new"));
 
   await expect(discard(repo, all.paths, "all", all.reviewToken, signal())).rejects.toMatchObject({
     code: "conflict",
+    details: { blockedPaths: ["old"] },
   });
 
   expect(await cli("ls-files", "--stage", "-z")).toBe(beforeIndex);
   expect(await readFile(join(root, "new"))).toEqual(beforeNew);
-  expect(await readFile(join(root, "old"), "utf8")).toBe("changed after review");
+  expect(await readFile(join(root, "old"))).toEqual(beforeNew);
   const independent = await reviewDiscard(repo, ["old"], "all", signal());
 
   expect(independent.summary).toEqual([{ path: "old", action: "delete" }]);
   await discard(repo, independent.paths, "all", independent.reviewToken, signal());
   expect(await cli("ls-files", "--", "old")).toBe("");
-  await write("old", "changed after review");
+  await rename(join(root, "backup"), join(root, "old"));
   await unstage(["new", "old"]);
   expect(await cli("diff", "--cached", "--name-only")).toBe("");
-  expect(await readFile(join(root, "old"), "utf8")).toBe("changed after review");
+  expect(await readFile(join(root, "old"), "utf8")).toBe("independent");
 }, 15000);
+
+test.each(["tracked", "untracked"])(
+  "discard rejects the whole batch if a %s file is replaced while reading a later file",
+  async (kind) => {
+    const { root, cli, repo, write } = await setup();
+
+    await write("report", "original report\n");
+    if (kind === "tracked") {
+      await write("agenda", "original agenda\n");
+    }
+
+    await cli("add", ".");
+    await cli("commit", "-m", "base");
+    await write("agenda", "draft\n");
+    await write("minutes", "staged minutes\n");
+    await cli("add", "minutes");
+    await write("report", "revised report\n");
+    const paths = ["agenda", "minutes", "report"];
+    const review = await reviewDiscard(repo, paths, "all", signal());
+
+    await write("pending", "final\n");
+    const open = fs.open;
+
+    const observer = vi.spyOn(fs, "open").mockImplementation(async (path, ...options) => {
+      if (path === join(repo.rootPath, "report")) {
+        await rename(join(root, "pending"), join(root, "agenda"));
+      }
+
+      return open(path, ...options);
+    });
+
+    syncBuiltinESMExports();
+    try {
+      await expect(
+        discard(repo, review.paths, "all", review.reviewToken, signal()),
+      ).rejects.toMatchObject({ code: "conflict" });
+    } finally {
+      observer.mockRestore();
+      syncBuiltinESMExports();
+    }
+
+    expect(await readFile(join(root, "agenda"), "utf8")).toBe("final\n");
+    expect(await cli("show", ":minutes")).toBe("staged minutes\n");
+    expect(await readFile(join(root, "report"), "utf8")).toBe("revised report\n");
+  },
+);
+
+test("discard reports completed steps if the index hook updates a file awaiting restoration", async () => {
+  const { root, cli, repo, write } = await setup();
+
+  await write("agenda", "original agenda\n");
+  await cli("add", ".");
+  await cli("commit", "-m", "base");
+  await write("agenda", "draft\n");
+  await write("minutes", "staged minutes\n");
+  await cli("add", "minutes");
+  const review = await reviewDiscard(repo, ["agenda", "minutes"], "all", signal());
+
+  await write(".git/hooks/post-index-change", "#!/bin/sh\necho 'updated agenda' > agenda\n");
+  await chmod(join(root, ".git/hooks/post-index-change"), 0o755);
+
+  await expect(
+    discard(repo, review.paths, "all", review.reviewToken, signal()),
+  ).rejects.toMatchObject({
+    code: "conflict",
+    outcome: "partial",
+    result: { changedPaths: ["minutes"] },
+  });
+
+  expect(await readFile(join(root, "agenda"), "utf8")).toBe("updated agenda\n");
+  expect(existsSync(join(root, "minutes"))).toBe(false);
+  expect(await cli("diff", "--cached", "--name-only")).toBe("");
+});
+
+test("discarding both rows of a case-only rename restores the old name and contents", async () => {
+  const { root, cli, repo, write } = await setup();
+
+  await cli("config", "status.renames", "false");
+  await write("report", "template\n");
+  await cli("add", "report");
+  await cli("commit", "-m", "base");
+  await cli("mv", "report", "intermediate");
+  await cli("mv", "intermediate", "Report");
+  const paths = ["Report", "report"];
+  const pending = await reviewDiscard(repo, paths, "all", signal());
+
+  await write("Report", "uncommitted review\n");
+
+  await expect(
+    discard(repo, pending.paths, "all", pending.reviewToken, signal()),
+  ).rejects.toMatchObject({ code: "conflict" });
+
+  expect(await readFile(join(root, "Report"), "utf8")).toBe("uncommitted review\n");
+
+  if (existsSync(join(root, "report"))) {
+    await expect(reviewDiscard(repo, ["report"], "all", signal())).rejects.toMatchObject({
+      code: "conflict",
+      details: { blockedPaths: ["report"] },
+    });
+  }
+
+  const both = await reviewDiscard(repo, paths, "all", signal());
+
+  await discard(repo, both.paths, "all", both.reviewToken, signal());
+  expect(await cli("ls-files")).toBe("report\n");
+  expect(await readdir(root)).toContain("report");
+  expect(await readFile(join(root, "report"), "utf8")).toBe("template\n");
+  expect(await cli("status", "--porcelain")).toBe("");
+});
 
 test("discard blocks directories and ancestor links before changing index, unlinks only exact symlink", async () => {
   const { root, cli, repo, write } = await setup();
@@ -1362,6 +1538,66 @@ test("unstaging only the new rename path preserves the old deletion and both dis
   expect(await cli("ls-files", "--", "old", "new")).toBe("");
   expect(await readFile(join(root, "new"), "utf8")).toBe("one\ntwo\nthree\n");
   expect(await readFile(join(root, "old"), "utf8")).toBe("independent old content\n");
+
+  await unstage(["old"]);
+  expect(await cli("diff", "--cached", "--name-only")).toBe("");
+  expect(await cli("show", ":old")).toBe("one\ntwo\nthree\n");
+  expect(await readFile(join(root, "new"), "utf8")).toBe("one\ntwo\nthree\n");
+  expect(await readFile(join(root, "old"), "utf8")).toBe("independent old content\n");
+});
+
+test("a replacement blocks restoring a staged deletion until moved, even with intent to add", async () => {
+  const { root, cli, repo, write } = await setup();
+  const path = "recipe.txt";
+  const disk = join(root, path);
+
+  await write(path, "original\n");
+  await cli("add", path);
+  await cli("commit", "-m", "base");
+  await cli("rm", "--cached", path);
+  await write(path, "replacement\n");
+
+  const worktree = await reviewDiscard(repo, [path], "worktree", signal());
+
+  expect(worktree.summary).toEqual([{ path, action: "delete" }]);
+  await discard(repo, worktree.paths, "worktree", worktree.reviewToken, signal());
+  await expect(readFile(disk)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await cli("ls-files", "--", path)).toBe("");
+
+  const missing = await reviewDiscard(repo, [path], "all", signal());
+
+  await write(".gitignore", path);
+  await write(path, "replacement\n");
+
+  await expect(
+    discard(repo, missing.paths, "all", missing.reviewToken, signal()),
+  ).rejects.toMatchObject({
+    code: "conflict",
+  });
+
+  await expect(reviewDiscard(repo, [path], "all", signal())).rejects.toMatchObject({
+    code: "conflict",
+    details: { blockedPaths: [path] },
+  });
+
+  expect(await readFile(disk, "utf8")).toBe("replacement\n");
+  expect(await cli("ls-files", "--", path)).toBe("");
+  await cli("add", "-N", "--force", path);
+
+  await expect(reviewDiscard(repo, [path], "all", signal())).rejects.toMatchObject({
+    code: "conflict",
+    details: { blockedPaths: [path] },
+  });
+
+  const backup = join(root, "backup.txt");
+
+  await rename(disk, backup);
+  const current = await reviewDiscard(repo, [path], "all", signal());
+
+  await discard(repo, current.paths, "all", current.reviewToken, signal());
+  expect(await cli("show", ":" + path)).toBe("original\n");
+  expect(await readFile(disk, "utf8")).toBe("original\n");
+  expect(await readFile(backup, "utf8")).toBe("replacement\n");
 });
 
 test("stage resolves an ordinary conflict from disk while unstage restores HEAD without changing disk", async () => {

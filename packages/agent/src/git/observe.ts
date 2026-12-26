@@ -10,19 +10,33 @@ export const diffOptions = [
   "--relative=",
   "--ignore-submodules=none",
 ];
-export async function headIdentity(root: string, signal: AbortSignal): Promise<HeadIdentity> {
+
+async function readHeadAndRefFormat(root: string, signal: AbortSignal) {
   const ref = await gitRead(root, ["symbolic-ref", "--quiet", "HEAD"], signal, {
     allowedCodes: [0, 1],
   });
 
-  const commit = await gitRead(root, ["rev-parse", "--verify", "--quiet", "HEAD"], signal, {
-    allowedCodes: [0, 1],
-  });
+  // --revs-only suppresses the unknown option on Git versions that predate reftable.
+  const commit = await gitRead(
+    root,
+    ["rev-parse", "--revs-only", "--show-ref-format", "--verify", "--quiet", "HEAD"],
+    signal,
+    { allowedCodes: [0, 1] },
+  );
 
-  return {
+  const lines = commandLine(commit.bytes).split("\n");
+  const oid = commit.code === 0 ? lines.at(-1)! : null;
+
+  const head: HeadIdentity = {
     symbolicRef: ref.code === 0 ? commandLine(ref.bytes) : null,
-    oid: commit.code === 0 ? commandLine(commit.bytes) : null,
+    oid,
   };
+
+  return { head, reftable: lines.includes("reftable") };
+}
+
+export async function headIdentity(root: string, signal: AbortSignal) {
+  return (await readHeadAndRefFormat(root, signal)).head;
 }
 
 export async function emptyTree(root: string, signal: AbortSignal) {
@@ -33,7 +47,7 @@ export async function emptyTree(root: string, signal: AbortSignal) {
 }
 
 export async function observeIndex(repo: Repo, signal: AbortSignal) {
-  const head = await headIdentity(repo.rootPath, signal);
+  const { head, reftable } = await readHeadAndRefFormat(repo.rootPath, signal);
   const base = head.oid ?? (await emptyTree(repo.rootPath, signal));
   const changed = createHash("sha256");
 
@@ -77,6 +91,7 @@ export async function observeIndex(repo: Repo, signal: AbortSignal) {
 
   return {
     head,
+    reftable,
     hasConflicts,
     hasStagedChanges,
     token: createHash("sha256")

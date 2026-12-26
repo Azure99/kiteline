@@ -194,6 +194,8 @@ export type GitEntry = GitPath & {
   };
   indexStatus: string;
   worktreeStatus: string;
+  stageToken?: string;
+  unstageToken?: string;
   conflict: boolean;
   submodule?: { commitChanged: boolean; trackedDirty: boolean; untrackedDirty: boolean };
 };
@@ -222,13 +224,7 @@ export interface GitOperation {
   reason?: string;
   blocked?: "conflicts";
 }
-export interface GitRemotes {
-  remotes: { name: string; fetchUrls: string[]; pushUrls: string[] }[];
-  upstream?: string;
-  defaultFetchRemote?: string;
-  defaultPushRemote?: string;
-  pushTarget?: string;
-}
+
 export interface ListeningPorts {
   ports: number[];
   truncated: boolean;

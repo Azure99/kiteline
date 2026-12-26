@@ -1,8 +1,8 @@
-import type { DiscardScope, GitReview } from "@kiteline/shared/protocol";
+import type { DiscardScope, GitChangeSide, GitReview } from "@kiteline/shared/protocol";
 import type { DraftStore } from "../files/drafts";
 import type { GitActions, GitCompletion, GitTarget } from "./actions";
 import { confirmDiskVersion } from "./change-actions";
-import type { ChangeSelection, ChangeSide } from "./selection";
+import type { ChangeSelection } from "./selection";
 
 export function createChangeActions({
   actions,
@@ -19,7 +19,7 @@ export function createChangeActions({
   selected: ChangeSelection[];
   consume: (completed: ChangeSelection[]) => void;
 }) {
-  function capture(paths: string[], sides: ChangeSide[]) {
+  function capture(paths: string[], sides: GitChangeSide[]) {
     return selected.filter((item) => paths.includes(item.path) && sides.includes(item.side));
   }
 
@@ -35,24 +35,25 @@ export function createChangeActions({
   }
 
   return {
-    async index(paths: string[], kind: "stage" | "unstage") {
+    async index(expectedChanges: Record<string, string>, kind: "stage" | "unstage") {
+      const paths = Object.keys(expectedChanges);
+
       if (kind === "stage" && !confirmDiskVersion(store, target, repoPath, paths)) {
         return;
       }
 
-      const requestPaths = [...new Set(paths)];
-      const sides: ChangeSide[] = kind === "stage" ? ["worktree", "conflict"] : ["staged"];
-      const captured = capture(requestPaths, sides);
+      const sides: GitChangeSide[] = kind === "stage" ? ["worktree", "conflict"] : ["staged"];
+      const captured = capture(paths, sides);
 
       await consumeAfterSuccess(
         captured,
         actions.run(target, kind === "stage" ? "git.stage" : "git.unstage", {
-          paths: requestPaths,
+          expectedChanges,
         }),
       );
     },
     async discard(review: GitReview, scope: DiscardScope) {
-      const sides: ChangeSide[] =
+      const sides: GitChangeSide[] =
         scope === "all" ? ["worktree", "staged", "conflict"] : ["worktree"];
 
       const captured = capture(review.paths, sides);

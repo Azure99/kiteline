@@ -1,22 +1,33 @@
 import {
   indexRenameSource,
-  isStagedChange,
+  isGitChangeOnSide,
+  type GitChangeSide,
   type GitEntry,
   type GitStatus,
-  type GitType,
   type HeadIdentity,
 } from "@kiteline/shared/protocol";
 
-export type ChangeSide = "staged" | "worktree" | "conflict";
 export interface ChangeSelection {
-  side: ChangeSide;
+  side: GitChangeSide;
   path: string;
   signature: string;
 }
-export function defaultIndexPaths(entry: GitEntry & { path: string }, side: ChangeSide) {
-  const oldPath = side === "staged" ? indexRenameSource(entry) : undefined;
 
-  return oldPath ? [entry.path, oldPath] : [entry.path];
+export function indexChanges(entries: (GitEntry & { path: string })[], side: GitChangeSide) {
+  const changes = new Map<string, string>();
+
+  for (const entry of entries) {
+    const { signature } = selectionOf(entry, side);
+
+    changes.set(entry.path, signature);
+    const oldPath = side === "staged" ? indexRenameSource(entry) : undefined;
+
+    if (oldPath) {
+      changes.set(oldPath, signature);
+    }
+  }
+
+  return Object.fromEntries(changes);
 }
 
 export function withoutSelection(selected: ChangeSelection[], removed: ChangeSelection[]) {
@@ -31,39 +42,14 @@ export function withoutSelection(selected: ChangeSelection[], removed: ChangeSel
   );
 }
 
-export function inSide(entry: GitEntry, side: ChangeSide) {
-  if (side === "conflict") {
-    return entry.conflict;
-  }
-
-  return side === "staged"
-    ? isStagedChange(entry)
-    : !entry.conflict && entry.worktreeStatus !== ".";
-}
-
-export function selectionOf(entry: GitEntry & { path: string }, side: ChangeSide): ChangeSelection {
-  const status = side === "staged" ? entry.indexStatus : entry.worktreeStatus;
-
-  let types: (GitType | undefined)[] | GitEntry["types"];
-
-  if (side === "staged") {
-    types = [entry.types.head, entry.types.index];
-  } else if (side === "worktree") {
-    types = [entry.types.index, entry.types.worktree];
-  } else {
-    types = entry.types;
-  }
-
+export function selectionOf(
+  entry: GitEntry & { path: string },
+  side: GitChangeSide,
+): ChangeSelection {
   return {
     path: entry.path,
     side,
-    signature: JSON.stringify([
-      status,
-      types,
-      side === "conflict" ? entry.indexStatus : null,
-      /[RC]/.test(status) ? entry.oldPath : null,
-      side === "worktree" ? entry.submodule?.commitChanged : undefined,
-    ]),
+    signature: side === "staged" ? entry.unstageToken! : entry.stageToken!,
   };
 }
 
@@ -82,7 +68,7 @@ export function reconcileSelection(
 
   return selected.filter((item) => {
     const entry = next.entries.find(
-      (entry) => entry.path === item.path && inSide(entry, item.side),
+      (entry) => entry.path === item.path && isGitChangeOnSide(entry, item.side),
     );
 
     return entry?.path !== undefined && selectionOf(entry, item.side).signature === item.signature;

@@ -14,6 +14,7 @@ import { testConfig } from "./support/config.js";
 import {
   gitRepoFixture,
   isolateGitEnvironment,
+  selectChanges,
   workspaceFixture,
   gitFilename,
 } from "./support/git.js";
@@ -396,17 +397,21 @@ test.each([
     await run("git", ["checkout", two], { cwd: join(root, path) });
     const worktree = await workingDiff(repo, path, "worktree", signals());
 
-    await stagePaths(repo, [path], signals());
-    const staged = await workingDiff(repo, path, "staged", signals());
+    const initial = await status(repo, 0, undefined, signals());
+    const selection = selectChanges(initial, [path], "stage");
 
-    await unstagePaths(repo, [path], signals());
+    await stagePaths(repo, selection, signals());
+    const staged = await workingDiff(repo, path, "staged", signals());
+    const updated = await status(repo, 0, undefined, signals());
+
+    await unstagePaths(repo, selectChanges(updated, [path], "unstage"), signals());
     expect((await cli("rev-parse", `:${path}`)).stdout.trim()).toBe(one);
 
     expect((await run("git", ["rev-parse", "HEAD"], { cwd: join(root, path) })).stdout.trim()).toBe(
       two,
     );
 
-    await stagePaths(repo, [path], signals());
+    await stagePaths(repo, selection, signals());
     await cli("commit", "-m", "module pointer");
     const oid = (await cli("rev-parse", "HEAD")).stdout.trim();
     const historical = await commitDiff(repo, oid, undefined, path, signals());
@@ -1272,7 +1277,11 @@ test("staging and discarding a real gitlink conflict remain unsupported", async 
 
     expect(before).toContain(`160000 ${three} 3\tmodule`);
 
-    await expect(stagePaths(repo, ["module"], signals())).rejects.toMatchObject({
+    const page = await status(repo, 0, undefined, signals());
+
+    await expect(
+      stagePaths(repo, selectChanges(page, ["module"], "stage"), signals()),
+    ).rejects.toMatchObject({
       code: "unsupported",
     });
 
@@ -1332,7 +1341,9 @@ exit "$result"
       expect(after.totalCount).toBe(1);
       expect(after.nextOffset).toBeUndefined();
 
-      await expect(stagePaths(repo, ["parent/vanish"], signals())).rejects.toMatchObject({
+      await expect(
+        stagePaths(repo, selectChanges(before, ["parent/vanish"], "stage"), signals()),
+      ).rejects.toMatchObject({
         code: "conflict",
       });
 
@@ -1342,3 +1353,21 @@ exit "$result"
     }
   },
 );
+
+test("the staged deletion and its untracked replacement each open their own diff", async () => {
+  const { root, repo, cli } = await setup();
+  const path = "policy";
+
+  await writeFile(join(root, path), "original\n");
+  await cli("add", path);
+  await cli("commit", "-m", "original");
+  await cli("rm", "--cached", path);
+  await writeFile(join(root, path), "replacement\n");
+  const staged = await workingDiff(repo, path, "staged", signals());
+  const disk = await workingDiff(repo, path, "worktree", signals());
+
+  expect(staged.patch).toContain("-original");
+  expect(staged.patch).not.toContain("replacement");
+  expect(disk.patch).toContain("+replacement");
+  expect(disk.patch).not.toContain("original");
+});

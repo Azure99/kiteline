@@ -45,16 +45,16 @@
 
 ### token
 
-- `indexToken` 由 `packages/agent/src/git/observe.ts` 的 `observeIndex()` 计算，包含仓库身份、HEAD、暂存内容和冲突状态。没有 HEAD 时，以本仓库对象格式的空树作为比较基准，计算不会写入对象。
-- indexToken 只取决于 HEAD、可提交的内容和冲突，不取决于 index 文件的 mtime 或 inode；工作树变化不改变它，内容相同的 index 重建也不产生冲突。存在冲突时 status 不返回 indexToken。
-- `listToken` 在 indexToken 基础上包含完整 status 的摘要，ahead 或 behind 的变化也会改变它。
-- status 在读取 porcelain 之前计算 indexToken。读取期间的外部修改可能让条目与 token 不一致，因此写操作执行前都会重新检查。
+- [索引摘要](../../packages/agent/src/git/observe.ts)包含仓库身份、HEAD、暂存内容和冲突状态。没有 HEAD 时，以本仓库对象格式的空树作为比较基准，计算不会写入对象。工作树变化或按相同内容重建 index 都不改变摘要。
+- `listToken` 在索引摘要基础上包含完整 status 的摘要，ahead 或 behind 的变化也会改变它。
+- 有暂存变化时，提交用的 `indexToken` 在索引摘要基础上还核对[原生提交标记](../../packages/agent/src/git/in-progress.ts)。合并的父提交和 cherry-pick 的作者可能由 rebase 内层操作决定。reftable 仓库也可能没有对应的标记文件。因此手动提交独立于操作栏的识别结果核对来源。存在冲突或无法读取这些标记时，status 保留列表但不返回 indexToken。
+- status 在读取 porcelain 之前计算索引摘要。读取期间的外部修改可能让条目与 token 不一致，因此写操作执行前都会重新检查。
 
 ### 翻页
 
 - 首次读取和刷新不带 token。翻页时浏览器带上当前的 `listToken` 作为 `expectedListToken`；不一致时 agent 返回 `conflict`，浏览器在当前 offset 不带 token 重新读取，不拼接两次读取的结果。
 - 刷新在当前 offset 重新读取，列表可以重排；offset 超出总数时浏览器回退到已访问过的较小 offset，没有则回到 0。
-- 每页都带全仓库的计数和 indexToken，提交范围是完整的 index，与当前页显示了哪些条目无关。
+- 每页都带全仓库的计数，[提交令牌](#token)覆盖整个仓库，提交范围与当前页显示了哪些条目无关。
 
 ## Diff 与历史
 
@@ -95,14 +95,15 @@
 ### 队列
 
 - 写请求先解析全部 JS 参数，再执行必要的 Git 分支名称检查；这些检查失败时不入队、不通知工作区变化。通过后进入 `GitWriteQueue`（`packages/agent/src/git/queue.ts`），按 `commonDir` 串行执行：同一仓库及其全部 linked worktree 的写操作一次只执行一个。轮到某个写操作时，agent 重新核验仓库身份及相关 HEAD、index、token 和磁盘状态。队列调用结束时通知工作区变化，包括仓库不可用、状态冲突及取消。
-- 排队期间可以取消，被取消的写操作不执行。写超时 `gitWriteTimeout` 从 agent 收到请求开始计时，包括排队时间；读方法使用 `rpcTimeout`。
+- 设备断开控制连接时，排队中的写操作不执行。已经进入执行阶段的 Git 操作沿用自身的取消和超时条件，结束时让出队列。写超时 `gitWriteTimeout` 从 agent 收到请求开始计时，包括排队时间；读方法使用 `rpcTimeout`。
 - 浏览器对每个仓库同时只发出一个写请求（`packages/web/src/git/actions.ts`），取消时调用 `DELETE /api/devices/<deviceId>/requests/<requestId>`。
-- 队列只协调本 agent 的写操作。外部写入者不加锁：终端或其他程序中的 Git 可以同时修改仓库，竞争由 Git 自己的 `index.lock` 和后续检查反馈。agent 不删除 `index.lock`，也不自动重试。
+- 队列只协调本 agent 的 Git 写操作。最后一次检查后，外部程序仍可改写工作树和索引，这些改动可能被覆盖或带进提交。遇到 Git 自己的 `index.lock` 时，agent 不删除锁，也不自动重试。
+- 队列通过[文件发布锁](files.md#发布锁)协调 Git 写操作和文件写入。暂存和丢弃核对所选路径时，发现本进程[仍在写入的临时文件](files.md#临时文件)会按文件身份返回 `busy`。读取文件正文和运行原生 Git 命令都不持有发布锁，避免其他工作区的保存等待大文件或 Git 过滤器。
 
 ### 结果
 
 - 写命令没能启动（没有进程）时结果为失败。进程启动后以非零退出码结束、被取消、超时或输出异常时，结果都是结果未确认（`unknown`），因为 Git 可能已部分生效；push 被拒绝、hook 拒绝提交、`index.lock` 已存在都属于这一类。
-- 以下情况结果为 `partial`：stage、unstage、discard 已完成部分步骤后失败（结果带 `changedPaths`）；continue 或 abort 失败但 HEAD 或操作 token 已变化；创建分支成功而随后的切换失败。
+- stage、unstage、discard 已完成部分步骤后失败时返回 `partial` 和 `changedPaths`。创建分支成功而随后的切换失败时也返回 `partial`。continue 或 abort 失败时，只有观察到 HEAD 或索引变化，或已没有进行中的操作，才返回 `partial`。单凭操作目录的变化不能确认 Git 已推进，拒绝提交的 hook 也可能写入诊断文件。
 - 写命令成功、但随后读取 HEAD 失败时，结果为结果未确认，并带上已知事实（如 `committed: true`）。不自动重放的通用规则见[结果语义](protocol.md#结果语义)。
 
 ### 进程结束
@@ -111,21 +112,25 @@ Linux 和 macOS 上，写操作在 Git 主进程退出时结束；hook 启动的
 
 ### 路径参数
 
-路径不能是 `.`，也不能包含 `.git` 段（Windows 上不区分大小写；macOS 上与 `.git` 是同一对象的大小写变体同样拒绝）。
+路径不能是 `.`，也不能包含 `.git` 段（Windows 上不区分大小写；macOS 上与 `.git` 是同一对象的大小写变体同样拒绝）。`expectedChanges` 中的路径与标记一起解析。多个键规范化为同一路径时，整批请求在入队前返回 `invalid_argument`。
 
 ### stage 与 unstage
 
-- 写前在队列内重读所选路径的状态，已不适用时返回 `conflict`。
-- stage：精确移除磁盘上已不存在的路径；普通文件和符号链接暂存磁盘内容。子模块只有指针变化时才能暂存 gitlink，只有内部修改时返回 `unsupported`；gitlink 冲突返回 `unsupported`；目录和特殊文件返回 `conflict`，不递归暂存。
+- `git.status` 为可寻址的变化按侧提供 `stageToken` 或 `unstageToken`。网页按该侧的标记保留勾选，单项和批量请求都用 `expectedChanges` 将路径映射到选择时的标记。重命名的两端共用该行的取消暂存标记。agent 在队列内用同一规则重读状态，有一项不符即在首个写入前对整批返回 `conflict`。
+- 标记按 `git status --porcelain=v2` 的 `branch.head` 显示值区分分支。显示 `(detached)` 时核对 HEAD 提交，因此无法区分同一提交上的分离 HEAD 和恰好叫 `(detached)` 的分支。网页刷新还会核对 HEAD 的符号引用，已发出的请求没有这项检查。
+- 标记还核对路径、所在侧的状态及暂存模式和对象。冲突项核对各阶段的版本。暂存还区分工作树类型和子模块指针是否变化，不核对磁盘正文。取消暂存还核对 HEAD 中要恢复的版本。普通文件在同一分支上有无关提交时仍可操作。
+- stage 在同一次持锁内检查整批磁盘项并[登记路径](files.md#发布锁)，放锁后再重读 Git 状态。磁盘检查与 Git 报告的删除或加入方向矛盾时，整批返回 `conflict`。只从索引移除已删除的文件，即使同名目录已出现。普通文件和符号链接暂存操作时的磁盘内容。子模块只有指针变化时才能暂存 gitlink，只有内部修改时返回 `unsupported`；gitlink 冲突返回 `unsupported`；目录和特殊文件返回 `conflict`，不递归暂存。
 - unstage：恢复 HEAD 中同名的文件、链接或 gitlink；没有 HEAD、没有同名项或同名项是目录时，只移除该 index 项。普通的 rename 由浏览器传两端，“只取消暂存新路径”只传新路径。具体 Git 调用见 `packages/agent/src/git/changes.ts`。
 - 写前检查：对将要加入 index 的每个路径，agent 查找 index 中按 `/` 边界、按原始字节判断的严格祖先或后代。它们不在本次移除范围内时，整次请求返回 `conflict`，并返回受 `listPageEntries` 与结果大小预算限制的占用路径，超限标记 `truncated`，提示先暂存旧项的删除或先取消暂存新项。
 - stage 和 unstage 只处理请求中列出的路径，不自行加入 rename 的另一端。每一步只改变明确的路径；unstage 不写工作树，两者都不递归子模块。
 
 ### discard
 
-- 范围有两种：`worktree` 从 index 恢复工作树，`all` 从 HEAD 同时恢复 index 和工作树。没有单独丢弃未跟踪文件的范围：未跟踪的普通文件和符号链接在两种范围下都被删除。目录和嵌套仓库不会被删除。
-- 浏览器先调用 `git.review`（读方法，不进队列），得到完整的确认路径（`all` 时包括 rename 的源路径）、每项动作（恢复或删除）和 `reviewToken`。`git.discard` 原样提交路径、范围和 reviewToken；agent 在队列内重新计算，路径或 token 不同时返回 `conflict`，需要重新审查。
-- reviewToken 摘要 repoId、范围、路径集合、indexToken，以及每项的来源 index 或 HEAD 项、磁盘类型、文件内容的 SHA-256 或链接内容。只读取所选路径的内容。审查期间 HEAD 或 index 变化时返回 `conflict`。
+- `worktree` 从 index 恢复工作树，`all` 从 HEAD 同时恢复 index 和工作树。单独丢弃未跟踪文件或符号链接时只删除该项，保留同路径的暂存删除或重命名。目录和嵌套仓库不会被删除。
+- `all` 恢复暂存删除或重命名的旧路径时，即使 Git 忽略了该路径或 `git add -N` 留下了占位，已有文件或链接也会阻止整批操作。只有旧路径与本次一并移除的跟踪项指向同一个单链接对象时才放行。这样仅改大小写的重命名即使分成删除和新增两行，同时选中也能恢复，单独选旧名不会覆盖新名下的内容。
+- 浏览器先调用 `git.review`（读方法，不进队列），得到完整的确认路径（`all` 时包括 rename 的源路径）、每项动作（恢复或删除）和 `reviewToken`。同一确认框只采用首次成功的结果，重连和返回前台后的重读不能替换它。`git.discard` 原样提交路径、范围和 reviewToken。agent 在队列内重新计算，路径或 token 不同时返回 `conflict`，需要重新审查。
+- reviewToken 摘要 repoId、范围、路径集合、索引摘要，以及每项的来源 index 或 HEAD 项、磁盘类型、文件内容的 SHA-256 或链接内容。只读取所选路径的内容。审查期间 HEAD 或 index 变化时返回 `conflict`。
+- 执行丢弃时，agent 在首步写入前持发布锁复查整批路径的存在性、对象身份、模式、大小和修改时间，并[登记待恢复的目标](files.md#发布锁)。逐项删除在同一次持锁内复查并删除。若已经修改索引或删除文件，在启动 Git 恢复前再复查待恢复的路径，计入本次删除的同一目录项。发现变化即停止并保留[已完成的步骤](#结果)。
 - 路径占用检查：agent 从仓库根目录逐级 `lstat` 每个路径，不跟随链接。必经的祖先是文件、链接或特殊项，或者目标位置是目录或特殊项时，整次请求返回 `conflict` 和 `blockedPaths`（目录时附其子项名称），由用户先在文件工具中处理。`all` 还做与 stage 相同的 index 祖先和后代检查。
 - 父仓库不丢弃子模块内容，涉及 gitlink 时返回 `unsupported`。`worktree` 范围不处理冲突项。
 
@@ -148,10 +153,11 @@ Linux 和 macOS 上，写操作在 Git 主进程退出时结束；hook 启动的
 
 ## 同步与认证
 
-- `git.remotes` 返回各 remote 的 fetch 和 push URL、当前 upstream、默认的 fetch 和 push remote。`pushTarget` 只在能确定时返回。没有 `pushTarget` 时，界面说明推送目标由设备上的 Git 配置决定。
-- fetch 可以使用默认 remote 或指定仍然存在的 remote；pull 和 push 按仓库配置执行。agent 不添加 `--rebase`、`--ff-only`、`--force` 等改变合并策略或推送目标的参数，合并策略和推送目标都由仓库配置决定（`packages/agent/src/git/remotes.ts`）。
-- pull 和 push 带 `expectedHead`（`symbolicRef` 和 `oid`）。agent 在队列内与当前 HEAD 完整比较，不同时返回 `conflict`，不执行同步。
-- pull 设置 `GIT_EDITOR=true` 和 `GIT_SEQUENCE_EDITOR=false`：产生合并提交时接受默认说明，配置导致的交互式 rebase 会失败。
+- 打开同步菜单时，工作台通过 `git.remotes` 读取 `git remote` 列出的名称。指定 remote 的 fetch 在队列内重新核对名称是否存在。名称相同不保证 URL 相同。
+- 默认 fetch、pull 和 push 按执行时的 Git 配置运行。工作台显示的 upstream 来自 `git.status`，本地跟踪分支名可能与远端分支名不同，不能据此推断推送目标。agent 不传入 `--rebase`、`--ff-only` 或 `--force`。
+- [首次推送条件](../guide/usage.md#同步与认证)满足时，[agent](../../packages/agent/src/git/remotes.ts) 只为本次推送传入 `-c push.autoSetupRemote=true`。由 Git 选择目标、设置上游和分支拉取策略。读取配置时排除只对 `git config` 生效的 `GIT_CONFIG`，以免漏掉推送实际使用的设置。
+- pull 和 push 带 `expectedHead`（`symbolicRef` 和 `oid`）。agent 在队列内执行同步前与当前 HEAD 完整比较，不同时返回 `conflict`。首次推送的查询放在这次核对之前。匹配到当前分支但没有显式指定推送远端时，Git 仍可使用唯一远端。未匹配到分支或查询失败时，原样推送。
+- pull 设置 `GIT_EDITOR=true` 和 `GIT_SEQUENCE_EDITOR=false`。产生合并提交时接受默认说明，启动交互式 rebase 编辑器时失败，快进不受影响。
 - 执行身份、`HOME`、`PATH`、Git 配置、SSH 和 HTTPS 凭据 helper、代理都来自 agent 进程的环境，由前台运行的终端、服务管理器或容器提供。Windows 上直接运行原生 Git，不经过 MSYS Bash。
 - `GIT_TERMINAL_PROMPT=0`、stdin 已关闭且没有控制终端，因此需要交互的认证（输入密码、确认 host key、输入私钥口令）会失败并返回 Git 的错误。第三方 helper 如果仍在等待输入，会在 `gitWriteTimeout` 后被取消。解决方法是在与 agent 相同的用户和环境中用终端完成配置；在 Shell 中临时 `export` 的变量不影响已经运行的 agent。
 - 失败或中断的同步可能已经取回部分 ref 或推送了部分分支，结果为结果未确认。浏览器刷新后显示真实的 refs，不自动重发。
@@ -160,16 +166,17 @@ Linux 和 macOS 上，写操作在 Git 主进程退出时结束；hook 启动的
 
 ### 识别
 
-每次 status 都从 gitDir 中的原生状态识别进行中的操作，不依赖浏览器的记录，所以在终端中开始的操作同样能被识别。识别优先级和各操作的 token 文件由 [`readOperationState`](../../packages/agent/src/git/in-progress.ts) 定义。
+每次 status 都从当前工作树的原生 Git 状态[识别进行中的操作](../../packages/agent/src/git/in-progress.ts)，因此也能识别在终端中开始的操作。手动提交和操作栏共用一次读取的提交标记，继续和中止还需核对整次操作。
 
 - 无法识别或读取失败时操作为 `unknown`，不返回 token，继续和中止都不可用，界面只给出原因和终端入口。
-- 操作 token 是 repoId、HEAD 身份、原生目标 marker 内容的摘要和操作类型的 SHA-256。编辑冲突文件和 stage 不改变 token。rebase 的 todo/done 影响继续许可，不作为目标身份。
+- 操作 token 在[提交校验](#token)的基础上纳入操作类型、相关根引用、合并消息和当前操作目录中各文件的名称与内容。同一 HEAD 和索引下，另一组补丁可能只换了下一封邮件，另一次中止也可能回退到不同的提交。读取整个操作目录免去逐项解释 Git 的队列格式，代价是长队列增加读取量，目录中的编辑器备份也会使旧请求失效。只改工作树正文不会改变 token。
 
 ### 继续与中止
 
 - 继续要求没有未解决的冲突。rebase-merge 还要求 `git-rebase-todo` 和 `done` 中除空行和注释外的命令都是 `pick` 或 `p`；出现其他命令（如 reword、edit、squash、fixup、exec、break、drop 或保留合并结构的步骤）时不能在网页中继续，需要在终端完成。apply 后端的 rebase 和 am 不检查 todo。
 - 仅当主要阻挡原因是未解决的冲突时，操作携带 `blocked: "conflicts"`，浏览器据此显示本地化提示。特殊 rebase 步骤、注释前缀探测失败和 unknown 使用自身 reason，不带该字段。
-- 中止对所有已识别的操作可用。
+- 继续和中止先读取操作目录和合并消息。为避免长队列延长检查后的竞争窗口，索引核对和变基中止特有的工作树检查都放在这次读取之后。过期请求返回 `details.reason: "operation_changed"`，浏览器只为这类错误提示重新核对操作和暂存内容。其他错误保留各自的原因。
+- 中止对所有已识别的操作提供入口。原生 rebase 中止可能清除与冲突无关的工作树编辑，因此 `git.abort` 仅在中止 rebase 前在队列内重读全仓状态。操作仍然相符且 Git 报告非冲突的已跟踪项有未暂存改动时，沿用[丢弃更改](#discard)的占用路径反馈，拒绝整次中止。原分支的同名文件可能替换整个子模块目录，因此保留对子模块的检查。冲突项的编辑仍属于主动放弃的解决进度。其他风险见[冲突与继续](../guide/usage.md#冲突与继续)。
 - `git.continue` 和 `git.abort` 带确认时的 `expectedOperation`（类型和 token）。agent 在队列内重新识别并比较，不同时返回 `conflict`，不执行命令；一致时执行 `git <操作> --continue` 或 `git <操作> --abort`，并设置 `GIT_EDITOR=true` 以接受已有的提交说明，hooks 和签名照常生效。
 - 结果带执行后的 `headOid` 和 `operationAfter`。继续可能进入下一个冲突，一次成功不代表整个操作结束。
 - 冲突的解决方式是在文件工具中编辑并保存，再在 Git 中 stage 该路径，或以删除作为解决。agent 不根据文件中是否还有冲突标记自动 stage。gitlink 冲突在子仓库或终端中处理。

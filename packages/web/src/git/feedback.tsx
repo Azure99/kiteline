@@ -6,24 +6,30 @@ import { Button } from "../components/ui/button";
 import { ApiError } from "../lib/api";
 import { type GitActions, type GitTarget, useGitActivity } from "./actions";
 
+function gitErrorDetails(error: unknown) {
+  return error instanceof ApiError
+    ? (error.details as
+        | { reason?: string; blockedPaths?: string[]; invalidPaths?: string[]; truncated?: boolean }
+        | undefined)
+    : undefined;
+}
+
 export function GitPathDetails({
   error,
+  blockedHint,
   renderBlocked,
 }: {
   error: unknown;
+  blockedHint?: string;
   renderBlocked: (path: string) => ReactNode;
 }) {
   const { t } = useTranslation();
 
-  const details =
-    error instanceof ApiError
-      ? (error.details as
-          | { blockedPaths?: string[]; invalidPaths?: string[]; truncated?: boolean }
-          | undefined)
-      : undefined;
+  const details = gitErrorDetails(error);
 
   return (
     <>
+      {blockedHint && !!details?.blockedPaths?.length && <p>{blockedHint}</p>}
       {details?.blockedPaths?.map(renderBlocked)}
       {details?.invalidPaths?.map((path) => (
         <p key={path} className="break-all">
@@ -90,6 +96,21 @@ export function GitFeedback({
 
   const method = request?.method ?? completion?.method;
   const outcome = completion?.outcome;
+
+  const operationFailed =
+    outcome === "failed" && (method === "git.continue" || method === "git.abort");
+
+  let operationHint: string | undefined;
+
+  if (operationFailed && error instanceof ApiError && error.code === "conflict") {
+    const details = gitErrorDetails(error);
+
+    if (details?.reason === "operation_changed") {
+      operationHint = t(($) => $.git.operationChanged);
+    } else if (method === "git.abort" && details?.blockedPaths !== undefined) {
+      operationHint = t(($) => $.git.abortRebaseBlocked);
+    }
+  }
 
   const outcomeLabels = {
     succeeded: t(($) => $.files.succeeded),
@@ -166,12 +187,27 @@ export function GitFeedback({
           </IconButton>
         )}
       </div>
+      {operationHint && <p className="mt-1 text-destructive">{operationHint}</p>}
+      <GitPathDetails
+        error={error}
+        renderBlocked={(path) => (
+          <button
+            key={path}
+            className="block min-h-9 max-w-full text-left break-all text-primary"
+            onClick={() => onLocate(path)}
+          >
+            {path}
+          </button>
+        )}
+      />
       {result?.commitOid && (
         <p className="mt-1 font-mono" title={result.commitOid}>
           {t(($) => $.git.commitResult)}: {result.commitOid.slice(0, 8)}
         </p>
       )}
-      {diagnostic && <pre className="mt-1 break-words whitespace-pre-wrap">{diagnostic}</pre>}
+      {diagnostic && !operationHint && (
+        <pre className="mt-1 break-words whitespace-pre-wrap">{diagnostic}</pre>
+      )}
       {result?.truncated && <p>{t(($) => $.git.outputTruncated)}</p>}
       {error instanceof ApiError && error.details !== undefined && (
         <details className="mt-1">
@@ -181,6 +217,7 @@ export function GitFeedback({
               {
                 code: error.code,
                 outcome: error.outcome,
+                message: operationHint ? diagnostic : undefined,
                 details: error.details,
               },
               null,
@@ -203,18 +240,6 @@ export function GitFeedback({
           ))}
         </div>
       )}
-      <GitPathDetails
-        error={error}
-        renderBlocked={(path) => (
-          <button
-            key={path}
-            className="block min-h-9 max-w-full text-left break-all text-primary"
-            onClick={() => onLocate(path)}
-          >
-            {path}
-          </button>
-        )}
-      />
     </div>
   );
 }

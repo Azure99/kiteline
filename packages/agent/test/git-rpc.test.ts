@@ -1,10 +1,11 @@
 import { afterEach, assert, beforeEach, expect, test, vi } from "vitest";
 import { once } from "node:events";
+import { existsSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { WebSocket, WebSocketServer } from "ws";
 import {
@@ -23,11 +24,15 @@ import {
 } from "@kiteline/shared/protocol";
 import { Agent } from "../src/agent.js";
 import { agentLimits } from "../src/limits.js";
+import { readWorkspaceFile } from "../src/files/read.js";
+import { TextFiles } from "../src/files/save.js";
+import { BinaryFiles } from "../src/files/upload.js";
 import { defaultAgentLimits, privateDirectory, type AgentConfig } from "../src/config.js";
 import { Repositories } from "../src/git/repos.js";
 import { gitProgressError } from "../src/git/process.js";
 import { testConfig } from "./support/config.js";
-import { gitRepoFixture, isolateGitEnvironment } from "./support/git.js";
+import { listFileSource } from "./support/file-source.js";
+import { gitRepoFixture, isolateGitEnvironment, selectChanges } from "./support/git.js";
 
 const cleanups: (() => Promise<unknown>)[] = [];
 const exec = promisify(execFile);
@@ -96,6 +101,21 @@ async function setup(
   const params = { workspaceId: workspace.id, repoId: found.repos[0]!.id };
 
   return { data, root, cli, agent, signal, params };
+}
+
+async function indexRequest(
+  agent: Agent,
+  params: { workspaceId: string; repoId: string },
+  action: "stage" | "unstage",
+  paths: string[],
+) {
+  const page = (await agent.dispatch(
+    "git.status",
+    params,
+    new AbortController().signal,
+  )) as GitStatus;
+
+  return { ...params, expectedChanges: Object.fromEntries(selectChanges(page, paths, action)) };
 }
 
 test.each([
@@ -181,7 +201,7 @@ test("Git path RPCs reject unpaired surrogates without changing a legal replacem
 
   for (const path of ["\uD800", "\uDC00"]) {
     await expect(
-      agent.dispatch("git.stage", { ...params, paths: [path] }, signal),
+      agent.dispatch("git.stage", { ...params, expectedChanges: { [path]: "token" } }, signal),
     ).rejects.toMatchObject({
       code: "invalid_argument",
     });
@@ -190,6 +210,335 @@ test("Git path RPCs reject unpaired surrogates without changing a legal replacem
   expect(await cli("ls-files", "--stage", "-z")).toBe(index);
   expect(await readFile(join(root, "\uFFFD"), "utf8")).toBe("legal Unicode contents\n");
 });
+
+test("staging and discard reject an unfinished upload by identity until publication", async () => {
+  const { root, cli, agent, signal, params } = await setup();
+  const uploads = new BinaryFiles(agent.config, agent.metadata);
+  const draft = Buffer.from("Tentative agenda\n");
+  const update = Buffer.from("Wednesday confirmed\n");
+  const size = draft.length + update.length;
+  const createOnly = true;
+
+  const upload = await uploads.prepare(
+    params.workspaceId,
+    "agenda",
+    size,
+    createOnly,
+    undefined,
+    signal,
+  );
+
+  try {
+    await upload.temporary.write(draft, signal);
+    const page = (await agent.dispatch("git.status", params, signal)) as GitStatus;
+    const temporary = page.entries[0]?.path;
+
+    assert(temporary);
+    await link(join(root, temporary), join(root, "working-copy"));
+    await writeFile(join(root, "file.txt"), "unrelated edit\n");
+    const paths = ["file.txt", "working-copy"];
+    const stage = await indexRequest(agent, params, "stage", paths);
+
+    await expect(agent.dispatch("git.stage", stage, signal)).rejects.toMatchObject({
+      code: "busy",
+    });
+
+    expect(await cli("diff", "--cached", "--name-only")).toBe("");
+
+    await expect(
+      agent.dispatch("git.review", { ...params, paths: [temporary], scope: "worktree" }, signal),
+    ).rejects.toMatchObject({ code: "busy" });
+
+    await upload.temporary.write(update, signal);
+    await uploads.save(upload, signal);
+    const saved = await indexRequest(agent, params, "stage", ["agenda"]);
+
+    await agent.dispatch("git.stage", saved, signal);
+    expect(await cli("show", ":agenda")).toBe(Buffer.concat([draft, update]).toString());
+  } finally {
+    await upload.temporary.dispose();
+  }
+});
+
+test("an upload cancelled after close stays busy until its temporary file is cleaned up", async () => {
+  const { root, cli, agent, signal, params } = await setup();
+  const uploads = new BinaryFiles(agent.config, agent.metadata);
+  const body = Buffer.from("Meeting notes\n");
+  const createOnly = true;
+
+  const upload = await uploads.prepare(
+    params.workspaceId,
+    "notes",
+    body.length,
+    createOnly,
+    undefined,
+    signal,
+  );
+
+  try {
+    await upload.temporary.write(body, signal);
+    const page = (await agent.dispatch("git.status", params, signal)) as GitStatus;
+    const temporary = page.entries[0]?.path;
+
+    assert(temporary);
+    await link(join(root, temporary), join(root, "copy"));
+    const controller = new AbortController();
+    const handle = upload.temporary.handle;
+    const close = handle.close.bind(handle);
+
+    vi.spyOn(handle, "close").mockImplementationOnce(async () => {
+      await close();
+      controller.abort(new AppError("cancelled", "Upload cancelled"));
+    });
+
+    await expect(uploads.save(upload, controller.signal)).rejects.toMatchObject({
+      code: "cancelled",
+    });
+
+    const stage = await indexRequest(agent, params, "stage", [temporary]);
+
+    await expect(agent.dispatch("git.stage", stage, signal)).rejects.toMatchObject({
+      code: "busy",
+    });
+
+    expect(await cli("diff", "--cached", "--name-only")).toBe("");
+  } finally {
+    await upload.temporary.dispose();
+  }
+
+  const retained = await indexRequest(agent, params, "stage", ["copy"]);
+
+  await agent.dispatch("git.stage", retained, signal);
+  expect(await cli("show", ":copy")).toBe(body.toString());
+});
+
+const pauseFilter = `touch .git/filter-paused
+while test ! -f ../resume; do
+  sleep 0.05
+done
+cat`;
+
+test("staging protects both additions and missing paths until Git finishes", async () => {
+  const { data, root, cli, agent, signal, params } = await setup();
+  const { workspaceId } = params;
+  const parent = await agent.metadata.add(data);
+
+  await rm(join(root, "file.txt"));
+  await writeFile(join(root, "draft"), "private notes\n");
+  await writeFile(join(root, "agenda"), "meeting\n");
+  await writeFile(join(root, ".gitattributes"), "agenda filter=pause\n");
+  await cli("config", "filter.pause.clean", pauseFilter);
+
+  const request = await indexRequest(agent, params, "stage", ["agenda", "file.txt"]);
+  const agenda = await listFileSource(agent, workspaceId, "agenda");
+  const source = await listFileSource(agent, workspaceId, "draft");
+
+  const renameDraft = () =>
+    agent.dispatch("files.rename", { workspaceId, source, newName: "file.txt" }, signal);
+
+  const worktree = await listFileSource(agent, parent.id, basename(root));
+  let movingWorktree: Promise<unknown> | undefined;
+
+  const staging = agent.dispatch("git.stage", request, signal, ({ phase }) => {
+    if (phase === "running") {
+      movingWorktree = agent.dispatch(
+        "files.rename",
+        { workspaceId: parent.id, source: worktree, newName: "archive" },
+        signal,
+      );
+    }
+  });
+
+  try {
+    await Promise.race([staging, vi.waitFor(() => readFile(join(root, ".git/filter-paused")))]);
+    await expect(movingWorktree).rejects.toMatchObject({ code: "busy" });
+    await expect(renameDraft()).rejects.toMatchObject({ code: "busy" });
+
+    await expect(
+      agent.dispatch("files.delete", { workspaceId, items: [agenda] }, signal),
+    ).rejects.toMatchObject({ code: "busy" });
+  } finally {
+    await writeFile(join(data, "resume"), "");
+    await staging;
+  }
+
+  expect(await cli("ls-files")).toBe("agenda\n");
+  expect(await cli("show", ":agenda")).toBe("meeting\n");
+  await renameDraft();
+  expect(await readFile(join(root, "file.txt"), "utf8")).toBe("private notes\n");
+});
+
+async function saveText(
+  agent: Agent,
+  workspaceId: string,
+  path: string,
+  update: Buffer,
+  signal: AbortSignal,
+) {
+  const root = agent.metadata.workspace(workspaceId).path;
+  const files = new TextFiles(agent.config, agent.metadata);
+  const current = await readWorkspaceFile(root, path, "text", agent.config.limits, signal);
+
+  await current.finish();
+  const createOnly = false;
+
+  const item = await files.prepare(
+    workspaceId,
+    path,
+    update.length,
+    createOnly,
+    current.meta.revision,
+    signal,
+  );
+
+  try {
+    await item.temporary.write(update, signal);
+
+    return await files.save(item, signal);
+  } finally {
+    await item.temporary.dispose();
+  }
+}
+
+test("discard protects pending files and their ancestors only during restoration", async ({
+  signal,
+}) => {
+  const { data, root, cli, agent, params } = await setup();
+  const parent = await agent.metadata.add(data);
+  const { workspaceId } = params;
+  const update = Buffer.from("Wednesday confirmed\n");
+  const save = () => saveText(agent, workspaceId, "file.txt", update, signal);
+
+  await mkdir(join(root, "notes"));
+  await writeFile(join(root, "notes/minutes"), "minutes\n");
+  await writeFile(join(root, "agenda"), "agenda\n");
+  await cli("add", "agenda", "notes");
+  await cli("commit", "-m", "Record agenda and minutes");
+  await rename(join(root, "notes"), join(root, "draft"));
+  await writeFile(join(root, "draft/minutes"), update);
+  await writeFile(join(root, "file.txt"), "tentative\n");
+  await writeFile(join(root, "agenda"), "revised\n");
+  await writeFile(join(root, ".gitattributes"), "agenda filter=pause\n");
+
+  await cli("config", "filter.pause.smudge", pauseFilter);
+
+  const source = await listFileSource(agent, workspaceId, "draft");
+  const paths = ["agenda", "file.txt", "notes/minutes"];
+  const selection = { ...params, paths, scope: "worktree" };
+  const review = (await agent.dispatch("git.review", selection, signal)) as GitReview;
+
+  const restoring = agent.dispatch(
+    "git.discard",
+    { ...selection, reviewToken: review.reviewToken },
+    signal,
+  );
+
+  try {
+    await Promise.race([restoring, vi.waitFor(() => readFile(join(root, ".git/filter-paused")))]);
+    await expect(save()).rejects.toMatchObject({ code: "busy" });
+
+    await expect(
+      agent.dispatch("files.rename", { workspaceId, source, newName: "notes" }, signal),
+    ).rejects.toMatchObject({ code: "busy" });
+
+    await agent.dispatch("files.create", { workspaceId, path: "note", kind: "file" }, signal);
+
+    const worktree = await listFileSource(agent, parent.id, basename(root));
+
+    await expect(
+      agent.dispatch(
+        "files.rename",
+        { workspaceId: parent.id, source: worktree, newName: "archive" },
+        signal,
+      ),
+    ).rejects.toMatchObject({ code: "busy" });
+  } finally {
+    await writeFile(join(data, "resume"), "");
+    await restoring;
+  }
+
+  expect(await readFile(join(root, "draft/minutes"))).toEqual(update);
+  expect(await readFile(join(root, "file.txt"), "utf8")).toBe("original\n");
+  await save();
+  expect(await readFile(join(root, "file.txt"))).toEqual(update);
+});
+
+test.each(["finish", "cancel"])(
+  "switching branches protects only the active worktree until the switch ends (%s)",
+  async (outcome) => {
+    const { data, root, cli, agent, signal, params } = await setup();
+    const { workspaceId } = params;
+    const siblingPath = `${root}-sibling`;
+
+    await cli("worktree", "add", "--detach", siblingPath, "HEAD");
+    const sibling = await agent.metadata.add(siblingPath);
+    const parent = await agent.metadata.add(data);
+
+    await cli("switch", "-c", "topic");
+    await writeFile(join(root, "agenda"), "Meeting agenda\n");
+    await writeFile(join(root, "file.txt"), "Topic notes\n");
+    await cli("add", "agenda", "file.txt");
+    await cli("commit", "-m", "Prepare meeting");
+    const refOid = (await cli("rev-parse", "HEAD")).trim();
+
+    await cli("switch", "main");
+    await writeFile(join(root, ".gitattributes"), "agenda filter=pause\n");
+    await cli("config", "filter.pause.smudge", pauseFilter);
+    const update = Buffer.from("Wednesday confirmed\n");
+    const save = () => saveText(agent, workspaceId, "file.txt", update, signal);
+    const controller = new AbortController();
+
+    const switching = agent.dispatch(
+      "git.branch.switch",
+      { ...params, name: "topic", refOid },
+      controller.signal,
+    );
+
+    try {
+      await Promise.race([switching, vi.waitFor(() => readFile(join(root, ".git/filter-paused")))]);
+      await expect(save()).rejects.toMatchObject({ code: "busy" });
+
+      await expect(
+        agent.dispatch("files.create", { workspaceId, path: "note", kind: "file" }, signal),
+      ).rejects.toMatchObject({ code: "busy" });
+
+      const source = await listFileSource(agent, parent.id, basename(root));
+
+      await expect(
+        agent.dispatch(
+          "files.rename",
+          { workspaceId: parent.id, source, newName: "archive" },
+          signal,
+        ),
+      ).rejects.toMatchObject({ code: "busy" });
+
+      await saveText(agent, sibling.id, "file.txt", update, signal);
+      expect(await readFile(join(siblingPath, "file.txt"))).toEqual(update);
+      if (outcome === "cancel") {
+        controller.abort(new AppError("cancelled", "Cancel branch switch"));
+      }
+    } finally {
+      await writeFile(join(data, "resume"), "");
+      if (controller.signal.aborted) {
+        await expect(switching).rejects.toMatchObject({ code: "cancelled" });
+      } else {
+        await switching;
+        expect(await readFile(join(root, "file.txt"), "utf8")).toBe("Topic notes\n");
+      }
+    }
+
+    // Terminating Git can leave the test repository locked after the switch has stopped.
+    const indexLock: string = join(root, ".git/index.lock");
+
+    if (outcome === "cancel" && existsSync(indexLock)) {
+      await expect(save()).rejects.toMatchObject({ code: "index_locked" });
+      await rm(indexLock);
+    }
+
+    await save();
+    expect(await readFile(join(root, "file.txt"))).toEqual(update);
+  },
+);
 
 test("operation replies preserve diagnostics, uncertainty and observed Git progress", () => {
   const reason: KitelineError = {
@@ -219,6 +568,53 @@ test("operation replies preserve diagnostics, uncertainty and observed Git progr
   }
 });
 
+test("aborting a rebase protects unstaged edits outside the conflicts", async () => {
+  const { root, cli, agent, signal, params } = await setup();
+  const policy = join(root, "file.txt");
+  const notes = join(root, "notes.txt");
+
+  await writeFile(notes, "original notes\n");
+  await cli("add", "notes.txt");
+  await cli("commit", "-m", "Add notes");
+  await cli("switch", "-c", "topic");
+  await writeFile(policy, "topic policy\n");
+  await cli("commit", "-am", "Topic policy");
+  await cli("switch", "main");
+  await writeFile(policy, "main policy\n");
+  await cli("commit", "-am", "Main policy");
+  await cli("switch", "topic");
+  await expect(cli("rebase", "--merge", "main")).rejects.toThrow();
+
+  const status = (await agent.dispatch("git.status", params, signal)) as GitStatus;
+  const request = { ...params, expectedOperation: status.operation };
+
+  await writeFile(policy, "partial resolution\n");
+  await writeFile(notes, "another editor's notes\n");
+
+  await expect(agent.dispatch("git.abort", request, signal)).rejects.toMatchObject({
+    code: "conflict",
+    details: { blockedPaths: ["notes.txt"] },
+  });
+
+  expect(await readFile(notes, "utf8")).toBe("another editor's notes\n");
+  expect(await readFile(policy, "utf8")).toBe("partial resolution\n");
+
+  await cli("restore", "--worktree", "--", "notes.txt");
+  await agent.dispatch("git.abort", request, signal);
+
+  expect(await cli("branch", "--show-current")).toBe("topic\n");
+  expect(await readFile(policy, "utf8")).toBe("topic policy\n");
+
+  await writeFile(notes, "new work after the rebase\n");
+
+  await expect(agent.dispatch("git.abort", request, signal)).rejects.toMatchObject({
+    code: "conflict",
+    details: { reason: "operation_changed" },
+  });
+
+  expect(await readFile(notes, "utf8")).toBe("new work after the rebase\n");
+});
+
 test("Git dispatch preserves index, discard review, error invalidation and device directories", async () => {
   const { data, root, cli, agent, signal, params } = await setup();
   const changed = vi.spyOn(agent.watches, "notifyWritten");
@@ -230,9 +626,20 @@ test("Git dispatch preserves index, discard review, error invalidation and devic
     totalCount: 1,
   });
 
-  await agent.dispatch("git.stage", { ...params, paths: ["file.txt"] }, signal);
+  await agent.dispatch(
+    "git.stage",
+    await indexRequest(agent, params, "stage", ["file.txt"]),
+    signal,
+  );
+
   expect(await cli("diff", "--cached", "--name-only")).toBe("file.txt\n");
-  await agent.dispatch("git.unstage", { ...params, paths: ["file.txt"] }, signal);
+
+  await agent.dispatch(
+    "git.unstage",
+    await indexRequest(agent, params, "unstage", ["file.txt"]),
+    signal,
+  );
+
   expect(await cli("diff", "--cached", "--name-only")).toBe("");
 
   const review = (await agent.dispatch(
@@ -267,11 +674,97 @@ test("Git dispatch preserves index, discard review, error invalidation and devic
   });
 });
 
+test("unstaging rejects two spellings of one selected path before touching the index", async () => {
+  const { root, cli, agent, signal, params } = await setup();
+  const path = join(root, "file.txt");
+
+  await writeFile(path, "limit 50\n");
+  await cli("add", "file.txt");
+  const earlier = await indexRequest(agent, params, "unstage", ["file.txt"]);
+
+  await writeFile(path, "limit 100\n");
+  await cli("add", "file.txt");
+  const current = await indexRequest(agent, params, "unstage", ["file.txt"]);
+
+  const expectedChanges = {
+    "./file.txt": earlier.expectedChanges["file.txt"],
+    ...current.expectedChanges,
+  };
+
+  await expect(
+    agent.dispatch("git.unstage", { ...params, expectedChanges }, signal),
+  ).rejects.toMatchObject({
+    code: "invalid_argument",
+  });
+
+  expect(await cli("show", ":file.txt")).toBe("limit 100\n");
+});
+
+test("a nested repository reported with a trailing slash remains a staging conflict", async () => {
+  const { root, agent, params, signal, cli } = await setup();
+  const nested = join(root, "nested");
+
+  await mkdir(nested);
+  const childGit = await gitRepoFixture(nested);
+
+  await childGit("commit", "--allow-empty", "-m", "nested");
+  const request = await indexRequest(agent, params, "stage", ["nested/"]);
+
+  await expect(agent.dispatch("git.stage", request, signal)).rejects.toMatchObject({
+    code: "conflict",
+  });
+
+  expect(await cli("diff", "--cached", "--name-only")).toBe("");
+});
+
+test.each(["stage", "unstage"] as const)(
+  "%s rejects the entire queued selection when another writer replaces one staged version",
+  async (action) => {
+    const { root, cli, agent, signal, params } = await setup();
+    const policy = join(root, "file.txt");
+    const terms = join(root, "conditions.txt");
+
+    await writeFile(policy, "limit 50\n");
+    await writeFile(terms, "terms for 50\n");
+    await cli("add", ".");
+    await writeFile(policy, "limit 50\ntranslation pending\n");
+    await rm(terms);
+
+    const request = await indexRequest(agent, params, action, ["conditions.txt", "file.txt"]);
+    let queued!: () => void;
+
+    const pending = new Promise<void>((resolve) => {
+      queued = resolve;
+    });
+
+    const writer = agent.gitWrites.run(params.workspaceId, params.repoId, signal, async () => {
+      await pending;
+      await writeFile(policy, "limit 100\n");
+      await cli("add", "file.txt");
+      await writeFile(policy, "limit 50\ntranslation pending\n");
+    });
+
+    const operation = agent.dispatch(`git.${action}`, request, signal, ({ phase }) => {
+      if (phase === "queued") {
+        queued();
+      }
+    });
+
+    await expect(operation).rejects.toMatchObject({ code: "conflict" });
+    await writer;
+    expect(await cli("show", ":file.txt")).toBe("limit 100\n");
+    expect(await cli("show", ":conditions.txt")).toBe("terms for 50\n");
+    expect(await readFile(policy, "utf8")).toBe("limit 50\ntranslation pending\n");
+    await expect(readFile(terms)).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);
+
 test("Git dispatch cancels a queued write and the shared queue accepts the next write", async () => {
   const { root, cli, agent, signal, params } = await setup();
   const changed = vi.spyOn(agent.watches, "notifyWritten");
 
   await writeFile(join(root, "file.txt"), "edited\n");
+  const request = await indexRequest(agent, params, "stage", ["file.txt"]);
   let release!: () => void;
   let entered!: () => void;
 
@@ -293,11 +786,8 @@ test("Git dispatch cancels a queued write and the shared queue accepts the next 
   const progress: string[] = [];
 
   try {
-    const queued = agent.dispatch(
-      "git.stage",
-      { ...params, paths: ["file.txt"] },
-      controller.signal,
-      (value) => progress.push(value.phase),
+    const queued = agent.dispatch("git.stage", request, controller.signal, (value) =>
+      progress.push(value.phase),
     );
 
     const rejected = expect(queued).rejects.toMatchObject({ code: "cancelled" });
@@ -314,7 +804,7 @@ test("Git dispatch cancels a queued write and the shared queue accepts the next 
     await first;
   }
 
-  await agent.dispatch("git.stage", { ...params, paths: ["file.txt"] }, signal);
+  await agent.dispatch("git.stage", request, signal);
   expect(await cli("diff", "--cached", "--name-only")).toBe("file.txt\n");
 });
 
@@ -332,7 +822,9 @@ test.each([
   },
   { method: "git.branch.create", input: { switch: false, name: 42 } },
   { method: "git.commit", input: { message: " \n", indexToken: "token" } },
-  { method: "git.stage", input: { paths: ["../outside"] } },
+  { method: "git.stage", input: { expectedChanges: { "../outside": "token" } } },
+  { method: "git.stage", input: { paths: ["file.txt"] } },
+  { method: "git.unstage", input: { expectedChanges: { "file.txt": null } } },
   { method: "git.discard", input: { paths: ["file.txt"], scope: "invalid", reviewToken: "token" } },
   { method: "git.pull", input: { expectedHead: { oid: null } } },
 ] as const)(
@@ -417,8 +909,11 @@ test("branch JS parameters precede Git startup and startup failures stay outside
   expect(changed).not.toHaveBeenCalled();
 
   await expect(
-    agent.dispatch("git.stage", { ...params, paths: ["file.txt"] }, signal, (value) =>
-      progress.push(value.phase),
+    agent.dispatch(
+      "git.stage",
+      { ...params, expectedChanges: { "file.txt": "token" } },
+      signal,
+      (value) => progress.push(value.phase),
     ),
   ).rejects.toMatchObject({
     code: "not_found",
@@ -499,6 +994,49 @@ test("branch grammar precedes repository lookup while valid names retain queue s
   await agent.dispatch("git.branch.switch", { ...params, name: "main", refOid: oid }, signal);
   await agent.dispatch("git.branch.delete", { ...params, name: "topic", refOid: oid }, signal);
   expect(await cli("branch", "--list", "topic")).toBe("");
+});
+
+test("branch creation and direct switching keep ignored files until moved aside", async () => {
+  const { agent, params, signal, root, cli } = await setup();
+  const startOid = (await cli("rev-parse", "HEAD")).trim();
+  const file = join(root, "file.txt");
+  const savedName = "saved.txt";
+
+  await cli("rm", "--cached", "file.txt");
+  await writeFile(join(root, ".gitignore"), "file.txt\n");
+  await cli("add", ".gitignore");
+  await cli("commit", "-m", "Keep local settings out of version control");
+  await writeFile(file, "personal settings\n");
+  expect(await cli("status", "--porcelain")).toBe("");
+
+  const branch = { ...params, name: "defaults" };
+
+  await expect(
+    agent.dispatch("git.branch.create", { ...branch, startOid, switch: true }, signal),
+  ).rejects.toMatchObject({
+    outcome: "partial",
+    result: { created: true, switched: false },
+  });
+
+  expect((await cli("rev-parse", "refs/heads/defaults")).trim()).toBe(startOid);
+  expect(await readFile(file, "utf8")).toBe("personal settings\n");
+
+  const switchToDefaults = () =>
+    agent.dispatch("git.branch.switch", { ...branch, refOid: startOid }, signal);
+
+  await expect(switchToDefaults()).rejects.toMatchObject({ outcome: "unknown" });
+  expect(await cli("branch", "--show-current")).toBe("main\n");
+  expect(await cli("status", "--porcelain")).toBe("");
+  expect(await readFile(file, "utf8")).toBe("personal settings\n");
+
+  const { workspaceId } = params;
+  const source = await listFileSource(agent, workspaceId, "file.txt");
+
+  await agent.dispatch("files.rename", { workspaceId, source, newName: savedName }, signal);
+  await switchToDefaults();
+  expect(await cli("branch", "--show-current")).toBe("defaults\n");
+  expect(await readFile(file, "utf8")).toBe("original\n");
+  expect(await readFile(join(root, savedName), "utf8")).toBe("personal settings\n");
 });
 
 type ControlGitFixture = Omit<Awaited<ReturnType<typeof setup>>, "data"> & {
@@ -713,7 +1251,7 @@ test("control Git deadlines cover queued writes on every platform", async () => 
           type: "rpc.request",
           id,
           method: "git.stage",
-          params: { ...params, paths: [`${id}.txt`] },
+          params: await indexRequest(agent, params, "stage", [`${id}.txt`]),
         }),
       );
 
@@ -987,7 +1525,13 @@ test("a cancelled Git hook reports unknown through dispatch, notifies once, and 
   const { agent, params, signal, root, cli } = await setup();
 
   await writeFile(join(root, "file.txt"), "ready to commit\n");
-  await agent.dispatch("git.stage", { ...params, paths: ["file.txt"] }, signal);
+
+  await agent.dispatch(
+    "git.stage",
+    await indexRequest(agent, params, "stage", ["file.txt"]),
+    signal,
+  );
+
   const before = (await agent.dispatch("git.status", params, signal)) as GitStatus;
   const hook = join(root, ".git/hooks/pre-commit");
 
@@ -1085,11 +1629,16 @@ test("accepted Git dispatch awaits the queued write and notifies before close re
   let completed = false;
 
   const pending = agent
-    .dispatch("git.stage", { ...params, paths: ["file.txt"] }, signal, (value) => {
-      if (value.phase === "queued") {
-        queued();
-      }
-    })
+    .dispatch(
+      "git.stage",
+      await indexRequest(agent, params, "stage", ["file.txt"]),
+      signal,
+      (value) => {
+        if (value.phase === "queued") {
+          queued();
+        }
+      },
+    )
     .then((result) => {
       completed = true;
 
@@ -1172,7 +1721,7 @@ test("linked worktrees share the write gate and queued commits validate the curr
 
   const stage = agent.dispatch(
     "git.stage",
-    { ...linkedParams, paths: ["file.txt"] },
+    await indexRequest(agent, linkedParams, "stage", ["file.txt"]),
     signal,
     (value) => phases.push(value.phase),
   );
@@ -1217,4 +1766,45 @@ test("linked worktrees share the write gate and queued commits validate the curr
 
   expect(await cli("-C", linked, "rev-parse", "HEAD")).toBe(head);
   expect(await cli("-C", linked, "show", ":file.txt")).toBe("external index change\n");
+});
+
+test("concurrent switches in linked worktrees put exactly one worktree on the requested branch", async () => {
+  const { root, cli, agent, signal, params } = await setup();
+  const linked = join(root, "linked");
+
+  await cli("worktree", "add", "-b", "linked", linked);
+  await cli("branch", "review");
+  const refOid = (await cli("rev-parse", "HEAD")).trim();
+
+  const discovery = (await agent.dispatch(
+    "repos.discover",
+    { workspaceId: params.workspaceId },
+    signal,
+  )) as RepoDiscovery;
+
+  expect(discovery.repos).toHaveLength(2);
+
+  const switches = discovery.repos.map(({ id }) =>
+    agent.dispatch(
+      "git.branch.switch",
+      {
+        workspaceId: params.workspaceId,
+        repoId: id,
+        name: "review",
+        refOid,
+      },
+      signal,
+    ),
+  );
+
+  const results = await Promise.allSettled(switches);
+
+  expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+  const checkedOut = await cli("worktree", "list", "--porcelain");
+
+  expect(checkedOut.match(/^branch refs\/heads\/review$/gm)).toHaveLength(1);
+  for (const worktree of [root, linked]) {
+    expect(await cli("-C", worktree, "diff", "--cached", "--name-only")).toBe("");
+    expect(await readFile(join(worktree, "file.txt"), "utf8")).toBe("original\n");
+  }
 });

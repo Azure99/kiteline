@@ -1,4 +1,5 @@
 import { AppError, type FileProgress, type Repo } from "@kiteline/shared/protocol";
+import { reservePublicationTargets, withPublicationLock } from "../files/publish.js";
 import type { Repositories } from "./repos.js";
 
 export class GitWriteQueue {
@@ -10,7 +11,10 @@ export class GitWriteQueue {
     repoId: string,
     signal: AbortSignal,
     operation: (repo: Repo) => Promise<T>,
-    progress?: (value: FileProgress) => void,
+    options: {
+      progress?: (value: FileProgress) => void;
+      reserveWorktree?: boolean;
+    } = {},
   ): Promise<T> {
     const repo: Repo | undefined = this.repos.findDiscovered(repoId);
 
@@ -29,7 +33,7 @@ export class GitWriteQueue {
     const tail = previous.then(() => held);
 
     this.tails.set(key, tail);
-    progress?.({ phase: "queued" });
+    options.progress?.({ phase: "queued" });
     let abort!: () => void;
 
     const cancelled = new Promise<never>((_, reject) => {
@@ -40,15 +44,26 @@ export class GitWriteQueue {
       }
     });
 
+    let releaseReservation: (() => void) | undefined;
+
     try {
       await Promise.race([previous, cancelled]);
-      signal.throwIfAborted();
+
+      // A pending rename can replace the repository at this path before we acquire the lock.
+      releaseReservation = await withPublicationLock(
+        async () =>
+          reservePublicationTargets(repo.rootPath, options.reserveWorktree ? "worktree" : [".git"]),
+        signal,
+      );
+
       const current = await this.repos.verifyAndRemember(workspaceId, repo, signal);
 
-      progress?.({ phase: "running" });
+      signal.throwIfAborted();
+      options.progress?.({ phase: "running" });
 
       return await operation(current);
     } finally {
+      releaseReservation?.();
       signal.removeEventListener("abort", abort);
       release();
 

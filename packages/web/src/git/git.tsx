@@ -14,7 +14,14 @@ import {
   RefreshCw,
   Terminal,
 } from "lucide-react";
-import type { Device, DiscardScope, GitEntry, Repo, Workspace } from "@kiteline/shared/protocol";
+import type {
+  Device,
+  DiscardScope,
+  GitChangeSide,
+  GitEntry,
+  Repo,
+  Workspace,
+} from "@kiteline/shared/protocol";
 import { Button } from "../components/ui/button";
 import { IconButton } from "../components/icon-button";
 import {
@@ -34,7 +41,7 @@ import { hasUnsavedDraft } from "./drafts";
 import { fileNavigationView, showFile } from "../files/navigation";
 import type { WorkspaceRecord } from "../workspace/memory";
 import { type DiffTarget } from "./diff-view";
-import { selectionOf, type ChangeSide } from "./selection";
+import { selectionOf } from "./selection";
 import { useGitStatus } from "./use-status";
 import { HistoryView, type HistorySelection, type HistoryViewHandle } from "./history-view";
 import { BranchesView, type BranchesViewHandle } from "./branches-view";
@@ -444,7 +451,7 @@ function RepoView({
   const createBranch =
     value?.head.oid && !disabled ? () => setBranchStart(value.head.oid!) : undefined;
 
-  const select = (entry: GitEntry, side: ChangeSide) => {
+  const select = (entry: GitEntry, side: GitChangeSide) => {
     if (entry.path === undefined) {
       return;
     }

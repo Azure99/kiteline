@@ -1,4 +1,5 @@
-import type { ReactElement } from "react";
+import { useState, type ReactElement } from "react";
+import { useRevisionGuard } from "../lib/activation";
 import { programWarningConfirmation } from "./program-warning";
 import { useTranslation } from "react-i18next";
 import { Check, CircleX, Terminal } from "lucide-react";
@@ -36,6 +37,8 @@ export function OperationBar({
   const operationLabel = operationLabels[operation.kind];
   const activity = useGitActivity(actions, target);
   const busy = disabled || !!activity.request;
+  const [actionCancelled, setActionCancelled] = useState(false);
+  const actionGuard = useRevisionGuard(operation.token, setActionCancelled);
 
   const expectedOperation = operation.token
     ? { kind: operation.kind, token: operation.token }
@@ -54,6 +57,7 @@ export function OperationBar({
         )}
       </div>
       <Button
+        {...actionGuard}
         variant="outline"
         disabled={busy || !operation.token || !operation.canContinue}
         onClick={() => {
@@ -66,6 +70,7 @@ export function OperationBar({
         {t(($) => $.git.continue)}
       </Button>
       <Button
+        {...actionGuard}
         variant="ghost"
         disabled={busy || !operation.token || !operation.canAbort}
         onClick={() => {
@@ -75,7 +80,7 @@ export function OperationBar({
 
           const confirmation = programWarningConfirmation(
             t,
-            t(($) => $.git.abortConfirm),
+            t(($) => (operation.kind === "rebase" ? $.git.abortRebaseConfirm : $.git.abortConfirm)),
             programWarning,
           );
 
@@ -92,6 +97,11 @@ export function OperationBar({
       <IconButton label={t(($) => $.git.useTerminal)} onClick={onTerminal}>
         <Terminal />
       </IconButton>
+      {actionCancelled && (
+        <p role="alert" className="basis-full text-destructive">
+          {t(($) => $.git.operationChanged)}
+        </p>
+      )}
     </div>
   );
 }

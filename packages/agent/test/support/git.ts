@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { promisify } from "node:util";
 import { vi } from "vitest";
+import { indexRenameSource, type GitStatus } from "@kiteline/shared/protocol";
 import { CursorBudget } from "../../src/cursor-budget.js";
 import { Repositories } from "../../src/git/repos.js";
 import type { MetadataStore } from "../../src/metadata.js";
@@ -53,4 +54,25 @@ export async function workspaceFixture(root: string, metadata: MetadataStore) {
 
 export function gitFilename(names: { windows: string; posix: string }): string {
   return process.platform === "win32" ? names.windows : names.posix;
+}
+
+export function selectChanges(status: GitStatus, paths: string[], action: "stage" | "unstage") {
+  const selected = new Map<string, string>();
+
+  for (const path of paths) {
+    const token = action === "stage" ? "stageToken" : "unstageToken";
+    let entry = status.entries.find((item) => item.path === path && item[token]);
+
+    if (!entry && action === "unstage") {
+      entry = status.entries.find((item) => indexRenameSource(item) === path);
+    }
+
+    if (!entry?.[token]) {
+      throw new Error(`No ${action} target for ${path}`);
+    }
+
+    selected.set(path, entry[token]);
+  }
+
+  return selected;
 }

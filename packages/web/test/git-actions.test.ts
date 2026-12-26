@@ -60,7 +60,11 @@ test("an unconfirmed Git write keeps its request identity, message and diagnosti
   actions.dismiss(target);
   expect(actions.get(target).request?.id).toBe(id);
   expect(actions.get(target).request?.method).toBe("git.commit");
-  expect(await actions.run(target, "git.stage", { paths: ["other"] })).toBeUndefined();
+
+  expect(
+    await actions.run(target, "git.stage", { expectedChanges: { other: "listed" } }),
+  ).toBeUndefined();
+
   expect(fetch).toHaveBeenCalledTimes(1);
 
   expect(JSON.parse(fetch.mock.calls[0]![1]!.body as string)).toMatchObject({
@@ -116,7 +120,10 @@ test.each(["failed", "partial"])(
 
     const actions = new GitActions();
     const target = { deviceId: "d", workspaceId: "w", repoId: "repo" };
-    const completion = await actions.run(target, "git.stage", { paths: ["file"] });
+
+    const completion = await actions.run(target, "git.stage", {
+      expectedChanges: { file: "listed" },
+    });
 
     expect(completion).toMatchObject({
       method: "git.stage",
@@ -177,7 +184,7 @@ test.each(["succeeded", "failed"] as const)(
     fetch.mockResolvedValueOnce(Response.json({ found: true }));
     const actions = new GitActions();
     const target = { deviceId: "d", workspaceId: "w", repoId: "repo" };
-    const pending = actions.run(target, "git.stage", { paths: ["file"] });
+    const pending = actions.run(target, "git.stage", { expectedChanges: { file: "listed" } });
     const id = actions.get(target).request!.id;
 
     await actions.cancel(target);
@@ -239,7 +246,7 @@ test.each([false, true])(
 
     const actions = new GitActions();
     const target = { deviceId: "d", workspaceId: "w", repoId: "repo" };
-    const pending = actions.run(target, "git.stage", { paths: ["first"] });
+    const pending = actions.run(target, "git.stage", { expectedChanges: { first: "listed" } });
     const id = actions.get(target).request!.id;
     const cancelling = actions.cancel(target);
 
@@ -248,7 +255,7 @@ test.each([false, true])(
     let next: ReturnType<typeof actions.run> | undefined;
 
     if (startNext) {
-      next = actions.run(target, "git.stage", { paths: ["second"] });
+      next = actions.run(target, "git.stage", { expectedChanges: { second: "listed" } });
     }
 
     finishCancel(

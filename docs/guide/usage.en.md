@@ -315,6 +315,8 @@ In a regular text file's worktree or branch comparison diff, click the new-side 
 
 ### Stage and commit
 
+Staging reads the current disk contents, which can differ from the version you reviewed. If an index entry has changed, select it again. Wait for saves and uploads to finish before staging files to avoid including temporary content.
+
 - Staging reads disk files without saving browser drafts. If selected files have unsaved drafts, it first asks whether to stage the disk versions. Save first to include browser input; check any unconfirmed save result first.
 - An action that would also change unselected paths does not proceed. Those paths and the required preceding actions are listed.
 - Unstaging a rename affects both old and new paths. "Unstage the new path only" affects only the new path.
@@ -325,19 +327,46 @@ The commit includes everything staged, regardless of the current page or selecte
 
 ### Discard changes
 
-"Discard unstaged changes" restores the index version; "Discard all changes" restores the HEAD version. The confirmation lists deletions first, then restorations, with counts and the restore source. Review the actual lists; deleted files are not moved to the trash. If a file changes after review, the operation does not proceed and must be reviewed again.
+"Discard unstaged changes" restores the index version. For a new file marked only with `git add -N`, the index contains no file content, so restoring it empties the file. "Discard all changes" restores the HEAD version. The confirmation lists deletions first, then restorations, with counts and the restore source. Review the actual lists. Deleted files are not moved to the trash.
+
+Pause other writes to the selected files. If the device detects a change during its checks, it stops and leaves completed steps in place. During restoration, the workbench may report a busy path if you save or upload there, or if you move, rename or delete the file or one of its parent directories. Wait for the discard to finish and check the contents on disk before retrying. Git can still overwrite changes made by other programs or through another path to the same location.
+
+If a separate file or link occupies the old path of a staged deletion or rename, "Discard all changes" stops the whole batch, even if Git ignores that path. Unstage the deletion or rename to keep the file in place, or move it first to restore the HEAD version. If Git lists it as untracked, "Discard unstaged changes" deletes it and leaves the deletion or rename staged.
+
+Git may list a case-only rename as an addition and a deletion. **Do not unstage just the deletion.** This can leave both names in the index. Before restoring the original name and HEAD version, save any copies you need and check that you can discard both the staged version and the disk contents under the new name.
+
+- On the same page, select both entries and discard all changes. If both names resolve to the same file and it has additional hard links, the workbench blocks the whole batch.
+- If the entries are on different pages, changing pages clears the selection. To restore in two steps, choose "Discard all changes" for the addition, refresh, then choose "Discard all changes" for the deletion. **The first step deletes the file from disk. It is not automatically restored if the second step fails.**
 
 ### Branches and history
 
-"Branches" lists local branches. "Create branch" in the branch navigation starts from the current HEAD; the action in history details starts from that commit. Branches checked out in other worktrees cannot be switched to or deleted. Switching does not force-overwrite local changes. Deletion runs `git branch -d`, which rejects unmerged branches; Git rejection shows [Result unconfirmed](#result-unconfirmed).
+"Branches" lists local branches. "Create branch" in the branch navigation starts from the current HEAD. The action in history details starts from that commit. Branches checked out in other worktrees cannot be switched to or deleted. Deletion runs `git branch -d`. Git checks whether the branch has been merged into its upstream. It checks against HEAD when no upstream is available. If Git refuses a direct branch switch or deletion, the workbench shows [Result unconfirmed](#result-unconfirmed).
+
+**With sparse checkout, back up important local files outside the worktree before switching branches or choosing "Switch after creating".** Git may overwrite ignored or other untracked files, even replacing an entire independent nested repository with a file of the same name. Include the nested repository's `.git` in your backup.
+
+In a full checkout, an ignored file at the same path can block a switch even if the contents match. If Git creates the branch but cannot switch to it, the workbench shows "Partially completed". First refresh and check the current branch and files. If you are still on the original branch, move the conflicting item aside and switch directly to the newly created branch. Older Git versions may leave an `index.lock` when encountering a nested repository. The workbench does not remove this lock automatically.
 
 History file line counts and diffs compare against the same parent commit. For merge commits, you can choose the parent. Binary files do not show line counts.
 
 ### Synchronization and authentication
 
-Pull runs `git pull`, using the default commit message for merges. Pull configured for interactive rebase fails. Push runs `git push`; force push is not available.
+You can select a remote by name for Fetch. If the selected remote shares its name with a group defined by `remotes.<group>`, Git may fetch from several repositories in that group.
 
-Authentication cannot be interactive: Git does not prompt for a username or password. SSH keys, ssh-agent or credential helpers must work without input in the agent's environment. If a credential helper waits for input, the operation hangs until the Git write time limit (10 minutes by default; see [Limits](reference.en.md#limits)) and is then canceled. When configuration is needed, open the workspace terminal from "Terminal" in the feedback or "Continue in Terminal" in the operation bar. The Shell keeps its directory and any text already entered. Change to the target repository manually as needed and run the same Git command to finish configuration, such as saving credentials in a helper, then return and retry. For service agents, see [Run in the background](devices.en.md#run-in-the-background).
+The default Fetch, Pull and Push use the device's Git configuration at execution time. Run `git remote -v` in the repository to inspect remote URLs. The URLs or upstream can change after you check them, even if the remote name, current branch and commit stay the same.
+
+Pull runs `git pull`, using the default commit message for merges. A pull may overwrite ignored files. Back up important files outside the worktree first. Even with interactive rebase configured, Git may fast-forward. A pull that needs to launch the interactive rebase editor fails. With autostash enabled, restoring local changes can cause conflicts even after a successful pull. Check the working tree and `git stash list`.
+
+**Push runs `git push`. If forced updates or mirroring are configured, it may rewrite remote history or delete remote refs.** The current branch's upstream does not limit where Git pushes. Git may also push tags or update multiple URLs.
+
+If a new branch has no upstream, you have not set `push.autoSetupRemote`, and the repository has exactly one remote with a single effective push URL, the workbench enables `push.autoSetupRemote` for this push only. The fetch and push URLs can differ. If you specified another push destination or the workbench cannot confirm these conditions, it runs the usual `git push`.
+
+Git applies its own rules when setting the upstream. This can also change how you pull on that branch. For example, `branch.autoSetupRebase=always` switches the branch to rebase on pull even if you disabled it for that branch. Git versions before 2.37 do not support `push.autoSetupRemote`. With the default settings, you still need to run `git push -u <remote> <branch>` in a terminal for the first push on those versions.
+
+To preview a push in a terminal in the target repository, run `git -c push.autoSetupRemote=true push --dry-run --porcelain` when the workbench would enable this setting, or `git push --dry-run --porcelain` otherwise. The preview uses the terminal's environment, contacts the remote and may run the local `pre-push` hook. It does not lock in the commit or destination for a later push.
+
+To update a single remote branch to a specific commit, specify the commit, push URL and destination branch in the terminal. Git configuration can rewrite URLs, so double-check the commit and the actual destination before pushing.
+
+Git operations started by the workbench cannot prompt for credentials. SSH keys, ssh-agent or credential helpers must work without input in the agent's environment. If a credential helper waits for input, the operation hangs until the Git write time limit (10 minutes by default, see [Limits](reference.en.md#limits)) and is then canceled. When configuration is needed, open the workspace terminal from "Terminal" in the feedback or "Continue in Terminal" in the operation bar. The Shell keeps its directory and any text already entered. Change to the target repository manually as needed and run the same Git command to finish configuration, such as saving credentials in a helper, then return and retry. For service agents, see [Run in the background](devices.en.md#run-in-the-background).
 
 ### Conflicts and continuation
 
@@ -345,9 +374,17 @@ During merge, rebase, cherry-pick, revert or am, including operations begun in a
 
 1. Resolve and save conflicts in Files or a terminal.
 2. Click the checkmark, "Stage as resolved", on the conflict row in Git to stage its disk content. This does not validate the resolution or check for remaining conflict markers.
-3. Once no conflicts remain, click "Continue" to use the default commit message.
+3. Once no conflicts remain, review all staged changes before clicking "Continue". Git uses the default commit message, may include unrelated staged changes, and can process further commits in the sequence.
 
-After confirmation, "Abort" asks Git to restore the pre-operation state; uncommitted content may be affected. The web app can continue only rebases consisting of ordinary pick steps. Finish rebases with edit, reword, squash, fixup, exec or other steps, and unrecognized operations, in a terminal, then refresh the web app.
+"Abort" asks Git to restore the pre-operation state and can discard uncommitted changes. The device rechecks the current operation, staged changes and conflicts before continuing or aborting, without comparing working tree contents.
+
+During a rebase, pause other operations that could update the original branch. If that branch has moved, back it up in a terminal first. Aborting resets the branch to its pre-rebase commit. With the apply backend, continuing the rebase can also overwrite the new branch tip.
+
+**Aborting a rebase discards conflict resolutions and staged changes.** Pause other writers and back up important work outside the working tree first. An abort may also overwrite untracked or ignored files and edits missing from Git status, such as changes to files marked `assume-unchanged`.
+
+The workbench refuses to abort if Git reports unstaged changes to tracked paths outside the conflicts. Even untracked files inside a submodule can trigger this check.
+
+The web app can continue only rebases consisting of ordinary pick steps. Finish rebases with edit, reword, squash, fixup, exec or other steps, and unrecognized operations, in a terminal, then refresh the web app.
 
 ### Result unconfirmed
 

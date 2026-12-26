@@ -15,7 +15,7 @@ import {
 } from "./read.js";
 import type { AgentConfig } from "../config.js";
 import type { MetadataStore } from "../metadata.js";
-import { withPublicationLock } from "./publish.js";
+import { rejectReservedTarget, withPublicationLock } from "./publish.js";
 import {
   entryInfo,
   locate,
@@ -108,6 +108,7 @@ export class TextFiles {
       }
 
       signal.throwIfAborted();
+      rejectReservedTarget(target);
       const temporary = await createStagedFile(dirname(target), target);
 
       return {

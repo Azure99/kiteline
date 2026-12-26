@@ -1,17 +1,17 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdtemp, mkdir, writeFile, readFile, rm, chmod } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, writeFile, readFile, rm, chmod } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import type { Repo } from "@kiteline/shared/protocol";
+import type { HeadIdentity, Repo } from "@kiteline/shared/protocol";
 import { MetadataStore } from "../src/metadata.js";
 import { testConfig } from "./support/config.js";
 import { gitRepoFixture, isolateGitEnvironment, workspaceFixture } from "./support/git.js";
 import { headIdentity } from "../src/git/observe.js";
 import { status } from "../src/git/status.js";
-import { finishOperation } from "../src/git/in-progress.js";
-import { remotes, syncRemote } from "../src/git/remotes.js";
+import { commit, finishOperation } from "../src/git/refs.js";
+import { readRemotes, syncRemote } from "../src/git/remotes.js";
 import { gitWrite } from "../src/git/process.js";
 
 const exec = promisify(execFile);
@@ -82,7 +82,100 @@ async function divergent() {
   return { ...value, first, second };
 }
 
-test("merge token binds its native target, survives staging, and continues through Git", async () => {
+test("manual commit refuses a different set of merge parents with the same staged tree", async () => {
+  const { cli, repo, write } = await setup();
+
+  await cli("switch", "-c", "discount");
+  await write("f", "discounted shipping\n");
+  await cli("commit", "-am", "discount");
+  const discount = (await cli("rev-parse", "HEAD")).trim();
+
+  await cli("switch", "main");
+  await cli("merge", "--no-commit", "--no-ff", "discount");
+  const reviewed = await status(repo, 0, undefined, signal());
+  const tree = await cli("write-tree");
+
+  async function expectRefusal() {
+    expect(await cli("write-tree")).toBe(tree);
+
+    await expect(
+      commit(repo, "Merge discount", reviewed.indexToken!, signal()),
+    ).rejects.toMatchObject({
+      code: "conflict",
+    });
+
+    expect((await cli("rev-parse", "HEAD")).trim()).toBe(reviewed.head.oid);
+  }
+
+  // Without no-ff, Git would drop the current HEAD from the parents.
+  await write(".git/MERGE_MODE", "");
+  await expectRefusal();
+  await cli("merge", "--quit");
+  await expectRefusal();
+
+  const marker = join(repo.gitDir, "MERGE_HEAD");
+
+  await mkdir(marker);
+  const unreadable = await status(repo, 0, undefined, signal());
+
+  expect(unreadable.entries).toEqual(reviewed.entries);
+  expect(unreadable.indexToken).toBeUndefined();
+  await rm(marker, { recursive: true });
+
+  await cli("restore", "--source=HEAD", "--staged", "--worktree", "f");
+  await cli("merge", "--no-commit", "--no-ff", "discount");
+  await commit(repo, "Merge discount", reviewed.indexToken!, signal());
+  expect((await cli("show", "-s", "--format=%P")).trim()).toBe(`${reviewed.head.oid} ${discount}`);
+});
+
+test.each([{ duringRebase: false }, { duringRebase: true }])(
+  "manual commit detects a cherry-pick ending (during rebase: $duringRebase)",
+  async ({ duringRebase }) => {
+    const { cli, repo, write } = await divergent();
+
+    async function stagePolicyResolution() {
+      await expect(cli("cherry-pick", "topic")).rejects.toThrow();
+      await write("g", "resolved shipping policy\n");
+      await cli("add", "g");
+    }
+
+    await cli("switch", "topic");
+    await cli("commit", "--amend", "--no-edit", "--author", "Reviewer <reviewer@example.test>");
+    await cli("switch", "main");
+    if (duringRebase) {
+      await expect(cli("rebase", "--exec", "false", "HEAD~1")).rejects.toThrow();
+    }
+
+    await cli("branch", "CHERRY_PICK_HEAD", "topic");
+    await stagePolicyResolution();
+    const reviewed = await status(repo, 0, undefined, signal());
+
+    await cli("cherry-pick", "--quit");
+    if (duringRebase) {
+      expect(reviewed.operation?.kind).toBe("rebase");
+
+      await expect(
+        finishOperation(repo, "rebase", reviewed.operation!.token!, "abort", signal()),
+      ).rejects.toMatchObject({ code: "conflict", details: { reason: "operation_changed" } });
+
+      expect((await operation(repo)).kind).toBe("rebase");
+    }
+
+    await expect(
+      commit(repo, "Apply policy", reviewed.indexToken!, signal()),
+    ).rejects.toMatchObject({
+      code: "conflict",
+    });
+
+    expect((await cli("rev-parse", "HEAD")).trim()).toBe(reviewed.head.oid);
+    await cli("restore", "--source=HEAD", "--staged", "--worktree", "g");
+    await stagePolicyResolution();
+    await commit(repo, "Apply policy", reviewed.indexToken!, signal());
+    expect((await cli("show", "-s", "--format=%an")).trim()).toBe("Reviewer");
+  },
+);
+
+test("merge requires the same target and index to abort or continue", async () => {
   const { repo, root, cli, write } = await divergent();
 
   await expect(cli("merge", "topic")).rejects.toThrow();
@@ -111,13 +204,53 @@ test("merge token binds its native target, survives staging, and continues throu
   await cli("add", "f", "g");
   const ready = await operation(repo);
 
-  expect(ready.token).toBe(current.token);
   expect(ready.canContinue).toBe(true);
   expect(ready.blocked).toBeUndefined();
-  const result = await finishOperation(repo, "merge", ready.token!, "continue", signal());
+
+  await expect(
+    finishOperation(repo, "merge", current.token!, "abort", signal()),
+  ).rejects.toMatchObject({ code: "conflict" });
+
+  expect(await cli("show", ":f")).toBe("resolved one\n");
+  await write("g", "revised after review\n");
+  await cli("add", "g");
+
+  await expect(
+    finishOperation(repo, "merge", ready.token!, "continue", signal()),
+  ).rejects.toMatchObject({ code: "conflict" });
+
+  expect(await cli("show", ":g")).toBe("revised after review\n");
+  const reviewed = await operation(repo);
+
+  for (const marker of ["MERGE_MSG", "MERGE_HEAD"]) {
+    const path = join(repo.gitDir, marker);
+    const contents = await readFile(path);
+
+    await rm(path);
+    await mkdir(path);
+
+    await expect(
+      finishOperation(repo, "merge", reviewed.token!, "continue", signal()),
+    ).rejects.toMatchObject({ code: "io_error", message: expect.stringContaining(marker) });
+
+    await rm(path, { recursive: true });
+    await writeFile(path, contents);
+  }
+
+  await write(".git/MERGE_MSG", "Revised merge message\n");
+
+  await expect(
+    finishOperation(repo, "merge", reviewed.token!, "continue", signal()),
+  ).rejects.toMatchObject({ code: "conflict", details: { reason: "operation_changed" } });
+
+  const revised = await operation(repo);
+  const result = await finishOperation(repo, "merge", revised.token!, "continue", signal());
+
+  expect(await cli("show", "-s", "--format=%s")).toBe("Revised merge message\n");
 
   expect(result.operationAfter).toBeUndefined();
   expect(result.headOid).toBe((await headIdentity(root, signal())).oid);
+  expect(await cli("show", "HEAD:g")).toBe("revised after review\n");
 });
 
 // Windows: the direct POSIX Git wrapper and PATH fixture are not ported.
@@ -178,16 +311,65 @@ esac
   },
 );
 
-test.each(["--merge", "--apply"])(
-  "ordinary rebase %s can continue through consecutive conflicts",
-  async (backend) => {
+// Git 2.25 uses the apply backend with --whitespace but does not accept --apply yet.
+const rebaseBackends = [
+  { name: "merge", option: "--merge" },
+  { name: "apply", option: "--whitespace=nowarn" },
+];
+
+test.each(rebaseBackends)(
+  "rebase ($name) rejects actions for a different original branch or tip at the same conflict",
+  async ({ option }) => {
+    const { repo, cli, write } = await divergent();
+
+    async function startAndResolveFirstConflict() {
+      await expect(cli("rebase", option, "main")).rejects.toThrow();
+      await write("f", "resolved one\n");
+      await cli("add", "f");
+      const ready = await operation(repo);
+
+      expect(ready).toMatchObject({ kind: "rebase", canContinue: true });
+
+      return ready;
+    }
+
+    await cli("switch", "topic");
+    const reviewed = await startAndResolveFirstConflict();
+    const tree = await cli("write-tree");
+
+    async function expectRefusal() {
+      await startAndResolveFirstConflict();
+      expect(await cli("write-tree")).toBe(tree);
+
+      for (const action of ["continue", "abort"] as const) {
+        await expect(
+          finishOperation(repo, "rebase", reviewed.token!, action, signal()),
+        ).rejects.toMatchObject({ code: "conflict", details: { reason: "operation_changed" } });
+      }
+
+      expect(await cli("write-tree")).toBe(tree);
+      await cli("rebase", "--abort");
+    }
+
+    await cli("rebase", "--abort");
+    await cli("switch", "-c", "sibling");
+    await expectRefusal();
+    await cli("switch", "topic");
+    await write("notes", "new work\n");
+    await cli("add", "notes");
+    await cli("commit", "-m", "Add notes");
+    await expectRefusal();
+  },
+);
+
+test.each(rebaseBackends)(
+  "ordinary rebase ($name) can continue through consecutive conflicts",
+  async ({ option }) => {
     const { repo, cli, write } = await divergent();
 
     await cli("switch", "topic");
 
-    await expect(
-      cli("rebase", ...(backend === "--apply" ? ["--whitespace=nowarn"] : [backend]), "main"),
-    ).rejects.toThrow();
+    await expect(cli("rebase", option, "main")).rejects.toThrow();
 
     const first = await operation(repo);
 
@@ -196,7 +378,6 @@ test.each(["--merge", "--apply"])(
     await cli("add", "f");
     const ready = await operation(repo);
 
-    expect(ready.token).toBe(first.token);
     expect(ready.canContinue).toBe(true);
     expect(ready.blocked).toBeUndefined();
 
@@ -214,7 +395,8 @@ test.each(["--merge", "--apply"])(
 
     await write("g", "resolved two\n");
     await cli("add", "g");
-    const done = await finishOperation(repo, "rebase", second.token!, "continue", signal());
+    const resolved = await operation(repo);
+    const done = await finishOperation(repo, "rebase", resolved.token!, "continue", signal());
 
     expect(done.operationAfter).toBeUndefined();
   },
@@ -246,12 +428,12 @@ test("special rebase steps disable only continue and custom comments are honored
 
   expect(conflicted.operation).toMatchObject({
     kind: "rebase",
-    token: ordinary.token,
     canContinue: false,
     canAbort: true,
     reason: "This rebase contains special steps; continue in the terminal",
   });
 
+  expect(conflicted.operation?.token).not.toBe(ordinary.token);
   expect(conflicted.operation?.blocked).toBeUndefined();
   await writeFile(todo, customTodo);
   await write("f", "resolved\n");
@@ -260,13 +442,20 @@ test("special rebase steps disable only continue and custom comments are honored
 
   expect(ready.canContinue).toBe(true);
   expect(ready.blocked).toBeUndefined();
-  expect(ready.token).toBe(ordinary.token);
+
+  await writeFile(todo, "");
+  expect((await operation(repo)).canContinue).toBe(true);
+
+  await expect(
+    finishOperation(repo, "rebase", ready.token!, "continue", signal()),
+  ).rejects.toMatchObject({ code: "conflict", details: { reason: "operation_changed" } });
+
   await writeFile(todo, original + "exec true\n");
   const special = await operation(repo);
 
   expect(special).toMatchObject({ kind: "rebase", canContinue: false, canAbort: true });
   expect(special.blocked).toBeUndefined();
-  expect(special.token).toBe(ordinary.token);
+  expect(special.token).not.toBe(ready.token);
 
   await expect(
     finishOperation(repo, "rebase", special.token!, "continue", signal()),
@@ -275,6 +464,34 @@ test("special rebase steps disable only continue and custom comments are honored
   await finishOperation(repo, "rebase", special.token!, "abort", signal());
   expect((await headIdentity(root, signal())).symbolicRef).toBe("refs/heads/topic");
   expect((await status(repo, 0, undefined, signal())).operation).toBeUndefined();
+});
+
+test("a hook diagnostic alone does not establish progress after rebase fails", async () => {
+  const { repo, cli, write } = await divergent();
+
+  await cli("switch", "topic");
+  await expect(cli("rebase", "--merge", "main")).rejects.toThrow();
+  await write("f", "resolved\n");
+  await cli("add", "f");
+  const reviewed = await operation(repo);
+  const hooks = join(repo.gitDir, "hooks");
+
+  await mkdir(hooks, { recursive: true });
+
+  await writeFile(
+    join(hooks, "prepare-commit-msg"),
+    `#!/bin/sh
+echo rejected > .git/rebase-merge/last-review
+exit 1
+`,
+    { mode: 0o755 },
+  );
+
+  await expect(
+    finishOperation(repo, "rebase", reviewed.token!, "continue", signal()),
+  ).rejects.toMatchObject({ outcome: "unknown" });
+
+  expect(await readFile(join(repo.gitDir, "rebase-merge/last-review"), "utf8")).toBe("rejected\n");
 });
 
 test("oversized rebase metadata is reported without enabling an unverified operation", async () => {
@@ -301,30 +518,90 @@ test("oversized rebase metadata is reported without enabling an unverified opera
   });
 });
 
-test("remote metadata follows native URL expansion and avoids claiming complex push targets", async () => {
-  const { repo, cli } = await setup();
+test("remote choices contain only names even with multiple URLs", async () => {
+  const { repo, cli, home } = await setup();
 
-  await cli("remote", "add", "backup", "short:repo.git");
-  await cli("config", "url.https://example.test/.insteadOf", "short:");
-  await cli("config", "url.ssh://example.test/.pushInsteadOf", "short:");
-  await cli("config", "push.default", "current");
+  expect(await readRemotes(repo, signal())).toEqual({ remotes: [] });
 
-  expect(await remotes(repo, signal())).toMatchObject({
-    defaultFetchRemote: "backup",
-    defaultPushRemote: "backup",
-    pushTarget: "backup/main",
-    remotes: [
-      { fetchUrls: ["https://example.test/repo.git"], pushUrls: ["ssh://example.test/repo.git"] },
-    ],
-  });
+  await cli("remote", "add", "副本", join(home, "mirror.git"));
+  await cli("remote", "add", "origin", join(home, "origin.git"));
+  await cli("config", "--add", "remote.origin.url", join(home, "alternate.git"));
+  await cli("config", "remote.origin.pushurl", join(home, "publish.git"));
 
-  await cli("config", "remote.backup.mirror", "true");
-
-  expect(await remotes(repo, signal())).toMatchObject({
-    defaultPushRemote: "backup",
-    pushTarget: undefined,
-  });
+  expect(await readRemotes(repo, signal())).toEqual({ remotes: ["origin", "副本"] });
 });
+
+test("cherry-pick abort verifies where the sequence started, even at the same conflict", async () => {
+  const { repo, cli, write, first, second } = await divergent();
+  const start = (await cli("rev-parse", "HEAD")).trim();
+
+  await write("notes", "work to keep\n");
+  await cli("add", "notes");
+  await cli("commit", "-m", "Keep these notes");
+  const keep = (await cli("rev-parse", "HEAD")).trim();
+
+  await expect(cli("cherry-pick", "--ff", first, second)).rejects.toThrow();
+  const reviewed = await operation(repo);
+  const conflict = await cli("ls-files", "--stage");
+
+  await cli("cherry-pick", "--abort");
+  await cli("reset", "--hard", start);
+  await expect(cli("cherry-pick", "--ff", keep, first, second)).rejects.toThrow();
+  expect((await cli("rev-parse", "HEAD")).trim()).toBe(keep);
+  expect(await cli("ls-files", "--stage")).toBe(conflict);
+  expect(await operation(repo)).toMatchObject({ kind: "cherry-pick", canAbort: true });
+
+  await expect(
+    finishOperation(repo, "cherry-pick", reviewed.token!, "abort", signal()),
+  ).rejects.toMatchObject({ code: "conflict", details: { reason: "operation_changed" } });
+
+  expect(await cli("show", "HEAD:notes")).toBe("work to keep\n");
+  expect(await cli("ls-files", "--stage")).toBe(conflict);
+});
+
+test.each(["cherry-pick", "revert", "am"] as const)(
+  "%s refuses to continue a different sequence after the same staged resolution",
+  async (kind) => {
+    const { repo, root, cli, write, first, second } = await divergent();
+
+    await cli("switch", "topic");
+    await cli("commit", "--amend", "-m", "Revised follow-up");
+    await cli("switch", "main");
+
+    async function resolveFirstStep(followUp: string) {
+      if (kind === "am") {
+        const input = await cli("format-patch", "--stdout", `${first}^..${followUp}`);
+
+        await expect(gitWrite(root, ["am", "--3way"], signal(), { input })).rejects.toThrow();
+      } else {
+        await expect(cli(kind, first, followUp)).rejects.toThrow();
+      }
+
+      await write("f", "resolved\n");
+      await cli("add", "f");
+    }
+
+    await resolveFirstStep(second);
+    const reviewed = await operation(repo);
+
+    expect(reviewed).toMatchObject({ kind, canContinue: true });
+
+    const tree = await cli("write-tree");
+    const head = await cli("rev-parse", "HEAD");
+
+    await cli(kind, "--abort");
+    await resolveFirstStep("topic");
+    expect(await operation(repo)).toMatchObject({ kind, canContinue: true });
+    expect(await cli("write-tree")).toBe(tree);
+
+    await expect(
+      finishOperation(repo, kind, reviewed.token!, "continue", signal()),
+    ).rejects.toMatchObject({ code: "conflict", details: { reason: "operation_changed" } });
+
+    expect(await cli("rev-parse", "HEAD")).toBe(head);
+    expect(await cli("write-tree")).toBe(tree);
+  },
+);
 
 test("sequencer-only cherry-pick remains actionable after a manual conflict commit", async () => {
   const { repo, cli, write, first, second } = await divergent();
@@ -361,6 +638,14 @@ test("am and revert native conflict state can be resolved or aborted", async () 
   const otherAm = await operation(repo);
   const head = await headIdentity(root, signal());
 
+  await cli("update-ref", "ORIG_HEAD", "HEAD^");
+
+  await expect(
+    finishOperation(repo, "am", otherAm.token!, "abort", signal()),
+  ).rejects.toMatchObject({ code: "conflict", details: { reason: "operation_changed" } });
+
+  expect(await headIdentity(root, signal())).toEqual(head);
+  await cli("update-ref", "ORIG_HEAD", "HEAD");
   await finishOperation(repo, "am", otherAm.token!, "abort", signal());
   const patch = await cli("format-patch", "-1", "--stdout", first);
 
@@ -372,7 +657,8 @@ test("am and revert native conflict state can be resolved or aborted", async () 
   expect(am.token).not.toBe(otherAm.token);
   await write("f", "resolved am\n");
   await cli("add", "f");
-  const done = await finishOperation(repo, "am", am.token!, "continue", signal());
+  const resolved = await operation(repo);
+  const done = await finishOperation(repo, "am", resolved.token!, "continue", signal());
 
   expect(done.operationAfter).toBeUndefined();
   await expect(cli("revert", "--no-edit", first)).rejects.toThrow();
@@ -398,14 +684,6 @@ test("fetch pull push reuse local remotes and pull strategy; queued HEAD identit
 
   await remote("config", "user.name", "Other");
   await remote("config", "user.email", "other@example.test");
-  const metadata = await remotes(repo, signal());
-
-  expect(metadata).toMatchObject({
-    upstream: "origin/main",
-    defaultFetchRemote: "origin",
-    defaultPushRemote: "origin",
-    pushTarget: "origin/main",
-  });
 
   await writeFile(join(other, "remote-only"), "remote\n");
   await remote("add", ".");
@@ -451,3 +729,95 @@ test("fetch pull push reuse local remotes and pull strategy; queued HEAD identit
     (await headIdentity(root, signal())).oid,
   );
 });
+
+interface FirstPushCase {
+  name: string;
+  remote?: string;
+  settings?: Record<string, string>;
+  autoSetup: boolean;
+}
+
+test.each<FirstPushCase>([
+  { name: "one remote without an explicit push target", remote: "publish", autoSetup: true },
+  {
+    name: "a separate push URL and rebase on upstream setup",
+    settings: {
+      "remote.origin.pushURL": "origin backup",
+      "branch.autoSetupRebase": "always",
+      "branch.topic.rebase": "false",
+    },
+    autoSetup: true,
+  },
+  { name: "push.default=current", settings: { "push.default": "current" }, autoSetup: true },
+  { name: "push.default=upstream", settings: { "push.default": "upstream" }, autoSetup: true },
+  {
+    name: "a push path starting with the remote name",
+    settings: { "branch.topic.pushRemote": "origin backup" },
+    autoSetup: false,
+  },
+  {
+    name: "two remotes",
+    settings: { "remote.backup.url": "origin backup" },
+    autoSetup: false,
+  },
+  {
+    name: "two URLs on the same remote",
+    settings: { "remote.origin.url": "origin backup" },
+    autoSetup: false,
+  },
+  {
+    name: "automatic setup disabled in the repository despite GIT_CONFIG",
+    settings: { "push.autoSetupRemote": "false" },
+    autoSetup: false,
+  },
+  {
+    name: "an upstream with a different branch name",
+    settings: { "branch.topic.remote": "origin", "branch.topic.merge": "refs/heads/main" },
+    autoSetup: false,
+  },
+])(
+  "first push matches native Git with $name",
+  async ({ remote = "origin", settings = {}, autoSetup }): Promise<void> => {
+    const { root, home, cli, repo } = await setup();
+    const reference: string = join(home, "reference");
+    const destinations: string[] = ["publish.git", "origin backup"];
+
+    await cli("switch", "-c", "topic");
+    for (const destination of destinations) {
+      await cli("init", "--bare", destination);
+    }
+
+    await cli("remote", "add", remote, "publish.git");
+    for (const [key, value] of Object.entries(settings)) {
+      await cli("config", "--add", key, value);
+    }
+
+    // Relative URLs keep each copy's push inside its own set of bare repositories.
+    await cp(root, reference, { recursive: true });
+    const expectedHead: HeadIdentity = await headIdentity(root, signal());
+    const override: string[] = autoSetup ? ["-c", "push.autoSetupRemote=true"] : [];
+
+    vi.stubEnv("GIT_CONFIG", join(home, "unrelated-config"));
+
+    const [native, agent] = await Promise.allSettled([
+      cli("-C", reference, ...override, "push"),
+      syncRemote(repo, { kind: "push", expectedHead }, signal()),
+    ]);
+
+    vi.stubEnv("GIT_CONFIG", undefined);
+    expect(agent.status).toBe(native.status);
+    if (agent.status === "rejected") {
+      expect(agent.reason).toMatchObject({ result: { exitCode: expect.any(Number) } });
+    }
+
+    for (const destination of destinations) {
+      const refs: string[] = ["--git-dir", destination, "for-each-ref"];
+
+      expect(await cli(...refs)).toBe(await cli("-C", reference, ...refs));
+    }
+
+    const config: string[] = ["config", "--local", "--list"];
+
+    expect(await cli(...config)).toBe(await cli("-C", reference, ...config));
+  },
+);

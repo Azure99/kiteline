@@ -98,7 +98,7 @@ function setup() {
 }
 
 test.each(["stage", "unstage"] as const)(
-  "%s deduplicates request paths and consumes only the original selection on its sides",
+  "%s sends the checked versions and consumes only the original selection on its sides",
   async (kind) => {
     const state = setup();
     const paths = ["file", "changed"];
@@ -107,11 +107,12 @@ test.each(["stage", "unstage"] as const)(
       paths.push("conflicted");
     }
 
-    const pending = state.changeActions.index([...paths, "file"], kind);
+    const expectedChanges = Object.fromEntries(paths.map((path) => [path, "original"]));
+    const pending = state.changeActions.index(expectedChanges, kind);
 
     expect(state.request()).toMatchObject({
       method: `git.${kind}`,
-      params: { workspaceId: target.workspaceId, repoId: target.repoId, paths },
+      params: { workspaceId: target.workspaceId, repoId: target.repoId, expectedChanges },
     });
 
     state.changeSignature();
@@ -193,9 +194,12 @@ test.each(["failed", "partial", "unknown"] as const)(
 test("a busy action that never starts does not consume selection", async () => {
   const state = setup();
   const original = state.selected();
-  const pending = state.actions.run(target, "git.stage", { paths: ["other"] });
 
-  await state.changeActions.index(["file"], "unstage");
+  const pending = state.actions.run(target, "git.stage", {
+    expectedChanges: { other: "original" },
+  });
+
+  await state.changeActions.index({ file: "original" }, "unstage");
   expect(state.fetch).toHaveBeenCalledOnce();
   expect(state.consume).not.toHaveBeenCalled();
   state.reply("succeeded");

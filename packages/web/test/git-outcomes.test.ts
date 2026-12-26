@@ -262,11 +262,11 @@ test.each([
     "en",
     "all",
     "Delete 2 items",
-    "Restore 1 item to HEAD",
+    "Restore 1 item from HEAD, overwriting existing content",
     "Deleted files are not moved to the trash.",
   ],
   ["zh-CN", "worktree", "删除 2 项", "恢复为暂存区中的版本：1 项", "删除时不使用回收站。"],
-  ["zh-CN", "all", "删除 2 项", "恢复为 HEAD 中的版本：1 项", "删除时不使用回收站。"],
+  ["zh-CN", "all", "删除 2 项", "将 1 项恢复为 HEAD 版本，覆盖现有内容", "删除时不使用回收站。"],
 ] as const)(
   "discard review groups actual actions with the %s/%s restore source",
   async (language, scope, deletes, restores, warning) => {

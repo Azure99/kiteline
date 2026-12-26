@@ -143,6 +143,7 @@ test("discard preview retains old data but loses confirmation permission after a
   const discovery = git.discovery;
   const resource = {};
   let review: GitReview | undefined;
+  let token = "accepted-review";
   let mode: "connection" | "success" | "rejected" = "connection";
   let discoveryGate: ReturnType<typeof deferred<void>> | undefined;
   const discoveryReceived = deferred<void>();
@@ -183,7 +184,7 @@ test("discard preview retains old data but loses confirmation permission after a
         succeed(response, request, {
           paths: ["tracked.txt"],
           summary: [{ path: "tracked.txt", action: "restore" }],
-          reviewToken: "accepted-review",
+          reviewToken: token,
         });
       }
     },
@@ -198,8 +199,8 @@ test("discard preview retains old data but loses confirmation permission after a
           paths: ["tracked.txt"],
           scope: "worktree",
           resource,
-          receive(value) {
-            review = value;
+          updateReview(select) {
+            review = select(review);
           },
         }),
       );
@@ -236,6 +237,7 @@ test("discard preview retains old data but loses confirmation permission after a
       await preview.idle();
       expect(preview.snapshot().error).toMatchObject({ code: "conflict", category: "response" });
       mode = "success";
+      token = "same-path-new-content";
       const finishWrite = host.controller.beginWrite(resource);
       const beforeWriteFinished = reviews;
 
@@ -246,6 +248,7 @@ test("discard preview retains old data but loses confirmation permission after a
       await finishWrite();
       expect(preview.snapshot().valid).toBe(true);
       expect(preview.snapshot().error).toBeUndefined();
+      expect(review?.reviewToken).toBe("accepted-review");
     },
   );
 });

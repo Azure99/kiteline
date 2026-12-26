@@ -1,10 +1,11 @@
 import { agentLimits } from "../limits.js";
-import { createHash } from "node:crypto";
+import { createHash, hash } from "node:crypto";
+import type { BigIntStats, Stats } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import {
   AppError,
-  isStagedChange,
+  isGitChangeOnSide,
   isUntracked,
   type GitEntry,
   type GitStatus,
@@ -14,9 +15,9 @@ import {
 import { gitRead } from "./process.js";
 import { gitPath, NulRecords, utf8 } from "./format.js";
 import { observeIndex } from "./observe.js";
-import { readOperation } from "./in-progress.js";
+import { readGitWriteState } from "./in-progress.js";
 
-// The final response is measured again after untracked types and operation are known.
+// Recheck the final envelope once change tokens, untracked types and operation are known.
 const statusEnvelopeReserveBytes = 2048;
 // Porcelain v2 ASCII fields before the pathname, including the record kind.
 const porcelainHeaderFields = { "1": 8, "2": 9, u: 10 };
@@ -63,20 +64,92 @@ function porcelainFields(record: Buffer, count: number) {
   return { header, path: record.subarray(start) };
 }
 
+function untrackedType(info?: Stats | BigIntStats): GitType {
+  if (!info) {
+    return "absent";
+  }
+
+  if (info.isFile()) {
+    return "file";
+  }
+
+  if (info.isSymbolicLink()) {
+    return "symlink";
+  }
+
+  return info.isDirectory() ? "directory" : "other";
+}
+
+interface ChangeVersion {
+  branch?: string;
+  headOid?: string;
+  index: string;
+  head?: string;
+}
+
+export interface StatusChange {
+  entry: GitEntry;
+  version: ChangeVersion;
+}
+
+export function withChangeTokens(
+  { entry, version }: StatusChange,
+  untrackedInfo?: Stats | BigIntStats,
+): GitEntry {
+  if (entry.path === undefined) {
+    return entry;
+  }
+
+  const { branch, headOid, index, head } = version;
+  const types = isUntracked(entry) ? { worktree: untrackedType(untrackedInfo) } : entry.types;
+
+  // A same-branch commit may leave a worktree change and its index version intact.
+  const context = [branch, branch ? undefined : headOid, entry.path, index];
+  let stageToken: string | undefined;
+  let unstageToken: string | undefined;
+
+  if (entry.conflict || isGitChangeOnSide(entry, "worktree")) {
+    const status = entry.worktreeStatus;
+    const source = /[RC]/.test(status) ? entry.oldPath : undefined;
+    const worktree = [status, types.worktree, source, entry.submodule?.commitChanged];
+
+    stageToken = hash("sha256", JSON.stringify([context, worktree]), "base64url");
+  }
+
+  if (entry.conflict || isGitChangeOnSide(entry, "staged")) {
+    const status = entry.indexStatus;
+    const source = /[RC]/.test(status) ? entry.oldPath : undefined;
+    const staged = [status, source, entry.conflict ? headOid : head];
+
+    unstageToken = hash("sha256", JSON.stringify([context, staged]), "base64url");
+  }
+
+  return { ...entry, types, stageToken, unstageToken };
+}
+
 export async function readStatus(
   repo: Repo,
   signal: AbortSignal,
-  each: (entry: GitEntry) => void,
+  each: (entry: GitEntry, version: ChangeVersion) => void,
   onHeader?: (header: string) => void,
   onRaw?: (data: Buffer) => void,
 ) {
+  let branch: string | undefined;
+  let headOid: string | undefined;
+
   let pendingRename:
-    | { entry: Omit<GitEntry, "path" | "oldPath" | "pathError">; targetPath: Buffer }
+    | {
+        entry: Omit<GitEntry, "path" | "oldPath" | "pathError">;
+        targetPath: Buffer;
+        version: ChangeVersion;
+      }
     | undefined;
 
   const reader = new NulRecords((record) => {
     if (pendingRename) {
-      each({ ...pendingRename.entry, ...gitPath(pendingRename.targetPath, record) });
+      const { entry, targetPath, version } = pendingRename;
+
+      each({ ...entry, ...gitPath(targetPath, record) }, version);
       pendingRename = undefined;
 
       return;
@@ -85,19 +158,34 @@ export async function readStatus(
     const kind = String.fromCharCode(record[0] ?? 0);
 
     if (kind === "#") {
-      onHeader?.(utf8(record));
+      const header = utf8(record);
+
+      if (header.startsWith("# branch.head ")) {
+        const value = header.slice("# branch.head ".length);
+
+        if (value !== "(detached)") {
+          branch = value;
+        }
+      } else if (header.startsWith("# branch.oid ")) {
+        headOid = header.slice("# branch.oid ".length);
+      }
+
+      onHeader?.(header);
 
       return;
     }
 
     if (kind === "?") {
-      each({
-        ...gitPath(record.subarray(2)),
-        types: { worktree: "other" },
-        indexStatus: "?",
-        worktreeStatus: "?",
-        conflict: false,
-      });
+      each(
+        {
+          ...gitPath(record.subarray(2)),
+          types: { worktree: "other" },
+          indexStatus: "?",
+          worktreeStatus: "?",
+          conflict: false,
+        },
+        { index: "?", branch, headOid },
+      );
 
       return;
     }
@@ -109,9 +197,14 @@ export async function readStatus(
     const { header, path } = porcelainFields(record, porcelainHeaderFields[kind]);
     const [, statuses, submodule] = header;
     let types: GitEntry["types"];
+    let index: string;
+    let head: string | undefined;
 
     if (kind === "u") {
-      const [, , , baseMode, oursMode, theirsMode, worktreeMode] = header;
+      const [, , , baseMode, oursMode, theirsMode, worktreeMode, baseOid, oursOid, theirsOid] =
+        header;
+
+      index = `${statuses} ${baseMode} ${baseOid} ${oursMode} ${oursOid} ${theirsMode} ${theirsOid}`;
 
       types = {
         base: modeType(baseMode!),
@@ -120,7 +213,10 @@ export async function readStatus(
         worktree: modeType(worktreeMode!),
       };
     } else {
-      const [, , , headMode, indexMode, worktreeMode] = header;
+      const [, , , headMode, indexMode, worktreeMode, headObject, indexObject] = header;
+
+      index = `${indexMode} ${indexObject}`;
+      head = `${headMode} ${headObject}`;
 
       types = {
         head: modeType(headMode!),
@@ -145,11 +241,13 @@ export async function readStatus(
         : {}),
     };
 
+    const version = { index, head, branch, headOid };
+
     // Unlike raw diff, porcelain gives the target before the rename source.
     if (kind === "2") {
-      pendingRename = { entry, targetPath: path };
+      pendingRename = { entry, targetPath: path, version };
     } else {
-      each({ ...entry, ...gitPath(path) });
+      each({ ...entry, ...gitPath(path) }, version);
     }
   });
 
@@ -176,6 +274,8 @@ export async function readStatus(
   if (pendingRename) {
     throw new AppError("io_error", "Git rename record is incomplete");
   }
+
+  return branch;
 }
 
 export async function status(
@@ -185,7 +285,7 @@ export async function status(
   signal: AbortSignal,
 ): Promise<GitStatus> {
   const before = await observeIndex(repo, signal);
-  const entries: GitEntry[] = [];
+  const page: StatusChange[] = [];
   const hash = createHash("sha256");
   let totalCount = 0;
   let stagedCount = 0;
@@ -193,47 +293,42 @@ export async function status(
   let bytes = statusEnvelopeReserveBytes;
   let full = false;
 
-  let branch: string | undefined;
   let upstream: string | undefined;
   let ahead: number | undefined;
   let behind: number | undefined;
 
-  await readStatus(
+  const branch = await readStatus(
     repo,
     signal,
-    (entry) => {
+    (entry, version) => {
       hasConflicts ||= entry.conflict;
-      if (isStagedChange(entry)) {
+      if (isGitChangeOnSide(entry, "staged")) {
         stagedCount++;
       }
 
+      const onPage = totalCount >= offset && !full;
       const size = Buffer.byteLength(JSON.stringify(entry)) + 1;
 
       if (size + statusEnvelopeReserveBytes > agentLimits.resultBytes) {
         throw new AppError("limit_exceeded", "A Git change exceeds the size limit");
       }
 
-      if (totalCount++ < offset || full) {
+      totalCount++;
+      if (!onPage) {
         return;
       }
 
-      if (entries.length >= agentLimits.listPageEntries || bytes + size > agentLimits.resultBytes) {
+      if (page.length >= agentLimits.listPageEntries || bytes + size > agentLimits.resultBytes) {
         full = true;
 
         return;
       }
 
       bytes += size;
-      entries.push(entry);
+      page.push({ entry, version });
     },
     (header) => {
-      if (header.startsWith("# branch.head ")) {
-        const value = header.slice(14);
-
-        if (value !== "(detached)") {
-          branch = value;
-        }
-      } else if (header.startsWith("# branch.upstream ")) {
+      if (header.startsWith("# branch.upstream ")) {
         upstream = header.slice(18);
       } else if (header.startsWith("# branch.ab ")) {
         const values = header.slice(12).split(" ");
@@ -247,10 +342,13 @@ export async function status(
     },
   );
 
-  for (const entry of entries) {
-    if (isUntracked(entry) && entry.path !== undefined) {
-      let info;
+  const entries: GitEntry[] = [];
 
+  for (const change of page) {
+    const { entry } = change;
+    let info;
+
+    if (isUntracked(entry) && entry.path !== undefined) {
       try {
         info = await lstat(join(repo.rootPath, entry.path));
       } catch (error) {
@@ -260,21 +358,10 @@ export async function status(
         if (code !== "ENOENT" && code !== "ENOTDIR") {
           throw error;
         }
-
-        entry.types.worktree = "absent";
-        continue;
-      }
-
-      if (info.isFile()) {
-        entry.types.worktree = "file";
-      } else if (info.isSymbolicLink()) {
-        entry.types.worktree = "symlink";
-      } else if (info.isDirectory()) {
-        entry.types.worktree = "directory";
-      } else {
-        entry.types.worktree = "other";
       }
     }
+
+    entries.push(withChangeTokens(change, info));
   }
 
   const listToken = createHash("sha256")
@@ -285,7 +372,11 @@ export async function status(
     throw new AppError("conflict", "Git list has changed; refresh the current page");
   }
 
-  const operation = await readOperation(repo, before.head, hasConflicts, signal);
+  const { operation, indexToken } = await readGitWriteState(
+    repo,
+    { ...before, hasConflicts },
+    signal,
+  );
 
   for (;;) {
     if (!entries.length && offset < totalCount) {
@@ -310,15 +401,22 @@ export async function status(
       listToken,
       stagedCount,
       hasConflicts,
-      indexToken: hasConflicts ? undefined : before.token,
+      indexToken,
       operation,
       truncated: nextOffset !== undefined,
     };
 
-    if (Buffer.byteLength(JSON.stringify(result)) <= agentLimits.resultBytes || !entries.length) {
+    let excess = Buffer.byteLength(JSON.stringify(result)) - agentLimits.resultBytes;
+
+    if (excess <= 0 || !entries.length) {
       return result;
     }
 
-    entries.pop();
+    // Trim the excess before rechecking the whole page with its new continuation offset.
+    while (excess > 0 && entries.length) {
+      const removed = entries.pop();
+
+      excess -= Buffer.byteLength(JSON.stringify(removed)) + 1;
+    }
   }
 }

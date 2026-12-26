@@ -29,28 +29,31 @@ import {
   checkedGitPaths,
   discard,
   discardScope,
+  expectedChanges,
   gitPaths,
   reviewDiscard,
   stagePaths,
   unstagePaths,
 } from "./changes.js";
-import { commit, createBranch, deleteBranch, switchBranch } from "./refs.js";
-import { expectedHead, remotes, syncRemote } from "./remotes.js";
-import { finishOperation } from "./in-progress.js";
+import { commit, createBranch, deleteBranch, finishOperation, switchBranch } from "./refs.js";
+import { expectedHead, readRemotes, syncRemote } from "./remotes.js";
 import { gitRead } from "./process.js";
 
 type GitMethod = Extract<RpcMethod, `git.${string}` | "repos.discover">;
 
 type RawGitWriteParams<M extends GitWriteMethod> = { [K in keyof RpcParams<M>]?: unknown };
 
-type RunQueuedGitWrite = <T>(operation: (repo: Repo) => Promise<T>) => Promise<T>;
+type RunQueuedGitWrite = <T>(
+  operation: (repo: Repo) => Promise<T>,
+  options?: { reserveWorktree: boolean },
+) => Promise<T>;
 
 type GitWriteHandlers = {
   [M in GitWriteMethod]: (
     params: RawGitWriteParams<M>,
     runQueuedWrite: RunQueuedGitWrite,
     signal: AbortSignal,
-    dataDir: string,
+    context: { dataDir: string; admission: AbortSignal },
   ) => Promise<RpcResult<M>>;
 };
 
@@ -77,7 +80,10 @@ const gitWriteHandlers = {
   "git.pull": (params, runQueuedWrite, signal) => {
     const head = expectedHead(params.expectedHead);
 
-    return runQueuedWrite((repo) => syncRemote(repo, { kind: "pull", expectedHead: head }, signal));
+    return runQueuedWrite(
+      (repo) => syncRemote(repo, { kind: "pull", expectedHead: head }, signal),
+      { reserveWorktree: true },
+    );
   },
   "git.push": (params, runQueuedWrite, signal) => {
     const head = expectedHead(params.expectedHead);
@@ -89,14 +95,18 @@ const gitWriteHandlers = {
     const kind = string(expected.kind);
     const token = string(expected.token);
 
-    return runQueuedWrite((repo) => finishOperation(repo, kind, token, "continue", signal));
+    return runQueuedWrite((repo) => finishOperation(repo, kind, token, "continue", signal), {
+      reserveWorktree: true,
+    });
   },
   "git.abort": (params, runQueuedWrite, signal) => {
     const expected = record(params.expectedOperation);
     const kind = string(expected.kind);
     const token = string(expected.token);
 
-    return runQueuedWrite((repo) => finishOperation(repo, kind, token, "abort", signal));
+    return runQueuedWrite((repo) => finishOperation(repo, kind, token, "abort", signal), {
+      reserveWorktree: true,
+    });
   },
   "git.commit": (params, runQueuedWrite, signal) => {
     const message = string(params.message, "message", limits.controlMessageBytes);
@@ -109,7 +119,7 @@ const gitWriteHandlers = {
 
     return runQueuedWrite((repo) => commit(repo, message, indexToken, signal));
   },
-  "git.branch.create": async (params, runQueuedWrite, signal, dataDir) => {
+  "git.branch.create": async (params, runQueuedWrite, signal, context) => {
     const switchToBranch = params.switch;
 
     if (typeof switchToBranch !== "boolean") {
@@ -123,39 +133,39 @@ const gitWriteHandlers = {
       parseCommitOid(startOid);
     }
 
-    await checkBranchName(dataDir, name, signal);
+    await checkBranchName(context.dataDir, name, context.admission);
 
-    return runQueuedWrite((repo) => createBranch(repo, name, startOid, switchToBranch, signal));
+    return runQueuedWrite((repo) => createBranch(repo, name, startOid, switchToBranch, signal), {
+      reserveWorktree: switchToBranch,
+    });
   },
-  "git.branch.switch": async (params, runQueuedWrite, signal, dataDir) => {
+  "git.branch.switch": async (params, runQueuedWrite, signal, context) => {
     const name = string(params.name);
     const refOid = string(params.refOid);
 
-    await checkBranchName(dataDir, name, signal);
+    await checkBranchName(context.dataDir, name, context.admission);
 
-    return runQueuedWrite((repo) => switchBranch(repo, name, refOid, signal));
+    return runQueuedWrite((repo) => switchBranch(repo, name, refOid, signal), {
+      reserveWorktree: true,
+    });
   },
-  "git.branch.delete": async (params, runQueuedWrite, signal, dataDir) => {
+  "git.branch.delete": async (params, runQueuedWrite, signal, context) => {
     const name = string(params.name);
     const refOid = string(params.refOid);
 
-    await checkBranchName(dataDir, name, signal);
+    await checkBranchName(context.dataDir, name, context.admission);
 
     return runQueuedWrite((repo) => deleteBranch(repo, name, refOid, signal));
   },
   "git.stage": (params, runQueuedWrite, signal) => {
-    const paths = gitPaths(params.paths);
+    const changes = expectedChanges(params.expectedChanges);
 
-    return runQueuedWrite(async (repo) =>
-      stagePaths(repo, await checkedGitPaths(repo, paths, signal), signal),
-    );
+    return runQueuedWrite((repo) => stagePaths(repo, changes, signal));
   },
   "git.unstage": (params, runQueuedWrite, signal) => {
-    const paths = gitPaths(params.paths);
+    const changes = expectedChanges(params.expectedChanges);
 
-    return runQueuedWrite(async (repo) =>
-      unstagePaths(repo, await checkedGitPaths(repo, paths, signal), signal),
-    );
+    return runQueuedWrite((repo) => unstagePaths(repo, changes, signal));
   },
   "git.discard": (params, runQueuedWrite, signal) => {
     const paths = gitPaths(params.paths);
@@ -183,6 +193,7 @@ export async function gitRpc(
   context: {
     repos: Repositories;
     writes: GitWriteQueue;
+    runningSignal?: AbortSignal;
     dataDir: string;
     notifyWritten: (workspaceId: string) => void;
   },
@@ -195,12 +206,15 @@ export async function gitRpc(
     const workspaceId = string(params.workspaceId);
     const repoId = string(params.repoId);
 
-    const runQueuedWrite: RunQueuedGitWrite = (operation) =>
+    const runQueuedWrite: RunQueuedGitWrite = (operation, options) =>
       context.writes
-        .run(workspaceId, repoId, signal, operation, progress)
+        .run(workspaceId, repoId, signal, operation, { progress, ...options })
         .finally(() => context.notifyWritten(workspaceId));
 
-    return await gitWriteHandlers[method](params, runQueuedWrite, signal, context.dataDir);
+    return await gitWriteHandlers[method](params, runQueuedWrite, context.runningSignal ?? signal, {
+      dataDir: context.dataDir,
+      admission: signal,
+    });
   }
 
   switch (method) {
@@ -215,8 +229,12 @@ export async function gitRpc(
         baseRef: optionalString(params.baseRef),
         expectedListToken: optionalString(params.expectedListToken),
       })) satisfies RpcResult<typeof method>;
-    case "git.remotes":
-      return (await remotes(await resolveRepository(), signal)) satisfies RpcResult<typeof method>;
+    case "git.remotes": {
+      const repo = await resolveRepository();
+
+      return (await readRemotes(repo, signal)) satisfies RpcResult<typeof method>;
+    }
+
     case "git.review": {
       const repo = await resolveRepository();
 

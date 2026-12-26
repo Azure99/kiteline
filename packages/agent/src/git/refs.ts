@@ -5,17 +5,20 @@ import {
   type Repo,
   type RpcResult,
 } from "@kiteline/shared/protocol";
-import { gitRead, gitWrite, readAfterWrite } from "./process.js";
+import { gitProgressError, gitRead, gitWrite, readAfterWrite } from "./process.js";
 import { commandLine } from "./format.js";
 import { resolveCommitOid } from "./history.js";
+import {
+  readCommitState,
+  readGitWriteState,
+  readOperationPlan,
+  type OperationPlan,
+} from "./in-progress.js";
 import { headIdentity, observeIndex } from "./observe.js";
+import { readRebaseAbortBlockers } from "./changes.js";
 
 export async function commit(repo: Repo, message: string, indexToken: string, signal: AbortSignal) {
   const observation = await observeIndex(repo, signal);
-
-  if (observation.token !== indexToken) {
-    throw new AppError("conflict", "HEAD/index has changed; refresh before committing");
-  }
 
   if (observation.hasConflicts) {
     throw new AppError("conflict", "Repository still has unresolved conflicts");
@@ -23,6 +26,15 @@ export async function commit(repo: Repo, message: string, indexToken: string, si
 
   if (!observation.hasStagedChanges) {
     throw new AppError("conflict", "No staged changes");
+  }
+
+  const current = await readCommitState(repo, observation, signal);
+
+  if (current.indexToken !== indexToken) {
+    throw new AppError(
+      "conflict",
+      "The commit target or index changed. Refresh before committing.",
+    );
   }
 
   await gitWrite(repo.rootPath, ["commit", "-F", "-"], signal, { input: message });
@@ -36,6 +48,14 @@ export async function commit(repo: Repo, message: string, indexToken: string, si
 
     return { commitOid: head.oid };
   });
+}
+
+function runGitSwitch(repo: Repo, name: string, signal: AbortSignal) {
+  return gitWrite(
+    repo.rootPath,
+    ["switch", "--no-recurse-submodules", "--no-overwrite-ignore", "--", name],
+    signal,
+  );
 }
 
 export async function createBranch(
@@ -61,7 +81,7 @@ export async function createBranch(
 
   if (switchTo) {
     try {
-      await gitWrite(repo.rootPath, ["switch", "--no-recurse-submodules", "--", name], signal);
+      await runGitSwitch(repo, name, signal);
     } catch (error) {
       const reason = asError(error);
       const head = await headIdentity(repo.rootPath, signal).catch(() => undefined);
@@ -106,7 +126,7 @@ export async function switchBranch(
   signal: AbortSignal,
 ): Promise<RpcResult<"git.branch.switch">> {
   await checkBranch(repo, name, refOid, signal);
-  await gitWrite(repo.rootPath, ["switch", "--no-recurse-submodules", "--", name], signal);
+  await runGitSwitch(repo, name, signal);
 
   return {
     head: await readAfterWrite({ switched: true }, () => headIdentity(repo.rootPath, signal)),
@@ -123,4 +143,77 @@ export async function deleteBranch(
   await gitWrite(repo.rootPath, ["branch", "-d", "--", name], signal);
 
   return { deleted: true };
+}
+
+async function readCurrentOperation(
+  repo: Repo,
+  signal: AbortSignal,
+  planBeforeWrite?: OperationPlan,
+) {
+  const observation = await observeIndex(repo, signal);
+  const { operation } = await readGitWriteState(repo, observation, signal, planBeforeWrite);
+
+  return { head: observation.head, indexDigest: observation.token, operation };
+}
+
+export async function finishOperation(
+  repo: Repo,
+  kind: string,
+  token: string,
+  action: "continue" | "abort",
+  signal: AbortSignal,
+) {
+  // Read the queue and message before checking for edits that Git might discard or commit.
+  const plan = await readOperationPlan(repo, signal);
+
+  const blocked =
+    kind === "rebase" && action === "abort"
+      ? await readRebaseAbortBlockers(repo, signal)
+      : undefined;
+
+  const current = await readCurrentOperation(repo, signal, plan);
+  const operation = current.operation;
+
+  if (operation?.kind === "unknown" && operation.reason) {
+    throw new AppError("conflict", operation.reason);
+  }
+
+  if (!operation?.token || operation.kind !== kind || operation.token !== token) {
+    throw new AppError(
+      "conflict",
+      "Git operation or index changed. Review the staged changes and conflicts again.",
+      { reason: "operation_changed" },
+    );
+  }
+
+  if (!(action === "continue" ? operation.canContinue : operation.canAbort)) {
+    throw new AppError("conflict", operation.reason ?? "Current operation does not apply");
+  }
+
+  blocked?.check("Back up unstaged changes outside the conflicts before aborting the rebase.");
+
+  let result;
+
+  try {
+    result = await gitWrite(repo.rootPath, [kind, `--${action}`], signal, {
+      env: { GIT_EDITOR: "true" },
+    });
+  } catch (error) {
+    const after = await readCurrentOperation(repo, signal).catch(() => undefined);
+
+    if (!after) {
+      throw error;
+    }
+
+    const moved = after.indexDigest !== current.indexDigest || !after.operation;
+
+    throw gitProgressError(error, moved, {
+      headOid: after.head.oid,
+      operationAfter: after.operation,
+    });
+  }
+
+  const after = await readAfterWrite(result, () => readCurrentOperation(repo, signal));
+
+  return { headOid: after.head.oid, operationAfter: after.operation, ...result };
 }

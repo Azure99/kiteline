@@ -7,6 +7,7 @@ import {
   indexRenameSource,
   isUntracked,
   type DiscardScope,
+  type GitChangeSide,
   type GitEntry,
   type GitReview,
 } from "@kiteline/shared/protocol";
@@ -23,11 +24,12 @@ import {
   DialogTitle,
 } from "../components/ui/dialog";
 import { rpc } from "../lib/api";
+import { useRevisionGuard } from "../lib/activation";
 import type { ReadOptions, ReadResource } from "../lib/read-controller";
 import { cn } from "../lib/utils";
 import type { DraftStore } from "../files/drafts";
 import { hasUnsavedDraft } from "./drafts";
-import { defaultIndexPaths, type ChangeSide } from "./selection";
+import { indexChanges, selectionOf } from "./selection";
 import type { GitTarget } from "./actions";
 import { GitPathDetails } from "./feedback";
 import { useRepoRead, type RepoReadPrerequisite } from "./use-repos";
@@ -48,7 +50,7 @@ export function discardable(entry: GitEntry) {
   return !Object.values(entry.types).includes("gitlink");
 }
 
-export function indexActionIcon(side: ChangeSide): ReactElement {
+export function indexActionIcon(side: GitChangeSide): ReactElement {
   if (side === "staged") {
     return <Minus />;
   }
@@ -69,15 +71,16 @@ export function RowActions({
   button: ReactElement;
   entry: GitEntry & { path: string };
   description?: string;
-  side: ChangeSide;
+  side: GitChangeSide;
   disabled: boolean;
-  onIndex: (paths: string[], kind: "stage" | "unstage") => void;
+  onIndex: (expectedChanges: Record<string, string>, kind: "stage" | "unstage") => void;
   onDiscard: (paths: string[], scope: DiscardScope) => void;
   onFile: () => void;
 }) {
   const { t } = useTranslation();
 
   const staged = side === "staged";
+  const indexGuard = useRevisionGuard(selectionOf(entry, side).signature);
   const indexDisabled = disabled || (!staged && !stageable(entry));
 
   const indexLabel = t(
@@ -91,7 +94,7 @@ export function RowActions({
     { path: entry.path },
   );
 
-  const index = () => onIndex(defaultIndexPaths(entry, side), staged ? "unstage" : "stage");
+  const index = () => onIndex(indexChanges([entry], side), staged ? "unstage" : "stage");
 
   const details = (
     <>
@@ -103,7 +106,7 @@ export function RowActions({
       )}
       {entry.types.worktree === "absent" && (
         <p className="max-w-72 px-2 py-1 text-xs text-muted-foreground">
-          {t(($) => $.git.missingDiskFile)}
+          {t(($) => $.git.missingWorktreeVersion)}
         </p>
       )}
       {description && (
@@ -119,7 +122,10 @@ export function RowActions({
         {t(($) => $.git.openFiles)}
       </MenuItem>
       {staged && indexRenameSource(entry) && (
-        <MenuItem disabled={disabled} onClick={() => onIndex([entry.path], "unstage")}>
+        <MenuItem
+          disabled={disabled}
+          onClick={() => onIndex({ [entry.path]: entry.unstageToken! }, "unstage")}
+        >
           <Minus />
           {t(($) => $.git.unstageNewPath)}
         </MenuItem>
@@ -178,7 +184,7 @@ export function RowActions({
         </ContextMenuContent>
       </ContextMenu>
       <div className="flex shrink-0 items-center">
-        <IconButton label={indexLabel} disabled={indexDisabled} onClick={index}>
+        <IconButton {...indexGuard} label={indexLabel} disabled={indexDisabled} onClick={index}>
           {indexActionIcon(side)}
         </IconButton>
         <Menu>
@@ -221,14 +227,14 @@ export function discardReviewOptions({
   paths,
   scope,
   resource,
-  receive,
+  updateReview,
 }: {
   enabled: boolean;
   target: GitTarget;
   paths: string[];
   scope: DiscardScope;
   resource: ReadResource;
-  receive(review: GitReview): undefined;
+  updateReview(select: (shown: GitReview | undefined) => GitReview): void;
 }): ReadOptions<GitReview> {
   return {
     enabled,
@@ -241,7 +247,10 @@ export function discardReviewOptions({
         { workspaceId: target.workspaceId, repoId: target.repoId, paths, scope },
         signal,
       ),
-    receive,
+    receive(next) {
+      // A background read must not replace the content the user agreed to discard.
+      updateReview((shown) => shown ?? next);
+    },
   };
 }
 
@@ -283,9 +292,7 @@ export function DiscardDialog({
       paths,
       scope,
       resource,
-      receive: (next) => {
-        setReview(next);
-      },
+      updateReview: setReview,
     }),
   );
 
@@ -323,6 +330,7 @@ export function DiscardDialog({
           )}
           <GitPathDetails
             error={error}
+            blockedHint={scope === "all" ? t(($) => $.git.discardBlockedHint) : undefined}
             renderBlocked={(path) => (
               <Button
                 key={path}

@@ -1,14 +1,13 @@
 import { programWarningConfirmation } from "./program-warning";
 import { ErrorNotice } from "../components/error-notice";
 import { useTranslation } from "react-i18next";
-import { useState, type ReactElement } from "react";
-import { ArrowDown, ArrowUp, MoreHorizontal, RefreshCw } from "lucide-react";
-import type { GitRemotes, HeadIdentity } from "@kiteline/shared/protocol";
+import { useState, type ReactElement, type ReactNode } from "react";
+import { ArrowDown, ArrowUp, MoreHorizontal } from "lucide-react";
+import type { HeadIdentity } from "@kiteline/shared/protocol";
 import { Button } from "../components/ui/button";
 import { IconButton } from "../components/icon-button";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../components/ui/menu";
 import { rpc } from "../lib/api";
-import { useWorkspaceChanges } from "../lib/use-workspace-refresh";
 import { useRepoRead, type RepoReadPrerequisite } from "./use-repos";
 import { useMobile } from "../lib/use-mobile";
 import { type GitActions, type GitTarget, useGitActivity } from "./actions";
@@ -31,40 +30,22 @@ export function RemoteActions({
   const { t } = useTranslation();
   const mobile = useMobile();
 
-  const [value, setValue] = useState<GitRemotes>();
+  const [open, setOpen] = useState(false);
+  const [remotes, setRemotes] = useState<string[]>([]);
   const activity = useGitActivity(actions, target);
+  const disabled = !active || !!activity.request;
   const { deviceId, workspaceId, repoId } = target;
 
-  const {
-    error,
-    handle,
-    refresh: load,
-  } = useRepoRead(repoId, discovery, {
-    enabled: active,
+  const { busy, valid, error } = useRepoRead(repoId, discovery, {
+    enabled: open && !disabled,
     dependencies: [deviceId, workspaceId, repoId],
     resource: activity,
     read: ({ signal }) => rpc(deviceId, "git.remotes", { workspaceId, repoId }, signal),
-    receive: (result) => {
-      setValue(result);
-    },
+    receive: (result) => setRemotes(result.remotes),
   });
 
-  useWorkspaceChanges({ deviceId, workspaceId, repoId, active, handle });
-  const disabled = !active || !!activity.request;
-
-  const pullLabel = value?.upstream
-    ? t(($) => $.git.pullTarget, { target: value.upstream })
-    : t(($) => $.git.pullConfigured);
-
-  let pushLabel: string;
-
-  if (value?.pushTarget) {
-    pushLabel = t(($) => $.git.pushTarget, { target: value.pushTarget });
-  } else if (value?.defaultPushRemote) {
-    pushLabel = t(($) => $.git.pushConfiguredRemote, { remote: value.defaultPushRemote });
-  } else {
-    pushLabel = t(($) => $.git.pushConfigured);
-  }
+  const pullLabel = t(($) => $.git.pullConfigured);
+  const pushLabel = t(($) => $.git.pushConfigured);
 
   const pull = (): void => {
     if (!head) {
@@ -93,10 +74,35 @@ export function RemoteActions({
   };
 
   const menuLabel = t(($) => $.git.remoteActions);
+  let remoteChoices: ReactNode = null;
+
+  if (busy) {
+    remoteChoices = (
+      <div role="status" className="p-2 text-xs text-muted-foreground">
+        {t(($) => $.common.reading)}
+      </div>
+    );
+  } else if (error) {
+    remoteChoices = (
+      <div role="alert" className="max-w-64 p-2 text-xs text-destructive">
+        <ErrorNotice error={error} />
+      </div>
+    );
+  } else if (valid) {
+    remoteChoices = remotes.map((remote) => (
+      <MenuItem
+        key={remote}
+        disabled={disabled}
+        onClick={() => void actions.run(target, "git.fetch", { remote })}
+      >
+        {t(($) => $.git.fetch)} · {remote}
+      </MenuItem>
+    ));
+  }
 
   return (
     <div className="flex shrink-0 items-center">
-      <Menu>
+      <Menu open={open} onOpenChange={setOpen}>
         <MenuTrigger
           render={
             <Button
@@ -112,11 +118,6 @@ export function RemoteActions({
           <MoreHorizontal />
         </MenuTrigger>
         <MenuContent>
-          {!!error && (
-            <div role="alert" className="max-w-64 p-2 text-xs text-destructive">
-              <ErrorNotice error={error} />
-            </div>
-          )}
           {mobile && (
             <>
               <MenuItem disabled={disabled || !head} onClick={pull}>
@@ -129,22 +130,10 @@ export function RemoteActions({
               </MenuItem>
             </>
           )}
-          <MenuItem onClick={() => void actions.run(target, "git.fetch", {})}>
+          <MenuItem disabled={disabled} onClick={() => void actions.run(target, "git.fetch", {})}>
             {t(($) => $.git.fetchConfigured)}
           </MenuItem>
-          {value?.remotes.map((entry) => (
-            <MenuItem
-              key={entry.name}
-              onClick={() => void actions.run(target, "git.fetch", { remote: entry.name })}
-              title={entry.fetchUrls.join("\n")}
-            >
-              {t(($) => $.git.fetch)} · {entry.name}
-            </MenuItem>
-          ))}
-          <MenuItem onClick={() => void load()}>
-            <RefreshCw />
-            {t(($) => $.git.refreshRemotes)}
-          </MenuItem>
+          {remoteChoices}
         </MenuContent>
       </Menu>
       {!mobile && (

@@ -13,7 +13,6 @@ import type {
   GitComparison,
   GitHistory,
   GitOperation,
-  GitRemotes,
   GitReview,
   GitStatus,
   HeadIdentity,
@@ -60,6 +59,8 @@ type GitOutput = { stdout: string; stderr: string; truncated: boolean };
 
 type GitPaths = RepoParams & { paths: string[] };
 
+type GitIndexSelection = RepoParams & { expectedChanges: Record<string, string> };
+
 type GitFinish = RepoParams & { expectedOperation: { kind: GitOperation["kind"]; token: string } };
 
 type BranchTarget = RepoParams & { name: string; refOid: string };
@@ -67,8 +68,8 @@ type BranchTarget = RepoParams & { name: string; refOid: string };
 type FileResults = { items: FileItemResult[] };
 
 interface GitWriteMethods {
-  "git.stage": Contract<GitPaths, { changedPaths: string[] }>;
-  "git.unstage": Contract<GitPaths, { changedPaths: string[] }>;
+  "git.stage": Contract<GitIndexSelection, { changedPaths: string[] }>;
+  "git.unstage": Contract<GitIndexSelection, { changedPaths: string[] }>;
   "git.discard": Contract<
     GitPaths & { scope: DiscardScope; reviewToken: string },
     { changedPaths: string[] }
@@ -202,7 +203,7 @@ interface RpcMethods extends GitWriteMethods {
     CommitFiles
   >;
   "git.branches": Contract<RepoParams, { branches: Branch[] }>;
-  "git.remotes": Contract<RepoParams, GitRemotes>;
+  "git.remotes": Contract<RepoParams, { remotes: string[] }>;
   "git.review": Contract<GitPaths & { scope: DiscardScope }, GitReview>;
 }
 

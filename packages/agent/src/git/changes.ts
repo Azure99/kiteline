@@ -1,23 +1,29 @@
 import { agentLimits } from "../limits.js";
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, type BigIntStats } from "node:fs";
 import { open, opendir, readlink, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import {
   AppError,
   indexRenameSource,
+  isGitChangeOnSide,
   isUntracked,
+  record,
+  string,
   type DiscardScope,
   type GitEntry,
+  type GitPath,
   type GitReview,
   type Repo,
   type RpcResult,
 } from "@kiteline/shared/protocol";
-import { entryInfo, gitMetadataPath, relativePath } from "../files/paths.js";
+import { entryInfo, gitMetadataPath, relativePath, sameObject } from "../files/paths.js";
+import { reservePublicationTargets, withPublicationLock } from "../files/publish.js";
+import { rejectOpenWrite } from "../files/temporary.js";
 import { gitRead, gitProgressError, gitWrite } from "./process.js";
 import { gitPath, leafPathspecs, literalPathspec, NulRecords } from "./format.js";
 import { headIdentity, observeIndex } from "./observe.js";
-import { modeType, readStatus } from "./status.js";
+import { modeType, readStatus, type StatusChange, withChangeTokens } from "./status.js";
 
 interface Leaf {
   mode: string;
@@ -28,13 +34,13 @@ interface Leaf {
 const leaf = (item?: Leaf) => item && ["file", "symlink", "gitlink"].includes(modeType(item.mode));
 const nul = (paths: string[]) => Buffer.from(paths.join("\0") + "\0");
 
-export function gitPaths(value: unknown) {
+function checkGitPathCount(value: unknown): asserts value is unknown[] {
   if (!Array.isArray(value) || !value.length || value.length > agentLimits.listPageEntries * 2) {
     throw new AppError("invalid_argument", "Select files from the current page");
   }
+}
 
-  const paths = [...new Set(value.map(relativePath))];
-
+function validateGitPaths(paths: string[]) {
   if (Buffer.byteLength(JSON.stringify({ changedPaths: paths })) > agentLimits.resultBytes) {
     throw new AppError(
       "limit_exceeded",
@@ -53,19 +59,49 @@ export function gitPaths(value: unknown) {
   ) {
     throw new AppError("invalid_argument", "Cannot operate on the repository root or Git metadata");
   }
+}
 
-  return paths.sort();
+export function gitPaths(value: unknown) {
+  checkGitPathCount(value);
+  const paths = [...new Set(value.map(relativePath))];
+
+  validateGitPaths(paths);
+
+  return paths;
+}
+
+export function expectedChanges(value: unknown) {
+  const entries = Object.entries(record(value));
+
+  checkGitPathCount(entries);
+  const changes = new Map<string, string>();
+
+  for (const [input, token] of entries) {
+    const path = relativePath(input);
+
+    if (changes.has(path)) {
+      throw new AppError("invalid_argument", "Select each Git path only once");
+    }
+
+    changes.set(path, string(token, "Git change token"));
+  }
+
+  validateGitPaths([...changes.keys()]);
+
+  return changes;
 }
 
 export async function checkedGitPaths(repo: Repo, paths: string[], signal: AbortSignal) {
-  for (const path of paths) {
+  const ordered = paths.toSorted();
+
+  for (const path of ordered) {
     signal.throwIfAborted();
     if (await gitMetadataPath(repo.rootPath, path)) {
       throw new AppError("invalid_argument", "Cannot operate on Git metadata");
     }
   }
 
-  return paths;
+  return ordered;
 }
 
 export function discardScope(value: unknown): DiscardScope {
@@ -82,7 +118,10 @@ class Blockers {
   truncated = false;
   private bytes = 0;
   add(value: string | Buffer) {
-    const item = typeof value === "string" ? { path: value } : gitPath(value);
+    this.addPath(typeof value === "string" ? { path: value } : gitPath(value));
+  }
+
+  addPath(item: GitPath) {
     const path = item.path ?? item.pathError!;
     const target = item.path === undefined ? this.invalid : this.paths;
 
@@ -114,6 +153,21 @@ class Blockers {
       });
     }
   }
+}
+
+export async function readRebaseAbortBlockers(repo: Repo, signal: AbortSignal) {
+  const blocked = new Blockers();
+
+  // A rebase abort can discard tracked edits even outside the conflicting files.
+  await readStatus(repo, signal, (entry) => {
+    if (isUntracked(entry) || !isGitChangeOnSide(entry, "worktree")) {
+      return;
+    }
+
+    blocked.addPath(entry);
+  });
+
+  return blocked;
 }
 
 async function indexRecords(
@@ -170,41 +224,74 @@ async function leaves(
   return found;
 }
 
-async function selectedStatus(
+type ChangeScope = "staged" | DiscardScope;
+
+function changedSelection(path: string) {
+  return new AppError("conflict", `${path} has changed state; refresh`);
+}
+
+function hasGitlink(entry: GitEntry | undefined) {
+  return entry !== undefined && Object.values(entry.types).includes("gitlink");
+}
+
+function renameSource(entry: GitEntry, scope: ChangeScope) {
+  if (scope === "worktree") {
+    return;
+  }
+
+  if (scope === "all" && entry.worktreeStatus === "R") {
+    return entry.oldPath;
+  }
+
+  return indexRenameSource(entry);
+}
+
+async function readSelectedChanges(
   repo: Repo,
   paths: string[],
+  scope: ChangeScope,
   signal: AbortSignal,
-  { renameOrigins }: { renameOrigins: "none" | "index" | "all" },
 ) {
   const wanted = new Set(paths);
-  const found = new Map<string, GitEntry>();
-  const renamed = new Map<string, GitEntry>();
+  const found = new Map<string, StatusChange>();
+  const renamed = new Map<string, StatusChange>();
 
-  await readStatus(repo, signal, (entry) => {
+  await readStatus(repo, signal, (entry, version) => {
     if (entry.path === undefined) {
       return;
     }
 
-    if (wanted.has(entry.path)) {
-      found.set(entry.path, entry);
+    // Unmerged entries can be staged or unstaged. Discard checks their scope separately.
+    if (scope !== "all" && !entry.conflict && !isGitChangeOnSide(entry, scope)) {
+      return;
     }
 
-    if (
-      renameOrigins !== "none" &&
-      entry.oldPath &&
-      (indexRenameSource(entry) || (renameOrigins === "all" && entry.worktreeStatus === "R")) &&
-      wanted.has(entry.oldPath)
-    ) {
-      renamed.set(entry.oldPath, entry);
+    if (wanted.has(entry.path)) {
+      // For discard-all a staged deletion takes precedence over its untracked replacement.
+      if (!isUntracked(entry) || !found.has(entry.path)) {
+        found.set(entry.path, { entry, version });
+      }
+    }
+
+    const source = renameSource(entry, scope);
+
+    if (source && wanted.has(source)) {
+      renamed.set(source, { entry, version });
     }
   });
 
-  for (const [path, entry] of renamed) {
-    const current = found.get(path);
-
-    if (!current || (renameOrigins === "index" && isUntracked(current))) {
-      found.set(path, entry);
+  for (const path of paths) {
+    if (found.has(path)) {
+      continue;
     }
+
+    const origin = renamed.get(path);
+
+    if (!origin) {
+      throw changedSelection(path);
+    }
+
+    found.set(path, origin);
   }
 
   return found;
@@ -251,6 +338,7 @@ async function checkIndex(repo: Repo, add: string[], remove: string[], signal: A
   );
 }
 
+// Hold the publication lock so a temporary file cannot be observed between close and rename.
 async function diskTarget(repo: Repo, path: string) {
   const parts = path.split("/");
 
@@ -270,6 +358,10 @@ async function diskTarget(repo: Repo, path: string) {
 
     if (i < parts.length - 1 && info.isDirectory()) {
       continue;
+    }
+
+    if (current === path) {
+      rejectOpenWrite(info);
     }
 
     return { path: current, info };
@@ -298,31 +390,58 @@ async function steps(run: (done: (paths: string[]) => void) => Promise<void>) {
 
 export async function stagePaths(
   repo: Repo,
-  paths: string[],
+  expected: Map<string, string>,
   signal: AbortSignal,
 ): Promise<RpcResult<"git.stage">> {
-  const entries = await selectedStatus(repo, paths, signal, { renameOrigins: "none" });
+  const paths = await checkedGitPaths(repo, [...expected.keys()], signal);
+  const disk = new Map<string, BigIntStats | undefined>();
+
+  const releaseTargets = await withPublicationLock(async () => {
+    for (const path of paths) {
+      signal.throwIfAborted();
+      const target = await diskTarget(repo, path);
+
+      disk.set(path, target?.path === path ? target.info : undefined);
+    }
+
+    return reservePublicationTargets(repo.rootPath, paths);
+  }, signal);
+
+  return stageReservedPaths(repo, expected, disk, signal).finally(releaseTargets);
+}
+
+async function stageReservedPaths(
+  repo: Repo,
+  expected: Map<string, string>,
+  disk: Map<string, BigIntStats | undefined>,
+  signal: AbortSignal,
+) {
+  const entries = await readSelectedChanges(repo, [...disk.keys()], "worktree", signal);
   const remove: string[] = [];
   const add: string[] = [];
 
-  for (const path of paths) {
-    const entry = entries.get(path);
+  for (const [path, info] of disk) {
+    const entry = withChangeTokens(entries.get(path)!, info);
 
-    if (!entry || entry.worktreeStatus === ".") {
-      throw new AppError("conflict", `${path} has changed state; refresh`);
+    if (entry.stageToken !== expected.get(path)) {
+      throw changedSelection(path);
     }
 
-    if (entry.conflict && Object.values(entry.types).includes("gitlink")) {
+    if (entry.conflict && hasGitlink(entry)) {
       throw new AppError(
         "unsupported",
         "Resolve submodule conflicts in the submodule repository or terminal",
       );
     }
 
-    const target = await diskTarget(repo, path);
-    const info = target?.path === path ? target.info : undefined;
+    const stageDeletion = !info || (info.isDirectory() && entry.worktreeStatus === "D");
+    const reportedDeletion = entry.types.worktree === "absent";
 
-    if (!info || (info.isDirectory() && entry.worktreeStatus === "D")) {
+    if (stageDeletion !== reportedDeletion) {
+      throw changedSelection(path);
+    }
+
+    if (stageDeletion) {
       remove.push(path);
     } else if (entry.submodule) {
       if (!entry.submodule.commitChanged || !info.isDirectory()) {
@@ -363,22 +482,23 @@ export async function stagePaths(
 
 export async function unstagePaths(
   repo: Repo,
-  paths: string[],
+  expected: Map<string, string>,
   signal: AbortSignal,
 ): Promise<RpcResult<"git.unstage">> {
-  const entries = await selectedStatus(repo, paths, signal, { renameOrigins: "index" });
+  const paths = await checkedGitPaths(repo, [...expected.keys()], signal);
+  const entries = await readSelectedChanges(repo, paths, "staged", signal);
+
+  for (const path of paths) {
+    if (withChangeTokens(entries.get(path)!).unstageToken !== expected.get(path)) {
+      throw changedSelection(path);
+    }
+  }
+
   const head = await leaves(repo, paths, "HEAD", signal);
   const remove: string[] = [];
   const add: string[] = [];
 
   for (const path of paths) {
-    const entry = entries.get(path);
-
-    // Keep unmerged entries eligible so HEAD can replace the index without changing the worktree.
-    if (!entry || [".", "?"].includes(entry.indexStatus)) {
-      throw new AppError("conflict", `${path} has changed state; refresh`);
-    }
-
     if (leaf(head.get(path))) {
       add.push(path);
     } else {
@@ -413,18 +533,19 @@ export async function unstagePaths(
 
 interface DiscardPlan {
   review: GitReview;
+  items: Map<string, DiscardItem>;
   restore: string[];
   remove: string[];
   unlink: string[];
 }
 
 interface DiscardItem {
-  path: string;
   source: Leaf | undefined;
   untracked: boolean;
+  missingIndexVersion: boolean;
   disk:
     | {
-        mode: string;
+        info: BigIntStats;
         contentDigest: Buffer;
       }
     | undefined;
@@ -436,7 +557,7 @@ async function readDiscardDisk(
   blocked: Blockers,
   signal: AbortSignal,
 ): Promise<DiscardItem["disk"]> {
-  const target = await diskTarget(repo, path);
+  const target = await withPublicationLock(() => diskTarget(repo, path), signal);
 
   if (!target) {
     return;
@@ -477,8 +598,6 @@ async function readDiscardDisk(
     return;
   }
 
-  const mode = String(info.mode);
-
   if (info.isFile()) {
     const handle = await open(
       join(repo.rootPath, path),
@@ -502,12 +621,12 @@ async function readDiscardDisk(
       await handle.close();
     }
 
-    return { mode, contentDigest: content.digest() };
+    return { info, contentDigest: content.digest() };
   }
 
   if (info.isSymbolicLink()) {
     return {
-      mode,
+      info,
       contentDigest: createHash("sha256")
         .update(await readlink(join(repo.rootPath, path), { encoding: "buffer" }))
         .digest(),
@@ -523,27 +642,17 @@ async function readDiscardItems(
   scope: DiscardScope,
   signal: AbortSignal,
 ) {
-  const selected = await selectedStatus(repo, requested, signal, {
-    renameOrigins: scope === "all" ? "all" : "none",
-  });
+  const selected = await readSelectedChanges(repo, requested, scope, signal);
 
   const paths = new Set(requested);
   const renamedOrigins = new Set<string>();
 
-  for (const path of requested) {
-    const entry = selected.get(path);
+  for (const { entry } of selected.values()) {
+    const source = renameSource(entry, scope);
 
-    if (!entry || (scope === "worktree" && entry.worktreeStatus === ".")) {
-      throw new AppError("conflict", `${path} has changed state; refresh`);
-    }
-
-    if (
-      scope === "all" &&
-      entry.oldPath &&
-      (indexRenameSource(entry) || entry.worktreeStatus === "R")
-    ) {
-      paths.add(entry.oldPath);
-      renamedOrigins.add(entry.oldPath);
+    if (source) {
+      paths.add(source);
+      renamedOrigins.add(source);
     }
   }
 
@@ -555,19 +664,16 @@ async function readDiscardItems(
   const index = await leaves(repo, ordered, "index", signal);
   const source = scope === "all" ? await leaves(repo, ordered, "HEAD", signal) : index;
   const blocked = new Blockers();
-  const items: DiscardItem[] = [];
+  const items = new Map<string, DiscardItem>();
 
   for (const path of ordered) {
     signal.throwIfAborted();
-    const entry = selected.get(path);
-    const untracked = !!entry && isUntracked(entry) && !renamedOrigins.has(path);
+    const entry = selected.get(path)?.entry;
+    const renameOrigin = renamedOrigins.has(path);
+    const untracked = !!entry && isUntracked(entry) && !renameOrigin;
     const from = untracked ? undefined : source.get(path);
 
-    if (
-      from?.mode === "160000" ||
-      index.get(path)?.mode === "160000" ||
-      Object.values(entry?.types ?? {}).includes("gitlink")
-    ) {
+    if (from?.mode === "160000" || index.get(path)?.mode === "160000" || hasGitlink(entry)) {
       throw new AppError(
         "unsupported",
         "The parent repository cannot discard submodule contents; handle them in the submodule repository",
@@ -581,10 +687,11 @@ async function readDiscardItems(
       );
     }
 
-    items.push({
-      path,
+    // Porcelain reports the missing version even if git add -N left an index placeholder.
+    items.set(path, {
       source: from,
       untracked,
+      missingIndexVersion: renameOrigin || entry?.types.index === "absent",
       disk: await readDiscardDisk(repo, path, blocked, signal),
     });
   }
@@ -592,6 +699,44 @@ async function readDiscardItems(
   blocked.check("Move or delete blocking items in Files first, then review the discard again");
 
   return items;
+}
+
+function removesSameEntry(items: Map<string, DiscardItem>, removed: string[], info: BigIntStats) {
+  // On case-insensitive volumes a rename can appear as a deletion and an addition.
+  // With more than one link, identity alone cannot prove the names alias the same entry.
+  if (info.nlink !== 1n) {
+    return false;
+  }
+
+  return removed.some((path) => {
+    const other = items.get(path)?.disk;
+
+    return other?.info.nlink === 1n && sameObject(info, other.info);
+  });
+}
+
+function checkRestoreDestinations(
+  items: Map<string, DiscardItem>,
+  restore: string[],
+  remove: string[],
+) {
+  const blocked = new Blockers();
+
+  for (const path of restore) {
+    const { missingIndexVersion, disk } = items.get(path)!;
+
+    if (!missingIndexVersion || !disk) {
+      continue;
+    }
+
+    if (!removesSameEntry(items, remove, disk.info)) {
+      blocked.add(path);
+    }
+  }
+
+  blocked.check(
+    "Restoring from HEAD would overwrite local files. If a case-only rename has two rows, select both together. If split across pages, back up both versions before discarding the addition (this deletes the file), then refresh and restore the old name. If a separate file occupies the old path, move it aside or unstage the change to keep it.",
+  );
 }
 
 async function discardPlan(
@@ -602,7 +747,7 @@ async function discardPlan(
 ): Promise<DiscardPlan> {
   const observation = await observeIndex(repo, signal);
   const items = await readDiscardItems(repo, requested, scope, signal);
-  const paths = items.map((item) => item.path);
+  const paths = [...items.keys()];
 
   const hash = createHash("sha256").update(
     JSON.stringify([repo.id, scope, paths, observation.token]),
@@ -614,8 +759,12 @@ async function discardPlan(
   const remove: string[] = [];
   const deleted: string[] = [];
 
-  for (const { path, source, untracked, disk } of items) {
-    hash.update(JSON.stringify([path, source ?? null, disk?.mode ?? null]));
+  for (const [path, { source, untracked, disk }] of items) {
+    if (untracked && !disk) {
+      throw changedSelection(path);
+    }
+
+    hash.update(JSON.stringify([path, source ?? null, disk ? String(disk.info.mode) : null]));
     if (disk) {
       hash.update(disk.contentDigest);
     }
@@ -637,6 +786,7 @@ async function discardPlan(
   }
 
   if (scope === "all") {
+    checkRestoreDestinations(items, restore, remove);
     await checkIndex(repo, restore, remove, signal);
   }
 
@@ -650,7 +800,7 @@ async function discardPlan(
     throw new AppError("limit_exceeded", "Too many paths to confirm; select fewer items");
   }
 
-  return { review, restore, remove, unlink: deleted };
+  return { review, items, restore, remove, unlink: deleted };
 }
 
 export async function reviewDiscard(
@@ -660,6 +810,47 @@ export async function reviewDiscard(
   signal: AbortSignal,
 ) {
   return (await discardPlan(repo, paths, scope, signal)).review;
+}
+
+async function checkDiscardTarget(repo: Repo, path: string, expected: BigIntStats | undefined) {
+  const target = await diskTarget(repo, path);
+
+  if (!target && !expected) {
+    return;
+  }
+
+  if (!expected || target?.path !== path) {
+    throw changedSelection(path);
+  }
+
+  const { info } = target;
+
+  if (!sameObject(info, expected) || info.mode !== expected.mode) {
+    throw changedSelection(path);
+  }
+
+  // Unlinking another selected hard link changes ctime and link count, but not mtime.
+  if (info.size !== expected.size || info.mtimeNs !== expected.mtimeNs) {
+    throw changedSelection(path);
+  }
+}
+
+async function checkDiscardTargets(
+  repo: Repo,
+  items: Map<string, DiscardItem>,
+  { paths, unlinked }: { paths: string[]; unlinked: string[] },
+  signal: AbortSignal,
+) {
+  for (const path of paths) {
+    signal.throwIfAborted();
+    let expected = items.get(path)!.disk?.info;
+
+    if (expected && removesSameEntry(items, unlinked, expected)) {
+      expected = undefined;
+    }
+
+    await checkDiscardTarget(repo, path, expected);
+  }
 }
 
 export async function discard(
@@ -678,16 +869,39 @@ export async function discard(
     throw new AppError("conflict", "Discard scope or content has changed; review again");
   }
 
+  const releaseTargets = await withPublicationLock(async () => {
+    await checkDiscardTargets(repo, plan.items, { paths: plan.review.paths, unlinked: [] }, signal);
+
+    return reservePublicationTargets(repo.rootPath, plan.restore);
+  }, signal);
+
   return steps(async (done) => {
     await forceRemove(repo, plan.remove, signal);
     done(plan.remove);
     for (const path of plan.unlink) {
-      signal.throwIfAborted();
-      await unlink(join(repo.rootPath, path));
+      await withPublicationLock(async () => {
+        await checkDiscardTarget(repo, path, plan.items.get(path)!.disk!.info);
+        signal.throwIfAborted();
+        await unlink(join(repo.rootPath, path));
+      }, signal);
+
       done([path]);
     }
 
     if (plan.restore.length) {
+      if (plan.remove.length || plan.unlink.length) {
+        await withPublicationLock(
+          () =>
+            checkDiscardTargets(
+              repo,
+              plan.items,
+              { paths: plan.restore, unlinked: plan.unlink },
+              signal,
+            ),
+          signal,
+        );
+      }
+
       await gitWrite(
         repo.rootPath,
         [
@@ -704,5 +918,5 @@ export async function discard(
 
       done(plan.restore);
     }
-  });
+  }).finally(releaseTargets);
 }

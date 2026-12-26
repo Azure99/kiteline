@@ -1,10 +1,17 @@
 import type { ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, Circle, Undo2 } from "lucide-react";
-import type { DiscardScope, GitEntry, GitStatus } from "@kiteline/shared/protocol";
+import {
+  isGitChangeOnSide,
+  type DiscardScope,
+  type GitChangeSide,
+  type GitEntry,
+  type GitStatus,
+} from "@kiteline/shared/protocol";
 import { IconButton } from "../components/icon-button";
+import { useRevisionGuard } from "../lib/activation";
 import { discardable, indexActionIcon, RowActions, stageable } from "./change-actions";
-import { defaultIndexPaths, inSide, type ChangeSelection, type ChangeSide } from "./selection";
+import { indexChanges, selectionOf, type ChangeSelection } from "./selection";
 import type { DiffTarget } from "./diff-view";
 import { GitFilePath } from "./view-header";
 import { useGitStatusLabel } from "./status-label";
@@ -33,13 +40,13 @@ export function ChangeSection({
   onTarget,
 }: {
   status: GitStatus;
-  side: ChangeSide;
+  side: GitChangeSide;
   selected: ChangeSelection[];
   target?: DiffTarget;
   disabled: boolean;
-  onSelect: (entry: GitEntry, side: ChangeSide) => void;
+  onSelect: (entry: GitEntry, side: GitChangeSide) => void;
   hasUnsavedDraft: (path: string) => boolean;
-  onIndex: (paths: string[], method: "stage" | "unstage") => void;
+  onIndex: (expectedChanges: Record<string, string>, method: "stage" | "unstage") => void;
   onDiscard: (paths: string[], scope: DiscardScope) => void;
   onFile: (path: string, focusContent?: boolean) => void;
   onTarget: (target: DiffTarget, focusContent?: boolean) => void;
@@ -55,13 +62,16 @@ export function ChangeSection({
     return side === "staged" ? $.git.stagedChanges : $.git.worktreeChanges;
   });
 
-  const entries = status.entries.filter((entry) => inSide(entry, side));
+  const entries = status.entries.filter((entry) => isGitChangeOnSide(entry, side));
 
   const chosen = entries.filter(
     (entry): entry is GitEntry & { path: string } =>
       entry.path !== undefined &&
       selected.some((item) => item.path === entry.path && item.side === side),
   );
+
+  const changes = indexChanges(chosen, side);
+  const selectionGuard = useRevisionGuard(JSON.stringify(changes));
 
   if (side === "conflict" && !entries.length) {
     return null;
@@ -80,6 +90,7 @@ export function ChangeSection({
         {!!chosen.length && (
           <>
             <IconButton
+              {...selectionGuard}
               label={t(($) => {
                 if (side === "staged") {
                   return $.git.unstageSelected;
@@ -90,12 +101,7 @@ export function ChangeSection({
               disabled={
                 disabled || (side !== "staged" && chosen.some((entry) => !stageable(entry)))
               }
-              onClick={() =>
-                onIndex(
-                  chosen.flatMap((entry) => defaultIndexPaths(entry, side)),
-                  side === "staged" ? "unstage" : "stage",
-                )
-              }
+              onClick={() => onIndex(changes, side === "staged" ? "unstage" : "stage")}
             >
               {indexActionIcon(side)}
             </IconButton>
@@ -150,7 +156,7 @@ export function ChangeSection({
               label,
               stateLabel,
               description,
-              missing && t(($) => $.git.missingDiskFile),
+              missing && t(($) => $.git.missingWorktreeVersion),
               unsaved && t(($) => $.git.unsavedDraft),
             ]
               .filter(Boolean)
@@ -199,7 +205,7 @@ export function ChangeSection({
 
         return (
           <div
-            key={`path:${entry.path}`}
+            key={selectionOf(entry, side).signature}
             className={`group flex min-h-8 items-center gap-1 border-b border-border px-2 max-desk:min-h-11 ${target?.path === entry.path && (target.side === side || side === "conflict") ? "bg-primary-soft" : ""}`}
           >
             <label className="flex min-h-8 items-center justify-center max-desk:min-h-11 max-desk:min-w-11">

@@ -1,23 +1,24 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, open } from "node:fs/promises";
+import { lstat, open, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import {
-  AppError,
-  asError,
-  type GitOperation,
-  type HeadIdentity,
-  type Repo,
-} from "@kiteline/shared/protocol";
-import { gitRead, gitProgressError, gitWrite, readAfterWrite } from "./process.js";
-import { commandLine } from "./format.js";
-import { observeIndex } from "./observe.js";
+import { AppError, asError, type GitOperation, type Repo } from "@kiteline/shared/protocol";
+import { gitRead } from "./process.js";
+import { commandLine, utf8 } from "./format.js";
+import type { observeIndex } from "./observe.js";
 
-interface OperationState {
-  kind: GitOperation["kind"];
-  tokenFiles: string[];
-  continueBlock?: string;
-}
+type IndexObservation = Awaited<ReturnType<typeof observeIndex>>;
+
+const operationRefs = [
+  "CHERRY_PICK_HEAD",
+  "REVERT_HEAD",
+  "REBASE_HEAD",
+  "ORIG_HEAD",
+  "MERGE_AUTOSTASH",
+] as const;
+
+const stepLineBytes = 64 * 1024;
+const commentPrefixBytes = 4096;
 
 async function readStateInfo(gitDir: string, name: string, signal: AbortSignal) {
   signal.throwIfAborted();
@@ -30,7 +31,12 @@ async function readStateInfo(gitDir: string, name: string, signal: AbortSignal) 
   }
 }
 
-async function readMarkerDigest(gitDir: string, name: string, signal: AbortSignal) {
+async function readMarkerDigest(
+  gitDir: string,
+  name: string,
+  signal: AbortSignal,
+  onData?: (bytes: Buffer) => void,
+) {
   const metadata = await readStateInfo(gitDir, name, signal);
 
   if (!metadata) {
@@ -56,10 +62,18 @@ async function readMarkerDigest(gitDir: string, name: string, signal: AbortSigna
 
     try {
       for await (const chunk of stream) {
-        digest.update(chunk as Buffer);
+        signal.throwIfAborted();
+        const bytes = chunk as Buffer;
+
+        digest.update(bytes);
+        onData?.(bytes);
       }
 
       return digest.digest("hex");
+    } catch (error) {
+      // A file stream reports AbortError even when the request timed out.
+      signal.throwIfAborted();
+      throw error;
     } finally {
       stream.destroy();
     }
@@ -68,23 +82,58 @@ async function readMarkerDigest(gitDir: string, name: string, signal: AbortSigna
   }
 }
 
-async function readSteps(gitDir: string, name: string, comment: string, signal: AbortSignal) {
-  const metadata = await readStateInfo(gitDir, name, signal);
-  const commands = new Set<string>();
-
-  if (!metadata) {
-    return commands;
-  }
-
-  if (!metadata.isFile()) {
-    throw new AppError("io_error", `${name} is not a regular step file`);
-  }
-
-  const file = await open(
-    join(gitDir, name),
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+async function readReftableRoots(repo: Repo, signal: AbortSignal) {
+  // A short rev-parse lookup can resolve a branch named CHERRY_PICK_HEAD after --quit.
+  const result = await gitRead(
+    repo.rootPath,
+    ["for-each-ref", "--include-root-refs", "--format=%(refname) %(objectname)", ...operationRefs],
+    signal,
   );
 
+  const roots = new Map<string, string>();
+
+  for (const line of commandLine(result.bytes).split("\n")) {
+    const [name, oid] = line.split(" ");
+
+    if (name && oid) {
+      roots.set(name, oid);
+    }
+  }
+
+  return roots;
+}
+
+export async function readCommitState(
+  repo: Repo,
+  observation: IndexObservation,
+  signal: AbortSignal,
+) {
+  const roots = observation.reftable ? await readReftableRoots(repo, signal) : undefined;
+
+  async function readRoot(name: (typeof operationRefs)[number]) {
+    return roots ? roots.get(name) : readMarkerDigest(repo.gitDir, name, signal);
+  }
+
+  // A merge or cherry-pick inside a rebase can still set the parents or author of git commit.
+  const mergeHead = await readMarkerDigest(repo.gitDir, "MERGE_HEAD", signal);
+  const cherryPickHead = await readRoot("CHERRY_PICK_HEAD");
+  let indexToken = observation.token;
+
+  if (mergeHead || cherryPickHead) {
+    const mergeMode = mergeHead
+      ? await readMarkerDigest(repo.gitDir, "MERGE_MODE", signal)
+      : undefined;
+
+    indexToken = createHash("sha256")
+      .update(JSON.stringify({ indexToken, mergeHead, mergeMode, cherryPickHead }))
+      .digest("hex");
+  }
+
+  return { indexToken, mergeHead, cherryPickHead, readRoot };
+}
+
+async function readSteps(gitDir: string, name: string, comment: string, signal: AbortSignal) {
+  const commandKinds = new Set<string>();
   let pending: Buffer = Buffer.alloc(0);
 
   function line(bytes: Buffer) {
@@ -99,266 +148,252 @@ async function readSteps(gitDir: string, name: string, comment: string, signal: 
 
     const word = value.split(/[ \t]/, 1)[0]!;
 
-    commands.add(["pick", "p", "revert"].includes(word) ? word : "other");
+    commandKinds.add(["pick", "p", "revert"].includes(word) ? word : "other");
   }
 
-  try {
-    if (!(await file.stat()).isFile()) {
-      throw new AppError("io_error", `${name} is not a regular step file`);
-    }
+  const digest = await readMarkerDigest(gitDir, name, signal, (bytes) => {
+    let start = 0;
 
-    const stream = file.createReadStream({ signal });
+    while (start < bytes.length) {
+      const end = bytes.indexOf(10, start);
+      const part = bytes.subarray(start, end < 0 ? bytes.length : end);
 
-    try {
-      for await (const chunk of stream) {
-        signal.throwIfAborted();
-        const bytes = chunk as Buffer;
-        let start = 0;
-
-        while (start < bytes.length) {
-          const end = bytes.indexOf(10, start);
-          const part = bytes.subarray(start, end < 0 ? bytes.length : end);
-
-          if (pending.length + part.length > 64 * 1024) {
-            throw new AppError(
-              "limit_exceeded",
-              `${name} contains a line exceeding the state read size limit`,
-            );
-          }
-
-          pending = pending.length ? Buffer.concat([pending, part]) : part;
-          if (end < 0) {
-            break;
-          }
-
-          line(pending);
-          pending = Buffer.alloc(0);
-          start = end + 1;
-        }
+      if (pending.length + part.length > stepLineBytes) {
+        throw new AppError(
+          "limit_exceeded",
+          `${name} contains a line exceeding the state read size limit`,
+        );
       }
 
-      if (pending.length) {
-        line(pending);
+      pending = pending.length ? Buffer.concat([pending, part]) : part;
+      if (end < 0) {
+        break;
       }
-    } finally {
-      stream.destroy();
+
+      line(pending);
+      pending = Buffer.alloc(0);
+      start = end + 1;
     }
-  } finally {
-    await file.close();
+  });
+
+  if (pending.length) {
+    line(pending);
   }
 
-  return commands;
+  return { commandKinds, digest };
 }
 
-async function readOperationState(
-  repo: Repo,
-  signal: AbortSignal,
-): Promise<OperationState | undefined> {
-  const mergeRebase = await readStateInfo(repo.gitDir, "rebase-merge", signal);
-  const applyRebase = await readStateInfo(repo.gitDir, "rebase-apply", signal);
-  const sequence = await readStateInfo(repo.gitDir, "sequencer", signal);
-  const merge = await readStateInfo(repo.gitDir, "MERGE_HEAD", signal);
-  const cherry = await readStateInfo(repo.gitDir, "CHERRY_PICK_HEAD", signal);
-  const revert = await readStateInfo(repo.gitDir, "REVERT_HEAD", signal);
+async function readCommentPrefix(repo: Repo, signal: AbortSignal) {
+  try {
+    const result = await gitRead(repo.rootPath, ["stripspace", "--comment-lines"], signal, {
+      input: "\n",
+      maxBytes: commentPrefixBytes,
+    });
 
-  if (mergeRebase) {
-    if (!mergeRebase.isDirectory()) {
-      throw new AppError("io_error", "rebase-merge state is unreadable");
+    return commandLine(result.bytes);
+  } catch {
+    signal.throwIfAborted();
+
+    return "";
+  }
+}
+
+async function readOperationDirectory(repo: Repo, signal: AbortSignal) {
+  for (const directory of ["rebase-merge", "rebase-apply", "sequencer"]) {
+    const info = await readStateInfo(repo.gitDir, directory, signal);
+
+    if (!info) {
+      continue;
     }
 
-    // core.commentChar may change the prefix; without it the todo steps cannot be classified.
-    let comment = "";
-
-    try {
-      comment = commandLine(
-        (
-          await gitRead(repo.rootPath, ["stripspace", "--comment-lines"], signal, {
-            input: "\n",
-            maxBytes: 4096,
-          })
-        ).bytes,
-      );
-    } catch {
-      signal.throwIfAborted();
+    if (!info.isDirectory()) {
+      throw new AppError("io_error", `${directory} state is unreadable`);
     }
 
-    const commands = new Set([
-      ...(await readSteps(repo.gitDir, "rebase-merge/git-rebase-todo", comment, signal)),
-      ...(await readSteps(repo.gitDir, "rebase-merge/done", comment, signal)),
-    ]);
+    const entries = await readdir(join(repo.gitDir, directory), { encoding: "buffer" });
+    const names = entries.map(utf8).sort();
+    const comment = directory === "rebase-merge" ? await readCommentPrefix(repo, signal) : "#";
+    const commandKinds: string[] = [];
+    const hash = createHash("sha256");
+
+    // A replacement can differ only in the next numbered patch, even at the same HEAD and index.
+    for (const entry of names) {
+      const name = `${directory}/${entry}`;
+      let digest: string | undefined;
+
+      if (["rebase-merge/git-rebase-todo", "rebase-merge/done", "sequencer/todo"].includes(name)) {
+        const steps = await readSteps(repo.gitDir, name, comment, signal);
+
+        digest = steps.digest;
+        commandKinds.push(...steps.commandKinds);
+      } else {
+        digest = await readMarkerDigest(repo.gitDir, name, signal);
+      }
+
+      if (!digest) {
+        throw new AppError("io_error", `${name} disappeared while reading the Git operation`);
+      }
+
+      hash.update(JSON.stringify([name, digest]));
+    }
 
     let continueBlock: string | undefined;
 
-    if (!comment) {
-      continueBlock = "Cannot determine the Git comment prefix; continue in the terminal";
-    } else if ([...commands].some((word) => word !== "pick" && word !== "p")) {
-      continueBlock = "This rebase contains special steps; continue in the terminal";
+    if (directory === "rebase-merge") {
+      if (!comment) {
+        continueBlock = "Cannot determine the Git comment prefix; continue in the terminal";
+      } else if (commandKinds.some((word) => word !== "pick" && word !== "p")) {
+        continueBlock = "This rebase contains special steps; continue in the terminal";
+      }
     }
 
-    return { kind: "rebase", tokenFiles: ["rebase-merge/onto", "REBASE_HEAD"], continueBlock };
+    return { directory, names, commandKinds, continueBlock, digest: hash.digest("hex") };
   }
 
-  if (applyRebase) {
-    if (!applyRebase.isDirectory()) {
-      throw new AppError("io_error", "rebase-apply state is unreadable");
-    }
-
-    const applying = await readStateInfo(repo.gitDir, "rebase-apply/applying", signal);
-    const rebasing = await readStateInfo(repo.gitDir, "rebase-apply/rebasing", signal);
-
-    if ((applying && !applying.isFile()) || (rebasing && !rebasing.isFile())) {
-      throw new AppError("io_error", "rebase-apply marker is not a regular state file");
-    }
-
-    if (applying) {
-      return { kind: "am", tokenFiles: ["rebase-apply/patch"] };
-    }
-
-    if (rebasing) {
-      return { kind: "rebase", tokenFiles: ["rebase-apply/onto", "rebase-apply/original-commit"] };
-    }
-
-    return { kind: "unknown", tokenFiles: [] };
-  }
-
-  if (cherry !== undefined || revert !== undefined || sequence) {
-    if (sequence && !sequence.isDirectory()) {
-      throw new AppError("io_error", "sequencer state is unreadable");
-    }
-
-    const commands = await readSteps(repo.gitDir, "sequencer/todo", "#", signal);
-
-    if (cherry !== undefined) {
-      return { kind: "cherry-pick", tokenFiles: ["CHERRY_PICK_HEAD"] };
-    }
-
-    if (revert !== undefined) {
-      return { kind: "revert", tokenFiles: ["REVERT_HEAD"] };
-    }
-
-    let kind: GitOperation["kind"] = "unknown";
-
-    if (commands.size === 1 && commands.has("pick")) {
-      kind = "cherry-pick";
-    } else if (commands.size === 1 && commands.has("revert")) {
-      kind = "revert";
-    }
-
-    return { kind, tokenFiles: ["sequencer/todo"] };
-  }
-
-  if (merge !== undefined) {
-    return { kind: "merge", tokenFiles: ["MERGE_HEAD"] };
-  }
+  return { directory: undefined };
 }
 
-export async function readOperation(
-  repo: Repo,
-  head: HeadIdentity,
-  hasConflicts: boolean,
-  signal: AbortSignal,
-): Promise<GitOperation | undefined> {
-  try {
-    const state = await readOperationState(repo, signal);
+function readMergeMessage(repo: Repo, signal: AbortSignal) {
+  return readMarkerDigest(repo.gitDir, "MERGE_MSG", signal);
+}
 
-    if (!state) {
-      return;
+export async function readOperationPlan(repo: Repo, signal: AbortSignal) {
+  const plan = await readOperationDirectory(repo, signal);
+  const mergeMessage = await readMergeMessage(repo, signal);
+
+  return { ...plan, mergeMessage };
+}
+
+export type OperationPlan = Awaited<ReturnType<typeof readOperationPlan>>;
+
+async function readOperationState(
+  repo: Repo,
+  commit: Awaited<ReturnType<typeof readCommitState>>,
+  signal: AbortSignal,
+  scannedPlan?: OperationPlan,
+) {
+  const plan = scannedPlan ?? (await readOperationDirectory(repo, signal));
+  const revertHead = await commit.readRoot("REVERT_HEAD");
+  let kind: GitOperation["kind"] = "unknown";
+
+  if (plan.directory === "rebase-merge") {
+    kind = "rebase";
+  } else if (plan.directory === "rebase-apply") {
+    if (plan.names.includes("applying")) {
+      kind = "am";
+    } else if (plan.names.includes("rebasing")) {
+      kind = "rebase";
+    }
+  } else if (commit.cherryPickHead) {
+    kind = "cherry-pick";
+  } else if (revertHead) {
+    kind = "revert";
+  } else if (plan.directory === "sequencer") {
+    if (plan.commandKinds.length === 1) {
+      const [command] = plan.commandKinds;
+
+      if (command === "pick") {
+        kind = "cherry-pick";
+      } else if (command === "revert") {
+        kind = "revert";
+      }
+    }
+  } else if (commit.mergeHead) {
+    kind = "merge";
+  } else {
+    return;
+  }
+
+  const mergeMessage = scannedPlan
+    ? scannedPlan.mergeMessage
+    : await readMergeMessage(repo, signal);
+
+  const mergeAutostash = commit.mergeHead ? await commit.readRoot("MERGE_AUTOSTASH") : undefined;
+  const rebaseHead = kind === "rebase" ? await commit.readRoot("REBASE_HEAD") : undefined;
+  const originalHead = kind === "am" ? await commit.readRoot("ORIG_HEAD") : undefined;
+
+  const token = createHash("sha256")
+    .update(commit.indexToken)
+    .update(
+      JSON.stringify({
+        kind,
+        plan: plan.digest,
+        revertHead,
+        mergeMessage,
+        mergeAutostash,
+        rebaseHead,
+        originalHead,
+      }),
+    )
+    .digest("hex");
+
+  return { kind, token, continueBlock: plan.continueBlock };
+}
+
+export async function readGitWriteState(
+  repo: Repo,
+  observation: IndexObservation,
+  signal: AbortSignal,
+  planBeforeWrite?: OperationPlan,
+): Promise<{ operation?: GitOperation; indexToken?: string }> {
+  let indexToken: string | undefined;
+
+  try {
+    const commit = await readCommitState(repo, observation, signal);
+
+    if (!observation.hasConflicts) {
+      indexToken = observation.hasStagedChanges ? commit.indexToken : observation.token;
     }
 
-    const hash = createHash("sha256").update(JSON.stringify([repo.id, head]));
+    const state = await readOperationState(repo, commit, signal, planBeforeWrite);
 
-    for (const name of state.tokenFiles) {
-      const digest = await readMarkerDigest(repo.gitDir, name, signal);
-
-      if (digest !== undefined) {
-        hash.update(JSON.stringify([name, digest]));
-      }
+    if (!state) {
+      return { indexToken };
     }
 
     if (state.kind === "unknown") {
       return {
-        kind: "unknown",
-        canContinue: false,
-        canAbort: false,
-        reason: "Cannot identify the current Git operation; handle it in the terminal",
+        indexToken,
+        operation: {
+          kind: "unknown",
+          canContinue: false,
+          canAbort: false,
+          reason: "Cannot identify the current Git operation; handle it in the terminal",
+        },
       };
     }
 
-    hash.update(JSON.stringify(state.kind));
-    const blockedByConflicts = !state.continueBlock && hasConflicts;
+    const blockedByConflicts = !state.continueBlock && observation.hasConflicts;
 
     const reason =
       state.continueBlock ??
       (blockedByConflicts ? "Resolve and stage conflicting files first" : undefined);
 
     return {
-      kind: state.kind,
-      token: hash.digest("hex"),
-      canContinue: !reason,
-      canAbort: true,
-      ...(reason ? { reason } : {}),
-      ...(blockedByConflicts ? ({ blocked: "conflicts" } as const) : {}),
+      indexToken,
+      operation: {
+        kind: state.kind,
+        token: state.token,
+        canContinue: !reason,
+        canAbort: true,
+        ...(reason ? { reason } : {}),
+        ...(blockedByConflicts ? ({ blocked: "conflicts" } as const) : {}),
+      },
     };
   } catch (error) {
     signal.throwIfAborted();
-
-    return {
-      kind: "unknown",
-      canContinue: false,
-      canAbort: false,
-      reason: `Cannot read the Git operation: ${asError(error).message}`,
-    };
-  }
-}
-
-async function currentOperation(repo: Repo, signal: AbortSignal) {
-  const { head, hasConflicts } = await observeIndex(repo, signal);
-
-  return { head, operation: await readOperation(repo, head, hasConflicts, signal) };
-}
-
-export async function finishOperation(
-  repo: Repo,
-  kind: string,
-  token: string,
-  action: "continue" | "abort",
-  signal: AbortSignal,
-) {
-  const current = await currentOperation(repo, signal);
-  const operation = current.operation;
-
-  if (!operation?.token || operation.kind !== kind || operation.token !== token) {
-    throw new AppError("conflict", "Git operation has changed; refresh and confirm again");
-  }
-
-  if (!(action === "continue" ? operation.canContinue : operation.canAbort)) {
-    throw new AppError("conflict", operation.reason ?? "Current operation does not apply");
-  }
-
-  let result;
-
-  try {
-    result = await gitWrite(repo.rootPath, [kind, `--${action}`], signal, {
-      env: { GIT_EDITOR: "true" },
-    });
-  } catch (error) {
-    const after = await currentOperation(repo, signal).catch(() => undefined);
-
-    if (!after) {
+    if (planBeforeWrite) {
       throw error;
     }
 
-    const moved =
-      JSON.stringify(after.head) !== JSON.stringify(current.head) ||
-      after.operation?.token !== operation.token;
-
-    throw gitProgressError(error, moved, {
-      headOid: after.head.oid,
-      operationAfter: after.operation,
-    });
+    return {
+      indexToken,
+      operation: {
+        kind: "unknown",
+        canContinue: false,
+        canAbort: false,
+        reason: `Cannot read the Git operation: ${asError(error).message}`,
+      },
+    };
   }
-
-  const after = await readAfterWrite(result, () => currentOperation(repo, signal));
-
-  return { headOid: after.head.oid, operationAfter: after.operation, ...result };
 }

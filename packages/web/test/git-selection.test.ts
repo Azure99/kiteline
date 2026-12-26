@@ -1,8 +1,7 @@
 import { expect, test } from "vitest";
-import type { GitEntry, GitStatus } from "@kiteline/shared/protocol";
+import { isGitChangeOnSide, type GitEntry, type GitStatus } from "@kiteline/shared/protocol";
 import {
-  defaultIndexPaths,
-  inSide,
+  indexChanges,
   reconcileSelection,
   selectionOf,
   withoutSelection,
@@ -14,6 +13,8 @@ const entry: GitEntry = {
   types: { head: "file", index: "file", worktree: "file" },
   indexStatus: "R",
   worktreeStatus: "M",
+  stageToken: "worktree",
+  unstageToken: "rename",
   conflict: false,
 };
 
@@ -52,23 +53,23 @@ test("same-branch commits preserve a remaining worktree selection but remove sta
   expect(reconcileSelection([worktree], initial, { ...after, offset: 500 })).toEqual([]);
 });
 
-test("an unchanged list token does not preserve selection when an untracked file becomes a link", () => {
-  const item: GitEntry = {
-    path: "item",
-    types: { worktree: "file" },
-    indexStatus: "?",
-    worktreeStatus: "?",
-    conflict: false,
-  };
-
-  const first = { ...initial, entries: [item] };
+test("restaging part of a selection clears both sides of that file only", () => {
+  const file = { ...entry, path: "refund.json", indexStatus: "M", oldPath: undefined };
+  const other = { ...file, path: "terms.md", stageToken: "terms" };
+  const retained = selectionOf(other, "worktree");
+  const selected = [selectionOf(file, "worktree"), selectionOf(file, "staged"), retained];
+  const replaced = { ...file, stageToken: "changed-base", unstageToken: "new-draft" };
 
   expect(
-    reconcileSelection([selectionOf(item, "worktree")], first, {
-      ...first,
-      entries: [{ ...item, types: { worktree: "symlink" } }],
-    }),
-  ).toEqual([]);
+    reconcileSelection(
+      selected,
+      { ...initial, entries: [file, other] },
+      {
+        ...initial,
+        entries: [replaced, other],
+      },
+    ),
+  ).toEqual([retained]);
 });
 
 test("reading or changing files inside a submodule does not clear its staged pointer selection", () => {
@@ -77,6 +78,7 @@ test("reading or changing files inside a submodule does not clear its staged poi
     types: { head: "gitlink", index: "gitlink", worktree: "gitlink" },
     indexStatus: "M",
     worktreeStatus: ".",
+    unstageToken: "staged-pointer",
     conflict: false,
     submodule: { commitChanged: false, trackedDirty: false, untrackedDirty: false },
   };
@@ -97,7 +99,7 @@ test("reading or changing files inside a submodule does not clear its staged poi
 test("successful consumption removes only the captured path, side and signature", () => {
   const worktree = selectionOf(entry, "worktree");
   const staged = selectionOf(entry, "staged");
-  const changed = selectionOf({ ...entry, worktreeStatus: "D" }, "worktree");
+  const changed = selectionOf({ ...entry, stageToken: "restaged" }, "worktree");
   const unrelated = selectionOf({ ...entry, path: "another" }, "worktree");
 
   expect(withoutSelection([worktree, staged, changed, unrelated], [worktree])).toEqual([
@@ -110,22 +112,23 @@ test("successful consumption removes only the captured path, side and signature"
 test("default index paths include both rename ends only on the staged side", () => {
   const renamed = { ...entry, path: "new" };
 
-  expect(defaultIndexPaths(renamed, "staged")).toEqual(["new", "old"]);
-  expect(defaultIndexPaths(renamed, "worktree")).toEqual(["new"]);
-  expect(defaultIndexPaths({ ...renamed, conflict: true }, "conflict")).toEqual(["new"]);
-  expect(defaultIndexPaths({ ...renamed, indexStatus: "C" }, "staged")).toEqual(["new"]);
-  expect(defaultIndexPaths({ ...renamed, oldPath: undefined }, "staged")).toEqual(["new"]);
+  expect(indexChanges([renamed], "staged")).toEqual({ new: "rename", old: "rename" });
+  expect(indexChanges([renamed], "worktree")).toEqual({ new: "worktree" });
+  expect(indexChanges([{ ...renamed, conflict: true }], "conflict")).toEqual({ new: "worktree" });
+  expect(indexChanges([{ ...renamed, indexStatus: "C" }], "staged")).toEqual({ new: "rename" });
+  expect(indexChanges([{ ...renamed, oldPath: undefined }], "staged")).toEqual({ new: "rename" });
 });
 
 test("intent-to-add stays in worktree and conflicts stay outside the ordinary change sections", () => {
   const intent = { ...entry, indexStatus: ".", worktreeStatus: "A", oldPath: undefined };
 
-  expect(inSide(intent, "worktree")).toBe(true);
-  expect(inSide(intent, "staged")).toBe(false);
-  expect(inSide(intent, "conflict")).toBe(false);
+  expect(isGitChangeOnSide(intent, "worktree")).toBe(true);
+  expect(isGitChangeOnSide(intent, "staged")).toBe(false);
+  expect(isGitChangeOnSide(intent, "conflict")).toBe(false);
+
   const conflict = { ...entry, indexStatus: "U", worktreeStatus: "U", conflict: true };
 
-  expect(inSide(conflict, "conflict")).toBe(true);
-  expect(inSide(conflict, "staged")).toBe(false);
-  expect(inSide(conflict, "worktree")).toBe(false);
+  expect(isGitChangeOnSide(conflict, "conflict")).toBe(true);
+  expect(isGitChangeOnSide(conflict, "staged")).toBe(false);
+  expect(isGitChangeOnSide(conflict, "worktree")).toBe(false);
 });
