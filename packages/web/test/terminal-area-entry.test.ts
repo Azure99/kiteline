@@ -5,7 +5,6 @@ import type { Device, Session } from "@kiteline/shared/protocol";
 import { browserConnection, type BrowserConnectionSnapshot } from "../src/lib/browser-connection";
 import { AgentReleaseNotice, DeviceOfflineNotice } from "../src/devices/agent-release-notice";
 import type { DeviceSessions } from "../src/devices/workspace-status";
-import { TerminalActivations } from "../src/terminal/terminal-activation";
 import { TerminalArea } from "../src/terminal/terminal-area";
 import { setLanguagePreference } from "../src/i18n";
 
@@ -65,10 +64,9 @@ function terminalEntryProps(sessions: DeviceSessions): ComponentProps<typeof Ter
     workspace: { id: "workspace", name: "Workspace", path: "/workspace" },
     visible: true,
     onLayout: ignore,
-    onActivateTerminal: ignore,
+    onReportInput: ignore,
     terminalView: {
       request: undefined,
-      activations: new TerminalActivations(),
       requestView: ignore,
       clearRequest: ignore,
       discardRequest: ignore,

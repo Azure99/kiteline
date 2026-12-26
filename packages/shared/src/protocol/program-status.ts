@@ -3,6 +3,7 @@ import { terminalNoticeTitleBytes, terminalNoticeBodyBytes } from "./terminal-no
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
+export const programStatusRecordLimit = 256;
 export const programStates = ["idle", "working", "done", "blocked", "error"] as const;
 
 export type ProgramState = (typeof programStates)[number];
@@ -20,6 +21,7 @@ export type ProgramStatusReport = ProgramStatusRecord | { id: string; state: "cl
 export interface ProgramStatusSummary {
   states: ProgramState[];
   records: number;
+  rootState?: ProgramState;
 }
 
 function decodeText(value: string, decodedLimit: number): string | undefined {
@@ -223,7 +225,7 @@ export class ProgramStatusStore {
 
     if (appeared) {
       this.records.delete(report.id);
-      if (this.records.size >= 256) {
+      if (this.records.size >= programStatusRecordLimit) {
         this.records.delete(this.records.keys().next().value!);
       }
     }
@@ -259,5 +261,9 @@ export function summarizeProgramStatus(records: ProgramStatusRecord[]): ProgramS
     }
   }
 
-  return { states: appeared, records: records.length };
+  return {
+    states: appeared,
+    records: records.length,
+    rootState: records.find((record) => record.id === "")?.state,
+  };
 }

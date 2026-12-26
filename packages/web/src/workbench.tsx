@@ -44,7 +44,6 @@ import {
 } from "@kiteline/shared/protocol";
 import type { LoginSession } from "./auth";
 import { apiError, errorMessage, post } from "./lib/api";
-import { responseNotice } from "./lib/read-failure";
 import { emit } from "./lib/events";
 import { ErrorDetails } from "./components/error-notice";
 import {
@@ -104,11 +103,7 @@ import { ReleaseNotice } from "./components/release-notice";
 import { AgentReleaseNotice } from "./devices/agent-release-notice";
 import { CliDialog, type CliAttachTarget } from "./cli/cli-dialog";
 import { useTerminalFocus } from "./terminal/use-terminal-focus";
-import {
-  closeActivatedNotification,
-  useNotificationTarget,
-  useSystemNotifications,
-} from "./terminal/system-notifications";
+import { useNotificationTarget, useSystemNotifications } from "./terminal/system-notifications";
 import {
   setBrowserNotificationsEnabled,
   useBrowserNotificationPreference,
@@ -495,6 +490,8 @@ function SignedInWorkbench({
   }>();
 
   const [reports, setReports] = useState(new Map<string, ReceivedReport>());
+  const [expanded, setExpanded] = useState(new Map<string, string>());
+  const clearing = useRef(new WeakSet<ReceivedReport>());
 
   useEffect(function watchTerminalReports() {
     const receiveTerminalReports = (event: WindowEventMap["kiteline:event"]) => {
@@ -509,6 +506,14 @@ function SignedInWorkbench({
       }
 
       if (message.type === "notice.cleared") {
+        setExpanded((current) => {
+          const next = new Map(current);
+
+          next.delete(reportKey(message));
+
+          return next;
+        });
+
         setReports((previous) => {
           const key = reportKey(message);
 
@@ -555,36 +560,34 @@ function SignedInWorkbench({
     }
   }
 
-  const activateTerminal = useCallback(
-    (deviceId: string, workspaceId: string, sessionId: string, operation = false) => {
-      if (document.hidden) {
-        return;
-      }
+  function expandReport(report: ReceivedReport): void {
+    setExpanded((current) => new Map(current).set(reportKey(report), report.noticeId));
+  }
 
-      const target = { deviceId, workspaceId, sessionId };
-      const noticeId = reports.get(reportKey(target))?.noticeId;
+  function handleReport(report: ReceivedReport): void {
+    if (clearing.current.has(report)) {
+      return;
+    }
 
-      if (!terminalView.activations.claim(target, noticeId, operation)) {
-        return;
-      }
+    clearing.current.add(report);
+    const { deviceId, workspaceId, sessionId, noticeId } = report;
 
-      void post(`/api/devices/${encodeURIComponent(deviceId)}/notices/activate`, {
-        workspaceId,
-        sessionId,
-      })
-        .then(() => closeActivatedNotification(target))
-        .catch((cause: unknown) => {
-          const notice = responseNotice(cause);
+    void post(`/api/devices/${encodeURIComponent(deviceId)}/notices/activate`, {
+      workspaceId,
+      sessionId,
+      noticeId,
+    }).catch((cause: unknown) => {
+      clearing.current.delete(report);
+      setError({ cause });
+    });
+  }
 
-          if (notice === undefined) {
-            terminalView.activations.retry(target);
-          } else {
-            setError({ cause: notice });
-          }
-        });
-    },
-    [terminalView.activations, reports, setError],
-  );
+  // Pending compose replies use the report and the expanded IDs from the time of submission.
+  function handleAfterInput(report: ReceivedReport): void {
+    if (expanded.get(reportKey(report)) === report.noticeId) {
+      handleReport(report);
+    }
+  }
 
   const deviceSessions = useDeviceSessions(devices);
   const statuses = workspaceStatuses(devices, deviceSessions, navigationReports);
@@ -710,6 +713,7 @@ function SignedInWorkbench({
     sessionListErrors,
     statuses,
     onOpenTerminal: openTerminal,
+    reportActions: { expand: expandReport, handle: handleReport },
     devices,
     drafts,
     actions: deviceActions,
@@ -841,7 +845,7 @@ function SignedInWorkbench({
             memory={memories.forTarget({ deviceId: device.id, workspaceId: workspace.id })}
             onLayout={memories.saveTerminalLayout}
             onOpenWorkspace={openWorkspace}
-            onActivateTerminal={activateTerminal}
+            onReportInput={handleAfterInput}
             terminalView={terminalView}
             focusMode={terminalFocus}
             reports={navigationReports}

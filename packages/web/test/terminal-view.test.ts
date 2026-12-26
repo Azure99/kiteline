@@ -5,7 +5,6 @@ import {
   updateWorkspaceQuery,
   workspacePath,
 } from "../src/lib/navigation";
-import { TerminalActivations } from "../src/terminal/terminal-activation";
 import {
   initialTerminalView,
   watchTerminalViews,
@@ -40,13 +39,11 @@ function browser() {
   });
 
   let request: TerminalViewRequest | undefined;
-  const activations = new TerminalActivations();
-  const stop = watchTerminalViews((change) => (request = change(request)), activations);
+  const stop = watchTerminalViews((change) => (request = change(request)));
 
   return {
     window,
     document,
-    activations,
     stop,
     get request() {
       return request;
@@ -104,17 +101,15 @@ test("navigation preserves matching request identity and discards each mismatche
   page.stop();
 });
 
-test("hiding drops pending requests and activation marks, but later hidden requests survive return", () => {
+test("hiding drops pending requests, but later hidden requests survive return", () => {
   const page = browser();
   const terminal = { ...target, sessionId: "x" };
   const pending = { ...terminal, tool: "terminal" as const };
 
-  page.activations.claim(terminal, "a", false);
   page.request = pending;
   page.document.hidden = true;
   page.document.dispatchEvent(new Event("visibilitychange"));
   expect(page.request).toBeUndefined();
-  expect(page.activations.claim(terminal, "a", true)).toBe(true);
   page.request = pending;
   page.document.hidden = false;
   page.document.dispatchEvent(new Event("visibilitychange"));

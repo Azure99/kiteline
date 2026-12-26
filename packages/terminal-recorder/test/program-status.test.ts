@@ -27,6 +27,7 @@ test("reports replace whole records, resolve ancestor app and clear path subtree
   expect(store.summary()).toEqual({
     states: ["working", "done", "blocked", "idle"],
     records: 4,
+    rootState: "idle",
   });
 
   const child = store.snapshot().find((record) => record.id === "worker")!;
@@ -145,6 +146,7 @@ test.each([
       expect(target.programStatus.summary()).toEqual({
         states: [child, root],
         records: 2,
+        rootState: root,
       });
 
       const snapshot = await target.observe({});

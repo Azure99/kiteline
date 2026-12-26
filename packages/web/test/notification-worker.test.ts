@@ -9,7 +9,13 @@ const source = readFileSync(
   "utf8",
 );
 
-const report = { deviceId: "d/1", workspaceId: "w 1", sessionId: "s/1", receivedAt: 1 };
+const report = {
+  deviceId: "d/1",
+  workspaceId: "w 1",
+  sessionId: "s/1",
+  noticeId: "approval",
+  receivedAt: 1,
+};
 
 type Report = typeof report;
 
@@ -254,6 +260,20 @@ test("clear closes only its full terminal target and clear-all closes every card
   ]);
 
   await service.send({ type: "clear-all" });
+  expect(service.reports()).toEqual([]);
+});
+
+test("a delayed activation or a legacy terminal-only clear leaves a newer card alone", async () => {
+  const service = worker();
+  const current = show(2, { noticeId: "correction" });
+  const { deviceId, workspaceId, sessionId } = report;
+
+  await service.send(show(1));
+  await service.send(current);
+  await service.send({ type: "clear", report });
+  await service.send({ type: "clear", report: { deviceId, workspaceId, sessionId } });
+  expect(service.reports()).toEqual([current.report]);
+  await service.send({ type: "clear", report: current.report });
   expect(service.reports()).toEqual([]);
 });
 

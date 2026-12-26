@@ -12,7 +12,7 @@ const terminal: TerminalStatus = {
   current: true,
 };
 
-function notice(body: string, blocked = false): ReceivedReport {
+function notice(body: string, options: { title?: string; state?: "blocked" } = {}): ReceivedReport {
   return {
     type: "terminal.notice",
     deviceId: "device",
@@ -21,7 +21,7 @@ function notice(body: string, blocked = false): ReceivedReport {
     name: "Session",
     noticeId: "notice",
     receivedAt: 1,
-    notice: { title: "Earlier report", body, state: blocked ? "blocked" : undefined },
+    notice: { title: "Earlier report", body, ...options },
   };
 }
 
@@ -35,7 +35,7 @@ test("an open wait leads with its own text; other records stay newest first", ()
   const view = statusEntries(terminal, records);
 
   expect(view.lead).toMatchObject({ type: "program", record: { id: "", state: "blocked" } });
-  expect(view.preview).toEqual({ text: "Overwrite?" });
+  expect(view.preview).toBe("Overwrite?");
   expect(view.more).toBe(2);
 
   expect(view.entries.map((entry) => entry.type === "program" && entry.record.id)).toEqual([
@@ -47,57 +47,52 @@ test("an open wait leads with its own text; other records stay newest first", ()
   const completed = statusEntries(terminal, records.slice(1));
 
   expect(entryState(completed.lead)).toBe("done");
-  expect(completed.preview).toEqual({ text: "Docs updated" });
+  expect(completed.preview).toBe("Docs updated");
 });
 
-test("matching state and message share the newest representative regardless of other fields", () => {
-  const representative: ProgramStatusRecord = {
-    id: "different/branch",
+test("permission requests and history keep their own titles even with identical prompts", () => {
+  const report = notice("Approve?", { title: "Stop the release" });
+
+  const billing: ProgramStatusRecord = {
+    id: "billing",
     state: "blocked",
     kind: "permission",
-    title: "New title",
-    app: "NewApp",
-    progress: 80,
+    title: "Delete test orders",
+    app: "Billing",
     msg: "Approve?",
   };
 
-  const report = notice("Approve?", true);
+  const review: ProgramStatusRecord = {
+    ...billing,
+    id: "review",
+    title: "Read the audit log",
+    app: "Review",
+  };
 
-  const view = statusEntries({ ...terminal, report }, [
-    { id: "", state: "blocked", kind: "question", title: "Old title", msg: "Approve?" },
-    { id: "other", state: "done", msg: "Unrelated result" },
-    representative,
-  ]);
+  const release: ProgramStatusRecord = {
+    id: "",
+    state: "done",
+    title: "Proceed with release",
+    app: "Release",
+    msg: "Approve?",
+  };
+
+  const records = [billing, review, release];
+  const view = statusEntries({ ...terminal, report }, records);
 
   expect(view.entries).toEqual([
-    { type: "program", record: representative, app: "NewApp", report },
-    { type: "program", record: { id: "other", state: "done", msg: "Unrelated result" } },
+    { type: "program", record: review, app: "Review" },
+    { type: "program", record: billing, app: "Billing" },
+    { type: "program", record: release, app: "Release" },
+    { type: "report", report },
   ]);
 
-  expect(view.preview).toEqual({ text: "Approve?" });
-  expect(view.more).toBe(1);
+  expect(view.preview).toBe("Approve?");
+  expect(view.more).toBe(3);
+  expect(statusEntries(terminal, records).entries).toEqual(view.entries.slice(0, -1));
 });
 
-test("equal text in different states stays separate; the notification labels only the first", () => {
-  const report = notice("Same text");
-
-  const view = statusEntries({ ...terminal, report }, [
-    { id: "error", state: "error", msg: "Same text" },
-    { id: "done", state: "done", msg: "Same text" },
-    { id: "wait", state: "blocked", msg: "Same text" },
-  ]);
-
-  expect(view.entries).toMatchObject([
-    { type: "program", record: { id: "wait" }, report },
-    { type: "program", record: { id: "error" } },
-    { type: "program", record: { id: "done" } },
-  ]);
-
-  expect(view.entries.filter((entry) => entry.type === "program" && entry.report)).toHaveLength(1);
-  expect(view.more).toBe(2);
-});
-
-test("missing and empty current messages merge by state, while an empty notification stays separate", () => {
+test("a missing or empty message never hides a program title or notification", () => {
   const report = notice("");
 
   const view = statusEntries({ ...terminal, report }, [
@@ -107,66 +102,51 @@ test("missing and empty current messages merge by state, while an empty notifica
   ]);
 
   expect(view.entries).toMatchObject([
-    { type: "program", record: { id: "last" } },
+    { type: "program", record: { title: "Last" } },
     { type: "program", record: { id: "working" } },
+    { type: "program", record: { title: "First" } },
     { type: "report", report },
   ]);
 
   expect(view.preview).toBeUndefined();
-  expect(view.more).toBe(2);
+  expect(view.more).toBe(3);
 });
 
-test("case and whitespace differences stay separate from notifications", () => {
-  const report = notice("Ready");
+test("display text removes direction controls without changing source records", () => {
+  const report = notice("Approve?", { state: "blocked" });
 
-  const view = statusEntries({ ...terminal, report }, [
-    { id: "first", state: "done", msg: "Ready " },
-    { id: "second", state: "done", msg: "ready" },
-  ]);
+  const record: ProgramStatusRecord = {
+    id: "worker",
+    state: "blocked",
+    kind: "permission",
+    app: "WorkerApp",
+    title: "\uFEFF\u200B\u061cRequest\u202e",
+    msg: "Approve\u202e?",
+  };
 
-  expect(view.entries).toHaveLength(3);
-  expect(view.entries[2]).toEqual({ type: "report", report });
-  expect(view.more).toBe(2);
-});
-
-test("display text removes direction controls before merging without changing source records", () => {
-  const report = notice("Approve?", true);
-
-  const records: ProgramStatusRecord[] = [
-    { id: "", state: "blocked", msg: "Approve?" },
-    {
-      id: "worker",
-      state: "blocked",
-      kind: "permission",
-      app: "WorkerApp",
-      title: "\uFEFF\u200B\u061cRequest\u202e",
-      msg: "Approve\u202e?",
-    },
-  ];
-
-  const original = structuredClone(records);
-  const view = statusEntries({ ...terminal, report }, records);
+  const original = { ...record };
+  const view = statusEntries({ ...terminal, report }, [record]);
 
   expect(view.entries).toEqual([
     {
       type: "program",
-      record: { ...records[1], title: "\uFEFF\u200BRequest", msg: "Approve?" },
+      record: { ...record, title: "\uFEFF\u200BRequest", msg: "Approve?" },
       app: "WorkerApp",
-      report,
     },
+    { type: "report", report },
   ]);
 
-  expect(view.preview).toEqual({ text: "Approve?" });
-  expect(view.more).toBe(0);
-  expect(records).toEqual(original);
+  expect(view.preview).toBe("Approve?");
+  expect(view.more).toBe(1);
+  expect(record).toEqual(original);
 });
 
-test("only an empty current done previews a non-waiting notification with its receipt metadata", () => {
+test("an empty program status never borrows the notification body", () => {
   const report = notice("Old reply");
   const view = statusEntries({ ...terminal, report }, [{ id: "", state: "done" }]);
 
   expect(entryState(view.lead)).toBe("done");
-  expect(view.preview).toEqual({ text: "Old reply", notification: report });
+  expect(view.preview).toBeUndefined();
   expect(view.more).toBe(1);
   expect(view.entries[1]).toEqual({ type: "report", report });
   for (const state of ["working", "blocked", "error"] as const) {
@@ -174,7 +154,7 @@ test("only an empty current done previews a non-waiting notification with its re
   }
 
   expect(
-    statusEntries({ ...terminal, report: notice("Old question", true) }, [
+    statusEntries({ ...terminal, report: notice("Old question", { state: "blocked" }) }, [
       { id: "", state: "done" },
     ]).preview,
   ).toBeUndefined();
@@ -182,11 +162,11 @@ test("only an empty current done previews a non-waiting notification with its re
   expect(
     statusEntries({ ...terminal, report }, [{ id: "", state: "done", msg: "Current result" }])
       .preview,
-  ).toEqual({ text: "Current result" });
+  ).toBe("Current result");
 });
 
 test("without records all known states remain in one summary section and history stays separate", () => {
-  const report = notice("Cleared child's question", true);
+  const report = notice("Cleared child's question", { state: "blocked" });
 
   const source: TerminalStatus = {
     ...terminal,
@@ -222,7 +202,7 @@ test("idle-only stays explicit, while idle with a notification leads with that n
   const notified = statusEntries({ ...terminal, report }, records);
 
   expect(notified.lead).toEqual({ type: "report", report });
-  expect(notified.preview).toEqual({ text: "Final reply excerpt" });
+  expect(notified.preview).toBeUndefined();
   expect(notified.more).toBe(0);
 
   expect(

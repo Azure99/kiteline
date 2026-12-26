@@ -3,9 +3,9 @@ import type { TerminalNotice } from "@kiteline/shared/protocol";
 import { terminalNotice, limitTerminalNotice } from "../src/notice.js";
 import { startObservation } from "./support/observation.js";
 
-test("notice text removes only direction controls and keeps complete UTF-8 prefixes", () => {
-  const title = "\uFEFF\u200B" + "中".repeat(100);
-  const body = "😀".repeat(511) + "中END";
+test("program status notices remove only direction controls", () => {
+  const title = "\uFEFF\u200B中";
+  const body = "😀中";
 
   const notice = limitTerminalNotice({
     title: "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069" + title,
@@ -13,20 +13,27 @@ test("notice text removes only direction controls and keeps complete UTF-8 prefi
     state: "blocked",
   });
 
-  expect(notice).toEqual({
-    title: "\uFEFF\u200B" + "中".repeat(62),
-    body: "😀".repeat(511) + "中E",
-    state: "blocked",
-  });
-
-  expect(Buffer.byteLength(notice.title)).toBe(192);
-  expect(Buffer.byteLength(notice.body)).toBe(2048);
+  expect(notice).toEqual({ title, body, state: "blocked" });
 });
 
-test("OSC parsing returns direction-free notification text within its UTF-8 limits", () => {
-  const notice = terminalNotice(777, `notify;\u202e${"中".repeat(100)};\u2066${"x".repeat(3000)}`);
+test("OSC 777 marks only fields exceeding their UTF-8 limit after cleaning", () => {
+  const titlePrefix = "中".repeat(63);
+  const bodyPrefix = "😀".repeat(511);
+  const title = titlePrefix + "文";
+  const body = bodyPrefix + "🙂";
 
-  expect(notice).toEqual({ title: "中".repeat(64), body: "x".repeat(2048) });
+  expect(Buffer.byteLength(title)).toBe(192);
+  expect(Buffer.byteLength(body)).toBe(2048);
+
+  expect(terminalNotice(777, `notify;\u202e${title};${body}0`)).toEqual({
+    title,
+    body: bodyPrefix + "…",
+  });
+
+  expect(terminalNotice(777, `notify;${title}0;\u2066${body}`)).toEqual({
+    title: titlePrefix + "…",
+    body,
+  });
 });
 
 const base64 = (text: string) => Buffer.from(text).toString("base64");

@@ -392,6 +392,7 @@ export function createApiHandler(config: ServerConfig, store: Store, connections
               deviceId,
               string(input.workspaceId),
               string(input.sessionId),
+              string(input.noticeId),
             );
 
             json(response, 200, {});

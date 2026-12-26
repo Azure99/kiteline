@@ -138,7 +138,7 @@ test("a program state outside the notice states closes the agent connection", as
   expect((await closed)[0]).toBe(1008);
 });
 
-test("activation clears the report present when the server processes the request across all permitted clients", async () => {
+test("an activation in flight cannot clear a replacement report on any client", async () => {
   const f = await fixture();
   const peer = await f.device();
   const other = await f.device("Other");
@@ -150,7 +150,9 @@ test("activation clears the report present when the server processes the request
   report(peer.socket, "before");
   await expect.poll(() => reports(a.events)).toHaveLength(1);
   const path = `/api/devices/${peer.deviceId}/notices/activate`;
-  const body = JSON.stringify({ workspaceId: "work", sessionId: "x" });
+  const target = { workspaceId: "work", sessionId: "x" };
+  const original = reports(a.events)[0]!;
+  const body = JSON.stringify({ ...target, noticeId: original.noticeId });
 
   const denied = await fetch(f.origin + webPath(path), {
     method: "POST",
@@ -164,7 +166,7 @@ test("activation clears the report present when the server processes the request
 
   expect(denied.status).toBe(403);
   expect(cleared(a.events)).toEqual([]);
-  expect((await f.call(path, "POST", { workspaceId: "work" }, f.cookie)).status).toBe(400);
+  expect((await f.call(path, "POST", target, f.cookie)).status).toBe(400);
 
   // Keep the real HTTP body incomplete so a newer report arrives before activation is processed.
   const activation = request(f.origin + webPath(path), {
@@ -180,7 +182,7 @@ test("activation clears the report present when the server processes the request
   const response = once(activation, "response");
 
   activation.write(body.slice(0, -1));
-  report(peer.socket, "while request is in flight");
+  report(peer.socket, original.notice.body, target.sessionId, "blocked");
   await expect.poll(() => reports(a.events)).toHaveLength(2);
   expect(cleared(a.events)).toEqual([]);
   const current = reports(a.events)[1]!;
@@ -190,6 +192,20 @@ test("activation clears the report present when the server processes the request
 
   reply.resume();
   expect(reply.statusCode).toBe(200);
+  const reopened = await browser(f.origin, { cookie: f.cookie });
+
+  await expect.poll(() => reports(reopened.events)).toEqual([current]);
+  expect(cleared(a.events)).toEqual([]);
+  expect(cleared(b.events)).toEqual([]);
+
+  const activationOfCurrent = await f.call(
+    path,
+    "POST",
+    { ...target, noticeId: current.noticeId },
+    f.cookie,
+  );
+
+  expect(activationOfCurrent.status).toBe(200);
   report(peer.socket, "after activation");
 
   const expected = {

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
 import { currentRoute, type WorkspaceTarget, type WorkspaceTool } from "../lib/navigation";
-import { TerminalActivations } from "./terminal-activation";
 
 interface TerminalViewTarget extends WorkspaceTarget {
   sessionId?: string;
@@ -36,7 +35,6 @@ export function initialTerminalView() {
 
 export function watchTerminalViews(
   setRequest: (change: (pending?: TerminalViewRequest) => TerminalViewRequest | undefined) => void,
-  activations: TerminalActivations,
 ): () => void {
   const receive = () => {
     const next = currentRoute();
@@ -54,7 +52,6 @@ export function watchTerminalViews(
 
   const hide = () => {
     setRequest(() => undefined);
-    activations.hide();
   };
 
   const visibility = () => {
@@ -63,22 +60,14 @@ export function watchTerminalViews(
     }
   };
 
-  const recovered = (): void => {
-    if (!document.hidden) {
-      activations.confirmVisible();
-    }
-  };
-
   window.addEventListener("popstate", receive);
   document.addEventListener("visibilitychange", visibility);
   window.addEventListener("pagehide", hide);
-  window.addEventListener("kiteline:connected", recovered);
 
   return () => {
     window.removeEventListener("popstate", receive);
     document.removeEventListener("visibilitychange", visibility);
     window.removeEventListener("pagehide", hide);
-    window.removeEventListener("kiteline:connected", recovered);
   };
 }
 
@@ -86,7 +75,6 @@ export function watchTerminalViews(
 // targets; TerminalArea consumes a request after confirming its visible terminal.
 export function useTerminalView() {
   const [request, setRequest] = useState<TerminalViewRequest | undefined>(initialTerminalView);
-  const [activations] = useState(() => new TerminalActivations());
 
   // Call after navigating: the request keeps the current tool, and navigation cancels mismatches.
   const requestView = useCallback((target: TerminalViewTarget) => {
@@ -100,7 +88,7 @@ export function useTerminalView() {
 
   const discardRequest = useCallback(() => setRequest(undefined), []);
 
-  useEffect(() => watchTerminalViews(setRequest, activations), [activations]);
+  useEffect(() => watchTerminalViews(setRequest), []);
 
-  return { request, requestView, clearRequest, discardRequest, activations };
+  return { request, requestView, clearRequest, discardRequest };
 }

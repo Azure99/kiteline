@@ -1,3 +1,4 @@
+import type { ReportActions } from "../terminal/reports";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronRight, Circle, Plus, Search, Server, X } from "lucide-react";
 import { useRef, useState, type ReactElement } from "react";
@@ -22,6 +23,7 @@ export function DeviceNavigation({
   drafts,
   statuses,
   onOpenTerminal,
+  reportActions,
   actions,
   onBind,
   sessionListErrors,
@@ -33,6 +35,7 @@ export function DeviceNavigation({
   drafts: DraftStore;
   statuses: ReadonlyMap<string, WorkspaceStatus>;
   onOpenTerminal: (terminal: TerminalStatus) => void;
+  reportActions: ReportActions;
   actions: DeviceActions;
   onBind: () => void;
   sessionListErrors: SessionListErrorPresentation;
@@ -232,6 +235,7 @@ export function DeviceNavigation({
                           name={w.name}
                           status={status}
                           onOpen={onOpenTerminal}
+                          reportActions={reportActions}
                           deviceId={d.id}
                           sessionListErrors={sessionListErrors}
                         />

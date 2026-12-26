@@ -260,7 +260,11 @@ test.skipIf(process.platform === "win32").each([
   if (sample.mode === "tail") {
     expect(notices()).toHaveLength(1);
     expect(notices()[0]).toMatchObject({ state: "blocked", title: "", body: "" });
-    expect(session.model.programStatus.summary()).toEqual({ states: ["blocked"], records: 1 });
+    expect(session.model.programStatus.summary()).toEqual({
+      states: ["blocked"],
+      records: 1,
+      rootState: "blocked",
+    });
     await target.send("r");
   }
 

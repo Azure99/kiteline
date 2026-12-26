@@ -1,10 +1,15 @@
 import { serverUnreachable } from "../lib/api";
 import { useEffect, useEffectEvent, useRef } from "react";
-import { reportKey, retainsNotice, type Device } from "@kiteline/shared/protocol";
+import {
+  reportKey,
+  retainsNotice,
+  type BrowserEvent,
+  type Device,
+} from "@kiteline/shared/protocol";
 import { i18n } from "../i18n";
 import { emit } from "../lib/events";
 import { navigate, workspaceDestination } from "../lib/navigation";
-import type { ReceivedReport } from "./reports";
+import { noticeTime, type ReceivedReport } from "./reports";
 
 type TerminalTarget = WindowEventMap["kiteline:notification-target"]["detail"];
 
@@ -81,15 +86,13 @@ export async function enableSystemNotifications() {
 }
 
 async function clearNotifications(
-  message: { type: "clear-all" } | { type: "clear"; report: TerminalTarget },
+  message:
+    | { type: "clear-all" }
+    | { type: "clear"; report: Extract<BrowserEvent, { type: "notice.cleared" }> },
 ) {
   const current = await navigator.serviceWorker?.getRegistration("/notification-worker/");
 
   current?.active?.postMessage(message);
-}
-
-export async function closeActivatedNotification(target: TerminalTarget) {
-  await clearNotifications({ type: "clear", report: target });
 }
 
 export async function closeSystemNotifications() {
@@ -109,23 +112,28 @@ export function useSystemNotifications(
       .find((device) => device.id === report.deviceId)
       ?.snapshot?.workspaces.find((workspace) => workspace.id === report.workspaceId);
 
-    const body = [report.notice.title, report.notice.body].filter(Boolean).join("\n");
+    const title =
+      report.notice.body ||
+      report.notice.title ||
+      i18n.t(($) => {
+        if (report.notice.state === "blocked") {
+          return $.reports.blocked;
+        }
+
+        if (report.notice.state === "done") {
+          return $.reports.done;
+        }
+
+        return report.notice.state === "error" ? $.reports.error : $.reports.notification;
+      });
+
+    const source = workspace ? `${workspace.name} · ${report.name}` : report.name;
 
     return {
-      title: workspace ? `${workspace.name} · ${report.name}` : report.name,
-      body:
-        body ||
-        i18n.t(($) => {
-          if (report.notice.state === "blocked") {
-            return $.reports.blocked;
-          }
-
-          if (report.notice.state === "done") {
-            return $.reports.done;
-          }
-
-          return report.notice.state === "error" ? $.reports.error : $.reports.notification;
-        }),
+      title,
+      body: [report.notice.body && report.notice.title, source, noticeTime(report.receivedAt)]
+        .filter(Boolean)
+        .join("\n"),
     };
   });
 

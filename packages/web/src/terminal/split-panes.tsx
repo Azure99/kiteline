@@ -14,7 +14,6 @@ import type { TerminalActions, TerminalCapabilities } from "./terminal-view";
 import type { CreatedSessionChecks } from "./use-sessions";
 import { TerminalView } from "./lazy-terminal-view";
 import { members, type TerminalGroup, type TerminalNode } from "./groups";
-import { paneOperation, type PaneOperation } from "./terminal-activation";
 
 const dividerSize = 4;
 
@@ -23,7 +22,7 @@ interface PaneEvents {
   actions(id: string, value: TerminalActions | null): void;
   capabilities(id: string, value: TerminalCapabilities | undefined): void;
   focus(id: string): void;
-  interact(id: string, operation: PaneOperation): void;
+  input(id: string): void;
   close(id: string): void;
   requestFocus(id: string): void;
 }
@@ -358,11 +357,9 @@ function TerminalPane({
     [id, register],
   );
 
-  function interact(event: { type: string; isTrusted: boolean }) {
-    const operation = paneOperation(event);
-
-    if (operation) {
-      events.interact(id, operation);
+  function select(event: { isTrusted: boolean }): void {
+    if (event.isTrusted) {
+      events.focus(id);
     }
   }
 
@@ -370,9 +367,8 @@ function TerminalPane({
     <div
       className={hidden ? "hidden" : "terminal-pane flex min-h-0 min-w-0 flex-1 flex-col"}
       data-session-id={id}
-      onPointerDown={interact}
-      onKeyDownCapture={interact}
-      onWheelCapture={interact}
+      onPointerDown={select}
+      onKeyDownCapture={select}
       onFocusCapture={() => events.focus(id)}
     >
       <TerminalView
@@ -390,6 +386,7 @@ function TerminalPane({
         session={session}
         sessionMissing={missing}
         onClose={() => events.close(id)}
+        onInput={() => events.input(id)}
         onRequestFocus={() => events.requestFocus(id)}
         searchHost={searchHost}
         paneActive={active && !hidden}

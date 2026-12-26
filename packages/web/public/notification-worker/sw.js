@@ -24,7 +24,12 @@ async function receive(message) {
 
   if (message.type === "clear") {
     for (const notification of notifications) {
-      if (notification.tag === tag) {
+      // Older pages also send a target-only clear after HTTP success.
+      if (
+        report.noticeId &&
+        notification.tag === tag &&
+        notification.data.noticeId === report.noticeId
+      ) {
         notification.close();
       }
     }

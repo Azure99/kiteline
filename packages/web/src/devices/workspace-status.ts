@@ -448,12 +448,17 @@ export const isOpen = (state: State | undefined) => state === "error" || state =
 
 /**
  * The state a terminal shows, from states listed newest first: the newest open wait or error,
- * otherwise the newest non-idle state. The list's lead record follows the same rule.
+ * otherwise the root then the newest non-idle state. The list's lead record follows the same rule.
  */
-export function leadState(states: readonly State[]) {
-  const active = states.filter((state) => state !== "idle");
+export function leadState(summary?: ProgramStatusSummary) {
+  if (!summary) {
+    return;
+  }
 
-  return active.find(isOpen) ?? active[0];
+  const { states, rootState } = summary;
+  const activeRoot = rootState === "idle" ? undefined : rootState;
+
+  return states.find(isOpen) ?? activeRoot ?? states.find((state) => state !== "idle");
 }
 
 /**
@@ -461,7 +466,7 @@ export function leadState(states: readonly State[]) {
  * "done" only when the program reports no non-idle state.
  */
 export function terminalBucket(terminal: TerminalStatus): BadgeBucket | undefined {
-  return leadState(terminal.summary?.states ?? []) ?? (terminal.report && "done");
+  return leadState(terminal.summary) ?? (terminal.report && "done");
 }
 
 export function badgeCounts(status: WorkspaceStatus) {
@@ -488,7 +493,7 @@ export function reminderTerminals(
     status.offline
       ? []
       : status.terminals.filter(
-          (terminal) => terminal.report || isOpen(leadState(terminal.summary?.states ?? [])),
+          (terminal) => terminal.report || isOpen(leadState(terminal.summary)),
         ),
   );
 }

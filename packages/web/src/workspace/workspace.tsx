@@ -79,7 +79,7 @@ export function Workspace({
   workspace,
   memory,
   onLayout,
-  onActivateTerminal,
+  onReportInput,
   terminalView,
   focusMode,
   reports,
@@ -99,12 +99,7 @@ export function Workspace({
 }: {
   device: Device;
   workspace: WorkspaceInfo;
-  onActivateTerminal(
-    deviceId: string,
-    workspaceId: string,
-    sessionId: string,
-    operation?: boolean,
-  ): void;
+  onReportInput(report: ReceivedReport): void;
   terminalView: ReturnType<typeof useTerminalView>;
   focusMode: ReturnType<typeof useTerminalFocus>;
   reports: readonly ReceivedReport[];
@@ -652,7 +647,7 @@ export function Workspace({
         {...{
           device,
           workspace,
-          onActivateTerminal,
+          onReportInput,
           terminalView,
           focusMode,
           reports,

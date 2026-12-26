@@ -155,6 +155,7 @@ test.each([
       drafts: new DraftStore(),
       statuses: new Map(),
       onOpenTerminal() {},
+      reportActions: { expand() {}, handle() {} },
       onBind() {},
       sessionListErrors,
       actions: { navigate() {}, addWorkspace() {}, openAction() {}, openPort() {} },

@@ -75,6 +75,7 @@ export function TerminalView({
   recordFirstAttachmentAndCheckEnd,
   onClose,
   onRequestFocus,
+  onInput,
   searchHost,
   paneActive,
   visible,
@@ -95,6 +96,7 @@ export function TerminalView({
   recordFirstAttachmentAndCheckEnd: CreatedSessionChecks["recordFirstAttachmentAndCheckEnd"];
   onClose(): void;
   onRequestFocus(): void;
+  onInput(): void;
   searchHost: HTMLDivElement | null;
   paneActive: boolean;
   visible: boolean;
@@ -709,13 +711,19 @@ export function TerminalView({
           mobile={mobile}
           onSend={
             inputAvailable
-              ? (action) => {
+              ? async (action) => {
                   // Compose sends through RPC, so it must check Display's input gate here.
                   if (!screens.current?.inputDisplayFor(terminal)) {
-                    return Promise.resolve(false);
+                    return false;
                   }
 
-                  return draft.send(action);
+                  const inserted = await draft.send(action);
+
+                  if (inserted) {
+                    onInput();
+                  }
+
+                  return inserted;
                 }
               : undefined
           }

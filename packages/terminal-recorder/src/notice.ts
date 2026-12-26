@@ -13,21 +13,25 @@ export function limitTerminalNotice(notice: TerminalNotice): TerminalNotice {
   };
 }
 
-function noticeText(text: string, maximum: number): string {
+function noticeText(text: string, maximumBytes: number): string {
   const cleaned = stripBidiControls(text);
+  const ellipsis = "…";
+  const prefixBudget = maximumBytes - Buffer.byteLength(ellipsis);
   let bytes = 0;
-  let end = 0;
+  let prefixEnd = 0;
 
   for (const character of cleaned) {
     bytes += Buffer.byteLength(character);
-    if (bytes > maximum) {
-      break;
+    if (bytes > maximumBytes) {
+      return cleaned.slice(0, prefixEnd) + ellipsis;
     }
 
-    end += character.length;
+    if (bytes <= prefixBudget) {
+      prefixEnd += character.length;
+    }
   }
 
-  return cleaned.slice(0, end);
+  return cleaned;
 }
 
 export function terminalNotice(code: number, body: string): TerminalNotice | undefined {

@@ -1827,6 +1827,8 @@ test.skipIf(process.platform === "win32")(
   15000,
 );
 
+const truncatedNotice = "x".repeat(terminalNoticeBodyBytes - Buffer.byteLength("…")) + "…";
+
 test("long OSC reports are bounded before Agent control delivery without losing later reports", async () => {
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
 
@@ -1906,7 +1908,7 @@ test("long OSC reports are bounded before Agent control delivery without losing 
           workspaceId: workspace.id,
           sessionId: session.id,
           name: "Budget source",
-          notice: { title: "", body: "x".repeat(terminalNoticeBodyBytes) },
+          notice: { title: "", body: truncatedNotice },
         },
         {
           type: "terminal.notice",
@@ -1991,7 +1993,7 @@ test("unattached terminal reports retain real source identity and survive an ove
         workspaceId: workspace.id,
         sessionId: session.id,
         name: "Actual source",
-        notice: { title: "", body: "x".repeat(terminalNoticeBodyBytes) },
+        notice: { title: "", body: truncatedNotice },
       },
       {
         type: "terminal.notice",
@@ -2133,7 +2135,7 @@ test("program records keep small summaries, recover unknown and drain output bef
 
   await expect
     .poll(() => agent.sessions.list().sessions[0]?.programStatus, pollOptions)
-    .toEqual({ states: ["done", "blocked", "idle"], records: 3 });
+    .toEqual({ states: ["done", "blocked", "idle"], records: 3, rootState: "idle" });
 
   expect(await agent.sessions.snapshot(target)).toMatchObject({
     programStatus: [
@@ -2166,6 +2168,7 @@ test("program records keep small summaries, recover unknown and drain output bef
   expect(agent.sessions.list().sessions[0]?.programStatus).toEqual({
     states: ["done", "blocked", "idle"],
     records: 3,
+    rootState: "idle",
   });
 
   agent.sessions.recover(target);
@@ -2180,7 +2183,7 @@ test("program records keep small summaries, recover unknown and drain output bef
 
   await expect
     .poll(() => agent.sessions.list().sessions[0]?.programStatus, pollOptions)
-    .toEqual({ states: ["done", "blocked", "idle"], records: 3 });
+    .toEqual({ states: ["done", "blocked", "idle"], records: 3, rootState: "idle" });
 
   for (const attachmentId of ["first", "second"]) {
     streams.set(attachmentId, { data: "", credit: 0, ready: false, ended: false });
@@ -2327,7 +2330,7 @@ test("oversized program records fail only the snapshot and remain readable after
 
   await expect
     .poll(() => agent.sessions.list().sessions[0]?.programStatus, pollOptions)
-    .toEqual({ states: ["done"], records: 1 });
+    .toEqual({ states: ["done"], records: 1, rootState: "done" });
 
   peer.send(
     JSON.stringify({

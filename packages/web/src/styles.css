@@ -841,8 +841,7 @@ body {
 .status-row[data-lines="2"] {
   min-height: 46px;
 }
-/* Line 1: name and one state; line 2: that state's own text. The detail column has a fixed
-   width so › sits at the same place on single- and two-line items. */
+/* The detail column keeps › aligned when preview text wraps to a new row. */
 .status-row-main {
   display: grid;
   flex: 1;

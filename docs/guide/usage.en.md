@@ -76,7 +76,7 @@ When a program sends OSC 7501 status records or OSC 9 or OSC 777 notifications, 
 
 Each terminal counts once, in the state its list row shows: error, waiting, done or running. A retained historical report counts as “done or notified” only when there is no such current state. Programs report their current state; historical reports keep earlier messages. Check terminal output to determine the task result. Reminders count terminals on online devices whose displayed state is error or waiting for input, or which have an uncleared notification. A done state alone does not count. The count appears in the browser tab title and the collapsed sidebar button.
 
-Opening, selecting or interacting with a terminal clears its existing historical reports across clients. Reports remain when you only read their details or return to the page; the next interaction clears any new reports. The program still controls its current state: for example, a terminal still counts as done while the program reports done.
+Expand a notification in the workspace badge to read it. Mark it handled there, or send input to that terminal from the same page after expanding it. That clears only that notification across clients. A preview, opening a terminal or reconnecting leaves it pending. The program continues to report its current status separately.
 
 Pending reports live in server memory and synchronize when a page returns or reconnects. A server restart loses them. Ended sessions retain historical reports; deleting a device removes them.
 

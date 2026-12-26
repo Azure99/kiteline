@@ -475,10 +475,10 @@ export class Connections {
     this.broadcastDevices();
   }
 
-  activateReport(deviceId: string, workspaceId: string, sessionId: string) {
+  activateReport(deviceId: string, workspaceId: string, sessionId: string, noticeId: string) {
     const current = this.reports.get(reportKey({ deviceId, workspaceId, sessionId }));
 
-    if (current) {
+    if (current?.noticeId === noticeId) {
       this.clearReport(current);
     }
   }

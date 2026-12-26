@@ -15,19 +15,22 @@ import {
   type WorkspaceStatus,
 } from "./workspace-status";
 import { entryState, statusEntries, type StatusEntry } from "./workspace-status-entries";
-import type { ReceivedReport } from "../terminal/reports";
+import { Button } from "../components/ui/button";
+import { noticeTime, type ReportActions, type ReceivedReport } from "../terminal/reports";
 import { SessionListErrorSlot, type SessionListErrorPresentation } from "./session-list-error";
 
 type Translate = ReturnType<typeof useTranslation>["t"];
 
 export function WorkspaceBadge({
   name,
+  reportActions,
   status,
   onOpen,
   deviceId,
   sessionListErrors,
 }: {
   name: string;
+  reportActions: ReportActions;
   status: WorkspaceStatus;
   onOpen(terminal: TerminalStatus): void;
   deviceId: string;
@@ -127,11 +130,9 @@ export function WorkspaceBadge({
             {selected ? (
               <TerminalDetail
                 key={selected.sessionId}
-                terminal={{
-                  ...detail!.terminal,
-                  current: selected.current,
-                  read: selected.read,
-                }}
+                terminal={{ ...detail!.terminal, current: selected.current, read: selected.read }}
+                replaced={detail!.terminal.report?.noticeId !== selected.report?.noticeId}
+                onHandle={reportActions.handle}
                 initialReading={detail!.reading}
                 offline={status.offline}
                 device={status.device}
@@ -156,7 +157,13 @@ export function WorkspaceBadge({
                       key={terminal.sessionId}
                       terminal={terminal}
                       onOpen={onOpen}
-                      onDetail={(reading) => setDetail({ terminal, reading })}
+                      onDetail={(reading) => {
+                        if (terminal.report) {
+                          reportActions.expand(terminal.report);
+                        }
+
+                        setDetail({ terminal, reading });
+                      }}
                     />
                   ))}
                 </div>
@@ -173,19 +180,29 @@ function stateLabel(t: Translate, state: ProgramStatusRecord["state"]) {
   return t(($) => $.status[`level_${state}`]);
 }
 
-function entryLabel(t: Translate, lead: StatusEntry | undefined) {
+function entryLabel(t: Translate, lead: StatusEntry | undefined, terminal: TerminalStatus) {
   const state = entryState(lead);
 
   if (state === "notice") {
-    return t(($) => $.status.notice);
+    return t(($) =>
+      terminal.report?.notice.state === "blocked" ? $.status.noticeBlocked : $.status.notice,
+    );
   }
 
-  return lead?.type === "program" && state === "blocked" && lead.record.kind
-    ? t(($) => $.status[`kind_${lead.record.kind!}`])
-    : stateLabel(t, state);
+  const root =
+    lead?.type === "program" ? lead.record.id === "" : state === terminal.summary?.rootState;
+
+  const source = t(($) => (root ? $.status.program : $.status.child));
+
+  const label =
+    lead?.type === "program" && state === "blocked" && lead.record.kind
+      ? t(($) => $.status[`kind_${lead.record.kind!}`])
+      : stateLabel(t, state);
+
+  return `${source} · ${label}`;
 }
 
-/** One item per terminal, with a labeled notification preview for an empty done. */
+/** Keep notification and current state separate even if their messages match. */
 function TerminalRow({
   terminal,
   onOpen,
@@ -216,27 +233,28 @@ function TerminalRow({
   return (
     <div className="status-row" data-lines={lines} data-stale={stale ? "" : undefined}>
       <Popover.Close className="status-row-main" onClick={() => onOpen(terminal)}>
+        {terminal.report && (
+          <>
+            <span className="status-row-preview text-foreground">
+              {terminal.report.notice.body || terminal.report.notice.title}
+            </span>
+            <span className="status-row-preview">
+              {terminal.report.notice.body && terminal.report.notice.title && (
+                <>{terminal.report.notice.title} · </>
+              )}
+              {t(($) => $.status.notice)} · {noticeTime(terminal.report.receivedAt)}
+            </span>
+          </>
+        )}
+        {preview && <span className="status-row-preview">{preview}</span>}
         <span className="status-row-name">{terminal.name}</span>
         <span className="status-row-state" data-level-text={state}>
-          {entryLabel(t, lead)}
+          {entryLabel(t, lead, terminal)}
         </span>
-        {preview && (
-          <span className="status-row-preview">
-            {preview.notification && (
-              <span className="text-primary">
-                {t(($) => $.status.notice)}{" "}
-                <time dateTime={new Date(preview.notification.receivedAt).toISOString()}>
-                  {clock(preview.notification.receivedAt)}
-                </time>{" "}
-                ·{" "}
-              </span>
-            )}
-            {preview.text}
-          </span>
-        )}
       </Popover.Close>
       <button
         type="button"
+        key={terminal.report?.noticeId}
         className="status-row-detail"
         data-detail={terminal.sessionId}
         aria-label={
@@ -407,12 +425,16 @@ function TerminalDetail({
   device,
   terminal,
   initialReading,
+  replaced,
+  onHandle,
   offline,
   onBack,
   onOpen,
 }: {
   terminal: TerminalStatus;
   initialReading?: RecordsReading;
+  replaced: boolean;
+  onHandle(report: ReceivedReport): void;
   device?: Device;
   offline: boolean;
   onBack(): void;
@@ -455,7 +477,40 @@ function TerminalDetail({
           <ErrorNotice error={error} />
         </div>
       )}
+      {terminal.report && (
+        <section key={terminal.report.noticeId} className="status-record">
+          {terminal.report.notice.body && (
+            <StatusMessage
+              name={terminal.report.notice.title || terminal.name}
+              text={terminal.report.notice.body}
+            />
+          )}
+          {terminal.report.notice.title && (
+            <p className="font-medium">{terminal.report.notice.title}</p>
+          )}
+          <ReportLine report={terminal.report} />
+          {replaced ? (
+            <Button variant="outline" onClick={onBack}>
+              {t(($) => $.status.updatedNotice)}
+            </Button>
+          ) : (
+            <Button
+              variant="outline"
+              onClick={() => {
+                onHandle(terminal.report!);
+                onBack();
+              }}
+            >
+              {t(($) => $.status.handled)}
+            </Button>
+          )}
+        </section>
+      )}
       {entries.map((entry) => {
+        if (entry.type === "report") {
+          return null;
+        }
+
         if (entry.type === "summary") {
           return (
             <section key="summary" className="status-record" data-stale={stale ? "" : undefined}>
@@ -470,35 +525,18 @@ function TerminalDetail({
           );
         }
 
-        if (entry.type === "report") {
-          return (
-            <section key="report" className="status-record">
-              <ReportLine report={entry.report} />
-              {entry.report.notice.title && (
-                <p className="font-medium">{entry.report.notice.title}</p>
-              )}
-              {entry.report.notice.body && (
-                <StatusMessage
-                  name={entry.report.notice.title || terminal.name}
-                  text={entry.report.notice.body}
-                />
-              )}
-            </section>
-          );
-        }
-
         const { record } = entry;
 
         return (
           <section key={`program:${record.id}`} className="status-record">
+            {record.msg && <StatusMessage name={record.title || terminal.name} text={record.msg} />}
+            {record.title && <p className="font-medium">{record.title}</p>}
             <p className="text-xs" data-level-text={record.state}>
-              {entryLabel(t, entry)}
+              {entryLabel(t, entry, terminal)}
+              {record.id && <span> · {record.id}</span>}
               {record.progress !== undefined && ` ${record.progress}%`}
               {entry.app && <span className="text-muted-foreground"> · {entry.app}</span>}
             </p>
-            {record.title && <p className="font-medium">{record.title}</p>}
-            {entry.report && <ReportLine report={entry.report} />}
-            {record.msg && <StatusMessage name={record.title || terminal.name} text={record.msg} />}
           </section>
         );
       })}
@@ -513,7 +551,9 @@ function ReportLine({ report }: { report: ReceivedReport }) {
   return (
     <p className="text-xs text-muted-foreground">
       {t(($) => (report.notice.state === "blocked" ? $.status.noticeBlocked : $.status.notice))}{" "}
-      <time dateTime={new Date(report.receivedAt).toISOString()}>{clock(report.receivedAt)}</time>
+      <time dateTime={new Date(report.receivedAt).toISOString()}>
+        {noticeTime(report.receivedAt)}
+      </time>
     </p>
   );
 }
@@ -557,12 +597,4 @@ function StatusMessage({ name, text }: { name: string; text: string }) {
       value={text}
     />
   );
-}
-
-function clock(time: number) {
-  const value = new Date(time);
-  const sameDay = value.toDateString() === new Date().toDateString();
-  const hm = value.toTimeString().slice(0, 5);
-
-  return sameDay ? hm : `${value.getMonth() + 1}-${value.getDate()} ${hm}`;
 }
