@@ -35,9 +35,9 @@ The server blocks duplicate submissions under the same login during the [protect
 | Content                                                                                           | Storage                               |
 | ------------------------------------------------------------------------------------------------- | ------------------------------------- |
 | Language, appearance, recent workspaces, terminal font size, file font size, system notifications | Current browser                       |
-| Terminal groups, splits and compose drafts                                                        | Current browser tab                   |
+| Terminal groups, splits, compose and review drafts                                                | Current browser tab                   |
 | Work-page tabs, content mode and Together layout                                                  | Current page, per workspace           |
-| Unsaved file changes, commit messages                                                             | Current page; lost on reload or close |
+| Unsaved file changes, unfinished diff comments, commit messages                                   | Current page; lost on reload or close |
 | New-session scrollback lines, terminal shortcuts                                                  | Device; shared across origins         |
 | Device name                                                                                       | Server                                |
 | Workspace names and paths                                                                         | Device                                |
@@ -109,7 +109,9 @@ The phone shows two rows of terminal keys: a short tap sends a key once, and hol
 
 ### Compose multiline input
 
-On desktop, press Ctrl/⌘+Shift+Enter inside the terminal or choose Compose from its context menu. On a phone, tap the pen button at the bottom right of the terminal keys. In the editor, Enter only adds a new line. Insert pastes the text into the program without Enter; Send or Ctrl/⌘+Enter pastes it and then presses Enter.
+On desktop, press Ctrl/⌘+Shift+Enter to compose. Insert pastes without Enter. Send or Ctrl/⌘+Enter adds Enter. In a narrow window, insert the text, check it in the terminal, then press Enter yourself. If the terminal receives other input, check the terminal before trying again. Inserting multiple lines in a narrow window requires the program to enable bracketed paste. Wide windows skip this check. With bracketed paste off, line breaks in the draft can run commands immediately.
+
+You can append line comments from file diffs to the workspace review draft. Edit or copy it there, or insert the entire review at the caret in any terminal draft in that workspace. The review remains available until you clear it. Comments you haven't added are lost on reload. If the browser cannot save changes to either kind of draft, copy the text before leaving.
 
 Closing the editor keeps its draft so you can continue in the original terminal, including after reloading the same tab. Signing out or clearing browser data clears drafts. Closing the tab usually clears them, but restoring a closed tab may also restore its drafts. They do not sync to another device and may also be lost if a mobile system discards the entire browser. On success, if the draft still starts with the sent text, that prefix is removed and the following content remains; otherwise the entire draft is kept. Failure or an unconfirmed result keeps the draft and error with the original terminal. Check the program's actual input before deciding to resend. Success means tmux handled the input, not that the program finished processing it. A draft remains after its session ends and can be copied, but cannot be sent.
 

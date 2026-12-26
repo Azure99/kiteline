@@ -9,7 +9,7 @@ import {
 import { ErrorDetails, ErrorNotice } from "../components/error-notice";
 import { IconButton } from "../components/icon-button";
 
-export type SessionListErrorLocation = "detail" | "terminal" | "comment" | "badge";
+export type SessionListErrorLocation = "detail" | "terminal" | "badge";
 
 interface SessionListErrorHost {
   deviceId: string;
@@ -68,12 +68,7 @@ export function useSessionListErrorPresentation(
   return { sources, hosts, mountHost, observeHost };
 }
 
-const locationOrder: readonly SessionListErrorLocation[] = [
-  "detail",
-  "terminal",
-  "comment",
-  "badge",
-];
+const locationOrder: readonly SessionListErrorLocation[] = ["detail", "terminal", "badge"];
 
 export function SessionListErrorSlot({
   deviceId,

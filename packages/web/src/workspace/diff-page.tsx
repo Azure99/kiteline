@@ -4,7 +4,6 @@ import { useTranslation } from "react-i18next";
 import { Columns2, FilePenLine, RefreshCw, Rows2 } from "lucide-react";
 import { DiffView, type DiffTarget } from "../git/diff-view";
 import { diffSourceLabel } from "../git/diff-source-label";
-import type { DiffComposeTargets } from "../git/diff-comment";
 import type { Repo } from "@kiteline/shared/protocol";
 import { FileIcon } from "../components/file-icon";
 import { GitFilePath } from "../git/view-header";
@@ -32,7 +31,6 @@ export function DiffPageView({
   onDiff,
   onChanges,
   onOpenContent,
-  compose,
 }: {
   page: DiffPage;
   deviceId: string;
@@ -46,7 +44,6 @@ export function DiffPageView({
   onDiff(repo: Repo, target: DiffTarget): void;
   onChanges(): void;
   onOpenContent(focusContent?: boolean): void;
-  compose: DiffComposeTargets;
 }): ReactElement {
   const displayState = useDeviceDisplayStates();
   const { t } = useTranslation();
@@ -170,7 +167,6 @@ export function DiffPageView({
           resource={resource}
           repoId={page.repoId}
           repoPath={page.repoPath}
-          compose={compose}
           initialComment={page.comment}
           onCommentChange={(comment) => {
             page.comment = comment;

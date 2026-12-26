@@ -34,7 +34,6 @@ const comment: EditingDiffComment = {
     source: { side: "worktree" },
     change: { type: "insert", isInsert: true, lineNumber: 2, content: "new line" },
   },
-  targetId: "review-terminal",
   text: "Keep the original reference while reviewing.",
 };
 

@@ -14,7 +14,8 @@ import { IconButton } from "../components/icon-button";
 import { ErrorNotice } from "../components/error-notice";
 import { appModifier } from "../lib/app-modifier";
 import { cn } from "../lib/utils";
-import type { ComposeDraft, ComposeDrafts } from "./compose-drafts";
+import { CopyDraft, DraftSaveWarning, ReviewDraft } from "../workspace/review-draft";
+import type { ComposeAction, ComposeDraft, ComposeDrafts } from "./compose-drafts";
 import { type Uploads } from "../files/uploads";
 
 export function isComposeShortcut(event: KeyboardEvent | React.KeyboardEvent): boolean {
@@ -70,14 +71,41 @@ export function ComposePanel({
   onFiles(files: File[]): void;
   attachmentNotice?: ReactNode;
   mobile: boolean;
-  onSend?(enter: boolean): Promise<boolean>;
+  onSend?(action: ComposeAction): Promise<boolean>;
   editor: RefObject<HTMLTextAreaElement | null>;
-  onClose(): void;
+  onClose(reason: "dismissed" | "inserted"): void;
 }): ReactNode {
   const { t } = useTranslation();
-  const { draft, text, sending, error } = useComposeDraft(deviceId, workspaceId, sessionId);
+
+  const { draft, text, sending, error, storageError, input, insertBlocked, checking } =
+    useComposeDraft(deviceId, workspaceId, sessionId);
+
+  const review = useComposeDrafts().review({ deviceId, workspaceId });
+  const needsReview = mobile && (insertBlocked === "newInput" || insertBlocked === "unavailable");
+  const reading = mobile && !input && !needsReview;
   const panel = useRef<HTMLDivElement>(null);
   const picker = useRef<HTMLInputElement>(null);
+
+  useLayoutEffect(() => {
+    if (mobile && !draft.snapshot().input && !draft.snapshot().insertBlocked) {
+      void draft.checkInput();
+    }
+  }, [mobile, draft]);
+
+  async function close(): Promise<void> {
+    if (needsReview) {
+      if (draft.snapshot().checking) {
+        return;
+      }
+
+      // Sample while the editor still covers the terminal, never after the user has looked.
+      await draft.checkInput();
+    }
+
+    if (panel.current) {
+      onClose("dismissed");
+    }
+  }
 
   useLayoutEffect(() => {
     const element = editor.current;
@@ -107,16 +135,16 @@ export function ComposePanel({
     }
   }, [draft, editor, text]);
 
-  async function send(enter: boolean) {
+  async function send(action: ComposeAction) {
     if (!onSend) {
       return;
     }
 
-    const delivered = await onSend(enter);
+    const delivered = await onSend(action);
 
     // Keep later edits open; a closed panel must not close a later instance either.
-    if (delivered && panel.current && !draft.snapshot().text) {
-      onClose();
+    if (delivered && panel.current && !draft.snapshot().text && !draft.snapshot().storageError) {
+      onClose("inserted");
     }
   }
 
@@ -132,13 +160,20 @@ export function ComposePanel({
           return;
         }
 
+        if (event.target instanceof Node && !event.currentTarget.contains(event.target)) {
+          return;
+        }
+
         if (event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();
-          onClose();
+          void close();
         } else if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.shiftKey) {
           event.preventDefault();
-          void send(true);
+          event.stopPropagation();
+          if (!mobile) {
+            void send("send");
+          }
         }
       }}
     >
@@ -150,6 +185,7 @@ export function ComposePanel({
           mobile && "flex-1",
         )}
         rows={3}
+        readOnly={reading}
         spellCheck={false}
         value={text}
         onChange={(event) =>
@@ -162,6 +198,17 @@ export function ComposePanel({
           draft.selection = [event.currentTarget.selectionStart, event.currentTarget.selectionEnd];
         }}
       />
+      {storageError && <DraftSaveWarning />}
+      {mobile && insertBlocked && (
+        <div role="alert" className="px-3 text-sm text-destructive">
+          {t(($) => $.terminal[insertBlocked])}
+        </div>
+      )}
+      {mobile && checking && (
+        <p role="status" className="px-3 text-xs">
+          {t(($) => $.common.reading)}
+        </p>
+      )}
       {!!error && (
         <div role="alert" className="max-h-24 overflow-auto px-3 text-xs text-destructive">
           <ErrorNotice error={error} />
@@ -174,25 +221,35 @@ export function ComposePanel({
         >
           <Paperclip />
         </IconButton>
+        <CopyDraft text={text} />
+        {!reading && <ReviewDraft draft={review} compose={draft} />}
         <div className="min-w-0 flex-1">{attachmentNotice}</div>
-        <Button
-          variant="ghost"
-          className="min-h-7 px-2.5 py-1"
-          title={t(($) => $.terminal.composeInsertHint)}
-          disabled={!text || sending || !onSend}
-          onClick={() => void send(false)}
-        >
-          {t(($) => $.terminal.composeInsert)}
-        </Button>
-        <Button
-          className="min-h-7 px-2.5 py-1"
-          title={t(($) => $.terminal.composeSendHint, { key: `${appModifier}+Enter` })}
-          disabled={!text || sending || !onSend}
-          onClick={() => void send(true)}
-        >
-          {t(($) => $.terminal.composeSend)}
-        </Button>
-        <IconButton label={t(($) => $.terminal.composeClose)} onClick={onClose}>
+        {needsReview ? (
+          <Button disabled={checking} onClick={() => void close()}>
+            {t(($) => $.terminal.reviewInput)}
+          </Button>
+        ) : (
+          <Button
+            variant={mobile ? "default" : "ghost"}
+            className="min-h-7 px-2.5 py-1"
+            title={t(($) => $.terminal.composeInsertHint)}
+            disabled={!text || sending || !onSend || reading}
+            onClick={() => void send(mobile ? "insertMobile" : "insert")}
+          >
+            {t(($) => $.terminal.composeInsert)}
+          </Button>
+        )}
+        {!mobile && (
+          <Button
+            className="min-h-7 px-2.5 py-1"
+            title={t(($) => $.terminal.composeSendHint, { key: `${appModifier}+Enter` })}
+            disabled={!text || sending || !onSend}
+            onClick={() => void send("send")}
+          >
+            {t(($) => $.terminal.composeSend)}
+          </Button>
+        )}
+        <IconButton label={t(($) => $.terminal.composeClose)} onClick={() => void close()}>
           <X />
         </IconButton>
       </div>

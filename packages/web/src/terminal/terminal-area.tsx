@@ -85,7 +85,6 @@ export function TerminalArea({
   uploadDialogOpen,
   deviceSessions,
   sessionListErrors,
-  onFocusTerminal,
 }: {
   memory: WorkspaceRecord;
   device: Device;
@@ -107,7 +106,6 @@ export function TerminalArea({
   uploadDialogOpen: boolean;
   deviceSessions?: DeviceSessions;
   sessionListErrors?: SessionListErrorPresentation;
-  onFocusTerminal(id: string): void;
 }): ReactNode {
   const { t } = useTranslation();
   const remote = useSessions(deviceSessions, workspace.id, { visible });
@@ -906,10 +904,7 @@ export function TerminalArea({
                   setPendingFocus({ id, epoch: selectionEpoch.current, menuClosed: true });
                 }
               },
-              focus: (id) => {
-                onFocusTerminal(id);
-                focus(id);
-              },
+              focus,
               interact,
               close,
             }}

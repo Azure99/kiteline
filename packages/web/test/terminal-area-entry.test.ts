@@ -89,7 +89,6 @@ function terminalEntryProps(sessions: DeviceSessions): ComponentProps<typeof Ter
     onSelectTerminal: ignore,
     uploadDialogOpen: false,
     deviceSessions: sessions,
-    onFocusTerminal: ignore,
   };
 }
 

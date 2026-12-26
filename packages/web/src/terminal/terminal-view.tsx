@@ -709,23 +709,24 @@ export function TerminalView({
           mobile={mobile}
           onSend={
             inputAvailable
-              ? (enter) => {
+              ? (action) => {
                   // Compose sends through RPC, so it must check Display's input gate here.
                   if (!screens.current?.inputDisplayFor(terminal)) {
                     return Promise.resolve(false);
                   }
 
-                  return draft.send(enter);
+                  return draft.send(action);
                 }
               : undefined
           }
           editor={composeEditor}
-          onClose={() => {
+          onClose={(reason) => {
             draft.setOpen(false);
             setDirectoryDrop(false);
-            // Keep the phone keyboard closed so it does not cover the program's reply.
             if (!mobile) {
               screens.current?.display?.focus();
+            } else if (reason === "inserted" && visible) {
+              screens.current?.inputDisplayFor(terminal)?.activateKeyboard();
             }
           }}
         />

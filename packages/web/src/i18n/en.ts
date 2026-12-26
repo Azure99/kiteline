@@ -264,7 +264,9 @@ export const en = {
     uploadStatus_one: "{{count, number}} upload",
     uploadStatus_other: "{{count, number}} uploads",
     logout: "Sign out",
-    discardLogout: "Discard unsaved changes and sign out?",
+    discardLogout:
+      "Signing out clears drafts, unfinished comments and commit messages in this tab. Sign out?",
+    clearDraftsFailed: "Saved drafts could not be cleared. Close this browser tab.",
     pageMissing: "Page not found",
     backDevices: "Back to devices",
     missingDeviceDraft: "The original device is unavailable. This content remains in this page.",
@@ -476,8 +478,14 @@ export const en = {
   },
   terminal: {
     addToCompose: "Add to compose",
-    composeTarget: "Terminal: {{name}}",
-    addedToCompose: "Added to draft for {{name}}",
+    draftNotSaved:
+      "The browser could not save your changes. Copy any text you need before refreshing or leaving.",
+    unavailable: "Terminal input could not be checked. View the terminal before inserting.",
+    newInput: "The terminal received new input. View the terminal before inserting.",
+    multiline:
+      "Bracketed paste is off. Multiple lines cannot be inserted safely. You can copy the draft.",
+    reviewInput: "View terminal",
+
     returnAttach: "Return to attach · {{name}}",
     maximized: "Maximized",
     openFile: "Open file · workspace root",
@@ -817,6 +825,15 @@ export const en = {
     discardUnaddedComment: "Discard unadded comment?",
     discardCommentAndClose: "Discard and close",
     commentPlaceholder: "Write a comment about this line",
+    addToReview: "Add to review draft",
+    addedToReview: "Added to review draft",
+    reviewDraft: "Review draft",
+    clearReview: "Clear",
+    clearReviewConfirm: "Clear this review draft?",
+    reviewInCompose: "Insert review draft",
+    takeReview: "Insert entire draft",
+    reviewDestination: "Insertion point in terminal draft",
+    reviewHere: "Insert here",
     commentKeyboardHelp: "Use ↑↓ to select a line, then Enter to comment.",
     diffRegion: "Git diff",
     statusModified: "Modified",

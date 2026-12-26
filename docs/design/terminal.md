@@ -137,7 +137,9 @@ agent 定期查证记录不可用的会话。`sessions.recover` 也能立即发�
 
 ### 本地多行撰写
 
-Insert 与 Send 都使用既有 `sessions.send` 粘贴操作，分别不附和附加 Enter。
+宽布局用 `sessions.send` 粘贴，只有发送才附加 Enter。窄布局只允许插入，多行时另带 `requireBracketed`，由输入队列核实程序的括号粘贴模式。
+
+窄布局在允许编辑前从 `sessions.snapshot` 取得 `ifInput`。冲突时先提示，用户返回查看终端前重新取一次，再次打开撰写仍用这一次的条件，避免把查看之后的新输入算作已看过。无法核对时保留编辑和复制。
 
 失败或 unknown 保留原稿和原始错误，不自动重发。
 

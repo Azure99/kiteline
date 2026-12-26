@@ -40,7 +40,6 @@ import {
   findDiffCommentRow,
   useDiffComments,
   type DiffCommentControls,
-  type DiffComposeTargets,
   type EditingDiffComment,
   type DiffCommentRow,
 } from "./diff-comment";
@@ -105,7 +104,6 @@ export function DiffView({
   initialLineSelection,
   onLineSelection,
   repoPath,
-  compose,
   initialComment,
   onCommentChange,
 }: {
@@ -113,7 +111,6 @@ export function DiffView({
   workspaceId: string;
   repoId: string;
   repoPath: string;
-  compose: DiffComposeTargets;
   initialComment?: EditingDiffComment;
   onCommentChange(comment: EditingDiffComment | undefined): void;
   target: DiffTarget;
@@ -144,7 +141,6 @@ export function DiffView({
     scroll,
     initialComment,
     onCommentChange,
-    ...compose,
   });
 
   const restoreScroll = useCallback((patch: string) => {

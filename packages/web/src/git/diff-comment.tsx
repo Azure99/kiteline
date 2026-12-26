@@ -5,53 +5,34 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
   type RefObject,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, PenLine } from "lucide-react";
+import { PenLine } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { IconButton } from "../components/icon-button";
-import {
-  SessionListErrorSlot,
-  type SessionListErrorPresentation,
-} from "../devices/session-list-error";
 import { childPath } from "../files/paths";
 import { useComposeDrafts } from "../terminal/compose";
-import { useDeviceDisplayStates } from "../devices/use-device-connection-status";
-import {
-  Menu,
-  MenuContent,
-  MenuRadioGroup,
-  MenuRadioItem,
-  MenuTrigger,
-} from "../components/ui/menu";
+import { DraftSaveWarning, ReviewDraft } from "../workspace/review-draft";
 
 export type DiffCommentSource =
   | { side: "worktree" | "staged" }
-  | { side: "commit"; commitOid: string }
+  | { side: "commit"; commitOid: string; parentOid?: string }
   | { side: "compare"; baseName: string };
 
 export interface DiffCommentReference {
   path: string;
   change: ChangeData;
   source: DiffCommentSource;
+  side?: "old" | "new";
 }
 
 export interface DiffCommentLine {
   path: string;
   change: ChangeData;
   side: "old" | "new";
-}
-
-export interface DiffComposeTargets {
-  terminals: ComposeTerminal[];
-  recentTerminalId?: string;
-  listError?: unknown;
-  sessionListErrors?: SessionListErrorPresentation;
-  listLoaded: boolean;
-  onOpenTerminal(): void;
-  onOpenCompose(id: string): void;
 }
 
 export interface DiffCommentControls {
@@ -69,7 +50,9 @@ export function diffCommentLine(
   change: ChangeData,
   side: "old" | "new",
 ): DiffCommentLine {
-  return { path: change.type === "delete" ? file.oldPath : file.newPath, change, side };
+  const old = change.type === "delete" || (change.type === "normal" && side === "old");
+
+  return { path: old ? file.oldPath : file.newPath, change, side };
 }
 
 export function sameDiffCommentLine(first: DiffCommentLine, second: DiffCommentLine): boolean {
@@ -92,6 +75,7 @@ export interface DiffCommentRow {
   line: DiffCommentLine;
   changeKey: string;
   cellSide: "old" | "new" | "unified";
+  oldPath?: string;
 }
 
 export function diffCommentRows(
@@ -106,7 +90,12 @@ export function diffCommentRows(
       const changeKey = getChangeKey(change);
 
       if (view === "unified") {
-        rows.push({ line: diffCommentLine(paths, change, "new"), changeKey, cellSide: "unified" });
+        rows.push({
+          line: diffCommentLine(paths, change, "new"),
+          changeKey,
+          cellSide: "unified",
+          oldPath: paths.oldPath,
+        });
         continue;
       }
 
@@ -132,10 +121,15 @@ export function findDiffCommentRow(
   }
 
   return rows.find((row) => {
-    const sideIsUnique = row.cellSide === "unified" || line.change.type !== "normal";
-    const requested = sideIsUnique ? { ...line, side: row.line.side } : line;
+    if (line.change.type !== "normal") {
+      return sameDiffCommentLine({ ...line, side: row.line.side }, row.line);
+    }
 
-    return sameDiffCommentLine(requested, row.line);
+    if (row.cellSide === "unified" && line.side === "old" && row.oldPath) {
+      return sameDiffCommentLine(line, { ...row.line, side: "old", path: row.oldPath });
+    }
+
+    return sameDiffCommentLine(line, row.line);
   });
 }
 
@@ -215,7 +209,6 @@ function adjacentDiffRow(row: Element | null, direction: "previous" | "next"): E
 export interface EditingDiffComment {
   line: DiffCommentLine;
   reference: DiffCommentReference;
-  targetId?: string;
   text: string;
 }
 
@@ -224,56 +217,54 @@ export function useDiffComments({
   workspaceId,
   repoPath,
   source,
-  terminals,
-  recentTerminalId,
-  listError,
-  sessionListErrors,
-  listLoaded,
   initialComment,
   onCommentChange,
   scroll,
-  onOpenTerminal,
-  onOpenCompose,
 }: {
   deviceId: string;
   workspaceId: string;
   repoPath: string;
   source: DiffCommentSource;
-  terminals: ComposeTerminal[];
-  recentTerminalId?: string;
-  listError?: unknown;
-  sessionListErrors?: SessionListErrorPresentation;
-  listLoaded: boolean;
   initialComment?: EditingDiffComment;
   onCommentChange(comment: EditingDiffComment | undefined): void;
   scroll: RefObject<HTMLDivElement | null>;
-  onOpenTerminal(): void;
-  onOpenCompose(id: string): void;
 }): DiffCommentControls {
   const { t } = useTranslation();
-  const displayStates = useDeviceDisplayStates();
-  const drafts = useComposeDrafts();
-
-  const defaultTargetId =
-    terminals.find((terminal) => terminal.id === recentTerminalId)?.id ?? terminals[0]?.id;
+  const review = useComposeDrafts().review({ deviceId, workspaceId });
+  const { storageError } = useSyncExternalStore(review.subscribe, review.snapshot);
 
   const [selected, setSelected] = useState<DiffCommentLine | undefined>(initialComment?.line);
   const [editing, setEditingState] = useState<EditingDiffComment | undefined>(initialComment);
-  const [added, setAdded] = useState<{ line: DiffCommentLine; terminal: ComposeTerminal }>();
+  const [added, setAdded] = useState<DiffCommentLine>();
   const [position, setPosition] = useState<{ top: number; right: number }>();
   const anchor = useRef<HTMLElement>(undefined);
   const button = useRef<HTMLButtonElement>(null);
   const [returnFocusRequested, setReturnFocusRequested] = useState(false);
   const focusEditorRequested = useRef(false);
+  const activeEditor = useRef<HTMLTextAreaElement | null>(null);
 
-  const mountEditor = useCallback((element: HTMLTextAreaElement | null): void => {
-    if (!element || !focusEditorRequested.current) {
-      return;
+  const revealEditor = useCallback((): void => {
+    const editor = activeEditor.current;
+
+    // Keep the action buttons with the editor when the on-screen keyboard shrinks the diff.
+    if (editor && editor === document.activeElement) {
+      editor.parentElement?.scrollIntoView({ block: "nearest", inline: "nearest" });
     }
-
-    focusEditorRequested.current = false;
-    element.focus({ preventScroll: true });
   }, []);
+
+  const mountEditor = useCallback(
+    (element: HTMLTextAreaElement | null): void => {
+      activeEditor.current = element;
+      if (!element || !focusEditorRequested.current) {
+        return;
+      }
+
+      focusEditorRequested.current = false;
+      element.focus({ preventScroll: true });
+      revealEditor();
+    },
+    [revealEditor],
+  );
 
   function setEditing(comment: EditingDiffComment | undefined): void {
     onCommentChange(comment);
@@ -343,7 +334,11 @@ export function useDiffComments({
     }
 
     container.addEventListener("scroll", placeButton, { passive: true });
-    const resize = new ResizeObserver(placeButton);
+
+    const resize = new ResizeObserver((): void => {
+      placeButton();
+      revealEditor();
+    });
 
     resize.observe(container);
 
@@ -351,7 +346,7 @@ export function useDiffComments({
       container.removeEventListener("scroll", placeButton);
       resize.disconnect();
     };
-  }, [scroll, placeButton]);
+  }, [scroll, placeButton, revealEditor]);
 
   useLayoutEffect(() => {
     placeButton();
@@ -440,8 +435,7 @@ export function useDiffComments({
 
     setEditing({
       line,
-      reference: { path: childPath(repoPath, line.path), change: line.change, source },
-      targetId: defaultTargetId,
+      reference: { ...line, path: childPath(repoPath, line.path), source },
       text: "",
     });
   };
@@ -450,47 +444,18 @@ export function useDiffComments({
     setEditing(undefined);
   };
 
-  const targetId = editing?.targetId ?? defaultTargetId;
-  let loadingLabel: string | undefined;
-
-  if (!listLoaded && !listError) {
-    const deviceState = displayStates(deviceId);
-
-    loadingLabel =
-      deviceState.status === "online"
-        ? t(($) => $.common.reading)
-        : t(($) => $.common[deviceState.text]);
-  }
-
   const editor = editing ? (
     <DiffCommentEditor
-      deviceId={deviceId}
-      terminals={terminals}
-      sessionListErrors={sessionListErrors}
-      listLoaded={listLoaded}
-      loadingLabel={loadingLabel}
-      targetId={targetId}
       text={editing.text}
       editorRef={mountEditor}
       onText={(text) => setEditing({ ...editing, text })}
-      onTarget={(id) => setEditing({ ...editing, targetId: id })}
       onCancel={() => {
         setReturnFocusRequested(true);
         closeComment();
       }}
-      onOpenTerminal={onOpenTerminal}
       onAdd={(method) => {
-        const terminal = terminals.find((candidate) => candidate.id === targetId);
-
-        if (!terminal || !editing.text.trim()) {
-          return;
-        }
-
-        drafts
-          .get({ deviceId, workspaceId, sessionId: terminal.id })
-          .append(formatDiffComment(editing.reference, editing.text));
-
-        setAdded({ line: editing.line, terminal });
+        review.append(formatDiffComment(editing.reference, editing.text));
+        setAdded(editing.line);
         setReturnFocusRequested(method === "keyboard");
         closeComment();
       }}
@@ -502,14 +467,9 @@ export function useDiffComments({
       role="status"
       className="flex flex-wrap items-center gap-2 bg-background px-3 py-2 font-sans text-xs"
     >
-      <span>{t(($) => $.terminal.addedToCompose, { name: added.terminal.name })}</span>
-      <Button
-        variant="outline"
-        className="min-h-7 px-2 text-xs"
-        onClick={() => onOpenCompose(added.terminal.id)}
-      >
-        {t(($) => $.common.open)}
-      </Button>
+      <span>{t(($) => $.git.addedToReview)}</span>
+      {storageError && <DraftSaveWarning />}
+      <ReviewDraft draft={review} label={t(($) => $.common.open)} />
     </div>
   ) : undefined;
 
@@ -518,7 +478,7 @@ export function useDiffComments({
   if (editing) {
     widget = { line: editing.line, content: editor };
   } else if (added) {
-    widget = { line: added.line, content: feedback };
+    widget = { line: added, content: feedback };
   }
 
   return {
@@ -546,7 +506,15 @@ export function useDiffComments({
 
 export function formatDiffComment(reference: DiffCommentReference, comment: string): string {
   const { change, source } = reference;
-  const line = change.type === "normal" ? change.newLineNumber : change.lineNumber;
+  const old = change.type === "delete" || (change.type === "normal" && reference.side === "old");
+  let line: number;
+
+  if (change.type === "normal") {
+    line = old ? change.oldLineNumber : change.newLineNumber;
+  } else {
+    line = change.lineNumber;
+  }
+
   let comparison: string;
 
   switch (source.side) {
@@ -558,13 +526,17 @@ export function formatDiffComment(reference: DiffCommentReference, comment: stri
       break;
     case "commit":
       comparison = `commit ${source.commitOid.slice(0, 8)}`;
+      if (source.parentOid) {
+        comparison += ` vs ${source.parentOid.slice(0, 8)}`;
+      }
+
       break;
     case "compare":
       comparison = `vs ${source.baseName}`;
       break;
   }
 
-  if (change.type === "delete") {
+  if (old) {
     comparison += ", old line";
   }
 
@@ -579,84 +551,25 @@ export function formatDiffComment(reference: DiffCommentReference, comment: stri
   return `${reference.path}:${line} (${comparison})\n${prefix}${change.content}\n\n${comment}`;
 }
 
-export interface ComposeTerminal {
-  id: string;
-  name: string;
-}
-
 export function DiffCommentEditor({
-  deviceId,
-  terminals,
-  sessionListErrors,
-  listLoaded,
-  loadingLabel,
-  targetId,
   text,
-  onTarget,
   onText,
   onAdd,
   onCancel,
-  onOpenTerminal,
   editorRef,
 }: {
-  deviceId: string;
-  terminals: ComposeTerminal[];
-  sessionListErrors?: SessionListErrorPresentation;
-  listLoaded: boolean;
-  loadingLabel?: string;
-  targetId?: string;
   text: string;
-  onTarget(id: string): void;
   onText(text: string): void;
   onAdd(method: "keyboard" | "pointer"): void;
   onCancel(): void;
-  onOpenTerminal(): void;
   editorRef?(element: HTMLTextAreaElement | null): void;
 }): ReactNode {
   const { t } = useTranslation();
-  const selected = terminals.find((terminal) => terminal.id === targetId);
-  const canAdd = selected !== undefined && text.trim().length > 0;
-  let terminalControl: ReactNode;
-
-  if (terminals.length) {
-    terminalControl = (
-      <Menu>
-        <MenuTrigger render={<Button variant="ghost" className="max-w-full justify-start" />}>
-          <span className="truncate">
-            {t(($) => $.terminal.composeTarget, {
-              name: selected?.name ?? t(($) => $.terminal.selectSession),
-            })}
-          </span>
-          <ChevronDown className="shrink-0" />
-        </MenuTrigger>
-        <MenuContent>
-          <MenuRadioGroup value={targetId ?? ""} onValueChange={onTarget}>
-            {terminals.map((terminal) => (
-              <MenuRadioItem key={terminal.id} value={terminal.id}>
-                <span className="max-w-72 break-all">{terminal.name}</span>
-              </MenuRadioItem>
-            ))}
-          </MenuRadioGroup>
-        </MenuContent>
-      </Menu>
-    );
-  } else if (listLoaded) {
-    terminalControl = (
-      <Button variant="outline" onClick={onOpenTerminal}>
-        {t(($) => $.git.openWorkspaceTerminal)}
-      </Button>
-    );
-  } else if (loadingLabel) {
-    terminalControl = (
-      <p role="status" className="text-xs text-muted-foreground">
-        {loadingLabel}
-      </p>
-    );
-  }
+  const canAdd = text.trim().length > 0;
 
   return (
     <div
-      className="space-y-2 border-y border-border bg-background p-3 font-sans text-sm text-foreground"
+      className="scroll-mt-5 space-y-2 border-y border-border bg-background p-3 font-sans text-sm text-foreground"
       onKeyDown={(event) => {
         if (event.nativeEvent.isComposing) {
           return;
@@ -681,13 +594,6 @@ export function DiffCommentEditor({
         }
       }}
     >
-      {terminalControl}
-      <SessionListErrorSlot
-        deviceId={deviceId}
-        location="comment"
-        presentation={sessionListErrors}
-        className="flex items-start gap-2 text-xs text-destructive empty:hidden"
-      />
       <textarea
         ref={editorRef}
         aria-label={t(($) => $.git.comment)}
@@ -702,7 +608,7 @@ export function DiffCommentEditor({
           disabled={!canAdd}
           onClick={(event) => onAdd(event.detail === 0 ? "keyboard" : "pointer")}
         >
-          {t(($) => $.terminal.addToCompose)}
+          {t(($) => $.git.addToReview)}
         </Button>
         <Button variant="outline" onClick={onCancel}>
           {t(($) => $.common.cancel)}

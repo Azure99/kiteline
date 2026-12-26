@@ -87,7 +87,7 @@ test("context lines use their new line number and retain the space prefix", () =
   ).toBe("src/new.ts:4 (staged)\n   keep();\n\nExplain this call.");
 });
 
-test("a parsed rename quotes deletions from the old path and insertions and context from the new path", () => {
+test("a parsed rename quotes deletions from the old path and context from the selected side", () => {
   const patch = `diff --git a/src/old.ts b/src/new.ts
 similarity index 50%
 rename from src/old.ts
@@ -110,6 +110,10 @@ index 8baef1b..792b3b2 100644
   const newReference = diffCommentLine(file, inserted!, "new");
   const contextReference = diffCommentLine(file, context!, "old");
 
+  expect(
+    findDiffCommentRow(diffCommentRows(file, file, "unified"), contextReference),
+  ).toBeDefined();
+
   expect(formatDiffComment({ ...oldReference, source: { side: "staged" } }, "Keep it.")).toBe(
     "src/old.ts:2 (staged, old line)\n-old();\n\nKeep it.",
   );
@@ -119,7 +123,7 @@ index 8baef1b..792b3b2 100644
   );
 
   expect(formatDiffComment({ ...contextReference, source: { side: "staged" } }, "Explain.")).toBe(
-    "src/new.ts:1 (staged)\n keep();\n\nExplain.",
+    "src/old.ts:1 (staged, old line)\n keep();\n\nExplain.",
   );
 });
 
@@ -169,7 +173,7 @@ index 8baef1b..792b3b2 100644
   ).toBeUndefined();
 });
 
-test("a split context line has one comment editor and disables adding without a terminal", async () => {
+test("a split context line has one comment editor and can be added without a terminal", async () => {
   await setLanguagePreference("en");
 
   const file = parseDiff(`diff --git a/src/main.ts b/src/main.ts
@@ -185,15 +189,10 @@ index 8baef1b..792b3b2 100644
   const context = file.hunks[0]!.changes.find((change) => change.type === "normal")!;
 
   const editor = createElement(DiffCommentEditor, {
-    deviceId: "device",
-    terminals: [],
-    listLoaded: true,
     text: "Please check this line.",
-    onTarget() {},
     onText() {},
     onAdd() {},
     onCancel() {},
-    onOpenTerminal() {},
   });
 
   const markup = renderToStaticMarkup(
@@ -207,31 +206,8 @@ index 8baef1b..792b3b2 100644
   );
 
   expect(markup.match(/<textarea\b/g)).toHaveLength(1);
-  expect(markup).toContain("Open workspace terminal");
-  expect(markup).toMatch(/<button[^>]*disabled[^>]*>Add to compose<\/button>/);
-});
-
-test("an unfinished first terminal read keeps its status instead of claiming there are no terminals", async () => {
-  await setLanguagePreference("en");
-
-  const markup = renderToStaticMarkup(
-    createElement(DiffCommentEditor, {
-      deviceId: "device",
-      terminals: [],
-      listLoaded: false,
-      loadingLabel: "Reading",
-      text: "Please check this line.",
-      onTarget() {},
-      onText() {},
-      onAdd() {},
-      onCancel() {},
-      onOpenTerminal() {},
-    }),
-  );
-
-  expect(markup).toContain('role="status"');
-  expect(markup).toContain("Reading");
-  expect(markup).not.toContain("Open workspace terminal");
+  expect(markup).not.toContain("terminal");
+  expect(markup).toContain("Add to review draft");
 });
 
 test.each([

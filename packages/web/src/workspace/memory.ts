@@ -28,7 +28,6 @@ export interface WorkspaceRecord extends FileSearchMemory, WorkspaceDiscoveryMem
   presentation?: { state: WorkspacePresentation; path: string };
   pages?: WorkPagesState;
   terminalLayout?: TerminalLayout;
-  recentTerminalId?: string;
   terminalScreens: Map<string, RetainedTerminalScreen>;
   browsing: Map<string, GitBrowseState>;
 }
@@ -107,6 +106,16 @@ export class WorkspaceMemories {
 
       record.terminalScreens.clear();
     }
+  }
+
+  hasUnfinishedComments(): boolean {
+    for (const { pages } of this.records.values()) {
+      if (pages?.items.some((page) => page.kind === "diff" && page.comment?.text)) {
+        return true;
+      }
+    }
+
+    return false;
   }
 
   clear(): void {

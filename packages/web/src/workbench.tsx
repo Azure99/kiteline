@@ -145,7 +145,11 @@ export function Workbench({
   useEffect(
     function watchDownloadFailuresAndPageExit() {
       const unload = (event: BeforeUnloadEvent) => {
-        if (drafts.snapshot().some(isDirty)) {
+        if (
+          drafts.snapshot().some(isDirty) ||
+          memories.hasUnfinishedComments() ||
+          composeDrafts.hasUnsavedText()
+        ) {
           event.preventDefault();
           event.returnValue = "";
         }
@@ -186,7 +190,7 @@ export function Workbench({
         window.removeEventListener("kiteline:event", failed);
       };
     },
-    [drafts],
+    [drafts, memories, composeDrafts],
   );
 
   useEffect(trackViewport, []);
@@ -201,7 +205,12 @@ export function Workbench({
   }, [setSession, drafts]);
 
   async function signOut(): Promise<void> {
-    if (drafts.snapshot().some(isDirty) && !window.confirm(t(($) => $.shell.discardLogout))) {
+    const discard =
+      drafts.snapshot().some(isDirty) ||
+      memories.hasUnfinishedComments() ||
+      composeDrafts.hasDrafts();
+
+    if (discard && !window.confirm(t(($) => $.shell.discardLogout))) {
       return;
     }
 
@@ -210,8 +219,12 @@ export function Workbench({
         memories.clear();
         drafts.clear();
         gitActions.clear();
-        composeDrafts.clear();
+        const cleared = composeDrafts.clear();
+
         setSession(undefined);
+        if (!cleared) {
+          window.alert(t(($) => $.shell.clearDraftsFailed));
+        }
       });
     } catch (error) {
       setError({ cause: error });
