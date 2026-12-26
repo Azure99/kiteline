@@ -6,7 +6,7 @@
 
 ## 下载
 
-从 [GitHub Releases](https://github.com/Azure99/kiteline/releases) 下载与 server 版本相同、匹配本机系统和架构的 `kiteline-cli-<版本>-<平台>-<架构>` 归档及同名 `.sha256`。支持的系统和架构与[设备 agent](devices.md#支持的系统与准备) 相同；Windows 需要 PowerShell 5.1 或 7.4 及以上 7.x。CLI 包自带 Node，本机不需要 Git、tmux 或 agent。
+从 [GitHub Releases](https://github.com/Azure99/kiteline/releases) 下载与 server 版本相同、匹配本机系统和架构的 `kiteline-cli-<版本>-<平台>-<架构>` 归档及同名 `.sha256`。支持的系统和架构与[设备 agent](devices.md#支持的系统与准备) 相同；Windows 需要 PowerShell 5.1 或 7.4 及以上 7.x。CLI 包自带 Node。操作远程设备时，本机不需要 Git、tmux 或 agent。要[从本机开工](#从本机开工)，请先接入本机 agent。
 
 ### Linux 和 macOS
 
@@ -90,6 +90,21 @@ kiteline auth status
 - `auth logout` 撤销当前 token，并删除正在使用的本地凭据文件。token 已失效时也会清除本地文件；网络结果不明时保留文件。使用环境变量凭据时，退出不删除磁盘上的凭据，环境变量要自行移除。
 - 在签发凭据的对话框中可以撤销任一凭据。撤销会断开该凭据的连接，不结束共享的终端，也不撤回已经发送的输入；其他凭据继续有效。
 - [重置拥有者密码](server.md#重置初始化-token-与密码)会使全部 CLI 凭据失效。
+
+## 从本机开工
+
+用运行 agent 的同一系统账户，在项目目录的交互终端中执行。agent 要在线，CLI 要[登录](#登录)同一个 server，凭据须允许操作本机。独立 CLI 使用标准安装位置的同版 agent。手工解包时用 [agent 包中的 CLI](#使用-agent-包中的-cli)，自定义了 `KITELINE_AGENT_HOME` 或 `KITELINE_AGENT_RUN_DIR` 时沿用 agent 的设置。`here` 忽略 `.kiteline.json`。
+
+```sh
+kiteline here
+kiteline here --name checkout -- claude --resume
+```
+
+- 不带参数时，按编号接回一个活着的终端，或选 **New Shell** 从当前目录启动。目录属于多个工作区时先选工作区。目录尚未登记时，确认后才把当前目录登记为工作区。
+- 在 `--` 后指定程序和参数会直接新建终端。默认用程序名命名，可用 `--name` 改名。程序使用 agent 的环境，按 agent 的 `PATH` 或指定路径查找，不展开 Shell 别名。Windows 上用 `kiteline.ps1 here --name checkout '--' claude.exe --resume`。运行脚本时请写出解释器，例如 `pwsh.exe -File .\build.ps1`。
+- 按 `Ctrl+B d` 离开，程序继续运行。用打印的网址在工作台接手，或在同一工作区重新执行 `kiteline here`。成功接回后，选择时已有且仍然有效的提醒会标为已进入。
+- 原启动子目录删除或重建后，可从同一工作区的其他目录接回。发现工作区根目录被移走或替换时，`here` 会拒绝接回。确认原工作树和终端后，可用提示的 `terminal attach` 命令按 ID 进入原终端。
+- 在选择时按回车取消或正常离开都返回 0。程序结束时打印并返回其退出码。无法确认退出码时显示 `unknown` 并返回 3。交互命令要求 stdin 和 stdout 都是 TTY，不接受 `--json`。
 
 ## 接续已有终端
 

@@ -364,6 +364,7 @@ Commands:
   terminal list          List terminals and reported program status
   terminal create        Create a terminal; optionally wait for its exit
   terminal end           End an explicitly selected terminal without confirmation
+  here                   Start or resume a terminal in the current local project
   terminal attach        Interact with an existing terminal
   terminal snapshot      Read the screen and reported program status
   terminal send          Send explicitly targeted input
@@ -377,7 +378,8 @@ Commands:
 Use COMMAND --help for parameters. Management calls support --json.
 Help and --version work offline. Use targets to find authorized device and workspace IDs, including offline devices.
 Only cwd .kiteline.json supplies defaults: {"device":"D","workspace":"W","session":"S"}.
-Explicit options override this call.
+Explicit options override them for one call. The here command ignores this file
+and returns the program's exit code (3 if unknown, 0 on detach or cancellation).
 Settings → CLI setup → CLI credentials issues tokens. KITELINE_URL and
 KITELINE_TOKEN must be supplied together; they override ~/.kiteline/credentials.json.
 KITELINE_CLI_HOME changes that directory. Logout revokes the active token.
@@ -429,6 +431,18 @@ Use --json for structured results. Help works offline.
 Read the workflow guide shipped with this binary.
 
 Use --json for structured results. Help works offline.
+",
+    "here": "here
+here [--name NAME] -- PROGRAM [ARG...]
+Requires a local agent, a CLI login to its server, and stdin and stdout TTYs.
+Select a workspace and a terminal or new Shell. Ignore .kiteline.json.
+Resume from anywhere inside the same workspace, even if the launch folder is gone.
+After --, run PROGRAM with its exact arguments in the agent environment.
+Ctrl+B d detaches. Detaching or cancelling the selection returns 0.
+When the program ends, here returns its exit code or 3 if the code is unknown.
+Run here again to reconnect.
+
+--json is not supported. Help works offline.
 ",
     "shortcuts list": "shortcuts list [--device D]
 List shortcut IDs, names and commands from device metadata.

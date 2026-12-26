@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { readFileSync, statSync, fstatSync } from "node:fs";
+import { readFileSync, statSync, fstatSync, type BigIntStats } from "node:fs";
 import { writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { finished } from "node:stream/promises";
 import { AppError, OperationError, limits, type TerminalEndedResult } from "../protocol/index.js";
 import type { CreateTerminal } from "../protocol/ipc.js";
@@ -174,14 +174,28 @@ export function terminalPreset(
 export interface PaneLaunch {
   workspacePath: string;
   workspaceIdentity: string;
+  workspaceRoot?: CreateTerminal["workspaceRoot"];
   shell: string;
   args: string[];
   environment?: NodeJS.ProcessEnv;
 }
 
-export function workspaceIdentity(path: string | number): string {
-  const stat =
-    typeof path === "number" ? fstatSync(path, { bigint: true }) : statSync(path, { bigint: true });
+export function includesDirectory(root: string, directory: string): boolean {
+  const path = relative(root, directory);
+
+  return path !== ".." && !path.startsWith(".." + sep) && !isAbsolute(path);
+}
+
+export function workspaceIdentity(path: string | number | BigIntStats): string {
+  let stat: BigIntStats;
+
+  if (typeof path === "number") {
+    stat = fstatSync(path, { bigint: true });
+  } else if (typeof path === "string") {
+    stat = statSync(path, { bigint: true });
+  } else {
+    stat = path;
+  }
 
   if (!stat.isDirectory()) {
     throw new AppError("invalid_argument", "Terminal workspace is not a directory");
@@ -204,8 +218,9 @@ export async function writePaneLaunch(options: CreateTerminal, workspace: number
   }
 
   const launch: PaneLaunch = {
-    shell: options.shell,
-    args,
+    shell: options.program?.executable ?? options.shell,
+    args: options.program?.args ?? args,
+    workspaceRoot: options.workspaceRoot,
     workspacePath: options.workspacePath,
     workspaceIdentity: workspaceIdentity(workspace),
     environment: windows ? { ...process.env, ...terminalIdentityEnvironment(options) } : undefined,

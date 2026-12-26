@@ -6,3 +6,6 @@ const manifest = JSON.parse(readFileSync(resolve(sharedDirectory, "package.json"
 
 export const resourceDirectory = resolve(sharedDirectory, manifest.kitelineResourceRoot);
 export const nativeDirectory = resolve(resourceDirectory, "dist/native");
+
+export const installedUnixAgentDirectory = "/opt/kiteline-agent";
+export const installedWindowsAgentName = "kiteline-agent";

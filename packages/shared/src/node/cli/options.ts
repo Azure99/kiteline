@@ -1,7 +1,7 @@
 import { scheduleCommands, scheduleHelp } from "./schedule.js";
 import { CliInputError } from "./output.js";
 import { parseArgs } from "node:util";
-import { posix } from "node:path";
+import { basename, posix } from "node:path";
 import {
   AppError,
   defaultTerminalOperationTimeoutMs,
@@ -247,7 +247,8 @@ Local IPC authenticates the OS user; environment IDs are not credentials.`,
     rootHelpAlias: undefined,
     help: `Use targets to find authorized device and workspace IDs, including offline devices.
 Only cwd .kiteline.json supplies defaults: {"device":"D","workspace":"W","session":"S"}.
-Explicit options override this call.
+Explicit options override them for one call. The here command ignores this file
+and returns the program's exit code (3 if unknown, 0 on detach or cancellation).
 Settings → CLI setup → CLI credentials issues tokens. KITELINE_URL and
 KITELINE_TOKEN must be supplied together; they override ~/.kiteline/credentials.json.
 KITELINE_CLI_HOME changes that directory. Logout revokes the active token.`,
@@ -270,6 +271,7 @@ type CommandRoute =
   | "workspace"
   | "terminal"
   | "attach"
+  | "here"
   | "files"
   | "web"
   | "runtime"
@@ -289,7 +291,7 @@ interface Command<C extends string, R extends CommandRoute, T, P> extends Comman
   route: R;
   target: TargetDefinition<T>;
   options: readonly OptionName[];
-  positional?: "optional" | "required";
+  positional?: "optional" | "required" | "program";
   parse(raw: RawOptions, positionals: string[], transport: Transport): ParsedCommand<C, R, T, P>;
 }
 
@@ -305,7 +307,7 @@ function defineCommand<
     route: R;
     target: TargetDefinition<T>;
     options: O;
-    positional?: "optional" | "required";
+    positional?: "optional" | "required" | "program";
     parameters(raw: Pick<RawOptions, O[number]>, positionals: string[]): P;
   },
 ): Command<C, R, T, P> {
@@ -487,6 +489,42 @@ Ended results contain only the retained final screen; --tail does not add histor
 `,
     parameters: emptyParameters,
   }),
+  defineCommand("here", {
+    route: "here",
+    transports: remote,
+    target: noTarget,
+    options: ["name"],
+    positional: "program",
+    description: "Start or resume a terminal in the current local project",
+    json: false,
+    syntax: "here\nhere [--name NAME] -- PROGRAM [ARG...]",
+    details: `Requires a local agent, a CLI login to its server, and stdin and stdout TTYs.
+Select a workspace and a terminal or new Shell. Ignore .kiteline.json.
+Resume from anywhere inside the same workspace, even if the launch folder is gone.
+After --, run PROGRAM with its exact arguments in the agent environment.
+Ctrl+B d detaches. Detaching or cancelling the selection returns 0.
+When the program ends, here returns its exit code or 3 if the code is unknown.
+Run here again to reconnect.
+`,
+    parameters: (raw, positionals) => {
+      const [, executable, ...args] = positionals;
+
+      if (executable === undefined) {
+        if (raw.name !== undefined) {
+          throw new AppError("invalid_argument", "--name requires -- PROGRAM [ARG...]");
+        }
+
+        return {};
+      }
+
+      const name = raw.name ?? basename(executable);
+
+      return {
+        name: string(name, "terminal name", limits.nameLength),
+        program: { executable: string(executable, "program"), args },
+      };
+    },
+  }),
   defineCommand("terminal attach", {
     route: "attach",
     transports: remote,
@@ -667,6 +705,7 @@ export type CommandPlan =
   | { command: "version" };
 export type TerminalPlan = Extract<CommandPlan, { route: "terminal" }>;
 export type CreatePlan = Extract<TerminalPlan, { command: "terminal create" }>;
+export type HerePlan = Extract<CommandPlan, { command: "here" }>;
 export type AttachPlan = Extract<CommandPlan, { route: "attach" }>;
 export type FilePlan = Extract<CommandPlan, { route: "files" }>;
 export type WebUrlPlan = Extract<CommandPlan, { route: "web" }>;
@@ -1080,6 +1119,16 @@ function parseCommand(argv: string[], transport: Transport): CommandPlan {
     positionals.length !== definition.name.split(" ").length + 1
   ) {
     throw new AppError("invalid_argument", `${definition.name} requires exactly one PATH`);
+  }
+
+  if (definition.positional === "program") {
+    const separator = tokens.findIndex((token) => token.kind === "option-terminator");
+    const before = separator === -1 ? tokens : tokens.slice(0, separator);
+    const words = before.filter((token) => token.kind === "positional");
+
+    if (words.length !== 1 || (separator !== -1 && positionals.length === 1)) {
+      throw new AppError("invalid_argument", "Use here [--name NAME] -- PROGRAM [ARG...]");
+    }
   }
 
   if (definition.json === false && raw.json) {

@@ -458,13 +458,27 @@ export type AgentEvent =
       notice: TerminalNotice;
     };
 export type FileReadPurpose = "open" | "text" | "image" | "download";
+export interface HereDirectory {
+  path: string;
+  identity: string;
+}
+
+export interface HereWorkspace {
+  connectionId: string;
+  workspaceIdentity: string;
+}
+
+export interface HereLocation extends HereWorkspace {
+  directory: HereDirectory;
+}
+
 export interface ChannelParams {
   "terminal.attach": {
     workspaceId: string;
     sessionId: string;
   } & (
     | { mode?: "web"; history?: "retained" | "screen" }
-    | { mode: "tty"; cols: number; rows: number; term: string }
+    | { mode: "tty"; cols: number; rows: number; term: string; here?: HereWorkspace }
   );
   "file.read": { workspaceId: string; path: string; purpose: FileReadPurpose };
   "file.write": {
@@ -594,7 +608,7 @@ export class OperationError extends AppError {
     super(code, message, details);
   }
 }
-export function errorReply(id: string, error: unknown): Reply {
+export function errorReply(id: string, error: unknown): Exclude<Reply, { outcome: "succeeded" }> {
   return {
     id,
     outcome: error instanceof OperationError ? error.outcome : "failed",

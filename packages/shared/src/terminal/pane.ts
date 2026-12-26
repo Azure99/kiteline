@@ -19,6 +19,12 @@ async function main() {
   // The agent keeps the original directory open. Verify both paths after
   // tmux chdir so a renamed working directory cannot pass the check.
   try {
+    const root = launch.workspaceRoot;
+
+    if (root && workspaceIdentity(root.path) !== root.identity) {
+      throw new Error("Terminal workspace root changed before launch");
+    }
+
     if (
       workspaceIdentity(".") !== launch.workspaceIdentity ||
       workspaceIdentity(launch.workspacePath) !== launch.workspaceIdentity

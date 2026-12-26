@@ -38,15 +38,15 @@ async function run(): Promise<boolean | void> {
     return process.stdout.write(guide({ json: plan.json }));
   }
 
-  if (plan.command === "terminal attach") {
+  if (plan.command === "terminal attach" || plan.command === "here") {
     if (!process.stdin.isTTY || !process.stdout.isTTY) {
-      throw new CliInputError("invalid_argument", "terminal attach requires stdin and stdout TTYs");
+      throw new CliInputError("invalid_argument", `${plan.command} requires stdin and stdout TTYs`);
     }
 
     if (process.platform === "win32" && !process.env.KITELINE_ATTACH_RESULT) {
       throw new CliInputError(
         "invalid_argument",
-        "Windows terminal attach requires the kiteline.ps1 entry",
+        `Windows ${plan.command} requires the kiteline.ps1 entry`,
       );
     }
   }
@@ -122,6 +122,12 @@ async function run(): Promise<boolean | void> {
 
   const auth = await credentials();
   const api = client(auth);
+
+  if (plan.command === "here") {
+    const { here } = await import("./here.js");
+
+    return here(plan, api, auth);
+  }
 
   if (plan.command === "terminal attach") {
     const { attach } = await import("./attach.js");

@@ -1600,6 +1600,10 @@ test("recorder death leaves a live session unavailable until recovered or explic
     Promise.resolve().then(() => context.agent.sessions.snapshot(target)),
   ).rejects.toMatchObject({ code: "recording_unavailable" });
 
+  await expect(
+    context.agent.sessions.readAttachmentExit({ ...target }, context.signal),
+  ).resolves.toBeNull();
+
   context.agent.sessions.recover(target);
 
   await expect

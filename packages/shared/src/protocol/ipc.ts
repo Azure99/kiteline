@@ -4,7 +4,17 @@ import type {
   TerminalOperation,
   TerminalEndedResult,
 } from "./terminal-observation.js";
-import type { KitelineError, Reply, TerminalNotice, ProgramReport, Metadata } from "./index.js";
+import type {
+  KitelineError,
+  Reply,
+  TerminalNotice,
+  ProgramReport,
+  Metadata,
+  Workspace,
+  HereLocation,
+  HereDirectory,
+  Session,
+} from "./index.js";
 import type { ProgramStatusSummary } from "./program-status.js";
 import { peerErrorCode } from "./validation.js";
 
@@ -21,8 +31,39 @@ export const recorderShutdown = {
 };
 
 export interface LocalMetadata {
-  device: { id: string };
+  device: { id: string; server: string; connectionId?: string };
   snapshot: Metadata;
+}
+
+export interface HereProgram {
+  executable: string;
+  args: string[];
+}
+
+export interface HereRequest {
+  "metadata.get": { params: Record<string, never>; result: LocalMetadata };
+  "workspaces.add": {
+    params: { absolutePath: string; connectionId: string; directoryIdentity: string };
+    result: Workspace;
+  };
+  "sessions.create": {
+    params: { workspaceId: string; name?: string; here: HereLocation; program?: HereProgram };
+    result: Session;
+  };
+  "sessions.exitResult": {
+    params: { workspaceId: string; sessionId: string };
+    result: TerminalEndedResult | null;
+  };
+}
+
+export type HereLocalClient = <M extends keyof HereRequest>(
+  method: M,
+  params: HereRequest[M]["params"],
+) => Promise<Reply<HereRequest[M]["result"]>>;
+
+export interface HereAgentModule {
+  appVersion: string;
+  openLocalClient(): Promise<HereLocalClient>;
 }
 
 export interface RecorderConfig {
@@ -38,6 +79,8 @@ export interface CreateTerminal {
   workspaceId: string;
   socket: string;
   workspacePath: string;
+  workspaceRoot?: HereDirectory;
+  program?: HereProgram;
   shell: string;
   command?: string;
   cols: number;

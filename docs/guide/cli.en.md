@@ -6,7 +6,7 @@ This guide is for owners operating workbench devices from a terminal on their ow
 
 ## Download
 
-From [GitHub Releases](https://github.com/Azure99/kiteline/releases), download the `kiteline-cli-<version>-<platform>-<architecture>` archive matching your server version and local system, plus its `.sha256` file. The supported systems and architectures are the same as for the [device agent](devices.en.md#supported-systems-and-prerequisites); Windows uses PowerShell 5.1 or 7.x starting at 7.4. The CLI bundles Node and needs no local Git, tmux or agent.
+From [GitHub Releases](https://github.com/Azure99/kiteline/releases), download the `kiteline-cli-<version>-<platform>-<architecture>` archive matching your server version and local system, plus its `.sha256` file. The supported systems and architectures are the same as for the [device agent](devices.en.md#supported-systems-and-prerequisites); Windows uses PowerShell 5.1 or 7.x starting at 7.4. The CLI bundles Node. Operating a remote device requires no local Git, tmux or agent. To [start in the current local directory](#start-in-the-current-local-directory), connect a local agent first.
 
 ### Linux and macOS
 
@@ -90,6 +90,21 @@ kiteline auth status
 - `auth logout` revokes the active token and removes its saved credential file. An already invalid token can also be removed locally; an unknown network result retains the file. Logging out an environment token leaves saved credentials intact; remove the environment variables yourself.
 - You can revoke any credential in the dialog used to issue it. Revocation closes that credential's connections but keeps shared terminals running and does not undo input already sent. Other credentials keep working.
 - [Resetting the owner password](server.en.md#reset-the-setup-token-or-password) invalidates all CLI credentials.
+
+## Start in the current local directory
+
+Run this in an interactive terminal in the project directory as the same OS user as the online agent. [Log in](#log-in) to the same server with a credential that permits access to this device. The standalone CLI uses the matching agent release in the standard installation directory. For a manual extraction, [use the CLI in the agent package](#use-the-cli-in-an-agent-package). Match any custom `KITELINE_AGENT_HOME` or `KITELINE_AGENT_RUN_DIR` settings used by the agent. The `here` command ignores `.kiteline.json`.
+
+```sh
+kiteline here
+kiteline here --name checkout -- claude --resume
+```
+
+- With no arguments, enter a number to resume a live terminal or choose **New Shell** to start in the current directory. If multiple workspaces contain the directory, choose one first. If none does, confirm before registering the current directory as a workspace.
+- Passing a program and arguments after `--` starts a new terminal. Its name defaults to the program name. Use `--name` to change it. The program runs in the agent environment. Specify a path or use an executable on the agent's `PATH`. Shell aliases do not apply. On Windows, run `kiteline.ps1 here --name checkout '--' claude.exe --resume`. For a script, specify the interpreter, for example `pwsh.exe -File .\build.ps1`.
+- Press `Ctrl+B d` to leave the program running. Use the printed URL in the workbench or run `kiteline here` again in the same workspace. Resuming marks reminders from your selection as visited if they are still current.
+- If the launch subdirectory was removed or recreated, resume from another directory in the same workspace. If `here` detects that the workspace root moved or was replaced, it refuses to reconnect. Verify the original working tree and terminal before using the suggested `terminal attach` command to connect by ID.
+- Press Enter to cancel a selection. Cancelling or detaching normally returns 0. When the program exits, the CLI prints and returns its exit code. If that code is unknown, the CLI reports `unknown` and returns 3. Both stdin and stdout must be TTYs. This command does not accept `--json`.
 
 ## Attach to an existing terminal
 

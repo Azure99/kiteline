@@ -30,6 +30,9 @@ import {
   parseTerminalTimeoutMs,
   string,
   type Session,
+  type HereLocation,
+  type HereWorkspace,
+  type HereDirectory,
   type EndedSession,
   type TerminalActivity,
   type AgentEvent,
@@ -43,11 +46,13 @@ import {
 } from "@kiteline/shared/protocol";
 import type {
   CreateTerminal,
+  HereProgram,
   RecorderMessage,
   TerminalIdentity,
 } from "@kiteline/shared/protocol/ipc";
 import {
   killTerminalServer,
+  workspaceIdentity,
   writePendingTerminalConfig,
   readPaneLife,
   sessionFiles,
@@ -59,6 +64,7 @@ import type { AgentConfig } from "../config.js";
 import type { MetadataStore } from "../metadata.js";
 import { Recorder, type Creation, type ReplyObserver } from "./recorder.js";
 import { sessionIdBytes } from "./paths.js";
+import { checkHereDirectory, checkHereLocation, resolveHereExecutable } from "./here.js";
 
 const retainedEndedSessions = 64;
 const tmuxClientExitGraceMs: number = 250;
@@ -67,6 +73,7 @@ const listActivityTimeoutMs: number = 1_000;
 interface Managed {
   session: Session;
   socket: string;
+  workspaceIdentity: string;
   workspace?: number;
   creation?: Promise<Session>;
   paneStartup: PaneStartup;
@@ -182,6 +189,8 @@ interface CreateSession {
   name?: string;
   shortcutId?: string;
   command?: string;
+  here?: HereLocation;
+  program?: HereProgram;
 }
 
 interface SessionEvents {
@@ -353,7 +362,10 @@ export class Sessions {
     });
   }
 
-  private observationTarget(params: Record<string, unknown>): Managed | TerminalEndedResult {
+  private observationTarget(
+    params: Record<string, unknown>,
+    source: "recording" | "program" = "recording",
+  ): Managed | TerminalEndedResult {
     const target = { workspaceId: string(params.workspaceId), sessionId: string(params.sessionId) };
     const retained = this.ended.get(target.sessionId);
 
@@ -367,7 +379,7 @@ export class Sessions {
       return item.program.result;
     }
 
-    if (!item.cleanup) {
+    if (source === "recording" && !item.cleanup) {
       this.recording(target);
     }
 
@@ -571,6 +583,26 @@ export class Sessions {
     }
   }
 
+  async readAttachmentExit(
+    params: Record<string, unknown>,
+    signal: AbortSignal,
+  ): Promise<TerminalEndedResult | null> {
+    // A successful tmux detach does not require a healthy recorder.
+    const target = this.observationTarget(params, "program");
+
+    if ("reason" in target) {
+      return this.projectEnded(target, {});
+    }
+
+    if (!target.cleanup) {
+      return null;
+    }
+
+    const ended = await this.waitForEnd(target, target.cleanup.confirmationFailed, signal);
+
+    return this.projectEnded(ended, {});
+  }
+
   activity(params: Record<string, unknown>): Promise<RpcResult<"sessions.activity">> {
     const target = this.observationTarget(params);
 
@@ -652,8 +684,24 @@ export class Sessions {
     return { webStatus: item.session.webStatus };
   }
 
-  channelStartTarget(id: string) {
+  channelStartTarget(
+    id: string,
+    here?: HereWorkspace,
+  ): { socket: string; webStatus: Session["webStatus"] } {
     const item: Managed = this.get({ sessionId: id });
+
+    if (here) {
+      const workspace = this.metadata.workspace(item.session.workspaceId);
+
+      if (item.workspaceIdentity !== here.workspaceIdentity) {
+        throw new AppError(
+          "source_changed",
+          `Terminal workspace moved or replaced: ${workspace.path}`,
+        );
+      }
+
+      checkHereDirectory({ path: workspace.path, identity: here.workspaceIdentity });
+    }
 
     return {
       socket: item.socket,
@@ -680,12 +728,34 @@ export class Sessions {
         ? constants.O_RDONLY
         : constants.O_RDONLY | constants.O_DIRECTORY;
 
-    const workspace: number = openSync(this.metadata.workspace(options.workspaceId).path, flags);
+    const root = this.metadata.workspace(options.workspaceId);
+    const path = options.here?.directory.path ?? root.path;
+
+    if (options.here) {
+      checkHereLocation(root.path, options.here);
+    }
+
+    const workspace: number = openSync(path, flags);
     let registered: RegisteredCreation;
 
     try {
-      await access(this.config.shell, constants.X_OK);
-      registered = await this.registerCreation(options, signal);
+      const directory = { path, identity: workspaceIdentity(workspace) };
+
+      if (options.here && directory.identity !== options.here.directory.identity) {
+        throw new AppError("source_changed", "Current directory changed before launch");
+      }
+
+      let program: HereProgram | undefined;
+
+      if (options.program) {
+        const executable = await resolveHereExecutable(options.program.executable, path);
+
+        program = { executable, args: options.program.args };
+      } else {
+        await access(this.config.shell, constants.X_OK);
+      }
+
+      registered = await this.registerCreation({ ...options, program }, directory, signal);
     } catch (error) {
       closeSync(workspace);
       throw error;
@@ -724,7 +794,8 @@ export class Sessions {
   }
 
   private registerCreation(
-    { workspaceId, name, shortcutId, command }: CreateSession,
+    { workspaceId, name, shortcutId, command, here, program }: CreateSession,
+    directory: HereDirectory,
     signal: AbortSignal,
   ): Promise<RegisteredCreation> {
     return this.metadata.withSessionRegistration((metadata) => {
@@ -790,6 +861,7 @@ export class Sessions {
         const settled = new Promise<TerminalEndedResult>((resolve) => (resolveEnd = resolve));
 
         const item: Managed = {
+          workspaceIdentity: here?.workspaceIdentity ?? directory.identity,
           program: { status: "awaiting-end", settled, resolve: resolveEnd },
           paneStartup: { kind: "not-started" },
           recordingInterrupted: new AbortController(),
@@ -813,7 +885,11 @@ export class Sessions {
             sessionId: id,
             workspaceId,
             socket,
-            workspacePath: workspace.path,
+            workspacePath: directory.path,
+            workspaceRoot: here
+              ? { path: workspace.path, identity: here.workspaceIdentity }
+              : undefined,
+            program,
             shell: this.config.shell,
             command: command ?? shortcut?.command,
             cols: agentLimits.terminalInitialCols,

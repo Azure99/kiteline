@@ -1,5 +1,10 @@
+import {
+  installedUnixAgentDirectory,
+  installedWindowsAgentName,
+} from "@kiteline/shared/node/paths";
+
 export const unixInstallationLayout = {
-  directory: "/opt/kiteline-agent",
+  directory: installedUnixAgentDirectory,
   useFile: "/opt/.kiteline-agent-use.lock",
   recordFile: "/etc/kiteline-agent.json",
   environmentFile: "/etc/kiteline-agent.env",
@@ -9,6 +14,6 @@ export const unixInstallationLayout = {
 } as const;
 
 export const windowsInstallationLayout = {
-  directoryName: "kiteline-agent",
+  directoryName: installedWindowsAgentName,
   recordFile: "installation.json",
 } as const;

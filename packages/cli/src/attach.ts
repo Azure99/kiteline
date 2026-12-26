@@ -1,6 +1,6 @@
 import { write } from "node:fs";
 import { writeFile } from "node:fs/promises";
-import { AppError, asError, limits, record } from "@kiteline/shared/protocol";
+import { AppError, asError, limits, record, type HereWorkspace } from "@kiteline/shared/protocol";
 import { ApiError, versionedPath } from "@kiteline/shared/protocol/client";
 import { heartbeat, sendFrame } from "@kiteline/shared/protocol/ws";
 import type { TtyInput } from "@kiteline/shared/protocol/ipc";
@@ -38,13 +38,66 @@ export async function attach(
   const selected = await target(plan.target);
 
   try {
-    return await attachSelected(api, credentials, selected);
+    const { error } = await attachSelected(api, credentials, selected);
+
+    if (error) {
+      return finishAttachment(attachmentFailure(error));
+    }
+
+    return finishAttachment({ code: 0 });
   } catch (error) {
     return reportFailure(error, { ...commandVerification("remote", plan, selected) });
   }
 }
 
-async function attachSelected(
+const terminalCleanupMs = 1000;
+
+interface AttachmentResult {
+  code: number;
+  diagnostic?: string;
+  screen?: string;
+}
+
+export function attachmentFailure(error: unknown): AttachmentResult {
+  const failure = error instanceof ApiError ? error : asError(error);
+
+  return {
+    code: error instanceof ApiError ? 1 : 2,
+    diagnostic: `failed [${failure.code}] ${failure.message}`,
+  };
+}
+
+export async function finishAttachment(result: AttachmentResult): Promise<void> {
+  const deadline = setTimeout(() => process.kill(process.pid, "SIGINT"), terminalCleanupMs);
+
+  try {
+    if (result.screen) {
+      await output(1, Buffer.from(result.screen + "\r\n"));
+    }
+
+    if (result.diagnostic) {
+      await output(2, Buffer.from(result.diagnostic + "\r\n"));
+    }
+
+    if (process.platform === "win32") {
+      // Even native exit cleanup can block behind a stopped ConPTY host.
+      const status = Buffer.allocUnsafe(4);
+
+      status.writeUInt32LE(result.code);
+      await writeFile(process.env.KITELINE_ATTACH_RESULT!, status, { flag: "wx" });
+      process.kill(process.pid, "SIGINT");
+
+      return;
+    }
+
+    process.exitCode = result.code;
+    clearTimeout(deadline);
+  } catch {
+    // A partially written Windows result must not count as a completed attachment.
+  }
+}
+
+export async function attachSelected(
   api: ReturnType<typeof client>,
   credentials: Credentials,
   {
@@ -52,10 +105,12 @@ async function attachSelected(
     workspaceId,
     sessionId,
   }: { deviceId: string; workspaceId: string; sessionId: string },
-): Promise<void> {
+  here?: { selection: HereWorkspace; onDisplay(): void },
+): Promise<{ error?: unknown }> {
   const ready = await remote(
     api.openChannel(deviceId, "terminal.attach", {
       mode: "tty",
+      here: here?.selection,
       workspaceId,
       sessionId,
       ...dimensions(),
@@ -76,7 +131,7 @@ async function attachSelected(
     handshakeTimeout: limits.interactionTimeout,
   });
 
-  await new Promise<void>((resolve) => {
+  return new Promise<{ error?: unknown }>((resolve) => {
     let queue = Promise.resolve();
     let consumed = 0;
     let finishing = false;
@@ -90,7 +145,7 @@ async function attachSelected(
       finishing = true;
       socket.terminate();
       // Default SIGINT restores POSIX termios even when fs.write or TCSADRAIN is blocked.
-      const deadline = setTimeout(() => process.kill(process.pid, "SIGINT"), 1000);
+      const deadline = setTimeout(() => process.kill(process.pid, "SIGINT"), terminalCleanupMs);
 
       void (async () => {
         try {
@@ -100,43 +155,25 @@ async function attachSelected(
         }
 
         try {
-          if (error) {
+          if (error && raw) {
+            await output(1, terminalReset);
+          }
+
+          if (process.platform !== "win32") {
             if (raw) {
-              await output(1, terminalReset);
+              process.stdin.setRawMode(false);
             }
 
-            const failure = error instanceof ApiError ? error : asError(error);
-
-            await output(2, Buffer.from(`failed [${failure.code}] ${failure.message}\r\n`));
+            process.stdin.pause();
           }
 
-          let code: number = 0;
-
-          if (error) {
-            code = error instanceof ApiError ? 1 : 2;
-          }
-
-          if (process.platform === "win32") {
-            // Even native exit cleanup can block behind a stopped ConPTY host.
-            await writeFile(process.env.KITELINE_ATTACH_RESULT!, String(code), { flag: "wx" });
-            process.kill(process.pid, "SIGINT");
-
-            return;
-          }
-
-          if (raw) {
-            process.stdin.setRawMode(false);
-          }
-
-          process.stdin.pause();
           process.stdin.off("data", input);
           process.stdin.off("error", failed);
           process.stdin.off("end", inputClosed);
           process.stdout.off("resize", resize);
           process.off("SIGTERM", interrupted);
           clearTimeout(deadline);
-          process.exitCode = code;
-          resolve();
+          resolve({ error });
         } catch {
           // Leave the deadline active if output or native terminal restoration failed.
         }
@@ -188,6 +225,10 @@ async function attachSelected(
 
           queue = queue.then(async () => {
             await output(1, bytes);
+            if (consumed === 0) {
+              here?.onDisplay();
+            }
+
             consumed += bytes.length;
             send({ type: "consumed", bytes: consumed });
           });
@@ -227,6 +268,7 @@ async function attachSelected(
         process.stdin.setRawMode(true);
         raw = true;
         process.stdin.on("data", input);
+        process.stdin.resume();
         process.stdout.on("resize", resize);
       } catch (error) {
         finish(error);

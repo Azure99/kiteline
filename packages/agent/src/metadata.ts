@@ -12,7 +12,9 @@ import {
   type AgentControlMessage,
   type Metadata,
   type Shortcut,
+  type Workspace,
 } from "@kiteline/shared/protocol";
+import { workspaceIdentity } from "@kiteline/shared/terminal/node";
 import { atomicJson, readJson } from "@kiteline/shared/node/files";
 import { stateFiles, type AgentConfig } from "./config.js";
 import { windowsNative } from "@kiteline/shared/windows/native";
@@ -130,7 +132,12 @@ export class MetadataStore {
     return operation;
   }
 
-  async add(absolutePath: string, name?: string, signal?: AbortSignal) {
+  async add(
+    absolutePath: string,
+    name?: string,
+    signal?: AbortSignal,
+    expectedIdentity?: string,
+  ): Promise<Workspace> {
     devicePath(absolutePath);
 
     return this.commit(async (metadata) => {
@@ -138,6 +145,10 @@ export class MetadataStore {
 
       if (!info.isDirectory()) {
         throw new AppError("invalid_argument", "Select a directory");
+      }
+
+      if (expectedIdentity && expectedIdentity !== workspaceIdentity(info)) {
+        throw new AppError("source_changed", `Directory moved or replaced: ${absolutePath}`);
       }
 
       for (const workspace of metadata.workspaces) {

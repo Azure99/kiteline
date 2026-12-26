@@ -49,10 +49,12 @@ public static class KitelineCliConsole {
             try {
                 $completed = $false
                 if ([IO.File]::Exists($resultPath)) {
-                    $result = [IO.File]::ReadAllText($resultPath)
+                    $result = [IO.File]::ReadAllBytes($resultPath)
                     # A deadline can interrupt the file write before the result is complete.
-                    $completed = $result -cin @('0', '1', '2')
-                    if ($completed) { $code = [int]$result }
+                    $completed = $result.Length -eq 4
+                    if ($completed) {
+                        $code = [BitConverter]::ToInt32($result, 0)
+                    }
                 }
                 if ($changed -and -not $completed) {
                     # ConPTY forwards mouse/cursor resets only while VT input is enabled.

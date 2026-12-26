@@ -101,7 +101,7 @@ Linux 和 macOS 的命令入口是 `/usr/local/bin/kiteline-agent`；用 `sudo` 
 
 重试无效时，先保存需要的结束结果，再重启 agent 释放登记。重启会中断其他终端和正在运行的定时任务，并丢失内存里的结束结果。若停止时报清理失败，等原 agent 退出后再启动。重启后原 tmux 进程仍可能存在，见[清理遗留的终端会话](#清理遗留的终端会话)。
 
-Kiteline 终端带有 `KITELINE_WORKSPACE_ID` 和 `KITELINE_SESSION_ID`，显式选项优先。本机 `terminal snapshot` 和 `terminal wait` 可使用这两个默认值。本机 `terminal create` 和 `workspace remove` 须写明 `--workspace`，本机 `terminal send` 和 `terminal end` 须同时写明 `--workspace` 和 `--session`。远程 `kiteline` 从当前目录 `.kiteline.json` 读取默认目标，见 [CLI 指南](cli.md#选择目标)。
+Kiteline 终端带有 `KITELINE_WORKSPACE_ID` 和 `KITELINE_SESSION_ID`，显式选项优先。本机 `terminal snapshot` 和 `terminal wait` 可使用这两个默认值。本机 `terminal create` 和 `workspace remove` 须写明 `--workspace`，本机 `terminal send` 和 `terminal end` 须同时写明 `--workspace` 和 `--session`。远程 `kiteline` 从当前目录 `.kiteline.json` 读取默认目标，[本机开工](cli.md#从本机开工)除外，见 [CLI 指南](cli.md#选择目标)。
 
 会话已确认结束后，wait/snapshot 可返回 `ended`，包含 `exitCode`（未知时为 null）、`explicit`，以及可选的终屏和 `snapshotError` 诊断。显式结束的终屏可能缺少录制停止后写出的最后输出；正常显式结束不带 `snapshotError`。若结束前无法确认已读完录制输出，已有画面也会附带 `snapshotError`，提示末尾可能不全。`explicit=true` 表示程序仍在运行时被明确结束，`false` 表示未确认是运行中被明确结束，包括自然退出和结束原因未知；不能根据退出码是否为空推断。没有终屏时文本在 stderr 标记 `snapshot=unavailable`。agent 按会话移出列表的顺序在内存保留最近 64 条结束结果，没有期限，重启丢失。确认程序从未启动时不占名额。每条 UTF-8 JSON 上限为 512 KiB。画面过大时从顶部丢弃整行，以 `screenOmitted` 表示行数。只保留终屏，不保留滚屏；有效 `--tail` 不改变结果，`--attrs` 请求保留的样式。终屏按同一份带样式结果的大小裁剪，不带 `--attrs` 也只返回已保留的行。要完整输出，请让命令写入工作区文件。`not_found` 不证明底层程序已经退出。
 

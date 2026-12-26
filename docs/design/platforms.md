@@ -80,16 +80,16 @@ agent 和 recorder 在 Windows 上启动的每个进程（tmux server 和每次 
 ### 终端
 
 - recorder 和每个 tmux server 分别使用隐藏的独立控制台。这样，停止 agent 的 Ctrl-C 或 Ctrl-Break 不会在录制器读取最后的退出通知、排空结束事件前中断它们。各自的 Job 仍负责强制终止和进程回收。见 [recorder 停止顺序](protocol.md#recorder-ipc)。
-- agent 先在独立 Job 中启动空的 tmux server，工作目录为工作区目录；确认 server 可以应答后才让 recorder 创建会话。
+- agent 先在独立 Job 中启动空的 tmux server，工作目录为终端的启动目录；确认 server 可以应答后才让 recorder 创建会话。
 - recorder 用私有的 `script` 提供 PTY，在原始模式下运行 tmux control 客户端。所有 tmux 客户端都带 `-N`，不启动新的 server。
-- pane 中运行原生 Node 的 `shared/dist/terminal/pane.js`，从会话目录的 `pane.json` 读取启动信息，以参数数组和继承的标准输入输出启动配置的 PowerShell。PowerShell 退出后将 32 位退出码发布到 tmux pane；启动失败、被信号结束或发布失败时退出码为空。启动脚本忽略 Ctrl-C 和 Ctrl-Break，由 PowerShell 处理。
+- pane 中运行原生 Node 的 `shared/dist/terminal/pane.js`，从会话目录的 `pane.json` 读取启动信息，以参数数组和继承的标准输入输出启动配置的 PowerShell 或 `here` 指定的原生程序。程序退出后将 32 位退出码发布到 tmux pane；启动失败、被信号结束或发布失败时退出码为空。启动脚本忽略 Ctrl-C 和 Ctrl-Break，由子程序处理。
 - 远程 attach 使用与 Unix 同源的 PTY 桥，在 fork 前配置 slave 的原始模式，在独立 Job 中运行普通 tmux client；原 server Job 不属于这次连接。
-- Windows CLI 由 `kiteline.ps1` 入口保存和恢复控制台输入模式。Node 排空输出后通过临时文件把结果交给入口并直接退出，避免退出清理被不读取输出的宿主卡住；排空超时时入口恢复控制台并以非 0 退出。宿主完全不读取输出时，入口可能一直等待，但 Node 和远端桥在期限内退出。
+- Windows CLI 由 `kiteline.ps1` 入口保存和恢复控制台输入模式。Node 排空输出后把完整的 32 位退出码以小端序写入临时文件后直接退出。这样能避免退出清理被不读取输出的宿主卡住。入口只接受完整结果，排空超时时恢复控制台并以非 0 退出。宿主完全不读取输出时，入口可能一直等待，但 Node 和远端桥在期限内退出。
 - 定时任务的启动参数见 [agent 配置文件](../guide/reference.md#agent-配置文件)，进程管理见[定时任务契约](scheduled-tasks.md#执行与停止)。
 
 ### 环境
 
-- `pane.json` 保存 agent 启动时的完整环境变量，PowerShell 在这个环境上加上 `TERM`、`TMUX` 和 `TMUX_PANE` 运行。环境中可能有令牌等敏感值，它们由运行目录的 DACL 保护，会话结束时随会话目录删除。agent 异常退出时会话目录和 `pane.json` 留在运行目录中，需要手工删除（见[资源与清理](terminal.md#资源与清理)）。
+- `pane.json` 保存启动命令、agent 的环境变量和工作区、会话标识。启动脚本加上 `TERM`、`TMUX` 和 `TMUX_PANE` 后传给 PowerShell 或 `here` 指定的程序。环境中可能有令牌等敏感值，它们由运行目录的 DACL 保护，会话结束时随会话目录删除。agent 异常退出时会话目录和 `pane.json` 留在运行目录中，需要手工删除（见[资源与清理](terminal.md#资源与清理)）。
 - tmux 相关进程使用单独的环境（`packages/shared/src/terminal/node.ts` 的 `tmuxEnvironment()`）：`PATH` 只包含 MSYS 的 `usr/bin` 和系统目录，并关闭 MSYS 的路径自动转换。
 - 内部 Node 进程（agent、recorder、`pane.js`）启动前移除 `packages/shared/src/terminal/node.ts` 的 `nodeEnvironmentKeys` 中的变量。命令入口启动 agent 时先保存这些值，agent 启动后再放回自己的环境，所以用户的设置仍会传给 Shell、Git 和定时任务。
 - Git、ripgrep、定时任务和诊断都直接以原生路径和用户环境运行，不经过 MSYS。

@@ -17,7 +17,8 @@ import {
   string,
   type Reply,
 } from "@kiteline/shared/protocol";
-import type { AgentConfig } from "./config.js";
+import { agentConfig, type AgentConfig } from "./config.js";
+import type { HereLocalClient, HereRequest } from "@kiteline/shared/protocol/ipc";
 import type { DoctorReport } from "./doctor.js";
 import { checkRunDir } from "./terminal/paths.js";
 import { agentLimits } from "./limits.js";
@@ -312,4 +313,33 @@ function localConnectionFailure(
   failure.cause = error;
 
   return failure;
+}
+
+export { appVersion } from "@kiteline/shared/protocol";
+
+// A standalone CLI loads this client from the installed agent. Send plain
+// replies across the package boundary so error classes need not be shared.
+export async function openLocalClient(): Promise<HereLocalClient> {
+  const config = await agentConfig();
+
+  return async <M extends keyof HereRequest>(
+    method: M,
+    params: HereRequest[M]["params"],
+  ): Promise<Reply<HereRequest[M]["result"]>> => {
+    try {
+      const result = await localRequest<HereRequest[M]["result"]>(config, method, params);
+
+      return { id: "local", outcome: "succeeded", result };
+    } catch (error) {
+      if (error instanceof ApiError && error.code === "offline") {
+        return {
+          id: "local",
+          outcome: error.outcome === "unknown" ? "unknown" : "failed",
+          error: { code: "offline", message: error.message },
+        };
+      }
+
+      return errorReply("local", error);
+    }
+  };
 }

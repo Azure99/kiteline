@@ -31,6 +31,7 @@ import type { AgentConfig, Identity } from "./config.js";
 import { MetadataStore } from "./metadata.js";
 import { Directories } from "./files/directories.js";
 import { Sessions } from "./terminal/sessions.js";
+import { checkHereConnection, parseHereLocation, parseHereProgram } from "./terminal/here.js";
 import { isSessionMethod, terminalRpc } from "./terminal/rpc.js";
 import { LocalServer } from "./local.js";
 import { TerminalChannels } from "./terminal/channels.js";
@@ -232,10 +233,12 @@ export class Agent {
       throw new AppError("cancelled", "Agent is stopping");
     }
 
+    const connectionId = this.socket?.readyState === WebSocket.OPEN ? this.connectionId : undefined;
+
     if (method === "doctor") {
       return diagnose(this.config, signal, {
         server: this.identity.server,
-        connected: this.socket?.readyState === WebSocket.OPEN && !!this.connectionId,
+        connected: !!connectionId,
         serverVersion: this.serverVersion,
         connectionError: this.connectionError,
         revision: this.metadata.value.revision,
@@ -252,9 +255,47 @@ export class Agent {
 
     if (method === "metadata.get") {
       return Promise.resolve({
-        device: { id: this.identity.deviceId },
+        device: {
+          id: this.identity.deviceId,
+          server: this.identity.server,
+          connectionId,
+        },
         snapshot: this.metadata.value,
       } satisfies LocalMetadata);
+    }
+
+    if (method === "sessions.exitResult") {
+      return this.trackRequest(this.sessions.readAttachmentExit(params, signal));
+    }
+
+    if (method === "sessions.create" && params.here !== undefined) {
+      const here = parseHereLocation(params.here, connectionId);
+      const program = params.program === undefined ? undefined : parseHereProgram(params.program);
+
+      return this.trackRequest(
+        this.sessions.create(
+          {
+            workspaceId: string(params.workspaceId),
+            name: optionalString(params.name, "name", limits.nameLength),
+            here,
+            program,
+          },
+          signal,
+        ),
+      );
+    }
+
+    if (method === "workspaces.add" && params.connectionId !== undefined) {
+      checkHereConnection(params.connectionId, connectionId);
+
+      return this.trackRequest(
+        this.metadata.add(
+          string(params.absolutePath),
+          undefined,
+          signal,
+          string(params.directoryIdentity),
+        ),
+      );
     }
 
     if (!localSessionMethods.has(method) && !isScheduleMethod(method)) {
@@ -699,8 +740,10 @@ export class Agent {
     progress?: (value: FileProgress) => void,
     runningSignal: AbortSignal = signal,
   ): Promise<unknown> {
-    const operation = this.perform(method, params, signal, progress, runningSignal);
+    return this.trackRequest(this.perform(method, params, signal, progress, runningSignal));
+  }
 
+  private trackRequest<T>(operation: Promise<T>): Promise<T> {
     this.inflight.add(operation);
     void operation.finally(() => this.inflight.delete(operation)).catch(() => {});
 

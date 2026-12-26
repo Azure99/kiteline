@@ -2,10 +2,13 @@ import {
   OperationError,
   AppError,
   asError,
+  stripBidiControls,
   type Outcome,
   type ScreenLine,
   type ScreenOptions,
   type Session,
+  type TerminalActivity,
+  type TerminalReport,
   type Workspace,
   type Shortcut,
   type SnapshotResult,
@@ -182,6 +185,31 @@ export function sessionResult(sessions: Session[]): { sessions: ListedSession[] 
       programStatus: session.programStatus ?? null,
     })),
   };
+}
+
+export function terminalLabel(value: string): string {
+  return JSON.stringify(stripBidiControls(value));
+}
+
+export const reportLabel: Record<TerminalReport["state"], string> = {
+  blocked: "Waiting",
+  done: "Done",
+  error: "Error",
+  working: "Running",
+  notice: "Notice",
+};
+
+export function activityTime(
+  activity: TerminalActivity,
+  field: "lastInputAt" | "lastOutputAt",
+): string {
+  if (activity.activityUnavailable) {
+    return "unavailable";
+  }
+
+  const time: number | undefined = activity[field];
+
+  return time === undefined ? "never" : new Date(time).toISOString();
 }
 
 export function sessionLines(sessions: Session[]): string {

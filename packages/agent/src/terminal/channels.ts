@@ -8,6 +8,7 @@ import {
   parseTerminalRows,
   record,
   string,
+  type HereWorkspace,
 } from "@kiteline/shared/protocol";
 import type {
   BrowserTerminalInput,
@@ -19,6 +20,7 @@ import type { AgentConfig, Identity } from "../config.js";
 import type { Sessions } from "./sessions.js";
 import { connectChannel } from "../network.js";
 import { TtyBridge } from "./tty.js";
+import { parseHereWorkspace } from "./here.js";
 import type { Recorder } from "./recorder.js";
 
 interface Channel {
@@ -26,6 +28,7 @@ interface Channel {
   sessionId: string;
   socket: WebSocket;
   started: boolean;
+  here?: HereWorkspace;
   backend?: WebBackend | TtyBackend;
 }
 
@@ -224,6 +227,10 @@ export class TerminalChannels {
             throw new AppError("invalid_argument", "TTY attach does not accept history");
           }
 
+          if (params.here !== undefined) {
+            channel.here = parseHereWorkspace(record(params.here), connectionId);
+          }
+
           channel.backend = new TtyBackend(
             channel,
             {
@@ -278,7 +285,7 @@ export class TerminalChannels {
             throw new AppError("invalid_argument", "Channel has not started");
           }
 
-          const target = this.sessions.channelStartTarget(channel.sessionId);
+          const target = this.sessions.channelStartTarget(channel.sessionId, channel.here);
 
           channel.backend!.start(target);
           channel.started = true;
