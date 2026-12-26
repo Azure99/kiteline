@@ -778,7 +778,8 @@ test("copy, move and delete outlive the RPC timeout and still cancel while publi
         }),
       );
 
-      const signal = () => signalFor(operation.method.slice("files.".length), items);
+      const signal = (): AbortSignal | undefined =>
+        signalFor(operation.method.slice("files.".length), items);
 
       await expect.poll(signal).toBeDefined();
       await new Promise((resolve) => setTimeout(resolve, 200));

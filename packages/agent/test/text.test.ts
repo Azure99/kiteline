@@ -19,7 +19,8 @@ import { join } from "node:path";
 import { MetadataStore } from "../src/metadata.js";
 import { testConfig } from "./support/config.js";
 import { gitRepoFixture } from "./support/git.js";
-import { TextFiles } from "../src/files/save.js";
+import { TextFiles, type TextWrite } from "../src/files/save.js";
+import type { SavedFile } from "@kiteline/shared/protocol";
 import { readWorkspaceFile } from "../src/files/read.js";
 import { decodeText, encodeText } from "@kiteline/shared/protocol/text";
 
@@ -162,7 +163,7 @@ test("a text save requires a fresh revision after replacing the containing direc
   await mkdir(folder);
   await writeFile(current, original);
 
-  async function save(revision: string) {
+  async function save(revision: string): Promise<SavedFile> {
     const write = await files.prepare(id, path, changes.length, createOnly, revision, signal);
 
     try {
@@ -693,7 +694,7 @@ test("a prepared save occupies its real path through aliases until cleanup", asy
 
   await read.finish();
 
-  const prepare = (name: string) =>
+  const prepare = (name: string): Promise<TextWrite> =>
     files.prepare(id, name, edited.length, false, read.meta.revision, signal);
 
   const pending = await prepare(alias);

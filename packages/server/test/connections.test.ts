@@ -8,6 +8,7 @@ import {
   type RpcReply,
   type Session,
   type SessionChange,
+  type SessionRoster,
 } from "@kiteline/shared/protocol";
 import { once } from "node:events";
 import { afterEach, expect, test } from "vitest";
@@ -104,7 +105,7 @@ test("only a complete device list repairs a missed rename and removal before its
   peer.socket.send(JSON.stringify(change));
   peer.socket.send(JSON.stringify({ ...change, workspaceId: "elsewhere", sessionId: "removed" }));
 
-  const roster = () => server.app.connections.roster(peer.deviceId);
+  const roster = (): SessionRoster => server.app.connections.roster(peer.deviceId);
 
   await expect.poll(() => roster().revision).toBeGreaterThan(0);
   expect(roster().sessions).toBeUndefined();

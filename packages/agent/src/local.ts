@@ -13,8 +13,7 @@ import {
   errorReply,
   limits,
   record,
-  isRpcMethod,
-  rpcTraits,
+  isWriteRpc,
   string,
   type Reply,
 } from "@kiteline/shared/protocol";
@@ -228,7 +227,7 @@ export async function localRequest<T>(
     const fail = (error: unknown) => {
       const detail = asError(error);
 
-      reject(sent && writesUnknown(method) ? OperationError.from(detail, "unknown") : error);
+      reject(sent && isWriteRpc(method) ? OperationError.from(detail, "unknown") : error);
     };
 
     const disconnected = (error: Error): void => {
@@ -274,7 +273,7 @@ export async function localRequest<T>(
                 throw new OperationError(
                   "io_error",
                   "The RPC reply is incomplete",
-                  writesUnknown(method) ? "unknown" : "failed",
+                  isWriteRpc(method) ? "unknown" : "failed",
                 );
               }
 
@@ -298,10 +297,6 @@ export async function localRequest<T>(
   });
 }
 
-function writesUnknown(method: string): boolean {
-  return isRpcMethod(method) && rpcTraits[method].responseLoss === "unknown";
-}
-
 function localConnectionFailure(
   error: unknown,
   method: string,
@@ -310,7 +305,7 @@ function localConnectionFailure(
   const failure = new ApiError(
     "offline",
     "Local agent connection is unavailable. Start the agent.",
-    sent && writesUnknown(method) ? "unknown" : undefined,
+    sent && isWriteRpc(method) ? "unknown" : undefined,
   );
 
   failure.category = "connection";

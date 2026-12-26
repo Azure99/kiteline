@@ -34,7 +34,7 @@ async function readMarkerDigest(
   name: string,
   signal: AbortSignal,
   onData?: (bytes: Buffer) => void,
-) {
+): Promise<string | undefined> {
   const metadata = await readStateInfo(gitDir, name, signal);
 
   if (!metadata) {
@@ -59,10 +59,10 @@ async function readMarkerDigest(
     const digest = createHash("sha256");
 
     try {
-      for await (const chunk of stream) {
-        signal.throwIfAborted();
-        const bytes = chunk as Buffer;
+      const chunks: AsyncIterable<Buffer> = stream;
 
+      for await (const bytes of chunks) {
+        signal.throwIfAborted();
         digest.update(bytes);
         onData?.(bytes);
       }
@@ -80,7 +80,7 @@ async function readMarkerDigest(
   }
 }
 
-async function readReftableRoots(repo: Repo, signal: AbortSignal) {
+async function readReftableRoots(repo: Repo, signal: AbortSignal): Promise<Map<string, string>> {
   // A short rev-parse lookup can resolve a branch named CHERRY_PICK_HEAD after --quit.
   const result = await gitRead(
     repo.rootPath,
@@ -115,7 +115,7 @@ export async function readCommitState(
 ): Promise<CommitState> {
   const roots = observation.reftable ? await readReftableRoots(repo, signal) : undefined;
 
-  async function readRoot(name: (typeof operationRefs)[number]) {
+  async function readRoot(name: (typeof operationRefs)[number]): Promise<string | undefined> {
     return roots ? roots.get(name) : readMarkerDigest(repo.gitDir, name, signal);
   }
 
@@ -188,7 +188,7 @@ async function readSteps(gitDir: string, name: string, comment: string, signal: 
   return { commandKinds, digest };
 }
 
-async function readCommentPrefix(repo: Repo, signal: AbortSignal) {
+async function readCommentPrefix(repo: Repo, signal: AbortSignal): Promise<string> {
   try {
     const result = await gitRead(repo.rootPath, ["stripspace", "--comment-lines"], signal, {
       input: "\n",
@@ -203,7 +203,25 @@ async function readCommentPrefix(repo: Repo, signal: AbortSignal) {
   }
 }
 
-async function readOperationDirectory(repo: Repo, signal: AbortSignal) {
+async function readOperationDirectory(
+  repo: Repo,
+  signal: AbortSignal,
+): Promise<
+  | {
+      directory: string;
+      names: string[];
+      commandKinds: string[];
+      continueBlock: string | undefined;
+      digest: string;
+    }
+  | {
+      directory: undefined;
+      names?: never;
+      commandKinds?: never;
+      continueBlock?: never;
+      digest?: never;
+    }
+> {
   for (const directory of ["rebase-merge", "rebase-apply", "sequencer"]) {
     const info = await readStateInfo(repo.gitDir, directory, signal);
 
@@ -258,7 +276,7 @@ async function readOperationDirectory(repo: Repo, signal: AbortSignal) {
   return { directory: undefined };
 }
 
-function readMergeMessage(repo: Repo, signal: AbortSignal) {
+function readMergeMessage(repo: Repo, signal: AbortSignal): Promise<string | undefined> {
   return readMarkerDigest(repo.gitDir, "MERGE_MSG", signal);
 }
 
@@ -278,7 +296,9 @@ async function readOperationState(
   commit: CommitState,
   signal: AbortSignal,
   scannedPlan?: OperationPlan,
-) {
+): Promise<
+  { kind: GitOperation["kind"]; token: string; continueBlock: string | undefined } | undefined
+> {
   const plan = scannedPlan ?? (await readOperationDirectory(repo, signal));
   const revertHead = await commit.readRoot("REVERT_HEAD");
   let kind: GitOperation["kind"] = "unknown";

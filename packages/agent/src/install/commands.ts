@@ -206,7 +206,7 @@ async function account(name: string): Promise<Installation> {
   return { user: fields[0]!, uid, gid, home };
 }
 
-async function assertInstallationIdle() {
+async function assertInstallationIdle(): Promise<void> {
   // Reacquire the exclusive lock after interactive confirmation.
   const use = await lockInstallation();
 

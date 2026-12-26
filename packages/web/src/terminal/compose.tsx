@@ -136,7 +136,7 @@ export function ComposePanel({
     }
   }, [draft, editor, text]);
 
-  async function send(action: ComposeAction) {
+  async function send(action: ComposeAction): Promise<void> {
     if (!onSend) {
       return;
     }

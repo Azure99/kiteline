@@ -11,8 +11,7 @@ import {
   record,
   reportKey,
   retainsNotice,
-  rpcTraits,
-  isRpcMethod,
+  isWriteRpc,
   string,
   type AgentControlMessage,
   type ServerControlMessage,
@@ -735,7 +734,7 @@ export class Connections {
     method: string,
     params: Record<string, unknown>,
   ): Promise<Reply> {
-    const write = isRpcMethod(method) && rpcTraits[method].responseLoss === "unknown";
+    const write = isWriteRpc(method);
     const request = { id: requestId, loginId: login.id, deviceId, method };
 
     if (write) {

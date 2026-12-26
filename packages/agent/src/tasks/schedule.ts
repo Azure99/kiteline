@@ -11,6 +11,7 @@ import {
   string,
   taskTextLimits,
   type ScheduledTaskInput,
+  type RpcResult,
   type TaskSchedule,
 } from "@kiteline/shared/protocol";
 
@@ -161,7 +162,10 @@ export function nextOccurrence(schedule: TaskSchedule, timezone: string, after: 
   }
 }
 
-export function previewSchedule(input: unknown, timezone: unknown = defaultTimezone()) {
+export function previewSchedule(
+  input: unknown,
+  timezone: unknown = defaultTimezone(),
+): RpcResult<"tasks.preview"> {
   const schedule = checkSchedule(input);
   const zone = checkTimezone(timezone);
   const nextRunAts: string[] = [];

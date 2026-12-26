@@ -12,6 +12,8 @@ import {
   taskRunSummary,
   taskSummary,
   type ScheduledTaskInput,
+  type ScheduledTask,
+  type RpcResult,
   type ScheduledTaskSummary,
   type TaskOutput,
   type TaskRun,
@@ -441,7 +443,11 @@ export class ScheduledTasks {
     }, signal);
   }
 
-  setState(id: string, state: TaskRecord["task"]["state"], signal: AbortSignal) {
+  setState(
+    id: string,
+    state: TaskRecord["task"]["state"],
+    signal: AbortSignal,
+  ): Promise<ScheduledTask> {
     return this.serial(async () => {
       this.writable();
       const record = structuredClone(this.record(id));
@@ -459,7 +465,7 @@ export class ScheduledTasks {
       replacesSchedule: boolean;
       signal: AbortSignal;
     },
-  ) {
+  ): Promise<ScheduledTask> {
     const now = Date.now();
 
     this.recordMissedOnce(record, now);
@@ -481,7 +487,7 @@ export class ScheduledTasks {
     return this.get(record.task.id);
   }
 
-  delete(id: string, signal: AbortSignal) {
+  delete(id: string, signal: AbortSignal): Promise<RpcResult<"tasks.delete">> {
     return this.serial(async () => {
       this.writable();
       const record = this.record(id);
@@ -512,7 +518,7 @@ export class ScheduledTasks {
     }, signal);
   }
 
-  private updateNextRunTime(record: TaskRecord, now = Date.now()) {
+  private updateNextRunTime(record: TaskRecord, now = Date.now()): void {
     const { task } = record;
 
     if (task.schedule.kind === "once" && task.onceStatus !== "pending") {

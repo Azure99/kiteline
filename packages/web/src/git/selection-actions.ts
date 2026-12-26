@@ -19,7 +19,7 @@ export function createChangeActions({
   selected: ChangeSelection[];
   consume: (completed: ChangeSelection[]) => void;
 }) {
-  function capture(paths: string[], sides: GitChangeSide[]) {
+  function capture(paths: string[], sides: GitChangeSide[]): ChangeSelection[] {
     return selected.filter((item) => paths.includes(item.path) && sides.includes(item.side));
   }
 
@@ -35,7 +35,7 @@ export function createChangeActions({
   }
 
   return {
-    async index(expectedChanges: Record<string, string>, kind: "stage" | "unstage") {
+    async index(expectedChanges: Record<string, string>, kind: "stage" | "unstage"): Promise<void> {
       const paths = Object.keys(expectedChanges);
 
       if (kind === "stage" && !confirmDiskVersion(store, target, repoPath, paths)) {

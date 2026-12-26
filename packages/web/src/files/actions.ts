@@ -1,4 +1,10 @@
-import type { CopyItem, FileItemResult, FileSource, RpcArguments } from "@kiteline/shared/protocol";
+import type {
+  CopyItem,
+  FileItemResult,
+  FileSource,
+  RpcArguments,
+  RpcResult,
+} from "@kiteline/shared/protocol";
 import { apiError, ApiError, rpc, rpcReply } from "../lib/api";
 import type { WorkspaceTarget } from "../lib/navigation";
 import type { DraftStore } from "./drafts";
@@ -32,7 +38,7 @@ export async function renameFile(
   store: DraftStore,
   { deviceId, workspaceId, path, version }: WorkspaceTarget & FileSource,
   newName: string,
-) {
+): Promise<RpcResult<"files.rename">> {
   if (store.savingWithin(deviceId, workspaceId, path)) {
     throw new ApiError("busy", "A file save is still in progress", "failed");
   }

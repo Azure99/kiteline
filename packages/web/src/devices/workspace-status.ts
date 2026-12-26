@@ -60,7 +60,7 @@ export const isOpen = (state: State | undefined) => state === "error" || state =
  * The state a terminal shows, from states listed newest first: the newest open wait or error,
  * otherwise the root then the newest non-idle state. The list's lead record follows the same rule.
  */
-export function leadState(summary?: ProgramStatusSummary) {
+export function leadState(summary?: ProgramStatusSummary): BadgeBucket | undefined {
   if (!summary) {
     return;
   }

@@ -391,7 +391,7 @@ export function FileBrowser({
     (entry) => entry.kind === "file" || entry.kind === "symlink",
   );
 
-  function operateOnSelection(kind: FileAction["kind"]) {
+  function operateOnSelection(kind: FileAction["kind"]): void {
     onOperation({ kind, entries: topLevelSelection(selectedEntries) }, folder);
   }
 

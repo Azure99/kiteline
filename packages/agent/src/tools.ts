@@ -67,7 +67,7 @@ export async function toolCommand(
   file: string,
   args: string[],
   options: { cwd?: string; env?: NodeJS.ProcessEnv; signal?: AbortSignal; timeout?: number } = {},
-) {
+): Promise<string> {
   const { env = process.env, timeout = 3000 } = options;
 
   if (process.platform !== "win32") {
@@ -91,11 +91,13 @@ export async function toolCommand(
   const executable = await windowsExecutable(file, env);
 
   signal.throwIfAborted();
+
   const child = await spawnJob(executable, args, {
     cwd: options.cwd,
     env,
     stdio: ["ignore", "pipe", "pipe"],
   });
+
   let failure: unknown;
   const stop = () => child.terminate();
 

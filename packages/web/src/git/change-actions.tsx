@@ -76,7 +76,7 @@ export function RowActions({
   onIndex: (expectedChanges: Record<string, string>, kind: "stage" | "unstage") => void;
   onDiscard: (paths: string[], scope: DiscardScope) => void;
   onFile: () => void;
-}) {
+}): ReactElement {
   const { t } = useTranslation();
 
   const staged = side === "staged";

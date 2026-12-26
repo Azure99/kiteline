@@ -42,7 +42,13 @@ const portableEntry = {
   windows: String.raw`powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\bin\kiteline-agent.ps1`,
 };
 
-function UpgradeCommand({ platform, command }: { platform: AgentPlatform; command: string }) {
+function UpgradeCommand({
+  platform,
+  command,
+}: {
+  platform: AgentPlatform;
+  command: string;
+}): ReactElement {
   const { t } = useTranslation();
   const { copied, error, copy, pending } = useCopyFeedback();
 
@@ -79,7 +85,13 @@ function UpgradeCommand({ platform, command }: { platform: AgentPlatform; comman
   );
 }
 
-function PortableDownloads({ platform, version }: { platform: AgentPlatform; version: string }) {
+function PortableDownloads({
+  platform,
+  version,
+}: {
+  platform: AgentPlatform;
+  version: string;
+}): ReactElement {
   const { t } = useTranslation();
 
   return (
@@ -107,7 +119,13 @@ function PortableDownloads({ platform, version }: { platform: AgentPlatform; ver
   );
 }
 
-function UpgradeSteps({ platform, upgrade }: { platform: AgentPlatform; upgrade: Upgrade }) {
+function UpgradeSteps({
+  platform,
+  upgrade,
+}: {
+  platform: AgentPlatform;
+  upgrade: Upgrade;
+}): ReactElement {
   const { t } = useTranslation();
   const [method, setMethod] = useState("");
 

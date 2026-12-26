@@ -1135,7 +1135,7 @@ test.each([
 
     paint(4);
 
-    const resizes = () =>
+    const resizes = (): (string | Uint8Array)[] =>
       socket.sent.filter(
         (value) => typeof value === "string" && JSON.parse(value).type === "resize",
       );

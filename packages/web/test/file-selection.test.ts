@@ -14,7 +14,7 @@ function directory(path: string, items: Entry[]): FileListing {
   return { path, resolvedPath: `/project/${path}`, entries: { items, truncated: false } };
 }
 
-function select(...entries: SelectedEntry[]) {
+function select(...entries: SelectedEntry[]): Map<string, SelectedEntry> {
   return new Map(entries.map((entry) => [entry.path, entry]));
 }
 

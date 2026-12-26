@@ -8,7 +8,7 @@ import type {
 } from "@kiteline/shared/protocol";
 import { BrowserConnection } from "../src/lib/browser-connection";
 import { FakeSocket, deferred } from "./connection-transport";
-import { deviceSessions } from "../src/devices/workspace-status";
+import { deviceSessions, type DeviceSessions } from "../src/devices/workspace-status";
 import {
   createSession,
   readEndResult,
@@ -53,9 +53,9 @@ test("a missing baseline keeps the previous list stale until the current device 
   connection.start();
   await Promise.resolve();
   socket.open();
-  const current = () => deviceSessions(connection.snapshot())[deviceId]!;
+  const current = (): DeviceSessions => deviceSessions(connection.snapshot())[deviceId]!;
 
-  const receive = (devices: Device[]) =>
+  const receive = (devices: Device[]): void =>
     socket.receive(JSON.stringify({ type: "devices.changed", devices }));
 
   expect(current()).toMatchObject({ loaded: false, valid: false });
@@ -120,7 +120,9 @@ test("a late create receipt cannot put a removed terminal back after an event", 
       await observed.promise;
       const change = { type: "sessions.changed", deviceId, workspaceId, sessionId: created.id };
       const info = { name: created.name, state: created.state, webStatus: created.webStatus };
-      const sessions = () => deviceSessions(connection.snapshot())[deviceId]!.sessions;
+
+      const sessions = (): DeviceSessions["sessions"] =>
+        deviceSessions(connection.snapshot())[deviceId]!.sessions;
 
       socket.receive(JSON.stringify({ ...change, revision: 1, info }));
       expect(sessions()).toMatchObject([{ id: created.id }]);
@@ -137,7 +139,7 @@ test("a manual check can overtake a device replacement and its queued events", a
   await Promise.resolve();
   socket.open();
   const epoch = "server";
-  const current = () => deviceSessions(connection.snapshot())[deviceId]!;
+  const current = (): DeviceSessions => deviceSessions(connection.snapshot())[deviceId]!;
 
   function receive(device: Device): void {
     socket.receive(JSON.stringify({ type: "devices.changed", devices: [device] }));

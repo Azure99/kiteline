@@ -635,6 +635,20 @@ export class Agent {
     this.delay = Math.min(reconnectMaxDelayMs, this.delay * 2);
   }
 
+  dispatch<Method extends RpcMethod>(
+    method: Method,
+    params: Record<string, unknown>,
+    signal: AbortSignal,
+    progress?: (value: FileProgress) => void,
+    runningSignal?: AbortSignal,
+  ): Promise<RpcResult<Method>>;
+  dispatch(
+    method: string,
+    params: Record<string, unknown>,
+    signal: AbortSignal,
+    progress?: (value: FileProgress) => void,
+    runningSignal?: AbortSignal,
+  ): Promise<unknown>;
   dispatch(
     method: string,
     params: Record<string, unknown>,

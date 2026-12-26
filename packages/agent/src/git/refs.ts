@@ -3,6 +3,8 @@ import {
   asError,
   OperationError,
   type Repo,
+  type HeadIdentity,
+  type GitOperation,
   type RpcResult,
 } from "@kiteline/shared/protocol";
 import { gitProgressError, gitRead, gitWrite, readAfterWrite } from "./process.js";
@@ -106,7 +108,7 @@ export async function commit(
   });
 }
 
-function runGitSwitch(repo: Repo, name: string, signal: AbortSignal) {
+function runGitSwitch(repo: Repo, name: string, signal: AbortSignal): ReturnType<typeof gitWrite> {
   return gitWrite(
     repo.rootPath,
     ["switch", "--no-recurse-submodules", "--no-overwrite-ignore", "--", name],
@@ -205,7 +207,7 @@ async function readCurrentOperation(
   repo: Repo,
   signal: AbortSignal,
   planBeforeWrite?: OperationPlan,
-) {
+): Promise<{ head: HeadIdentity; indexDigest: string; operation: GitOperation | undefined }> {
   const observation = await observeIndex(repo, signal);
   const { operation } = await readGitWriteState(repo, observation, signal, planBeforeWrite);
 

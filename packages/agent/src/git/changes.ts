@@ -46,7 +46,7 @@ function checkGitPathCount(value: unknown): asserts value is unknown[] {
   }
 }
 
-function validateGitPaths(paths: string[]) {
+function validateGitPaths(paths: string[]): void {
   if (Buffer.byteLength(JSON.stringify({ changedPaths: paths })) > agentLimits.resultBytes) {
     throw new AppError(
       "limit_exceeded",
@@ -131,7 +131,7 @@ class Blockers {
     this.addPath(typeof value === "string" ? { path: value } : gitPath(value));
   }
 
-  addPath(item: GitPath) {
+  addPath(item: GitPath): void {
     const path = item.path ?? item.pathError!;
     const target = item.path === undefined ? this.invalid : this.paths;
 
@@ -236,15 +236,15 @@ async function leaves(
 
 type ChangeScope = "staged" | DiscardScope;
 
-function changedSelection(path: string) {
+function changedSelection(path: string): AppError {
   return new AppError("conflict", `${path} has changed state; refresh`);
 }
 
-function hasGitlink(entry: GitEntry | undefined) {
+function hasGitlink(entry: GitEntry | undefined): boolean {
   return entry !== undefined && Object.values(entry.types).includes("gitlink");
 }
 
-function renameSource(entry: GitEntry, scope: ChangeScope) {
+function renameSource(entry: GitEntry, scope: ChangeScope): string | undefined {
   if (scope === "worktree") {
     return;
   }
@@ -261,7 +261,7 @@ async function readSelectedChanges(
   paths: string[],
   scope: ChangeScope,
   signal: AbortSignal,
-) {
+): Promise<Map<string, StatusChange>> {
   const wanted = new Set(paths);
   const found = new Map<string, StatusChange>();
   const renamed = new Map<string, StatusChange>();
@@ -425,7 +425,7 @@ async function stageReservedPaths(
   expected: Map<string, string>,
   disk: Map<string, BigIntStats | undefined>,
   signal: AbortSignal,
-) {
+): Promise<RpcResult<"git.stage">> {
   const entries = await readSelectedChanges(repo, [...disk.keys()], "worktree", signal);
   const remove: string[] = [];
   const add: string[] = [];
@@ -711,7 +711,11 @@ async function readDiscardItems(
   return items;
 }
 
-function removesSameEntry(items: Map<string, DiscardItem>, removed: string[], info: BigIntStats) {
+function removesSameEntry(
+  items: Map<string, DiscardItem>,
+  removed: string[],
+  info: BigIntStats,
+): boolean {
   // On case-insensitive volumes a rename can appear as a deletion and an addition.
   // With more than one link, identity alone cannot prove the names alias the same entry.
   if (info.nlink !== 1n) {
@@ -729,7 +733,7 @@ function checkRestoreDestinations(
   items: Map<string, DiscardItem>,
   restore: string[],
   remove: string[],
-) {
+): void {
   const blocked = new Blockers();
 
   for (const path of restore) {
@@ -822,7 +826,11 @@ export async function reviewDiscard(
   return (await discardPlan(repo, paths, scope, signal)).review;
 }
 
-async function checkDiscardTarget(repo: Repo, path: string, expected: BigIntStats | undefined) {
+async function checkDiscardTarget(
+  repo: Repo,
+  path: string,
+  expected: BigIntStats | undefined,
+): Promise<void> {
   const target = await diskTarget(repo, path);
 
   if (!target && !expected) {
@@ -850,7 +858,7 @@ async function checkDiscardTargets(
   items: Map<string, DiscardItem>,
   { paths, unlinked }: { paths: string[]; unlinked: string[] },
   signal: AbortSignal,
-) {
+): Promise<void> {
   for (const path of paths) {
     signal.throwIfAborted();
     let expected = items.get(path)!.disk?.info;

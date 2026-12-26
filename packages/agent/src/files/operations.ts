@@ -15,6 +15,7 @@ import {
   type FileProgress,
   type FileSource,
   type KitelineError,
+  type RpcResult,
 } from "@kiteline/shared/protocol";
 import { agentLimits } from "../limits.js";
 import type { MetadataStore } from "../metadata.js";
@@ -177,7 +178,7 @@ function parseItems(kind: EntryOperation["kind"], inputs: unknown): BatchItem[] 
   return operations.map((operation) => ({ operation, phase: "pending" }));
 }
 
-function resultPaths(operation: EntryOperation) {
+function resultPaths(operation: EntryOperation): Pick<FileItemResult, "path" | "targetPath"> {
   const path = operation.source.path;
 
   return operation.kind === "delete" ? { path } : { path, targetPath: operation.targetPath };
@@ -216,7 +217,7 @@ function itemResults(items: BatchItem[], cancellation: unknown): FileItemResult[
   });
 }
 
-function batchResult(items: FileItemResult[]) {
+function batchResult(items: FileItemResult[]): RpcResult<"files.copy"> {
   const error = items.find((item) => item.error)?.error;
 
   if (!error) {
@@ -239,7 +240,7 @@ async function executeBatch(
   items: BatchItem[],
   { admission, signal }: { admission: AbortSignal; signal: AbortSignal },
   progress?: (value: FileProgress) => void,
-) {
+): Promise<void> {
   progress?.({ phase: "queued", completedItems: 0 });
 
   for (const [completedItems, item] of items.entries()) {
@@ -291,7 +292,14 @@ interface OperationContext {
   publish: (effect: PublicationEffect, change: () => Promise<void>) => Promise<void>;
 }
 
-async function readSource(root: string, path: string, version?: string) {
+interface Source {
+  path: string;
+  version: string;
+  location: Awaited<ReturnType<typeof locate>>;
+  info: BigIntStats;
+}
+
+async function readSource(root: string, path: string, version?: string): Promise<Source> {
   const location = await locate(root, path);
   const info = await entryInfo(location.absolute);
 
@@ -306,8 +314,6 @@ async function readSource(root: string, path: string, version?: string) {
 
   return { path, version: version ?? versionOf(location, info), location, info };
 }
-
-type Source = Awaited<ReturnType<typeof readSource>>;
 
 interface Transfer extends CopyTarget {
   source: Source;
@@ -404,7 +410,11 @@ async function prepareTransfer(
 
 type DirectoryState = "unchanged" | "removed-children";
 
-async function verifySourceDirectory(root: string, source: Source, state: DirectoryState) {
+async function verifySourceDirectory(
+  root: string,
+  source: Source,
+  state: DirectoryState,
+): Promise<void> {
   const location = await locate(root, source.path);
   const info = await entryInfo(location.absolute);
 
@@ -430,7 +440,7 @@ async function visitChildren(
   source: Source,
   kind: "copy" | "delete",
   visit: (child: Source) => Promise<void>,
-) {
+): Promise<DirectoryState> {
   const { root, signal } = context;
 
   signal.throwIfAborted();
@@ -474,7 +484,7 @@ async function tryRemoveDirectory(
   context: OperationContext,
   path: string,
   effect: PublicationEffect,
-) {
+): Promise<"removed" | "nonempty"> {
   rejectReservedTarget(path);
 
   try {
@@ -538,7 +548,7 @@ async function removeEntry(
   }, signal);
 }
 
-function checkCreatedDirectory(expected: BigIntStats, current: BigIntStats) {
+function checkCreatedDirectory(expected: BigIntStats, current: BigIntStats): void {
   if (!current.isDirectory() || !sameObject(expected, current) || current.mode !== expected.mode) {
     throw new AppError("conflict", "Target directory has changed");
   }
@@ -558,7 +568,10 @@ async function copyEntry(
 
 const directoryOwnerAccess = 0o700;
 
-async function copyDirectory(context: OperationContext, { source, targetPath, target }: Transfer) {
+async function copyDirectory(
+  context: OperationContext,
+  { source, targetPath, target }: Transfer,
+): Promise<void> {
   const { root, signal, publish } = context;
   const mode = Number(source.info.mode & 0o777n);
   let handle: FileHandle | undefined;
@@ -626,7 +639,11 @@ async function copyDirectory(context: OperationContext, { source, targetPath, ta
   }
 }
 
-async function revokeOwnerAccess(handle: FileHandle, created: BigIntStats, mode: number) {
+async function revokeOwnerAccess(
+  handle: FileHandle,
+  created: BigIntStats,
+  mode: number,
+): Promise<void> {
   // Remove only temporary owner permissions, keeping inherited bits and the umask.
   const temporary = directoryOwnerAccess & ~mode;
   const original = Number(created.mode & 0o7777n);
@@ -646,7 +663,7 @@ async function copyAndPublishEntry(
   context: OperationContext,
   item: Transfer,
   effect: PublicationEffect,
-) {
+): Promise<void> {
   const { source, target } = item;
   const { root, signal, publish } = context;
   const copy = await prepareCopy(context, item);
@@ -658,7 +675,7 @@ async function copyAndPublishEntry(
       await readSource(root, source.path, source.version);
       await checkTarget(current, item, source.info);
 
-      const publishCopy = (temporary: StagedEntry) =>
+      const publishCopy = (temporary: StagedEntry): Promise<void> =>
         publish(effect, () =>
           temporary.publish(current.absolute, { replace: item.collision === "replace" }),
         );
@@ -678,7 +695,13 @@ async function copyAndPublishEntry(
   }
 }
 
-async function prepareCopy(context: OperationContext, item: Transfer) {
+async function prepareCopy(
+  context: OperationContext,
+  item: Transfer,
+): Promise<
+  | { link: { target: Buffer; type: Awaited<ReturnType<typeof linkType>> }; file?: never }
+  | { file: StagedFile; link?: never }
+> {
   const { root, signal } = context;
   const { source } = item;
 
@@ -686,7 +709,7 @@ async function prepareCopy(context: OperationContext, item: Transfer) {
     const target = await readlink(source.location.absolute, { encoding: "buffer" });
     const type = await linkType(source.location.absolute);
 
-    return { link: { target, type } as const };
+    return { link: { target, type } };
   }
 
   let temporary: StagedFile | undefined;

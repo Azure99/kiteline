@@ -19,7 +19,7 @@ export const appVersion = release.version;
 export const terminalProfile = "xterm-c3-unicode15.1";
 export const defaultTerminalHistoryLines = 5_000;
 export const attachmentDirectoryName: string = ".kiteline-attachments";
-export { rpcTraits, isRpcMethod, sessionRosterMethods } from "./rpc.js";
+export { rpcTraits, isRpcMethod, isWriteRpc, sessionRosterMethods } from "./rpc.js";
 export * from "./tasks.js";
 export * from "./terminal-observation.js";
 export {

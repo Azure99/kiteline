@@ -27,7 +27,10 @@ async function inputs(): Promise<{
 
   onTestFinished(() => queue.close());
 
-  const send = (input: SessionInput, ifInput?: InputPosition) =>
+  const send = (
+    input: SessionInput,
+    ifInput?: InputPosition,
+  ): ReturnType<InputQueue["operation"]> =>
     queue.operation({
       type: "session.send",
       input,
@@ -35,7 +38,7 @@ async function inputs(): Promise<{
       deadline: Date.now() + 3000,
     });
 
-  const position = async () => (await terminal.model.observe({})).input;
+  const position = async (): Promise<InputPosition> => (await terminal.model.observe({})).input;
 
   return { terminal, errors, queue, send, position, capacity };
 }

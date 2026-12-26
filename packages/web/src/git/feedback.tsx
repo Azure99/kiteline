@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactElement, ReactNode } from "react";
 import type { RpcResult } from "@kiteline/shared/protocol";
 import { useTranslation } from "react-i18next";
 import { X } from "lucide-react";
@@ -26,7 +26,7 @@ export function GitPathDetails({
   error: unknown;
   blockedHint?: string;
   renderBlocked: (path: string) => ReactNode;
-}) {
+}): ReactElement {
   const { t } = useTranslation();
 
   const details = gitErrorDetails(error);

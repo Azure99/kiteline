@@ -120,7 +120,7 @@ export function FileExplorer({
   const busy = page?.busy ?? active;
   const rowStyle = useMemo(() => ({ paddingLeft: 8 + depth * 14 }), [depth]);
 
-  function menuItems(entry: SelectedEntry) {
+  function menuItems(entry: SelectedEntry): ReactElement {
     return (
       <>
         <p className="max-w-72 break-all px-2 py-1 text-xs text-muted-foreground">{entry.path}</p>
@@ -379,7 +379,7 @@ function EntryContextMenu({
   version?: string;
   disabled: boolean;
   children: ReactNode;
-}) {
+}): ReactElement {
   // Keep focus on the same row across refreshes without rerendering every sibling on open.
   const [openedVersion, setOpenedVersion] = useState<string>();
 

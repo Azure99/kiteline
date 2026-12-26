@@ -42,7 +42,3 @@ export function classifyReadFailure(error: unknown): ReadFailure {
 export function isConnectionFailure(error: unknown): boolean {
   return classifyReadFailure(error).kind !== "response";
 }
-
-export function responseNotice(error: unknown): unknown {
-  return classifyReadFailure(error).kind === "response" ? error : undefined;
-}

@@ -451,7 +451,7 @@ function RepoView({
   const createBranch =
     value?.head.oid && !disabled ? () => setBranchStart(value.head.oid!) : undefined;
 
-  const select = (entry: GitEntry, side: GitChangeSide) => {
+  const select = (entry: GitEntry, side: GitChangeSide): void => {
     if (entry.path === undefined) {
       return;
     }

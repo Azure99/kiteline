@@ -314,6 +314,10 @@ export function isRpcMethod(value: string): value is RpcMethod {
   return Object.hasOwn(rpcTraits, value);
 }
 
+export function isWriteRpc(method: string): boolean {
+  return isRpcMethod(method) && rpcTraits[method].responseLoss === "unknown";
+}
+
 export type RpcParams<M extends RpcMethod> = RpcMethods[M]["params"];
 export type RpcResult<M extends RpcMethod> = RpcMethods[M]["result"];
 export type RpcReply<M extends RpcMethod> = Reply<

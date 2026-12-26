@@ -488,7 +488,7 @@ export function TerminalArea({
     }
   }
 
-  function input(id: string) {
+  function input(id: string): void {
     const report = sessionReports.get(id);
 
     if (report) {
@@ -910,11 +910,13 @@ function PendingTerminal({
   refreshList(): Promise<void>;
 }): ReactElement {
   const { t } = useTranslation();
+
   const { text, storageError } = useComposeDraft(
     target.deviceId,
     target.workspaceId,
     target.sessionId,
   );
+
   const [result, setResult] = useState<EndResultCheck>({ reason: "checking" });
 
   const ended = result.reason === "ended";

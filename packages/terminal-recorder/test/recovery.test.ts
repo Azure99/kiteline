@@ -11,6 +11,7 @@ import {
   type RecorderMessage,
   type RecoverTerminal,
   type TerminalEvent,
+  type TerminalFrame,
 } from "@kiteline/shared/protocol/ipc";
 import { shellWords, tmux } from "@kiteline/shared/terminal/node";
 import { RecordedSession } from "../src/session.js";
@@ -249,7 +250,7 @@ test.skipIf(process.platform === "win32")(
 
     await session.control.resize(cols, rows);
 
-    const frames = () =>
+    const frames = (): TerminalFrame[] =>
       target.messages.filter((message) => message.type === "frame").map((message) => message.frame);
 
     await expect

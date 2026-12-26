@@ -67,7 +67,7 @@ export function installationCommands(entryOrigin: string, code: string) {
   };
 }
 
-function unixScript(entryOrigin: string, template: string) {
+function unixScript(entryOrigin: string, template: string): string {
   const values: Record<string, string> = {
     __KITELINE_CURL__: curlCommand(entryOrigin),
     __KITELINE_INSTALL_URL__: shellQuote(entryOrigin + "/install.sh"),

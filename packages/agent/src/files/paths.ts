@@ -101,7 +101,7 @@ export async function logicalPath(
   root: string,
   input: string,
   { newLeaf, signal }: { newLeaf?: boolean; signal?: AbortSignal } = {},
-) {
+): Promise<string> {
   const path = relativePath(input);
 
   if (process.platform !== "darwin" || path === ".") {

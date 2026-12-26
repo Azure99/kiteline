@@ -8,6 +8,7 @@ import {
   type FileListing,
   type FileInspection,
   type FileSource,
+  type RpcResult,
 } from "@kiteline/shared/protocol";
 import type { Directories } from "./directories.js";
 import type { MetadataStore } from "../metadata.js";
@@ -154,7 +155,7 @@ export class Files {
     { path, version }: FileSource,
     newName: string,
     signal?: AbortSignal,
-  ) {
+  ): Promise<RpcResult<"files.rename">> {
     const root = this.metadata.workspace(workspaceId).path;
     const name = entryName(newName);
 

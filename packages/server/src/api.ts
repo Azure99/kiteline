@@ -5,8 +5,7 @@ import {
   limits,
   record,
   string,
-  isRpcMethod,
-  rpcTraits,
+  isWriteRpc,
   sessionRosterMethods,
   type Reply,
 } from "@kiteline/shared/protocol";
@@ -456,7 +455,7 @@ export function createApiHandler(config: ServerConfig, store: Store, connections
               connections.cancel(deviceId, requestId, login.id);
             };
 
-            if (!isRpcMethod(method) || rpcTraits[method].responseLoss === "read-error") {
+            if (!isWriteRpc(method)) {
               response.once("close", cancel);
             }
 

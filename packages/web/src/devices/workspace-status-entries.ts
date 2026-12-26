@@ -46,7 +46,7 @@ export function statusEntries(
 
     const ordered = displayRecords.reverse().filter((record) => record.state !== "idle");
 
-    function priority(record: ProgramStatusRecord) {
+    function priority(record: ProgramStatusRecord): number {
       if (isOpen(record.state)) {
         return 0;
       }

@@ -32,11 +32,6 @@ export interface ReadSnapshot {
 
 export type ReadResource = object | string;
 
-export interface WriteCompletion {
-  (): Promise<void>;
-  commit(receive: () => void): void;
-}
-
 interface ReadHost {
   visible(): boolean;
   subscribe(recovered: (event?: ReadRecoveryEvent) => void, visible: () => void): () => void;
@@ -63,15 +58,13 @@ export interface ReadHandle {
   subscribe(listener: () => void): () => void;
   snapshot(): ReadSnapshot;
   update<T>(options: ReadOptions<T>): void;
-  prepareConnectionUpdate<T>(options: ReadOptions<T>): void;
   refresh(): Promise<void>;
   queueRefresh(): void;
   cancel(): void;
   stop(): void;
   idle(): Promise<void>;
   detach(): void;
-  dismissError(error: unknown): void;
-  beginWrite(): WriteCompletion;
+  beginWrite(): () => Promise<void>;
 }
 
 export class ReadController {
@@ -125,32 +118,20 @@ export class ReadController {
     return healthy ? error : undefined;
   }
 
-  beginWrite(resource: ReadResource): WriteCompletion {
+  beginWrite(resource: ReadResource): () => Promise<void> {
     for (const handle of this.handles) {
       if (handle.resource === resource) {
         handle.cancelInFlightRead();
       }
     }
 
-    const finish: WriteCompletion = async () => {
+    return async (): Promise<void> => {
       await Promise.all(
         [...this.handles]
           .filter((handle) => handle.resource === resource)
           .map((handle) => handle.rereadAfterWrite()),
       );
     };
-
-    finish.commit = (receive) => {
-      for (const handle of this.handles) {
-        if (handle.resource === resource) {
-          handle.cancelInFlightRead();
-        }
-      }
-
-      receive();
-    };
-
-    return finish;
   }
 
   private recover = (event?: ReadRecoveryEvent): void => {
@@ -215,21 +196,6 @@ class ControlledRead implements ReadHandle {
   snapshot = (): ReadSnapshot => this.state;
 
   update<T>(options: ReadOptions<T>): void {
-    const nextRead = this.updateConfiguration(options, "clear-on-input-change");
-
-    if (nextRead === "resume") {
-      this.resume();
-    }
-  }
-
-  prepareConnectionUpdate<T>(options: ReadOptions<T>): void {
-    this.updateConfiguration(options, "preserve");
-  }
-
-  private updateConfiguration<T>(
-    options: ReadOptions<T>,
-    errorHandling: "clear-on-input-change" | "preserve",
-  ): "resume" | "wait" {
     const previous = this.options;
 
     this.options = configuredRead(options);
@@ -250,10 +216,12 @@ class ControlledRead implements ReadHandle {
         this.completedSuccessfully = true;
         this.publish({ ...this.state, valid: true });
 
-        return "wait";
+        return;
       }
 
-      return "resume";
+      this.resume();
+
+      return;
     }
 
     const inputChanged =
@@ -272,39 +240,34 @@ class ControlledRead implements ReadHandle {
       this.publish({
         ...this.state,
         valid: false,
-        error:
-          inputChanged && errorHandling === "clear-on-input-change" ? undefined : this.state.error,
+        error: inputChanged ? undefined : this.state.error,
       });
 
-      return "resume";
+      this.resume();
+
+      return;
     }
 
     const visibilityChanged = (previous.visible !== false) !== (options.visible !== false);
 
-    if (visibilityChanged) {
-      if (options.visible === false) {
-        this.suspend();
-      } else {
-        return "resume";
-      }
+    if (!visibilityChanged) {
+      return;
     }
 
-    return "wait";
+    if (options.visible === false) {
+      this.suspend();
+    } else {
+      this.resume();
+    }
   }
 
-  beginWrite(): WriteCompletion {
+  beginWrite(): () => Promise<void> {
     return this.owner.beginWrite(this.resource);
   }
 
   cancelInFlightRead(): void {
     if (this.request) {
       this.cancelRequest();
-    }
-  }
-
-  dismissError(error: unknown): void {
-    if (this.state.error === error) {
-      this.publish({ ...this.state, error: undefined });
     }
   }
 

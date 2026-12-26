@@ -30,7 +30,7 @@ export async function fileRpc(
   },
   progress?: (value: FileProgress) => void,
 ): Promise<RpcResult<FileMethod>> {
-  const runBatch = (kind: "copy" | "move" | "delete") =>
+  const runBatch = (kind: "copy" | "move" | "delete"): Promise<RpcResult<"files.copy">> =>
     context.operations.run(kind, string(params.workspaceId), params.items, signal, {
       progress,
       runningSignal: context.runningSignal,

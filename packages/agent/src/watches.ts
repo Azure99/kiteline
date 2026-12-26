@@ -128,7 +128,7 @@ export class WorkspaceWatches {
             continue;
           }
 
-          const changed = () => this.send({ type: "workspace.changed", workspaceId });
+          const changed = (): void => this.send({ type: "workspace.changed", workspaceId });
 
           const stop =
             typeof item === "string" ? watchPath(item, changed) : watchRepository(item, changed);

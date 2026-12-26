@@ -92,7 +92,7 @@ async function clearNotifications(
   message:
     | { type: "clear-all" }
     | { type: "clear"; report: Extract<BrowserEvent, { type: "notice.cleared" }> },
-) {
+): Promise<void> {
   const current = await navigator.serviceWorker?.getRegistration("/notification-worker/");
 
   current?.active?.postMessage(message);

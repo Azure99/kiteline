@@ -26,7 +26,7 @@ export class StagedEntry {
     return this.publication !== "unpublished";
   }
 
-  protected removeUnpublished() {
+  protected removeUnpublished(): Promise<void> {
     return unlink(this.path);
   }
 
@@ -115,7 +115,7 @@ export class StagedFile extends StagedEntry {
     return this.identity;
   }
 
-  private async verifyIdentity() {
+  private async verifyIdentity(): Promise<BigIntStats> {
     // Keep the handle open until the locked check so a replacement cannot reuse its inode.
     const identity = await this.readIdentity();
     const current = await lstat(this.path, { bigint: true });
@@ -135,7 +135,7 @@ export class StagedFile extends StagedEntry {
     return identity;
   }
 
-  private unregisterWrite() {
+  private unregisterWrite(): void {
     if (this.identity) {
       openWrites.delete(this.identity);
     }
@@ -146,7 +146,7 @@ export class StagedFile extends StagedEntry {
     this.unregisterWrite();
   }
 
-  protected override async removeUnpublished() {
+  protected override async removeUnpublished(): Promise<void> {
     try {
       await this.verifyIdentity();
     } finally {
@@ -161,7 +161,7 @@ export class StagedFile extends StagedEntry {
   }
 }
 
-function temporaryPath(parent: string) {
+function temporaryPath(parent: string): string {
   return join(parent, `.kiteline-${randomUUID()}.tmp`);
 }
 

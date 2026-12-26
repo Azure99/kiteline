@@ -1,5 +1,4 @@
 import { serveHttp } from "./support/rpc-http";
-import { responseNotice } from "../src/lib/read-failure";
 import { createServer, type RequestListener, type ServerResponse } from "node:http";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, expect, test, vi } from "vitest";
@@ -523,7 +522,6 @@ test("a truncated 200 JSON body is unreachable, while malformed JSON and busines
       const failure = await result;
 
       expect(failure).toMatchObject({ code: "io_error", category: "connection" });
-      expect(responseNotice(failure)).toBeUndefined();
       await expect(api("/invalid")).rejects.toBeInstanceOf(SyntaxError);
 
       await expect(api("/business")).rejects.toMatchObject({

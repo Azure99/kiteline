@@ -7,6 +7,8 @@ import { afterEach, expect, test } from "vitest";
 import {
   limits,
   type Reply,
+  type ChannelReady,
+  type FileMeta,
   type SavedFile,
   type UploadedFile,
   type Workspace,
@@ -332,7 +334,7 @@ test.each(["ordinary", "linked"])(
 
     await api.request(`/api/channels/${read.channelId}/content`, {}, (response) => response.text());
 
-    const prepare = () =>
+    const prepare = (): Promise<ChannelReady<FileMeta>> =>
       api.fileChannel(file, "file.write", {
         purpose: "save",
         createOnly: false,

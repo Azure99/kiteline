@@ -174,7 +174,7 @@ export function FileOperationDialog({
     dependencies: [action, deviceId, workspaceId, folder],
   });
 
-  function editable(row: Row) {
+  function editable(row: Row): boolean {
     const code = row.result?.error?.code;
 
     if (row.skipped || code === "source_changed" || code === "directory_not_empty") {

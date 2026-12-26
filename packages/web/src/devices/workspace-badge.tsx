@@ -167,7 +167,7 @@ function stateLabel(t: Translate, state: ProgramStatusRecord["state"]) {
   return t(($) => $.status[`level_${state}`]);
 }
 
-function entryLabel(t: Translate, lead: StatusEntry | undefined, terminal: TerminalStatus) {
+function entryLabel(t: Translate, lead: StatusEntry | undefined, terminal: TerminalStatus): string {
   const state = entryState(lead);
 
   if (state === "notice") {

@@ -3,7 +3,7 @@ import { dirname } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { finished } from "node:stream/promises";
 import type { CreateTerminal } from "../protocol/ipc.js";
-import { spawnJob } from "../windows/job.js";
+import { spawnJob, type JobChild } from "../windows/job.js";
 import { BytePrefix } from "../node/buffers.js";
 import {
   msysPath,
@@ -32,7 +32,7 @@ export async function startTerminalServer(
 export async function startConfiguredServer(
   { socket, workspacePath }: Pick<CreateTerminal, "workspacePath" | "socket">,
   timeout: number,
-) {
+): Promise<{ job: JobChild; drained: Promise<[void, void]>; readonly exited: boolean }> {
   const { config } = sessionFiles(dirname(socket));
 
   const server = await spawnJob(

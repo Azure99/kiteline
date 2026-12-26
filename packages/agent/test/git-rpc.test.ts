@@ -20,6 +20,8 @@ import {
   type GitReview,
   type GitStatus,
   type RpcParams,
+  type RpcResult,
+  type SavedFile,
   type Workspace,
 } from "@kiteline/shared/protocol";
 import { Agent } from "../src/agent.js";
@@ -108,12 +110,8 @@ async function indexRequest(
   params: { workspaceId: string; repoId: string },
   action: "stage" | "unstage",
   paths: string[],
-) {
-  const page = (await agent.dispatch(
-    "git.status",
-    params,
-    new AbortController().signal,
-  )) as GitStatus;
+): Promise<RpcParams<"git.stage">> {
+  const page = await agent.dispatch("git.status", params, new AbortController().signal);
 
   return { ...params, expectedChanges: Object.fromEntries(selectChanges(page, paths, action)) };
 }
@@ -230,7 +228,7 @@ test("staging and discard reject an unfinished upload by identity until publicat
 
   try {
     await upload.temporary.write(draft, signal);
-    const page = (await agent.dispatch("git.status", params, signal)) as GitStatus;
+    const page = await agent.dispatch("git.status", params, signal);
     const temporary = page.entries[0]?.path;
 
     assert(temporary);
@@ -277,7 +275,7 @@ test("an upload cancelled after close stays busy until its temporary file is cle
 
   try {
     await upload.temporary.write(body, signal);
-    const page = (await agent.dispatch("git.status", params, signal)) as GitStatus;
+    const page = await agent.dispatch("git.status", params, signal);
     const temporary = page.entries[0]?.path;
 
     assert(temporary);
@@ -333,7 +331,7 @@ test("staging protects both additions and missing paths until Git finishes", asy
   const agenda = await listFileSource(agent, workspaceId, "agenda");
   const source = await listFileSource(agent, workspaceId, "draft");
 
-  const renameDraft = () =>
+  const renameDraft = (): Promise<RpcResult<"files.rename">> =>
     agent.dispatch("files.rename", { workspaceId, source, newName: "file.txt" }, signal);
 
   const worktree = await listFileSource(agent, parent.id, basename(root));
@@ -374,7 +372,7 @@ async function saveText(
   path: string,
   update: Buffer,
   signal: AbortSignal,
-) {
+): Promise<SavedFile> {
   const root = agent.metadata.workspace(workspaceId).path;
   const files = new TextFiles(agent.config, agent.metadata);
   const current = await readWorkspaceFile(root, path, "text", agent.config.limits, signal);
@@ -407,7 +405,7 @@ test("discard protects pending files and their ancestors only during restoration
   const parent = await agent.metadata.add(data);
   const { workspaceId } = params;
   const update = Buffer.from("Wednesday confirmed\n");
-  const save = () => saveText(agent, workspaceId, "file.txt", update, signal);
+  const save = (): Promise<SavedFile> => saveText(agent, workspaceId, "file.txt", update, signal);
 
   await mkdir(join(root, "notes"));
   await writeFile(join(root, "notes/minutes"), "minutes\n");
@@ -425,7 +423,7 @@ test("discard protects pending files and their ancestors only during restoration
   const source = await listFileSource(agent, workspaceId, "draft");
   const paths = ["agenda", "file.txt", "notes/minutes"];
   const selection = { ...params, paths, scope: "worktree" };
-  const review = (await agent.dispatch("git.review", selection, signal)) as GitReview;
+  const review = await agent.dispatch("git.review", selection, signal);
 
   const restoring = agent.dispatch(
     "git.discard",
@@ -485,7 +483,7 @@ test.each(["finish", "cancel"])(
     await writeFile(join(root, ".gitattributes"), "agenda filter=pause\n");
     await cli("config", "filter.pause.smudge", pauseFilter);
     const update = Buffer.from("Wednesday confirmed\n");
-    const save = () => saveText(agent, workspaceId, "file.txt", update, signal);
+    const save = (): Promise<SavedFile> => saveText(agent, workspaceId, "file.txt", update, signal);
     const controller = new AbortController();
 
     const switching = agent.dispatch(
@@ -585,7 +583,7 @@ test("aborting a rebase protects unstaged edits outside the conflicts", async ()
   await cli("switch", "topic");
   await expect(cli("rebase", "--merge", "main")).rejects.toThrow();
 
-  const status = (await agent.dispatch("git.status", params, signal)) as GitStatus;
+  const status = await agent.dispatch("git.status", params, signal);
   const request = { ...params, expectedOperation: status.operation };
 
   await writeFile(policy, "partial resolution\n");
@@ -1021,7 +1019,7 @@ test("branch creation and direct switching keep ignored files until moved aside"
   expect((await cli("rev-parse", "refs/heads/defaults")).trim()).toBe(startOid);
   expect(await readFile(file, "utf8")).toBe("personal settings\n");
 
-  const switchToDefaults = () =>
+  const switchToDefaults = (): Promise<RpcResult<"git.branch.switch">> =>
     agent.dispatch("git.branch.switch", { ...branch, refOid: startOid }, signal);
 
   await expect(switchToDefaults()).rejects.toMatchObject({ outcome: "unknown" });
@@ -1126,11 +1124,11 @@ test("removing a workspace releases only its own scans and registrations without
   try {
     Object.assign(agentLimits, { discoveryDirectories: 1, cursorsPerDevice: 1 });
     const workspaceId: string = params.workspaceId;
-    const partial = record(await agent.dispatch("repos.discover", { workspaceId }, signal));
+    const partial: RepoDiscovery = await agent.dispatch("repos.discover", { workspaceId }, signal);
 
     expect(partial.scanCursor).toBeTruthy();
     await agent.dispatch("workspaces.remove", { workspaceId }, signal);
-    const added = record(await agent.dispatch("workspaces.add", { absolutePath: root }, signal));
+    const added: Workspace = await agent.dispatch("workspaces.add", { absolutePath: root }, signal);
 
     await expect(
       agent.dispatch("git.status", { workspaceId: added.id, repoId: params.repoId }, signal),
@@ -1779,11 +1777,11 @@ test("concurrent switches in linked worktrees put exactly one worktree on the re
   await cli("branch", "review");
   const refOid = (await cli("rev-parse", "HEAD")).trim();
 
-  const discovery = (await agent.dispatch(
+  const discovery = await agent.dispatch(
     "repos.discover",
     { workspaceId: params.workspaceId },
     signal,
-  )) as RepoDiscovery;
+  );
 
   expect(discovery.repos).toHaveLength(2);
 

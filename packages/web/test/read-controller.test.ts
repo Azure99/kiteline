@@ -1,7 +1,7 @@
 import { createReadControllerFixture, type ReadControllerFixture } from "./support/read-controller";
 import { afterEach, expect, test, vi } from "vitest";
 import { ApiError } from "@kiteline/shared/protocol/client";
-import { type ReadIO, type ReadOptions, type ReadSnapshot } from "../src/lib/read-controller";
+import type { ReadHandle, ReadIO, ReadOptions, ReadSnapshot } from "../src/lib/read-controller";
 import { deferred } from "./connection-transport";
 
 afterEach(() => {
@@ -635,26 +635,30 @@ test("refresh after settlement does not cancel the accepted result's resources",
 
 test.each(["busy", "not_found", "io_error"])(
   "server %s failures stay visible on initial reads, invalidations and manual refreshes",
-  async (code) => {
-    const page = fixture();
-    const failure = new ApiError(code, "Server rejected the read");
+  async (code: string): Promise<void> => {
+    const page: ReadControllerFixture = fixture();
+    const read = vi.fn<() => Promise<void>>();
+    const initialFailure: ApiError = new ApiError(code, "Initial read failed");
 
-    const handle = page.register({
-      enabled: true,
-      read: async (): Promise<void> => {
-        throw failure;
-      },
-    });
+    read.mockRejectedValueOnce(initialFailure);
+
+    const handle: ReadHandle = page.register({ enabled: true, read });
 
     await handle.idle();
-    expect(handle.snapshot().error).toBe(failure);
-    handle.dismissError(failure);
+    expect(handle.snapshot().error).toBe(initialFailure);
+
+    const invalidationFailure: ApiError = new ApiError(code, "Read after invalidation failed");
+
+    read.mockRejectedValueOnce(invalidationFailure);
     handle.queueRefresh();
     await handle.idle();
-    expect(handle.snapshot().error).toBe(failure);
-    handle.dismissError(failure);
+    expect(handle.snapshot().error).toBe(invalidationFailure);
+
+    const refreshFailure: ApiError = new ApiError(code, "Manual refresh failed");
+
+    read.mockRejectedValueOnce(refreshFailure);
     await handle.refresh();
-    expect(handle.snapshot().error).toBe(failure);
+    expect(handle.snapshot().error).toBe(refreshFailure);
   },
 );
 
@@ -745,32 +749,6 @@ test("a cancelled health decision cannot replace a newer accepted result", async
   expect(reader.values).toEqual(["current result"]);
   expect(handle.snapshot().valid).toBe(true);
   expect(handle.snapshot().error).toBeUndefined();
-});
-
-test("dismissing an old error preserves a newer failure and an in-flight accepted result", async () => {
-  const page = fixture();
-  const reader = heldReader();
-  const handle = page.register({ enabled: true, ...reader.options });
-  const firstFailure = new ApiError("busy", "First read failed");
-
-  reader.requests[0]!.result.reject(firstFailure);
-  await handle.idle();
-  const retry = handle.refresh();
-  const secondFailure = new ApiError("not_found", "Second read failed");
-
-  reader.requests[1]!.result.reject(secondFailure);
-  await retry;
-  handle.dismissError(firstFailure);
-  expect(handle.snapshot().error).toBe(secondFailure);
-  const reading = handle.refresh();
-  const current = reader.requests[2]!;
-
-  current.io.commit(() => reader.values.push("accepted partial result"));
-  handle.dismissError(secondFailure);
-  expect(handle.snapshot()).toMatchObject({ busy: true, valid: true, error: undefined });
-  expect(current.io.signal.aborted).toBe(false);
-  current.result.resolve("completed result");
-  await reading;
 });
 
 test.each(["input", "recovery", "stop", "dispose"])(
@@ -971,41 +949,6 @@ test("writing during a reread cancels its response and preserves previously acce
   await finished;
   expect(handle.snapshot().valid).toBe(true);
 });
-
-test.each(["current", "never loaded", "recovered", "disabled"] as const)(
-  "a successful local write merges facts without upgrading a %s result",
-  async (condition) => {
-    const page = fixture();
-    const reader = heldReader();
-    const options = { enabled: true, ...reader.options };
-    const handle = page.register(options);
-
-    if (condition !== "never loaded") {
-      reader.requests[0]!.result.resolve("complete table");
-      await handle.idle();
-      handle.queueRefresh();
-    }
-
-    const finish = handle.beginWrite();
-
-    expect(handle.snapshot().valid).toBe(condition !== "never loaded");
-    if (condition === "recovered") {
-      page.recover();
-    }
-
-    if (condition === "disabled") {
-      handle.update({ ...options, enabled: false });
-    }
-
-    const merge = vi.fn();
-
-    finish.commit(merge);
-    expect(merge).toHaveBeenCalledOnce();
-    expect(handle.snapshot().valid).toBe(condition === "current");
-    handle.detach();
-    await finish();
-  },
-);
 
 test("recovery revokes prerequisites before resuming a dependent registered first", async () => {
   const page = fixture();

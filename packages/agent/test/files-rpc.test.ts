@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, type PromiseWithChild } from "node:child_process";
 import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import { afterEach, expect, test, vi, type Mock } from "vitest";
@@ -18,7 +18,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { AppError, type FileInspection, type RpcParams } from "@kiteline/shared/protocol";
+import { AppError, type RpcParams, type RpcResult } from "@kiteline/shared/protocol";
 import { Agent } from "../src/agent.js";
 import { LocalServer } from "../src/local.js";
 import { withPublicationLock } from "../src/files/publish.js";
@@ -193,7 +193,9 @@ test.each([
   expect(await readFile(join(parent, "keep"), "utf8")).toBe("nested contents");
 });
 
-async function startWorkspaceCli(agent: Agent) {
+async function startWorkspaceCli(
+  agent: Agent,
+): Promise<(cwd: string, path?: string) => PromiseWithChild<{ stdout: string; stderr: string }>> {
   const local = new LocalServer(agent.config, agent.dispatch.bind(agent));
 
   await mkdir(agent.config.runDir);
@@ -518,11 +520,7 @@ test("replacing a listed file with the same size and modification time invalidat
   await utimes(incoming, modified, modified);
   const source = await listFileSource(agent, id, "staged");
 
-  const target = (await agent.dispatch(
-    "files.inspect",
-    { workspaceId: id, path: "live" },
-    signal,
-  )) as FileInspection;
+  const target = await agent.dispatch("files.inspect", { workspaceId: id, path: "live" }, signal);
 
   await rename(incoming, staged);
 
@@ -580,7 +578,7 @@ async function requestDeletionDuringWrite(
   agent: Agent,
   params: RpcParams<"files.delete">,
   write: () => Promise<void>,
-) {
+): Promise<RpcResult<"files.delete">> {
   const { deletion } = await withPublicationLock(async () => {
     const deletion = agent.dispatch("files.delete", params, new AbortController().signal);
 

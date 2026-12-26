@@ -4,7 +4,7 @@ import { promisify } from "node:util";
 import { cp, mkdtemp, mkdir, writeFile, readFile, rm, chmod } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import type { HeadIdentity, Repo } from "@kiteline/shared/protocol";
+import type { GitOperation, HeadIdentity, Repo } from "@kiteline/shared/protocol";
 import { MetadataStore } from "../src/metadata.js";
 import { testConfig } from "./support/config.js";
 import { gitRepoFixture, isolateGitEnvironment, workspaceFixture } from "./support/git.js";
@@ -95,7 +95,7 @@ test("manual commit refuses a different set of merge parents with the same stage
   const reviewed = await status(repo, 0, undefined, signal());
   const tree = await cli("write-tree");
 
-  async function expectRefusal() {
+  async function expectRefusal(): Promise<void> {
     expect(await cli("write-tree")).toBe(tree);
 
     await expect(
@@ -133,7 +133,7 @@ test.each([{ duringRebase: false }, { duringRebase: true }])(
   async ({ duringRebase }) => {
     const { cli, repo, write } = await divergent();
 
-    async function stagePolicyResolution() {
+    async function stagePolicyResolution(): Promise<void> {
       await expect(cli("cherry-pick", "topic")).rejects.toThrow();
       await write("g", "resolved shipping policy\n");
       await cli("add", "g");
@@ -322,7 +322,7 @@ test.each(rebaseBackends)(
   async ({ option }) => {
     const { repo, cli, write } = await divergent();
 
-    async function startAndResolveFirstConflict() {
+    async function startAndResolveFirstConflict(): Promise<GitOperation> {
       await expect(cli("rebase", option, "main")).rejects.toThrow();
       await write("f", "resolved one\n");
       await cli("add", "f");
@@ -337,7 +337,7 @@ test.each(rebaseBackends)(
     const reviewed = await startAndResolveFirstConflict();
     const tree = await cli("write-tree");
 
-    async function expectRefusal() {
+    async function expectRefusal(): Promise<void> {
       await startAndResolveFirstConflict();
       expect(await cli("write-tree")).toBe(tree);
 
@@ -568,7 +568,7 @@ test.each(["cherry-pick", "revert", "am"] as const)(
     await cli("commit", "--amend", "-m", "Revised follow-up");
     await cli("switch", "main");
 
-    async function resolveFirstStep(followUp: string) {
+    async function resolveFirstStep(followUp: string): Promise<void> {
       if (kind === "am") {
         const input = await cli("format-patch", "--stdout", `${first}^..${followUp}`);
 

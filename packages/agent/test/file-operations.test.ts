@@ -96,7 +96,7 @@ async function setup(changed: (workspaceId: string) => void = vi.fn()): Promise<
   cleanups.push(() => operations.close());
   const files = new Files(metadata, directories, changed);
 
-  async function selectSource(path: string) {
+  async function selectSource(path: string): Promise<FileSource> {
     const { targetVersion } = await files.inspect(workspace.id, path);
 
     return { path, version: targetVersion };
@@ -109,7 +109,7 @@ async function setup(changed: (workspaceId: string) => void = vi.fn()): Promise<
     data,
     files,
     selectSource,
-    async selectTransfer(path, targetPath) {
+    async selectTransfer(path, targetPath): Promise<CopyItem[]> {
       return [{ source: await selectSource(path), targetPath, collision: "error" }];
     },
     binary: new BinaryFiles(config, metadata),
@@ -124,7 +124,7 @@ async function setup(changed: (workspaceId: string) => void = vi.fn()): Promise<
   };
 }
 
-function observeNextFile(observe: (file: staging.StagedFile) => void) {
+function observeNextFile(observe: (file: staging.StagedFile) => void): void {
   const create = staging.createStagedFile;
 
   vi.spyOn(staging, "createStagedFile").mockImplementationOnce(async (...args) => {
@@ -801,7 +801,7 @@ async function expectReplacementPreserved({
   target: string;
   originalContent: string;
   create: () => Promise<unknown>;
-}) {
+}): Promise<void> {
   const directory = dirname(target);
   const moved = join(directory, "moved");
   const open = fs.open;
