@@ -841,3 +841,81 @@ test("clearing workspace memory releases all retained terminal displays", async 
   expect(record.terminalScreens.size).toBe(0);
   expect(screens.display).toBeUndefined();
 });
+
+test.each(["list first", "attachment first"])(
+  "a lost recording retains its final screen with %s",
+  async (order) => {
+    const { screens, current, snapshot, inbound } = await createScreens();
+
+    screens.context({ visible: true, recording: "unavailable" });
+    current.change({ status: "error", error: new ApiError("recording_unavailable", "fault") });
+    const result = { reason: "ended", exitCode: 17, snapshot: { screen: [{ text: "DONE" }] } };
+    const requests: string[] = [];
+
+    await serveRpc(
+      (request, response) => {
+        requests.push(request.method);
+        succeed(response, request, result);
+      },
+      async () => {
+        inbound(true);
+        if (order === "list first") {
+          screens.sessionMissing();
+        }
+
+        displays[1]!.change({ status: "error", error: new ApiError("not_found", "missing") });
+        if (order === "attachment first") {
+          screens.sessionMissing();
+        }
+
+        await vi.waitFor(() => expect(snapshot().endResult).toMatchObject(result));
+        expect(requests).toEqual(["sessions.snapshot"]);
+      },
+    );
+  },
+);
+
+test.each(["list first", "attachment first"])(
+  "one more attempt after recording resumes with %s",
+  async (order) => {
+    const { screens, current, inbound } = await createScreens();
+    const interrupted: DisplayState = {
+      status: "error",
+      error: new ApiError("recording_unavailable", "fault"),
+    };
+
+    screens.context({ visible: true, recording: "unavailable" });
+    current.change(interrupted);
+    inbound(true);
+    if (order === "list first") {
+      screens.context({ visible: true, recording: "available" });
+    }
+
+    displays[1]!.change(interrupted);
+    if (order === "attachment first") {
+      screens.context({ visible: true, recording: "available" });
+    }
+
+    inbound(true);
+    expect(displays).toHaveLength(3);
+    displays[2]!.change(interrupted);
+    screens.context({ visible: true, recording: "available" });
+    inbound(true);
+    expect(displays).toHaveLength(3);
+  },
+);
+
+test("returning to a workspace preserves a retry before the next heartbeat", async () => {
+  const { screens, inbound } = await createScreens();
+  screens.detach();
+  screens.attach(document.createElement("div"), () => {});
+  screens.context({ visible: true });
+  const reopened = displays[1]!;
+  reopened.change({ status: "ready" });
+  reopened.disconnect();
+  inbound(false);
+  expect(displays).toHaveLength(3);
+  displays[2]!.change({ status: "error", notice: "connectionLost" });
+  inbound(true);
+  expect(displays).toHaveLength(3);
+});

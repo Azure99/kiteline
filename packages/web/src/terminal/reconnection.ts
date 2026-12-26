@@ -72,6 +72,7 @@ export class TerminalReconnection {
         this.restoreWhenReady(frame.snapshot);
       },
       disconnected: () => {
+        this.eligible = true;
         this.receivedAfterError = false;
       },
       disconnect: () => this.options.disconnect(),
@@ -87,6 +88,11 @@ export class TerminalReconnection {
     this.connection.probe();
   }
 
+  recordingRestored(): void {
+    this.eligible = true;
+    this.receivedAfterError = true;
+  }
+
   reopen(): void {
     this.eligible = true;
     this.reopening = this.options.state().status !== "ended";
@@ -98,18 +104,6 @@ export class TerminalReconnection {
   }
 
   restoreWhenReady(snapshot: BrowserConnectionSnapshot = this.connection.snapshot()): void {
-    if (!this.eligible || !this.options.visible()) {
-      return;
-    }
-
-    if (!this.reopening && !this.receivedAfterError) {
-      return;
-    }
-
-    if (document.visibilityState !== "visible") {
-      return;
-    }
-
     if (snapshot.status !== "connected") {
       return;
     }
@@ -117,6 +111,17 @@ export class TerminalReconnection {
     const device = snapshot.devices?.find((item) => item.id === this.options.deviceId);
 
     if (!deviceDisplayState(device, snapshot.status).operable) {
+      // An attempt made before the device went offline must not consume its recovery.
+      this.eligible = true;
+
+      return;
+    }
+
+    if (!this.eligible || !this.options.visible() || document.visibilityState !== "visible") {
+      return;
+    }
+
+    if (!this.reopening && !this.receivedAfterError) {
       return;
     }
 
@@ -132,7 +137,9 @@ export class TerminalReconnection {
       return;
     }
 
-    this.eligible = false;
+    // Returning to a workspace opens a display. Keep its normal retry
+    // available even if the connection drops before the next heartbeat.
+    this.eligible = this.reopening;
     this.reopening = false;
     this.options.restore(history);
   }

@@ -205,6 +205,7 @@ export function TerminalAuxKeys({
   return (
     <div
       hidden={hidden}
+      inert={!active}
       className="terminal-aux shrink-0 border-t"
       onPointerDown={(event) => event.preventDefault()}
       onClick={(event) => {

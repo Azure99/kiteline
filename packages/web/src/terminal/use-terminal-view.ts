@@ -1,15 +1,24 @@
 import { useCallback, useEffect, useState } from "react";
-import { currentRoute, type WorkspaceTarget, type WorkspaceTool } from "../lib/navigation";
+import {
+  currentPath,
+  currentRoute,
+  type WorkspaceTarget,
+  type WorkspaceTool,
+} from "../lib/navigation";
+
+// The notification worker has no page to message when it opens a new window.
+const notificationEntry = "#notification";
 
 interface TerminalViewTarget extends WorkspaceTarget {
   sessionId?: string;
+  focusInput?: boolean;
 }
 
 export interface TerminalViewRequest extends TerminalViewTarget {
   tool?: WorkspaceTool;
 }
 
-export function initialTerminalView() {
+export function initialTerminalView(): TerminalViewRequest | undefined {
   const route = currentRoute();
 
   const navigation = performance.getEntriesByType("navigation")[0] as
@@ -30,12 +39,17 @@ export function initialTerminalView() {
     workspaceId: route.workspaceId!,
     sessionId: route.query.session,
     tool: route.tool,
+    focusInput: window.location.hash === notificationEntry,
   };
 }
 
 export function watchTerminalViews(
   setRequest: (change: (pending?: TerminalViewRequest) => TerminalViewRequest | undefined) => void,
 ): () => void {
+  if (window.location.hash === notificationEntry) {
+    history.replaceState(history.state, "", currentPath());
+  }
+
   const receive = () => {
     const next = currentRoute();
 

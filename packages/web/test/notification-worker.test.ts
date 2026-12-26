@@ -164,13 +164,13 @@ test("a notification hands the target to an existing workbench before focusing",
   expect(service.openWindow).not.toHaveBeenCalled();
 });
 
-test("without a workbench page a notification opens its encoded terminal target", async () => {
+test("without a workbench page a notification opens its encoded terminal target for explicit takeover", async (): Promise<void> => {
   const service = worker([{ url: "https://kiteline.test/guide" }]);
 
   await service.click();
 
   expect(service.openWindow).toHaveBeenCalledExactlyOnceWith(
-    "/devices/d%2F1/workspaces/w%201/terminal?session=s%2F1",
+    "/devices/d%2F1/workspaces/w%201/terminal?session=s%2F1#notification",
   );
 });
 

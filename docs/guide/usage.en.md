@@ -131,7 +131,9 @@ Terminal search covers currently loaded display content, including history, with
 
 "Scrollback lines for new sessions" in "Terminal settings" controls the history retained per session (range in [Limits](reference.en.md#limits)). It affects only sessions created afterward. Increasing it makes terminal loading, reconnection, and heavy output processing slower and can pause other web terminals on the same device. If you need less history, lower it and create a new session.
 
-A session has one row/column size, determined by the client that most recently typed or resized its window. Other clients reflow to it. Opening the phone keyboard does not resize the session.
+Each session uses one grid size. Entering a terminal or typing fits it to the current device. Splitting panes, toggling a sidebar, resizing the window or rotating your phone fits all visible terminals on this page, even those in use on another device. Their displays reflow on other clients too, and selections may be cleared.
+
+Reloading, reconnecting, returning to the foreground and opening or closing the phone keyboard leave the grid size alone. If the display is clipped, click or tap the terminal to fit it. That click stays local.
 
 If the keyboard covers a program control, close the keyboard, or long-press text and drag a selection handle to bring that area into view.
 
@@ -145,7 +147,7 @@ Leaving a workspace releases its terminal connections and keeps only the last sc
 
 Input is available after the session's display and history are restored. If a problem occurs:
 
-- "Connection closed": a visible terminal retries once when the device is online and the page has received a new message; click "Reconnect" if it fails. While waiting or after a failed attempt, the last screen remains read-only and can still be scrolled, selected and copied. It is replaced once the new display is fully restored. A display that falls behind output for too long also disconnects on its own and tries restoring only the current screen; the session and other displays are unaffected.
+- If you see "Connection closed", a visible terminal tries to restore the screen and scrollback when the device is online and the page has received a new message. If the page or device disconnects again, the terminal gets another attempt when the connection returns. Click "Reconnect" if recovery fails. While waiting or after a failed attempt, the last screen remains read-only and can still be scrolled, selected and copied. It is replaced once the new display is fully restored. A display that falls behind output for too long also disconnects on its own and tries restoring only the current screen; the session and other displays are unaffected.
 - "The session no longer exists": the device can no longer find that session. The display keeps the last screen read-only and cannot reconnect; use "Close display" to close it.
 - The device restores unavailable recording automatically. The page reconnects once recording resumes. The program keeps running and you can recover history still in device scrollback. You may miss notifications and program status changes during the interruption.
 - History restoration exceeds capacity or times out: click "Retry with less history" to restore only the current screen; history on the device is unchanged.

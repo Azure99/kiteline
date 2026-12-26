@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test, vi, type Mock } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi, type Mock } from "vitest";
 
 vi.hoisted(() => {
   // `useMobile()` reads the layout query when its module loads.
@@ -6,7 +6,9 @@ vi.hoisted(() => {
 });
 
 import { Terminal } from "@xterm/xterm";
-import { FitAddon } from "@xterm/addon-fit";
+import { FitAddon, type ITerminalDimensions } from "@xterm/addon-fit";
+import { TerminalLayoutFit } from "../src/terminal/layout-fit";
+import { record } from "@kiteline/shared/protocol";
 import { terminalOutputCost } from "@kiteline/shared/protocol/ipc";
 import {
   TerminalDisplay,
@@ -179,6 +181,7 @@ test("a disposed display cancels a ready channel returned after response consump
 });
 
 async function connectedDisplay(): Promise<{
+  host: EventTarget & { getBoundingClientRect(): { width: number; height: number } };
   display: TerminalDisplay;
   socket: {
     readyState: number;
@@ -197,12 +200,18 @@ async function connectedDisplay(): Promise<{
   states: DisplayState[];
   inputAvailability: boolean[];
   begin: (snapshot: string, snapshotBytes?: number) => void;
+  resizeHost(area: { width: number; height: number }): void;
 }> {
   vi.stubGlobal("window", new EventTarget());
+  let notifyResize: () => void;
 
   vi.stubGlobal(
     "ResizeObserver",
     class {
+      constructor(callback: () => void) {
+        notifyResize = callback;
+      }
+
       observe() {}
       disconnect() {}
     },
@@ -262,11 +271,12 @@ async function connectedDisplay(): Promise<{
   const requests: ProgramCopyRequest[] = [];
   const states: DisplayState[] = [];
   const inputAvailability: boolean[] = [];
+  let area = { width: 200, height: 80 };
 
   const host = Object.assign(new EventTarget(), {
     replaceChildren() {},
     classList: { contains: () => false },
-    getBoundingClientRect: () => ({ width: 200, height: 80 }),
+    getBoundingClientRect: () => area,
   });
 
   const display = new TerminalDisplay({
@@ -298,7 +308,22 @@ async function connectedDisplay(): Promise<{
     }
   }
 
-  return { display, socket, requests, clipboard, states, inputAvailability, begin };
+  function resizeHost(next: typeof area): void {
+    area = next;
+    notifyResize();
+  }
+
+  return {
+    host,
+    display,
+    socket,
+    requests,
+    clipboard,
+    states,
+    inputAvailability,
+    begin,
+    resizeHost,
+  };
 }
 
 function oscCopy(text: string) {
@@ -888,4 +913,230 @@ test("terminal links require Ctrl or Meta and leave local selections alone", asy
   } finally {
     display.dispose();
   }
+});
+
+test.each([
+  { button: 0, name: "primary" },
+  { button: 1, name: "middle" },
+  { button: 2, name: "right" },
+])("the first $name click only takes over a resized mouse application", async ({ button }) => {
+  const { host, display, socket, begin } = await connectedDisplay();
+
+  try {
+    vi.spyOn(Terminal.prototype, "focus").mockImplementation(() => {});
+    vi.spyOn(FitAddon.prototype, "proposeDimensions").mockReturnValue({ cols: 30, rows: 5 });
+    begin("\x1b[?1000h\x1b[?1006h");
+    socket.frame({ type: "ready" });
+    await vi.waitFor(() => expect(display.state.status).toBe("ready"));
+    const resizes = () =>
+      socket.sent.filter(
+        (value) => typeof value === "string" && JSON.parse(value).type === "resize",
+      );
+
+    display.syncViewportAndInput();
+    expect(resizes()).toHaveLength(0);
+
+    function click(modifiers: Partial<MouseEvent> = {}) {
+      return ["mousedown", "mouseup"].map((type) =>
+        host.dispatchEvent(
+          Object.assign(new Event(type, { cancelable: true }), { button, ...modifiers }),
+        ),
+      );
+    }
+
+    expect(click({ shiftKey: true })).toEqual([true, true]);
+    vi.stubGlobal("navigator", { platform: "MacIntel" });
+    expect(click({ altKey: true })).toEqual([true, true]);
+    expect(resizes()).toHaveLength(0);
+
+    expect(click()).toEqual([false, false]);
+    expect(resizes()).toHaveLength(1);
+    expect(click()).toEqual([false, false]);
+    expect(resizes()).toHaveLength(1);
+    socket.frame({ type: "input.error", code: "busy", message: "queue full", outcome: "failed" });
+    await vi.waitFor(() => expect(display.state.error).toBeDefined());
+    expect(resizes()).toHaveLength(1);
+    expect(click()).toEqual([false, false]);
+    expect(resizes()).toHaveLength(2);
+
+    socket.frame({ type: "resize", cols: 30, rows: 5 });
+    await vi.waitFor(() => expect(display.terminal?.cols).toBe(30));
+    expect(click()).toEqual([true, true]);
+  } finally {
+    display.dispose();
+  }
+});
+
+test.each(["click", "tap"])(
+  "a %s that fits the terminal leaves history and displays the resized screen",
+  async (action): Promise<void> => {
+    const { display, host, socket, begin } = await connectedDisplay();
+
+    try {
+      begin("building\r\ncompiling\r\nlinking\r\ntesting\r\nContinue?");
+      socket.frame({ type: "ready" });
+      await vi.waitFor(() => expect(display.acceptsInput).toBe(true));
+      const terminal: Terminal = display.terminal!;
+      const fit: ITerminalDimensions = { cols: terminal.cols, rows: terminal.rows - 1 };
+
+      vi.spyOn(FitAddon.prototype, "proposeDimensions").mockReturnValue(fit);
+      terminal.scrollToTop();
+      expect(terminal.buffer.active.viewportY).toBeLessThan(terminal.buffer.active.baseY);
+
+      if (action === "click") {
+        host.dispatchEvent(Object.assign(new Event("mousedown"), { button: 0 }));
+      } else {
+        display.activateKeyboard();
+      }
+
+      expect(socket.sent.at(-1)).toBe(JSON.stringify({ type: "resize", ...fit }));
+      socket.frame({ type: "resize", ...fit });
+      await vi.waitFor(() => expect(terminal.rows).toBe(fit.rows));
+      expect(terminal.buffer.active.viewportY).toBe(terminal.buffer.active.baseY);
+    } finally {
+      display.dispose();
+    }
+  },
+);
+
+describe("fitting visible terminal panes", () => {
+  const settleMs = 200;
+  const initialGrid = { cols: 20, rows: 4 };
+  const closePanes: (() => void)[] = [];
+  const cell = { width: 10, height: 20 };
+
+  interface Pane {
+    display: TerminalDisplay;
+    resize(grid: typeof initialGrid): void;
+    receive(grid: typeof initialGrid): Promise<void>;
+    sent(): Record<string, unknown>[];
+    hide(): void;
+  }
+
+  async function openPane(layout: TerminalLayoutFit): Promise<Pane> {
+    const { display, host, socket, begin, resizeHost } = await connectedDisplay();
+
+    vi.spyOn(FitAddon.prototype, "activate").mockImplementationOnce(function (
+      this: FitAddon,
+    ): void {
+      this.proposeDimensions = (): typeof initialGrid => {
+        const { width, height } = host.getBoundingClientRect();
+
+        return { cols: width / cell.width, rows: height / cell.height };
+      };
+    });
+
+    begin("prompt");
+    socket.frame({ type: "ready" });
+    await vi.waitFor(() => expect(display.acceptsInput).toBe(true));
+    const hide = display.followLayout(layout);
+
+    closePanes.push((): void => {
+      hide();
+      display.dispose();
+    });
+
+    return {
+      display,
+      hide,
+      resize(grid): void {
+        resizeHost({ width: grid.cols * cell.width, height: grid.rows * cell.height });
+      },
+      async receive(grid): Promise<void> {
+        socket.frame({ type: "resize", ...grid });
+        await vi.waitFor(() => expect(display.terminal).toMatchObject(grid));
+      },
+      sent(): Record<string, unknown>[] {
+        const requests: Record<string, unknown>[] = [];
+
+        for (const frame of socket.sent) {
+          if (typeof frame !== "string") {
+            throw new Error("A layout change sent input bytes");
+          }
+
+          const message = record(JSON.parse(frame));
+
+          if (message.type === "resize") {
+            requests.push(message);
+          }
+        }
+
+        return requests;
+      },
+    };
+  }
+
+  beforeEach((): void => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  });
+
+  afterEach((): void => {
+    for (const close of closePanes.splice(0)) {
+      close();
+    }
+
+    vi.useRealTimers();
+  });
+
+  test("one change fits both visible panes and never the hidden one", async (): Promise<void> => {
+    const layout = new TerminalLayoutFit();
+    const first = await openPane(layout);
+    const beside = await openPane(layout);
+    const hidden = await openPane(layout);
+    const wider = { cols: 40, rows: 4 };
+
+    hidden.hide();
+    await first.receive(wider);
+    await beside.receive(wider);
+    await hidden.receive(wider);
+    vi.advanceTimersByTime(settleMs);
+    expect([...first.sent(), ...beside.sent(), ...hidden.sent()]).toEqual([]);
+
+    const smaller = { cols: initialGrid.cols / 2, rows: initialGrid.rows / 2 };
+
+    first.resize({ ...initialGrid, cols: smaller.cols });
+    vi.advanceTimersByTime(settleMs - 1);
+    first.resize(smaller);
+    vi.advanceTimersByTime(settleMs);
+
+    expect(first.sent()).toEqual([{ type: "resize", ...smaller }]);
+    expect(beside.sent()).toEqual([{ type: "resize", ...initialGrid }]);
+    expect(hidden.sent()).toEqual([]);
+  });
+
+  test("dragging back before a reply restores the old grid", async (): Promise<void> => {
+    const pane = await openPane(new TerminalLayoutFit());
+    const narrow = { cols: 10, rows: 4 };
+
+    pane.resize(narrow);
+    vi.advanceTimersByTime(settleMs);
+    pane.resize(initialGrid);
+    vi.advanceTimersByTime(settleMs);
+
+    expect(pane.sent()).toEqual([
+      { type: "resize", ...narrow },
+      { type: "resize", ...initialGrid },
+    ]);
+  });
+
+  test("leaving flushes a pending fit while returning keeps another device's size", async (): Promise<void> => {
+    const pane = await openPane(new TerminalLayoutFit());
+    const short = { cols: 20, rows: 3 };
+
+    pane.resize(short);
+    vi.advanceTimersByTime(settleMs / 2);
+    Object.assign(document, { hidden: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(pane.sent()).toEqual([{ type: "resize", ...short }]);
+
+    await pane.receive(short);
+    await pane.receive({ cols: 40, rows: 8 });
+    pane.resize({ cols: 16, rows: 3 });
+    vi.advanceTimersByTime(settleMs);
+    Object.assign(document, { hidden: false });
+    document.dispatchEvent(new Event("visibilitychange"));
+    pane.resize(initialGrid);
+    vi.advanceTimersByTime(settleMs);
+    expect(pane.sent()).toHaveLength(1);
+  });
 });

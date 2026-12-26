@@ -24,7 +24,11 @@ import {
 } from "../lib/navigation";
 import { useMobile } from "../lib/use-mobile";
 import { cn } from "../lib/utils";
-import { useSessions } from "./use-sessions";
+import { useSessions, readEndResult, type EndResultCheck } from "./use-sessions";
+import type { TerminalTarget } from "./display";
+import { useRead } from "../lib/use-read";
+import { CopyDraft, DraftSaveWarning } from "../workspace/review-draft";
+import { useComposeDraft } from "./compose";
 import { EndResultStatus, FinalScreen } from "./end-result";
 import {
   currentGroup,
@@ -340,7 +344,7 @@ export function TerminalArea({
     }
 
     clearRequest(viewRequest);
-    if (viewRequest.sessionId && !targetMissing) {
+    if (viewRequest.focusInput && !targetMissing) {
       setPendingFocus({ id, epoch: selectionEpoch.current, menuClosed: true });
     }
   }, [
@@ -532,9 +536,7 @@ export function TerminalArea({
     const intent = selectionEpoch.current;
     const focusRequest = { epoch: intent, menuClosed: true };
 
-    if (!mobile) {
-      setPendingFocus(focusRequest);
-    }
+    setPendingFocus(focusRequest);
 
     const session = await remote.create(shortcutId);
 
@@ -551,31 +553,31 @@ export function TerminalArea({
       (!isWorkspaceRoute(current, { deviceId: device.id, workspaceId: workspace.id }) ||
         (current.query.session ?? null) === routeSession);
 
-    if (activate) {
-      // A full list can already omit a short-lived session before the first visible render.
-      setOpened((previous) => new Set([...previous, session.id]));
+    if (!mobile) {
+      setLayout((old) => placeCreatedSession(old, session.id, { activate, split }));
     }
 
-    if (mobile) {
-      if (activate) {
-        onSelectTerminal();
-        selectAndPublish(session.id);
-        terminalView.discardRequest();
-      }
+    if (!activate) {
+      setPendingFocus((pending) => (pending === focusRequest ? undefined : pending));
 
       return;
     }
 
-    setLayout((old) => placeCreatedSession(old, session.id, { activate, split }));
-    if (activate) {
-      onSelectTerminal();
+    // A full list can already omit a short-lived session before the first visible render.
+    setOpened((previous) => new Set([...previous, session.id]));
+    onSelectTerminal();
+    if (mobile) {
+      selectAndPublish(session.id);
+    } else {
       publishSelection(session.id);
-      terminalView.discardRequest();
-
-      setPendingFocus((pending) =>
-        pending === focusRequest ? { ...pending, id: session.id } : pending,
-      );
     }
+
+    terminalView.discardRequest();
+    const epoch = selectionEpoch.current;
+
+    setPendingFocus((pending) =>
+      pending === focusRequest ? { ...pending, id: session.id, epoch } : pending,
+    );
   }
 
   function createSplit(id: string | undefined, direction: SplitDirection) {
@@ -663,16 +665,6 @@ export function TerminalArea({
         onCreate={(shortcutId) => void create({ shortcutId })}
       />
     );
-  }
-
-  function pendingTargetMessage(): string {
-    if (targetMissing) {
-      return t(($) => $.terminal.missing);
-    }
-
-    return targetKnown || remote.refreshing
-      ? t(($) => $.terminal.checkingTarget)
-      : t(($) => $.terminal.targetUnknown);
   }
 
   const deviceNotice: ReactElement = <DeviceOfflineNotice device={device} />;
@@ -826,18 +818,15 @@ export function TerminalArea({
           </div>
         </div>
         {visible && visibleIds.length === 0 && deviceNotice}
-        {targetPending && (
-          <div className="flex min-h-0 flex-1 flex-col items-start gap-3 overflow-auto p-4 text-sm">
-            <p role="status">{pendingTargetMessage()}</p>
-            <p className="break-all font-mono text-xs">{routeSession}</p>
-            <Button
-              variant="outline"
-              disabled={device.status !== "online" || remote.refreshing}
-              onClick={() => void remote.refresh()}
-            >
-              {t(($) => $.common.retry)}
-            </Button>
-          </div>
+        {targetPending && routeSession && (
+          <PendingTerminal
+            key={routeSession}
+            target={{ deviceId: device.id, workspaceId: workspace.id, sessionId: routeSession }}
+            checkResult={targetMissing && visible && device.status === "online"}
+            checkingList={targetKnown || remote.refreshing}
+            canRefresh={device.status === "online" && !remote.refreshing}
+            refreshList={remote.refresh}
+          />
         )}
         {(groups.length > 0 || opened.size > 0) && (
           <SplitPanes
@@ -903,6 +892,87 @@ export function TerminalArea({
         />
       )}
       {settings && <TerminalSettings device={device} onClose={() => setSettings(false)} />}
+    </div>
+  );
+}
+
+function PendingTerminal({
+  target,
+  checkResult,
+  checkingList,
+  canRefresh,
+  refreshList,
+}: {
+  target: TerminalTarget;
+  checkResult: boolean;
+  checkingList: boolean;
+  canRefresh: boolean;
+  refreshList(): Promise<void>;
+}): ReactElement {
+  const { t } = useTranslation();
+  const { text, storageError } = useComposeDraft(
+    target.deviceId,
+    target.workspaceId,
+    target.sessionId,
+  );
+  const [result, setResult] = useState<EndResultCheck>({ reason: "checking" });
+
+  const ended = result.reason === "ended";
+
+  const { busy, refresh } = useRead({
+    enabled: checkResult && !ended,
+    initialConnection: "keep-completed",
+    dependencies: [target.deviceId, target.workspaceId, target.sessionId],
+    read: ({ signal }) => readEndResult(target, signal),
+    receive: setResult,
+  });
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col items-start gap-3 overflow-auto p-4 text-sm">
+      <div role="status">
+        {checkResult || ended ? (
+          <EndResultStatus result={result} />
+        ) : (
+          <p>
+            {checkingList
+              ? t(($) => $.terminal.checkingTarget)
+              : t(($) => $.terminal.targetUnknown)}
+          </p>
+        )}
+      </div>
+      <p className="break-all font-mono text-xs">{target.sessionId}</p>
+      {text && (
+        <div className="w-full shrink-0 rounded-md border">
+          <div className="flex items-center justify-between px-2">
+            {t(($) => $.terminal.composeDraft)}
+            <CopyDraft text={text} />
+          </div>
+          <textarea
+            readOnly
+            aria-label={t(($) => $.terminal.composeLabel, { name: target.sessionId })}
+            className="w-full bg-transparent px-2 py-1 font-mono max-desk:text-base"
+            rows={3}
+            spellCheck={false}
+            value={text}
+          />
+          {storageError && <DraftSaveWarning />}
+        </div>
+      )}
+      <FinalScreen result={result} className="w-full bg-muted" />
+      {!ended && (
+        <Button
+          variant="outline"
+          disabled={!canRefresh || busy}
+          onClick={() => {
+            void refreshList();
+            if (checkResult) {
+              void refresh();
+            }
+          }}
+        >
+          {t(($) => $.common.retry)}
+        </Button>
+      )}
     </div>
   );
 }

@@ -10,13 +10,16 @@ import { i18n } from "../i18n";
 import { emit } from "../lib/events";
 import { navigate, workspaceDestination } from "../lib/navigation";
 import { noticeTime, type ReceivedReport } from "./reports";
+import type { useTerminalView } from "./use-terminal-view";
 
 type TerminalTarget = WindowEventMap["kiteline:notification-target"]["detail"];
 
 // Preserve server show/clear order across preference changes and authentication remounts.
 let serverEventDelivery = Promise.resolve();
 
-export function useNotificationClick(requestView: (target: TerminalTarget) => void) {
+export function useNotificationClick(
+  requestView: ReturnType<typeof useTerminalView>["requestView"],
+): void {
   useEffect(() => {
     const receive = ({ data }: MessageEvent) => {
       if (data?.type !== "open-terminal") {
@@ -27,7 +30,7 @@ export function useNotificationClick(requestView: (target: TerminalTarget) => vo
 
       navigate(workspaceDestination(target, "terminal", { session: target.sessionId }));
       // App receives clicks even before login or the lazy Workbench has finished loading.
-      requestView(target);
+      requestView({ ...target, focusInput: true });
       emit("kiteline:notification-target", target);
     };
 

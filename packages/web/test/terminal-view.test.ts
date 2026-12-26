@@ -131,7 +131,20 @@ test("initial viewing requires a confirmed new, visible navigation to a terminal
     return initialTerminalView();
   };
 
-  expect(load("navigate")).toEqual({ ...target, sessionId: "x", tool: "terminal" });
+  expect(load("navigate")).toEqual({
+    ...target,
+    sessionId: "x",
+    tool: "terminal",
+    focusInput: false,
+  });
+  page.window.location.hash = "#notification";
+  expect(load("navigate")?.focusInput).toBe(true);
+
+  const unmount = watchTerminalViews(() => {});
+
+  expect(page.window.location.hash).toBe("");
+  expect(load("navigate")?.focusInput).toBe(false);
+  unmount();
   expect(load()).toBeUndefined();
   expect(load("reload")).toBeUndefined();
   expect(load("back_forward")).toBeUndefined();

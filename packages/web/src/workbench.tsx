@@ -594,10 +594,11 @@ function SignedInWorkbench({
   ): void {
     choose(workspaceDestination(terminal, "terminal", { session: terminal.sessionId }), {
       keyboard,
+      focusInput: true,
     });
   }
 
-  useNotificationTarget(() => showContent({ keyboard: true }));
+  useNotificationTarget(() => showContent({ keyboard: false }));
 
   const routePath = currentPath();
 
@@ -640,8 +641,9 @@ function SignedInWorkbench({
     {
       restoreWorkspace = true,
       keyboard = false,
-    }: { restoreWorkspace?: boolean; keyboard?: boolean } = {},
-  ) {
+      focusInput = false,
+    }: { restoreWorkspace?: boolean; keyboard?: boolean; focusInput?: boolean } = {},
+  ): void {
     const destination = parseRoute(new URL(path, window.location.origin));
 
     const saved =
@@ -663,6 +665,7 @@ function SignedInWorkbench({
         deviceId: next.deviceId!,
         workspaceId: next.workspaceId!,
         sessionId: next.query.session,
+        focusInput,
       });
     }
 

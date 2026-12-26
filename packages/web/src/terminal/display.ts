@@ -1,6 +1,6 @@
 import { versionedPath } from "@kiteline/shared/protocol/client";
 import { Terminal } from "@xterm/xterm";
-import { FitAddon } from "@xterm/addon-fit";
+import { FitAddon, type ITerminalDimensions } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { deviceServiceLink } from "../lib/device-service";
 import { appModifier } from "../lib/app-modifier";
@@ -19,6 +19,7 @@ import { ApiError, cancelChannel } from "../lib/api";
 import { i18n } from "../i18n";
 import { retainReadonlyViewport } from "./clipped-screen";
 import { isMobile } from "../lib/use-mobile";
+import type { TerminalLayoutFit } from "./layout-fit";
 import { isKeyboardOpen } from "../lib/viewport";
 import { KeyboardViewport } from "./keyboard-viewport";
 import { AuxiliaryInput, type Modifiers } from "./auxiliary-input";
@@ -46,14 +47,20 @@ export interface TerminalTarget {
 }
 export type ProgramCopyRequest = { text: string } | { error: unknown };
 
+interface MeasuredViewport extends ITerminalDimensions {
+  width: number;
+  height: number;
+  font: number;
+}
+
 interface DisplayOptions {
   host: HTMLElement;
   target: TerminalTarget;
   history?: "retained" | "screen";
-  preserveSize?: boolean;
   events: {
     state: (state: DisplayState) => void;
     inputChanged?: () => void;
+    input?: () => void;
     opened?: (terminal: Terminal) => void;
     title?: (title: string) => void;
     reading?: (value: boolean) => void;
@@ -82,8 +89,11 @@ export class TerminalDisplay {
   };
 
   private consumed = 0;
-  private proposed?: { cols: number; rows: number };
-  private effective?: { cols: number; rows: number; width: number; font: number };
+  private suppressedButton?: number;
+  private passivePointer?: Event;
+  private proposed?: ITerminalDimensions;
+  private effective?: MeasuredViewport;
+  private layoutFit?: TerminalLayoutFit;
   private keyboardViewport?: KeyboardViewport;
   private keyboard?: ReturnType<typeof terminalKeyboard>;
   private auxiliary?: AuxiliaryInput;
@@ -96,6 +106,10 @@ export class TerminalDisplay {
     this.observer.observe(host);
     window.addEventListener("kiteline:viewport", this.viewportChanged);
     host.addEventListener("paste", this.onPaste, true);
+    host.addEventListener("mousedown", this.onPress, true);
+    host.addEventListener("mouseup", this.onRelease, true);
+    host.addEventListener("mousemove", this.onPassivePointer, true);
+    host.addEventListener("wheel", this.onPassivePointer, true);
 
     this.connection = new TerminalConnection({
       open: (signal) =>
@@ -263,15 +277,6 @@ export class TerminalDisplay {
           limits.terminalSnapshotBytes,
         );
 
-        if (frame.encoding === "gzip") {
-          const stream = new DecompressionStream("gzip");
-
-          this.replay = {
-            writer: stream.writable.getWriter(),
-            parsed: this.readReplay(stream.readable).catch((error: unknown) => this.fail(error)),
-          };
-        }
-
         const styles = getComputedStyle(document.documentElement);
 
         const openLink = (event: MouseEvent, uri: string) => {
@@ -388,9 +393,13 @@ export class TerminalDisplay {
         );
 
         this.keyboardViewport = new KeyboardViewport(terminal, this.reportReading);
-        const selectionResize = terminal.onResize(() => terminal.clearSelection());
 
-        this.cleanups.push(() => selectionResize.dispose());
+        const resize = terminal.onResize(() => {
+          terminal.clearSelection();
+          this.syncViewportAndInput();
+        });
+
+        this.cleanups.push(() => resize.dispose());
 
         const readingEvents = [
           terminal.onScroll(this.reportReading),
@@ -411,6 +420,17 @@ export class TerminalDisplay {
         );
 
         this.cleanups.push(() => titleSubscription.dispose());
+        if (frame.encoding === "gzip") {
+          const stream = new DecompressionStream("gzip");
+
+          this.replay = {
+            writer: stream.writable.getWriter(),
+            parsed: this.readReplay(terminal, stream.readable).catch((error: unknown) =>
+              this.fail(error),
+            ),
+          };
+        }
+
         this.options.events.opened?.(terminal);
 
         this.change({
@@ -426,10 +446,7 @@ export class TerminalDisplay {
           const cols = integer(frame.cols, "cols", 1, maxReceivedDimension);
           const rows = integer(frame.rows, "rows", 1, maxReceivedDimension);
 
-          if (cols !== this.proposed?.cols || rows !== this.proposed?.rows) {
-            this.proposed = undefined;
-          }
-
+          this.proposed = undefined;
           this.terminal?.resize(cols, rows);
         }
 
@@ -453,6 +470,9 @@ export class TerminalDisplay {
         this.fail(new ApiError(String(frame.code), String(frame.message), "failed", frame.details));
         break;
       case "input.error":
+        // A rejected resize produces no size frame. Retry only on the next takeover.
+        this.proposed = undefined;
+
         this.change({
           ...this.state,
           error: new ApiError(
@@ -502,7 +522,7 @@ export class TerminalDisplay {
     this.end({ exitCode: null, missing: true });
   }
 
-  private async readReplay(stream: ReadableStream<Uint8Array>): Promise<void> {
+  private async readReplay(terminal: Terminal, stream: ReadableStream<Uint8Array>): Promise<void> {
     const reader = stream.getReader();
     let remaining = limits.terminalReplayBytes;
 
@@ -519,7 +539,7 @@ export class TerminalDisplay {
           throw new Error("Expanded terminal replay exceeds the size limit");
         }
 
-        await new Promise<void>((resolve) => this.terminal!.write(value, resolve));
+        await new Promise<void>((resolve) => terminal.write(value, resolve));
       }
     } finally {
       await reader.cancel();
@@ -596,7 +616,7 @@ export class TerminalDisplay {
   private bytes(data: Uint8Array) {
     const socket = this.syncViewportAndInput();
 
-    if (!socket) {
+    if (!socket || data.length === 0) {
       return;
     }
 
@@ -610,7 +630,17 @@ export class TerminalDisplay {
       return;
     }
 
+    // xterm forwards pointer motion and wheel reports synchronously.
+    const passive = this.passivePointer && this.passivePointer.eventPhase !== Event.NONE;
+
+    if (!passive) {
+      this.requestFit();
+    }
+
     socket.send(data);
+    if (!passive) {
+      this.options.events.input?.();
+    }
   }
 
   key(key: string, modifiers?: Modifiers) {
@@ -639,7 +669,7 @@ export class TerminalDisplay {
       // The current terminal still uses the selected size.
     }
 
-    this.syncViewportAndInput();
+    this.takeOver();
   }
 
   paste(text: string) {
@@ -660,11 +690,13 @@ export class TerminalDisplay {
     }
 
     try {
-      if (!this.syncViewportAndInput()) {
+      if (!text || !this.syncViewportAndInput()) {
         return;
       }
 
+      this.requestFit();
       this.send({ type: "paste", text });
+      this.options.events.input?.();
       this.keyboardViewport?.followInput();
       this.terminal?.scrollToBottom();
     } catch (error) {
@@ -683,8 +715,99 @@ export class TerminalDisplay {
   }
 
   activateKeyboard(): void {
+    if (this.takeOver()) {
+      this.scrollToBottom();
+    }
+
     this.keyboard?.activate();
   }
+
+  takeOver() {
+    if (!this.syncViewportAndInput()) {
+      return false;
+    }
+
+    return this.requestFit();
+  }
+
+  private requestFit(): boolean {
+    const size = this.effective;
+
+    if (!size || !this.terminal) {
+      return false;
+    }
+
+    const { cols, rows } = size;
+
+    // A drag can return to the displayed size before the previous request is reflected.
+    const target: ITerminalDimensions = this.proposed ?? this.terminal;
+
+    if (target.cols !== cols || target.rows !== rows) {
+      try {
+        this.send({ type: "resize", cols, rows });
+        this.proposed = { cols, rows };
+      } catch (error) {
+        this.fail(error);
+      }
+    }
+
+    return this.terminal.cols !== cols || this.terminal.rows !== rows;
+  }
+
+  private onPress = (event: MouseEvent) => {
+    if (!this.acceptsInput || !this.terminal) {
+      return;
+    }
+
+    const tracking = this.terminal.modes.mouseTrackingMode !== "none";
+    const primary = event.button === 0;
+    // The desktop context menu already stops right presses in React capture.
+    // On narrow screens xterm can report all three buttons to the program.
+    const reported = tracking && (event.button === 1 || event.button === 2);
+
+    if (!primary && !reported) {
+      return;
+    }
+
+    this.suppressedButton = undefined;
+
+    // xterm reserves Shift (Option on macOS) for local text selection.
+    const forceSelection = navigator.platform?.startsWith("Mac") ? event.altKey : event.shiftKey;
+    if (forceSelection) {
+      return;
+    }
+
+    const reading = tracking && this.isReading();
+    const resizing = this.takeOver();
+
+    if (!resizing && !reading) {
+      return;
+    }
+
+    this.suppressedButton = event.button;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (reading || resizing) {
+      this.scrollToBottom();
+    }
+
+    this.focus();
+  };
+
+  private onRelease = (event: MouseEvent) => {
+    if (event.button === this.suppressedButton) {
+      this.suppressedButton = undefined;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  };
+
+  private onPassivePointer = (event: MouseEvent) => {
+    this.passivePointer = event;
+    if (this.suppressedButton !== undefined && event.buttons !== 0) {
+      event.stopImmediatePropagation();
+    }
+  };
 
   configureKeyboard({ mobile }: { mobile: boolean }): void {
     this.keyboard?.dispose();
@@ -693,17 +816,21 @@ export class TerminalDisplay {
     }
   }
 
-  private reportReading = () => {
+  private isReading() {
     const buffer = this.terminal?.buffer.active;
 
-    this.options.events.reading?.(
+    return (
       !!buffer &&
-        ((buffer.type === "normal" && buffer.viewportY < buffer.baseY) ||
-          this.keyboardViewport?.isReading() ||
-          (this.options.host.classList.contains("terminal-readonly") &&
-            this.options.host.scrollTop + this.options.host.clientHeight <
-              this.options.host.scrollHeight - 1)),
+      ((buffer.type === "normal" && buffer.viewportY < buffer.baseY) ||
+        this.keyboardViewport?.isReading() ||
+        (this.options.host.classList.contains("terminal-readonly") &&
+          this.options.host.scrollTop + this.options.host.clientHeight <
+            this.options.host.scrollHeight - 1))
     );
+  }
+
+  private reportReading = () => {
+    this.options.events.reading?.(this.isReading());
   };
 
   scrollToBottom() {
@@ -714,6 +841,71 @@ export class TerminalDisplay {
     }
 
     this.reportReading();
+  }
+
+  followLayout(layout: TerminalLayoutFit): () => void {
+    this.layoutFit = layout;
+    this.syncViewportAndInput();
+    const unwatch: () => void = layout.watch(this);
+
+    return () => {
+      this.layoutFit = undefined;
+      this.effective = undefined;
+      unwatch();
+    };
+  }
+
+  private layoutChanged({ width, height }: DOMRect): boolean {
+    const before: MeasuredViewport | undefined = this.effective;
+
+    if (!before) {
+      return false;
+    }
+
+    if (width !== before.width) {
+      return true;
+    }
+
+    if (!isMobile() || this.layoutFit?.pending) {
+      return height !== before.height;
+    }
+
+    return false;
+  }
+
+  private updateMeasuredViewport(
+    terminal: Terminal,
+    bounds: DOMRect,
+    { cols, rows }: ITerminalDimensions,
+  ): void {
+    const { width, height } = bounds;
+    const before: MeasuredViewport | undefined = this.effective;
+    const font: number = terminal.options.fontSize!;
+    const keyboard: boolean = isKeyboardOpen();
+
+    if (keyboard) {
+      if (!before) {
+        rows = terminal.rows;
+      } else if (Math.abs(before.width - width) < 1 && before.font === font) {
+        cols = before.cols;
+        rows = before.rows;
+      }
+    }
+
+    // xterm rounds its cell dimensions against the current grid, even in an unchanged pane.
+    if (this.layoutFit && this.layoutChanged(bounds)) {
+      this.layoutFit.schedule();
+    }
+
+    this.effective = {
+      cols: Math.min(limits.terminalMaxCols, cols),
+      rows: Math.min(limits.terminalMaxRows, rows),
+      width,
+      height,
+      font,
+    };
+
+    this.keyboardViewport?.update(keyboard);
   }
 
   syncViewportAndInput() {
@@ -730,46 +922,13 @@ export class TerminalDisplay {
       return;
     }
 
-    let size = this.fitAddon.proposeDimensions();
+    const size: ITerminalDimensions | undefined = this.fitAddon.proposeDimensions();
 
     if (!size) {
       return;
     }
 
-    const font = this.terminal.options.fontSize!;
-    const keyboard = isKeyboardOpen();
-
-    if (keyboard) {
-      if (
-        this.effective &&
-        Math.abs(this.effective.width - bounds.width) < 1 &&
-        this.effective.font === font
-      ) {
-        size = { cols: this.effective.cols, rows: this.effective.rows };
-      } else if (!this.effective) {
-        size.rows = this.terminal.rows;
-      }
-    }
-
-    size.cols = Math.min(limits.terminalMaxCols, size.cols);
-    size.rows = Math.min(limits.terminalMaxRows, size.rows);
-    if (this.options.preserveSize && !this.effective) {
-      this.proposed = size;
-    }
-
-    this.effective = { ...size, width: bounds.width, font };
-    this.keyboardViewport?.update(keyboard);
-    if (size.cols !== this.proposed?.cols || size.rows !== this.proposed?.rows) {
-      try {
-        this.send({ type: "resize", ...size });
-        this.proposed = size;
-      } catch (error) {
-        this.fail(error);
-
-        return;
-      }
-    }
-
+    this.updateMeasuredViewport(this.terminal, bounds, size);
     this.terminal.options.disableStdin = false;
 
     return socket;
@@ -806,7 +965,13 @@ export class TerminalDisplay {
     this.keyboardViewport?.dispose();
     this.auxiliary?.dispose();
     this.connection.dispose();
-    this.options.host.removeEventListener("paste", this.onPaste, true);
+    const { host } = this.options;
+
+    host.removeEventListener("paste", this.onPaste, true);
+    host.removeEventListener("mousedown", this.onPress, true);
+    host.removeEventListener("mouseup", this.onRelease, true);
+    host.removeEventListener("mousemove", this.onPassivePointer, true);
+    host.removeEventListener("wheel", this.onPassivePointer, true);
     for (const cleanup of this.cleanups) {
       cleanup();
     }

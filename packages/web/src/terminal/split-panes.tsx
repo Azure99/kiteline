@@ -5,6 +5,7 @@ import {
   useCallback,
   useLayoutEffect,
   useRef,
+  useState,
   type ReactNode,
   type RefObject,
   type ReactElement,
@@ -13,6 +14,7 @@ import { Group, Panel, Separator } from "react-resizable-panels";
 import type { TerminalActions, TerminalCapabilities } from "./terminal-view";
 import type { CreatedSessionChecks } from "./use-sessions";
 import { TerminalView } from "./lazy-terminal-view";
+import { TerminalLayoutFit } from "./layout-fit";
 import { members, type TerminalGroup, type TerminalNode } from "./groups";
 
 const dividerSize = 4;
@@ -70,6 +72,7 @@ export function SplitPanes({
   onSizes(groupId: string, splitId: string, sizes: Record<string, number>): void;
 }): ReactNode {
   const { t } = useTranslation();
+  const [layoutFit] = useState(() => new TerminalLayoutFit());
   const surface = useRef<HTMLDivElement>(null);
   const panes = useRef(new Map<string, HTMLDivElement>());
   const frame = useRef(0);
@@ -263,6 +266,7 @@ export function SplitPanes({
               }
             >
               <TerminalPane
+                layoutFit={layoutFit}
                 paneNotice={paneNotice}
                 retained={retained}
                 id={id}
@@ -318,6 +322,7 @@ function minimumSize(node: TerminalNode): { width: number; height: number } {
 }
 
 function TerminalPane({
+  layoutFit,
   paneNotice,
   retained,
   id,
@@ -335,6 +340,7 @@ function TerminalPane({
 }: {
   paneNotice: ReactNode;
   retained: Map<string, RetainedTerminalScreen>;
+  layoutFit: TerminalLayoutFit;
   id: string;
   sessionName: string;
   session?: SessionRow;
@@ -372,6 +378,7 @@ function TerminalPane({
       onFocusCapture={() => events.focus(id)}
     >
       <TerminalView
+        layoutFit={layoutFit}
         paneNotice={paneNotice}
         retained={retained}
         ref={setActions}

@@ -1,4 +1,3 @@
-import { isMobile } from "../lib/use-mobile";
 import { useTranslation } from "react-i18next";
 import { useState, type ReactNode, type ReactElement } from "react";
 import { Check, ChevronDown, Plus, RefreshCw, SquareTerminal } from "lucide-react";
@@ -131,7 +130,7 @@ export function SessionPicker({
         )}
       </MenuTrigger>
       {/* A boolean lets Base UI preserve focus that has moved outside the menu. */}
-      <MenuContent finalFocus={isMobile() || !selectionMade}>
+      <MenuContent finalFocus={!selectionMade}>
         {groups.map((group, index) => (
           <div
             key={group.id}

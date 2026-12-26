@@ -39,6 +39,7 @@ import { releasedModifiers, type Modifiers } from "./auxiliary-input";
 import { TerminalSearch } from "./terminal-search";
 import { TerminalAuxKeys } from "./terminal-aux-keys";
 import { TerminalNotice } from "./terminal-notice";
+import type { TerminalLayoutFit } from "./layout-fit";
 import { FinalScreen } from "./end-result";
 import type { CreatedSessionChecks } from "./use-sessions";
 import { ContextMenu as ContextMenuPrimitive } from "@base-ui/react/context-menu";
@@ -59,7 +60,14 @@ export interface TerminalCapabilities {
   hasTerminal: boolean;
   searchOpen: boolean;
 }
+
+function hasOpenDialog(): boolean {
+  // A closing drawer can still hide the page from assistive technology for one render.
+  return document.querySelector('[role="dialog"][data-open]') !== null;
+}
+
 export function TerminalView({
+  layoutFit,
   paneNotice,
   retained,
   deviceId,
@@ -82,6 +90,7 @@ export function TerminalView({
 }: {
   paneNotice: ReactNode;
   retained: Map<string, RetainedTerminalScreen>;
+  layoutFit: TerminalLayoutFit;
   deviceId: string;
   deviceName: string;
   workspaceId: string;
@@ -214,6 +223,7 @@ export function TerminalView({
 
   const searchInput = useRef<HTMLInputElement>(null);
   const mobile = useMobile();
+  const coveredByDraft = mobile && composeOpen;
   const canPaste = inputAvailable && typeof navigator.clipboard?.readText === "function";
 
   useEffect(() => {
@@ -285,7 +295,22 @@ export function TerminalView({
   useImperativeHandle(ref, () => ({
     redraw: () => void redraw(),
     fontSize: (delta) => screens.current?.display?.changeFontSize(delta),
-    focus: () => screens.current?.display?.focus(),
+    focus: (): void => {
+      if (hasOpenDialog()) {
+        return;
+      }
+
+      if (coveredByDraft) {
+        composeEditor.current?.focus();
+
+        return;
+      }
+
+      const display = screens.current?.display;
+
+      display?.takeOver();
+      display?.focus();
+    },
     search: () => {
       if (!terminal) {
         return;
@@ -339,14 +364,18 @@ export function TerminalView({
   }, [deviceId, workspaceId, sessionId, retained, recordFirstAttachmentAndCheckEnd]);
 
   useEffect(() => {
-    screens.current?.context({ visible: visible && compatible, recording: session?.webStatus });
-  }, [visible, compatible, session]);
+    screens.current?.context({
+      visible: visible && compatible,
+      recording: session?.webStatus,
+      onInput,
+    });
+  }, [visible, compatible, session, onInput]);
 
   useLayoutEffect(() => {
-    if (state.status === "ready") {
-      screens.current?.display?.syncViewportAndInput();
+    if (state.status === "ready" && visible) {
+      return screens.current?.display?.followLayout(layoutFit);
     }
-  }, [terminal, state.status]);
+  }, [terminal, state.status, visible, layoutFit]);
 
   useEffect(() => {
     if (sessionMissing && state.status === "error") {
@@ -499,9 +528,10 @@ export function TerminalView({
       }}
     >
       <div
+        inert={coveredByDraft}
         className={cn(
           "terminal-notices z-10 flex max-h-[50%] shrink-0 flex-col overflow-auto",
-          snapshot.endResult?.reason !== "ended" && "absolute inset-x-0 top-0",
+          state.status !== "ended" && "absolute inset-x-0 top-0",
         )}
       >
         {paneActive && paneNotice}
@@ -519,8 +549,9 @@ export function TerminalView({
           onDismiss={() => setNotice("")}
         />
       </div>
-      {snapshot.endResult && <FinalScreen result={snapshot.endResult} />}
+      {snapshot.endResult && !coveredByDraft && <FinalScreen result={snapshot.endResult} />}
       <div
+        inert={coveredByDraft}
         hidden={snapshot.endResult?.reason === "ended"}
         className={cn(
           "terminal-viewport relative flex min-h-0 flex-1",
@@ -602,7 +633,9 @@ export function TerminalView({
               inputRef={searchInput}
               onClose={() => {
                 setSearchOpen(false);
-                if (terminal?.options.disableStdin) {
+                if (coveredByDraft) {
+                  composeEditor.current?.focus();
+                } else if (terminal?.options.disableStdin) {
                   terminal.focus();
                 } else {
                   screens.current?.display?.activateKeyboard();
@@ -690,7 +723,7 @@ export function TerminalView({
       <TerminalAuxKeys
         hidden={searchOpen && paneActive}
         available={inputAvailable}
-        active={paneActive && !searchOpen && !(mobile && composeOpen)}
+        active={paneActive && !searchOpen && !coveredByDraft}
         mobile={mobile}
         modifiers={modifiers}
         onKey={auxiliary}
@@ -729,8 +762,13 @@ export function TerminalView({
           }
           editor={composeEditor}
           onClose={(reason) => {
-            draft.setOpen(false);
+            // Remove inert before returning focus to the terminal after insertion.
+            flushSync(() => draft.setOpen(false));
             setDirectoryDrop(false);
+            if (hasOpenDialog()) {
+              return;
+            }
+
             if (!mobile) {
               screens.current?.display?.focus();
             } else if (reason === "inserted" && visible) {

@@ -85,7 +85,7 @@ self.addEventListener("notificationclick", (event) => {
         await page.focus();
       } else {
         await self.clients.openWindow(
-          `/devices/${encodeURIComponent(report.deviceId)}/workspaces/${encodeURIComponent(report.workspaceId)}/terminal?session=${encodeURIComponent(report.sessionId)}`,
+          `/devices/${encodeURIComponent(report.deviceId)}/workspaces/${encodeURIComponent(report.workspaceId)}/terminal?session=${encodeURIComponent(report.sessionId)}#notification`,
         );
       }
     })(),

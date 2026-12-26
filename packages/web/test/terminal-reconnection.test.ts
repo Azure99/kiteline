@@ -21,7 +21,7 @@ function fixture(): {
   recovery: TerminalReconnection;
   change: (next: DisplayState) => void;
   visible(value: boolean): void;
-  online(value: boolean): void;
+  setDeviceStatus(status: "online" | "offline"): void;
 } {
   vi.stubGlobal("document", { visibilityState: "visible" });
 
@@ -74,10 +74,10 @@ function fixture(): {
       visible = value;
       recovery.restoreWhenReady();
     },
-    online(value: boolean) {
+    setDeviceStatus(status: "online" | "offline") {
       snapshot.devices = snapshot.devices?.map((device) => ({
         ...device,
-        status: value ? "online" : "offline",
+        status,
       }));
 
       recovery.restoreWhenReady();
@@ -106,10 +106,10 @@ test.each(recoverableFailures)(
     f.visible(false);
     f.observer.inbound({ pong: false, snapshot: f.connection.snapshot() });
     expect(f.restore).not.toHaveBeenCalled();
-    f.online(false);
+    f.setDeviceStatus("offline");
     f.visible(true);
     expect(f.restore).not.toHaveBeenCalled();
-    f.online(true);
+    f.setDeviceStatus("online");
     expect(f.restore).toHaveBeenCalledExactlyOnceWith("retained");
     expect(f.connection.probe).toHaveBeenCalledOnce();
   },
@@ -208,3 +208,38 @@ test("failed automatic attempts including silent death fall back until ready the
   f.observer.inbound({ pong: false, snapshot: f.connection.snapshot() });
   expect(f.restore).toHaveBeenCalledTimes(2);
 });
+
+test.each(["event stream", "device"])(
+  "a second %s outage restores one retry before the next heartbeat",
+  (outage: string): void => {
+    const terminal = fixture();
+
+    const inbound = (): void =>
+      terminal.observer.inbound({ pong: false, snapshot: terminal.connection.snapshot() });
+
+    const lost: DisplayState = { status: "error", notice: "connectionLost" };
+
+    terminal.change(lost);
+    inbound();
+    expect(terminal.restore).toHaveBeenCalledOnce();
+
+    terminal.change({ status: "ready" });
+    terminal.change(lost);
+    if (outage === "event stream") {
+      terminal.closeEvents();
+      terminal.openEvents();
+    } else {
+      terminal.setDeviceStatus("offline");
+      inbound();
+    }
+
+    expect(terminal.restore).toHaveBeenCalledOnce();
+    terminal.setDeviceStatus("online");
+    inbound();
+    expect(terminal.restore).toHaveBeenCalledTimes(2);
+
+    terminal.change(lost);
+    inbound();
+    expect(terminal.restore).toHaveBeenCalledTimes(2);
+  },
+);

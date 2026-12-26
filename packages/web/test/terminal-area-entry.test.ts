@@ -5,6 +5,9 @@ import type { Device, Session } from "@kiteline/shared/protocol";
 import { browserConnection, type BrowserConnectionSnapshot } from "../src/lib/browser-connection";
 import { AgentReleaseNotice, DeviceOfflineNotice } from "../src/devices/agent-release-notice";
 import type { DeviceSessions } from "../src/devices/workspace-status";
+import { Uploads } from "../src/files/uploads";
+import { ComposeProvider } from "../src/terminal/compose";
+import { ComposeDrafts } from "../src/terminal/compose-drafts";
 import { TerminalArea } from "../src/terminal/terminal-area";
 import { setLanguagePreference } from "../src/i18n";
 
@@ -111,22 +114,28 @@ test.each([
     valid: false,
     expected: "The requested session could not be confirmed",
   },
-  { loaded: true, valid: true, expected: "Terminal not found or already ended" },
-])("an unknown route keeps the existing $expected state", ({ loaded, valid, expected }) => {
+  { loaded: true, valid: true, expected: "Checking for an end result" },
+])("an unlisted terminal route shows $expected before a reply", ({ loaded, valid, expected }) => {
   browser.location.search = "?session=unknown";
 
+  const drafts = new ComposeDrafts();
+  const target = { deviceId: "device", workspaceId: "workspace", sessionId: "unknown" };
+
+  drafts.get(target).setText("Keep this unsent note");
+  drafts.get({ ...target, sessionId: "other" }).setText("Other terminal");
+  const props = terminalEntryProps({ sessions: [], loaded, valid, usableAsCurrent: valid });
+
   const markup = renderToStaticMarkup(
-    createElement(
-      TerminalArea,
-      terminalEntryProps({
-        sessions: [],
-        loaded,
-        valid,
-        usableAsCurrent: valid,
-      }),
-    ),
+    createElement(ComposeProvider, {
+      drafts,
+      uploads: new Uploads(ignore),
+      children: createElement(TerminalArea, props),
+    }),
   );
 
+  expect(markup).toContain("Keep this unsent note");
+  expect(markup).toContain("readOnly");
+  expect(markup).not.toContain("Other terminal");
   expect(markup).toContain(expected);
   expect(markup).not.toContain('class="terminal-member ');
 });

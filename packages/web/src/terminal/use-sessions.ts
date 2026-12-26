@@ -67,17 +67,21 @@ export type EndResultCheck =
   | { reason: "failed"; error: unknown }
   | TerminalEndedResult;
 
-export async function readEndResult({
-  deviceId,
-  workspaceId,
-  sessionId,
-}: TerminalTarget): Promise<EndResultCheck> {
+export async function readEndResult(
+  { deviceId, workspaceId, sessionId }: TerminalTarget,
+  signal?: AbortSignal,
+): Promise<EndResultCheck> {
   try {
-    const result: SnapshotResult = await rpc(deviceId, "sessions.snapshot", {
-      workspaceId,
-      sessionId,
-      attrs: true,
-    });
+    const result: SnapshotResult = await rpc(
+      deviceId,
+      "sessions.snapshot",
+      {
+        workspaceId,
+        sessionId,
+        attrs: true,
+      },
+      signal,
+    );
 
     return result.reason === "ended" ? result : { reason: "active" };
   } catch (error) {

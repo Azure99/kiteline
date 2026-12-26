@@ -56,6 +56,9 @@ export class TerminalScreens {
   private readonly connection: BrowserConnection;
   private current?: Screen;
   private visible = false;
+  private attached = false;
+  private recording?: Session["webStatus"];
+  private onInput?: () => void;
   private recovery: TerminalReconnection;
   private candidate?: Screen;
   private endResult?: EndResultCheck;
@@ -121,6 +124,7 @@ export class TerminalScreens {
 
   detach(): void {
     this.visible = false;
+    this.onInput = undefined;
     this.changed = () => {};
 
     const candidate = this.candidate;
@@ -140,14 +144,23 @@ export class TerminalScreens {
     void this.current.display.disconnectAndRetainScreen();
   }
 
-  context({ visible, recording }: { visible: boolean; recording?: Session["webStatus"] }): void {
+  context({
+    visible,
+    recording,
+    onInput,
+  }: {
+    visible: boolean;
+    recording?: Session["webStatus"];
+    onInput?: () => void;
+  }): void {
+    this.onInput = onInput;
     this.visible = visible;
-    if (visible && recording === "available" && this.recordingInterrupted()) {
-      this.restore("retained");
-
-      return;
+    // The session list can announce recovery before a stale attachment fails.
+    if (recording === "available" && this.recording === "unavailable") {
+      this.recovery.recordingRestored();
     }
 
+    this.recording = recording;
     this.recovery.restoreWhenReady();
   }
 
@@ -158,8 +171,10 @@ export class TerminalScreens {
   }
 
   sessionMissing(): void {
-    if (this.recordingInterrupted() && !this.endResult) {
-      void this.checkEndResult();
+    if (this.attached || this.recordingInterrupted()) {
+      if (!this.endResult) {
+        void this.checkEndResult();
+      }
 
       return;
     }
@@ -306,6 +321,7 @@ export class TerminalScreens {
 
     // A retry can already be in progress when the create reply identifies the first failure.
     if (state.status === "ready") {
+      this.attached = true;
       this.endResult = undefined;
     }
 
@@ -349,8 +365,10 @@ export class TerminalScreens {
     this.candidate = undefined;
     this.disposeScreen(screen);
     if (state.error instanceof ApiError && state.error.code === "not_found") {
-      this.current?.display.sessionMissing();
-      this.feedback = { status: "ended", missing: true };
+      this.sessionMissing();
+      if (!this.endResult) {
+        this.feedback = { status: "ended", missing: true };
+      }
     }
   }
 
@@ -380,10 +398,14 @@ export class TerminalScreens {
         host,
         target: this.target,
         history,
-        preserveSize: role === "candidate",
         events: {
           state: (state) => this.stateChanged(screen, state),
           inputChanged: publishIfCurrent,
+          input: () => {
+            if (screen === this.current && this.visible) {
+              this.onInput?.();
+            }
+          },
           opened: publishIfCurrent,
           title: (title) => {
             if (screen.title === title) {

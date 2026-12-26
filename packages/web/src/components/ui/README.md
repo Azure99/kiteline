@@ -13,6 +13,6 @@
 - `finalFocus` 函数在弹层卸载的清理阶段求值，此时弹层仍在 DOM 中，上面两处用 `contains` 判断焦点是否还在弹层内；`terminal-view.tsx` 也依赖这个时机：先挂载撰写框再卸载菜单。
 - 若父组件在关闭完成前直接卸载菜单，收不到 `onOpenChangeComplete(false)`（见 `terminal-area.tsx` 的中央会话选择器）。
 - Base UI 1.8.0 的非模态 portal 仅在 `focusin.relatedTarget` 非空时恢复侧栏按钮的 Tab 顺序；对话框关闭时该值为 `null`，导致焦点回到侧栏后 Tab 仍跳过其按钮。
-- 模态浮层打开时，上游给外部内容加 `aria-hidden="true"`。`file-search.tsx` 同时识别 `inert`，上游若改用其他方式，需要同步修改那里。
+- 模态浮层打开时，上游给外部内容加 `aria-hidden="true"`。`file-search.tsx` 同时识别 `inert`，上游若改用其他方式，需要同步修改那里。`terminal-view.tsx` 则按对话框的 `data-open` 判断是否可以移焦，因为抽屉关闭时外部内容仍可能短暂带有 `aria-hidden`。
 
 样式约定见[前端约定](../../../../../docs/design/architecture.md#前端约定)，交互和视觉规则见[界面交互](../../../../../docs/design/interaction.md)。
