@@ -715,7 +715,6 @@ test("create ignores a saved session but rejects an explicit session before requ
     historyLines: 100,
     state: "running",
     webStatus: "available",
-    historyGap: false,
   };
 
   const server = await fixture((_request, response) =>
@@ -766,7 +765,6 @@ test("recover sends the selected session and preserves the returned recorder sta
     historyLines: 100,
     state: "running",
     webStatus: "recovering",
-    historyGap: true,
   };
 
   const server = await fixture((_request, response) =>
@@ -1050,7 +1048,6 @@ test("terminal condition epochs use 128 UTF-16 units before any HTTP request", a
     rows: 24,
     active: "normal",
     cursor: { x: 0, y: 0, visible: true },
-    historyGap: false,
     synchronizedOutput: false,
     programStatus: [],
     screen: [],
@@ -1214,7 +1211,6 @@ test("wait preserves omitted defaults and maps quiet options with a session over
       rows: 24,
       active: "normal",
       cursor: { x: 0, y: 0, visible: true },
-      historyGap: false,
       synchronizedOutput: false,
       programStatus: [],
       screen: [],
@@ -1578,7 +1574,6 @@ test("terminal text preserves physical lines and keeps attrs outside the body", 
     rows: 4,
     active: "alternate",
     cursor: { x: 2, y: 2, visible: false },
-    historyGap: false,
     synchronizedOutput: false,
     programStatus: [],
     tail: {
@@ -1839,7 +1834,6 @@ test.each(["server connection lost", "device offline"])(
       historyLines: 1000,
       state: "running",
       webStatus: "available",
-      historyGap: false,
     };
 
     const server = await fixture((request, response) => {

@@ -11,7 +11,6 @@ export function terminalScreen(
     rows: 24,
     active: "normal",
     cursor: { x: 0, y: 0, visible: true },
-    historyGap: false,
     synchronizedOutput: false,
     programStatus: [],
     screen: [],

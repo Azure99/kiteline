@@ -64,7 +64,6 @@ const target: CliAttachTarget = {
     historyLines: 100,
     state: "running",
     webStatus: "available",
-    historyGap: false,
   },
 };
 

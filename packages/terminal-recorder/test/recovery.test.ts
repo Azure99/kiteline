@@ -1,3 +1,4 @@
+import { decodeSnapshot } from "../src/capture.js";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -45,6 +46,7 @@ function holdCaptureReply(options: { failMetadata?: boolean } = {}) {
   let delivered!: PassThrough;
   let captured!: () => void;
   const ready = new Promise<void>((resolve) => (captured = resolve));
+  let released = false;
   const text = () => Buffer.concat(held ?? []).toString();
 
   transport.wrap = (child) => {
@@ -57,10 +59,10 @@ function holdCaptureReply(options: { failMetadata?: boolean } = {}) {
       write(chunk: Buffer, _encoding, callback) {
         let command = chunk.toString();
 
-        if (command.includes("capture-pane")) {
+        if (!released && !held && command.includes("capture-pane")) {
           held = [];
           if (options.failMetadata) {
-            command = command.replace("display-message ", "display-message -d bad ");
+            command = command.replace("capture-pane ", "capture-pane -Z ");
           }
         }
 
@@ -78,7 +80,7 @@ function holdCaptureReply(options: { failMetadata?: boolean } = {}) {
         held.push(chunk);
         const replies = text().match(/^%(?:end|error) /gm)?.length ?? 0;
 
-        if (replies >= 2) {
+        if (replies >= 1) {
           captured();
         }
       }
@@ -106,6 +108,7 @@ function holdCaptureReply(options: { failMetadata?: boolean } = {}) {
       delivered.write(match[0]);
     },
     release() {
+      released = true;
       const chunk = Buffer.concat(held!);
 
       held = undefined;
@@ -205,7 +208,7 @@ async function fixture(buffer: "normal" | "alternate"): Promise<{
       return recovered;
     },
     async compare(session: RecordedSession) {
-      const snapshot = await session.model.observe({}, true);
+      const snapshot = await session.model.observe({});
 
       const lines = (await tmux(socket, ["capture-pane", "-p", "-t", identity.paneId]))
         .trimEnd()
@@ -238,7 +241,9 @@ test.skipIf(process.platform === "win32").each([
   const target = await fixture(sample.buffer);
   const delivery = holdCaptureReply();
   const session = target.recover();
-  const started = session.start();
+
+  await session.start();
+  const started = session.attach("display", "screen");
 
   await delivery.ready;
   await target.send(sample.key);
@@ -259,8 +264,6 @@ test.skipIf(process.platform === "win32").each([
     await target.send("r");
   }
 
-  await session.attach("display", "screen", true);
-
   await expect
     .poll(() =>
       target.messages.some((message) => message.type === "frame" && message.frame.type === "ready"),
@@ -271,7 +274,7 @@ test.skipIf(process.platform === "win32").each([
 
   await expect
     .poll(async () => {
-      const snapshot = await session.model.observe({}, true);
+      const snapshot = await session.model.observe({});
 
       return snapshot.screen.some((line) => line.text === sample.expected);
     })
@@ -313,31 +316,28 @@ test.skipIf(process.platform === "win32")(
     const session = target.recover();
     const events: TerminalEvent[] = [];
 
-    const detach = await session.model.attach(
+    await session.start();
+
+    const attaching = session.model.attach(
       "retained",
-      1000,
       () => {},
       (event) => events.push(event),
       new AbortController().signal,
     );
-
-    const started = session.start();
 
     await delivery.ready;
     const resized = session.control.command("refresh-client -C 52x10");
 
     await expect.poll(delivery.text).toContain("52x10");
     delivery.release();
-    await Promise.all([started, resized]);
+    const detach = await attaching;
+
+    await resized;
     detach();
 
-    // Capture matches the model's initial size, so it emits output without an initial resize.
-    expect(events.slice(0, 2)).toMatchObject([
-      { type: "output" },
-      { type: "resize", cols: 52, rows: 10 },
-    ]);
+    expect(events).toMatchObject([{ type: "resize", cols: 52, rows: 10 }]);
 
-    expect(await session.model.observe({}, true)).toMatchObject({
+    expect(await session.model.observe({})).toMatchObject({
       cols: 52,
       rows: 10,
       screen: [{ text: "BEFORE" }, ...Array.from({ length: 9 }, () => ({ text: "" }))],
@@ -357,7 +357,7 @@ test.skipIf(process.platform === "win32")(
     const control = new Control(
       { type: "recover", ...target.recovery },
       {
-        restore: (screen) => events.push({ type: "restore", ...screen }),
+        report: () => {},
         resize: (cols, rows) => events.push({ type: "resize", cols, rows }),
         output: () => events.push({ type: "output" }),
         dead: () => {},
@@ -368,7 +368,10 @@ test.skipIf(process.platform === "win32")(
 
     try {
       await control.start();
-      const captured = control.capture();
+
+      const captured = control.capture(0, (lines) => {
+        events.push({ type: "restore", ...decodeSnapshot(lines, 0) });
+      });
 
       await delivery.ready;
       const resized = control.command("refresh-client -C 52x10");
@@ -395,126 +398,76 @@ test.skipIf(process.platform === "win32")(
 
 // Held exit notifications wrap POSIX child_process.spawn; Windows Control uses spawnJob instead.
 test.skipIf(process.platform === "win32").each(["after", "before"] as const)(
-  "pane exit delivered %s the capture reply preserves recovery failure",
+  "pane exit delivered %s the capture reply preserves exactly one final result",
   async (order) => {
     const target = await fixture("alternate");
-
-    target.messages.length = 0;
     const delivery = holdCaptureReply();
     const session = target.recover();
-    const started = session.start().catch((cause: unknown) => cause);
+
+    await session.start();
+    const observation = session.model.observe({});
 
     await delivery.ready;
     await target.exit();
     await expect.poll(delivery.text, { timeout: 5000 }).toMatch(paneDeath);
     if (order === "before") {
       delivery.deliver(paneDeath);
-
-      await expect
-        .poll(() => target.messages.some((message) => message.type === "ended"))
-        .toBe(true);
     }
 
     delivery.release();
-    const cause = await started;
+    await observation;
 
-    if (order === "after") {
-      expect(cause).toMatchObject({ code: "recording_unavailable" });
-    } else {
-      expect(cause).toBeInstanceOf(Error);
-      expect(cause).toMatchObject({ message: "Control closed" });
-      expect(cause).not.toBeInstanceOf(AppError);
-    }
-
-    expect(target.messages).toEqual([
-      ...(order === "after"
-        ? [
-            {
-              type: "program.status",
-              sessionId: "recovery",
-              summary: { states: [], records: 0 },
-            },
-          ]
-        : []),
-      expect.objectContaining({
-        type: "ended",
-        sessionId: "recovery",
-        result: expect.objectContaining({ reason: "ended", exitCode: 23, explicit: false }),
-      }),
-    ]);
-
-    const ending = target.messages.find((message) => message.type === "ended");
-
-    if (ending?.type !== "ended") {
-      throw new Error("Expected the terminal end result");
-    }
-
-    if (order === "before") {
-      expect(ending.result).not.toHaveProperty("snapshot");
-      expect(ending.result.snapshotError).toMatchObject({ code: "recording_unavailable" });
-    } else {
-      expect(ending.result.snapshot).toBeDefined();
-    }
+    await expect
+      .poll(() => target.messages.filter((message) => message.type === "ended"))
+      .toMatchObject([
+        {
+          type: "ended",
+          result: {
+            reason: "ended",
+            exitCode: 23,
+            explicit: false,
+            snapshot: { active: "alternate" },
+          },
+        },
+      ]);
   },
   10000,
 );
 
-// Hold the capture reply on the real POSIX control stream until shutdown interrupts recovery.
 test.skipIf(process.platform === "win32")(
-  "a failed recovery waits for a queued natural exit during shutdown",
-  async (): Promise<void> => {
-    const target: Awaited<ReturnType<typeof fixture>> = await fixture("normal");
-    const delivery: ReturnType<typeof holdCaptureReply> = holdCaptureReply();
-    const session: RecordedSession = target.recover();
+  "shutdown waits for the final capture behind a pending observation",
+  async () => {
+    const target = await fixture("normal");
+    const delivery = holdCaptureReply();
+    const session = target.recover();
 
-    const messagesAtFailure: Promise<RecorderMessage[]> = session.start().then(
-      (): never => {
-        throw new Error("Interrupted recovery unexpectedly succeeded");
-      },
-      (error: unknown): RecorderMessage[] => {
-        expect(error).toBeInstanceOf(Error);
-
-        return [...target.messages];
-      },
-    );
+    await session.start();
+    const reading = session.model.observe({});
 
     await delivery.ready;
-    let resume!: () => void;
-
-    const blocked: Promise<void> = new Promise<void>((resolve: () => void): void => {
-      resume = resolve;
-    });
-
-    onTestFinished((): void => resume());
-    const queued: Promise<void> = session.model.ordered((): Promise<void> => blocked);
-
     await target.exit();
-
-    await expect
-      .poll(delivery.text, { timeout: recorderShutdown.controlCloseMs })
-      .toMatch(paneDeath);
-
+    await expect.poll(delivery.text, { timeout: 5000 }).toMatch(paneDeath);
     delivery.deliver(paneDeath);
 
-    const closing: Promise<void> = session.close({
+    const closing = session.close({
       type: "shutdown",
       controlDeadline: AbortSignal.timeout(recorderShutdown.controlCloseMs),
     });
 
-    await vi.waitUntil((): boolean => session.control.signal.aborted);
-    resume();
-    await queued;
+    delivery.release();
+    await reading;
     await closing;
 
-    expect(await messagesAtFailure).toMatchObject([
-      { type: "ended", result: { exitCode: 23, explicit: false } },
+    expect(target.messages.filter((message) => message.type === "ended")).toMatchObject([
+      { type: "ended", result: { exitCode: 23, explicit: false, snapshot: { active: "normal" } } },
     ]);
   },
+  10000,
 );
 
 // This recovery fixture wraps POSIX spawn and compares the receiver PID with pane_pid.
 test.skipIf(process.platform === "win32").each(["error", "timeout", "dispose", "restore"] as const)(
-  "capture %s failure makes recording unavailable and leaves the program running",
+  "capture %s failure leaves the program running and isolates projection errors",
   async (failure) => {
     const target = await fixture("normal");
 
@@ -530,13 +483,13 @@ test.skipIf(process.platform === "win32").each(["error", "timeout", "dispose", "
 
     const control = new Control(
       { type: "recover", ...target.recovery },
-      { output: () => {}, resize: () => {}, restore, dead: () => {}, fault: () => {} },
+      { output: () => {}, resize: () => {}, report: () => {}, dead: () => {}, fault: () => {} },
       1000,
     );
 
     try {
       await control.start();
-      const captureFailure = control.capture().catch((cause: unknown) => cause);
+      const captureFailure = control.capture(0, restore).catch((cause: unknown) => cause);
 
       const followingFailure =
         failure === "error"
@@ -577,9 +530,13 @@ test.skipIf(process.platform === "win32").each(["error", "timeout", "dispose", "
 
       expect(restore).toHaveBeenCalledTimes(failure === "restore" ? 1 : 0);
 
-      await expect(control.command("display-message -p LATE")).rejects.toMatchObject({
-        code: "recording_unavailable",
-      });
+      if (failure === "restore") {
+        await expect(control.command("display-message -p LATE")).resolves.toEqual(["LATE"]);
+      } else {
+        await expect(control.command("display-message -p LATE")).rejects.toMatchObject({
+          code: "recording_unavailable",
+        });
+      }
 
       await target.alive();
     } finally {

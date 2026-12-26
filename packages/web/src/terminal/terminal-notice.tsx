@@ -16,9 +16,7 @@ export function TerminalNotice({
   endResult,
   deviceId,
   notice,
-  recovering,
   compatible,
-  onRecover,
   onRestore,
   onClose,
   onDismiss,
@@ -27,9 +25,7 @@ export function TerminalNotice({
   endResult?: EndResultCheck;
   deviceId: string;
   notice: unknown;
-  recovering: boolean;
   compatible: boolean;
-  onRecover(): Promise<void>;
   onRestore(history: "retained" | "screen"): void;
   onClose(): void;
   onDismiss(): void;
@@ -70,7 +66,6 @@ export function TerminalNotice({
     state.status === "ready" &&
     !state.error &&
     !state.notice &&
-    !state.historyGap &&
     !state.historyLimited &&
     !notice
   ) {
@@ -111,22 +106,8 @@ export function TerminalNotice({
     message = t(($) => $.terminal[state.notice!]);
   } else if (state.status === "connecting") {
     message = t(($) => $.common.connecting);
-  } else if (state.historyGap && state.historyLimited) {
-    message = t(($) => $.terminal.historyGapLimited);
-  } else if (state.historyGap) {
-    message = t(($) => $.terminal.historyGap);
   } else if (state.historyLimited) {
     message = t(($) => $.terminal.historyLimited);
-  }
-
-  function recoveryLabel(): string {
-    if (recovering) {
-      return t(($) => $.terminal.recovering);
-    }
-
-    return code === "recording_unavailable"
-      ? t(($) => $.terminal.recover)
-      : t(($) => $.terminal.reconnect);
   }
 
   return (
@@ -145,20 +126,14 @@ export function TerminalNotice({
       <div className="min-w-0 flex-1 break-words">{message}</div>
       {retryAttachment && (
         <>
-          <Button
-            variant="ghost"
-            disabled={recovering || !compatible}
-            onClick={() =>
-              code === "recording_unavailable" ? void onRecover() : onRestore("retained")
-            }
-          >
+          <Button variant="ghost" disabled={!compatible} onClick={() => onRestore("retained")}>
             <RefreshCw />
-            {recoveryLabel()}
+            {t(($) => $.terminal.reconnect)}
           </Button>
           {screenRetry && (
             <Button
               variant="ghost"
-              disabled={recovering || !compatible}
+              disabled={!compatible}
               onClick={() => onRestore("screen")}
               title={t(($) => $.terminal.screenOnlyHint)}
             >

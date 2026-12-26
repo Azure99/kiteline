@@ -200,10 +200,7 @@ export class InputQueue {
   }
 
   private async executeRedraw() {
-    const { cols, rows } = await this.model.ordered(() => ({
-      cols: this.model.terminal.cols,
-      rows: this.model.terminal.rows,
-    }));
+    const { cols, rows } = this.model;
 
     try {
       await this.control.resize(cols, rows + 1);
@@ -215,7 +212,11 @@ export class InputQueue {
     }
   }
 
-  private async inject(data: Buffer, paste: boolean, signal: AbortSignal) {
+  private async inject(
+    data: Buffer,
+    signal: AbortSignal,
+    options?: Pick<BytesRequest, "paste" | "enter">,
+  ) {
     const identity = this.control.identity;
 
     if (!identity) {
@@ -235,7 +236,8 @@ export class InputQueue {
           "paste-buffer",
           "-r",
           "-d",
-          ...(paste ? ["-p"] : []),
+          ...(options?.paste ? ["-p"] : []),
+          ...(options?.enter ? ["-e"] : []),
           "-b",
           webInputBuffer,
           "-t",
@@ -333,9 +335,8 @@ export class InputQueue {
 
     try {
       this.assertRpcActive(completion, signal);
-      const before = await this.model.ordered(() => this.model.position());
+      const before = this.model.position();
 
-      this.assertRpcActive(completion, signal);
       completion.started = true;
       await this.executeRequest(item, signal);
 
@@ -385,7 +386,11 @@ export class InputQueue {
       let text: string;
 
       if (key === "Up" || key === "Down") {
-        const prefix = this.model.terminal.modes.applicationCursorKeysMode ? "O" : "[";
+        const [applicationCursor] = await this.control.command(
+          "display-message -p '#{keypad_cursor_flag}'",
+        );
+
+        const prefix = applicationCursor === "1" ? "O" : "[";
         const direction = key === "Up" ? "A" : "B";
 
         text = `\x1b${prefix}${direction}`;
@@ -393,19 +398,11 @@ export class InputQueue {
         text = keys[key];
       }
 
-      await this.inject(Buffer.from(text), false, signal);
-    } else {
-      if (request.data.length) {
-        await this.inject(request.data, request.paste, signal);
-      }
-
-      if (request.enter) {
-        if (item.kind === "rpc") {
-          this.assertRpcActive(item.completion, signal);
-        }
-
-        await this.inject(Buffer.from("\r"), false, signal);
-      }
+      await this.inject(Buffer.from(text), signal);
+    } else if (request.data.length) {
+      await this.inject(request.data, signal, request);
+    } else if (request.enter) {
+      await this.inject(Buffer.from("\r"), signal);
     }
   }
 
@@ -453,7 +450,8 @@ export class InputQueue {
 
   private async drain() {
     while (!this.closed && this.queue.length) {
-      await this.control.waitReadable();
+      // Merge adjacent Web resizes and let a same-turn detach withdraw pending input.
+      await Promise.resolve();
       if (this.closed || !this.queue.length) {
         break;
       }

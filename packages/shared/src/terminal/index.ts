@@ -19,12 +19,11 @@ interface CsiParameters {
 interface TerminalCore {
   _bufferService: {
     buffer: BufferState;
-    buffers: { normal: BufferState };
+    buffers: { normal: BufferState; resize(cols: number, rows: number): void };
     scroll(attr: unknown): void;
   };
   _inputHandler: {
     _parser: {
-      currentState: number;
       _transitions: { add(code: number, state: number, action: number, next: number): void };
     };
     _eraseAttrData(): unknown;
@@ -36,7 +35,7 @@ interface TerminalCore {
     repeatPrecedingCharacter(params: CsiParameters): boolean;
   };
   coreService: { triggerDataEvent(data: string, wasUserInput?: boolean): void };
-  mouseStateService: { activeEncoding: string; activeProtocol: string };
+  mouseStateService: { activeProtocol: string };
 }
 
 interface AdaptableTerminal {
@@ -75,6 +74,21 @@ export function initializeTerminalUnicode(terminal: {
 export function adaptTerminalProfile(terminal: AdaptableTerminal) {
   const internal = core(terminal);
   const input = internal._inputHandler;
+
+  // The alternate screen keeps the saved main cursor in screen coordinates.
+  // Reflow of a full history in xterm otherwise moves DECRC to the bottom row.
+  const buffers = internal._bufferService.buffers;
+  const resize = buffers.resize;
+
+  buffers.resize = function (cols, rows) {
+    const normal = buffers.normal;
+    const savedRow = normal.savedY - normal.ybase;
+
+    resize.call(this, cols, rows);
+    if (internal._bufferService.buffer !== normal && normal.ybase === terminal.options.scrollback) {
+      normal.savedY = normal.ybase + Math.max(0, savedRow);
+    }
+  };
 
   // ESC k names a tmux window. Consume it with xterm's streaming discard-string state.
   // ESCAPE=1, IGNORE=0, DCS_IGNORE=11; this table is shared by all terminals in the module.
@@ -135,20 +149,6 @@ export function adaptTerminalProfile(terminal: AdaptableTerminal) {
 
     return true;
   });
-}
-
-export function atGround(terminal: object) {
-  return core(terminal)._inputHandler._parser.currentState === 0;
-}
-
-export function mouseEncodingVT(terminal: object) {
-  const encoding = core(terminal).mouseStateService.activeEncoding;
-
-  if (encoding === "SGR") {
-    return "\x1b[?1006h";
-  }
-
-  return encoding === "SGR_PIXELS" ? "\x1b[?1016h" : "";
 }
 
 export function forwardUserInput(terminal: AdaptableTerminal, send: (data: string) => void) {

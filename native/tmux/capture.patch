@@ -1,0 +1,546 @@
+--- a/cmd-capture-pane.c
++++ b/cmd-capture-pane.c
+@@ -39,7 +39,7 @@
+ 	.name = "capture-pane",
+ 	.alias = "capturep",
+ 
+-	.args = { "ab:CeE:JNpPqS:Tt:", 0, 0, NULL },
++	.args = { "ab:CeE:JK:L:NpPqS:Tt:", 0, 0, NULL },
+ 	.usage = "[-aCeJNpPqT] " CMD_BUFFER_USAGE " [-E end-line] "
+ 		 "[-S start-line] " CMD_TARGET_PANE_USAGE,
+ 
+@@ -195,6 +195,107 @@
+ 	return (buf);
+ }
+ 
++/*
++ * One control block owns the screen and the point at which live output
++ * resumes. Prefix every line, including empty ones, to protect the guards.
++ */
++static int
++cmd_capture_pane_row(struct client *c, struct screen *s, struct grid *gd,
++    u_int y, char buffer, size_t *remaining)
++{
++	struct grid_cell	*last = NULL;
++	const struct grid_line	*previous, *row = grid_peek_line(gd, y);
++	struct grid_cell	 cell;
++	u_int			 width = row->cellsize;
++	char			*line;
++	int			 wrapped = 0;
++	size_t			 size;
++
++	if (y != 0) {
++		previous = grid_peek_line(gd, y - 1);
++		wrapped = previous->flags & GRID_LINE_WRAPPED;
++	}
++	/* History keeps its original width while the alternate grid is active. */
++	if (buffer != 'H' && width > gd->sx)
++		width = gd->sx;
++	while (width != 0) {
++		grid_get_cell(gd, width - 1, y, &cell);
++		if ((~cell.flags & GRID_FLAG_CLEARED) || !COLOUR_DEFAULT(cell.bg))
++			break;
++		width--;
++	}
++	line = grid_string_cells(gd, 0, y, width, &last,
++	    GRID_STRING_WITH_SEQUENCES|GRID_STRING_EMPTY_CELLS|GRID_STRING_RESTORE, s);
++	size = strlen(line);
++	if (size > *remaining) {
++		free(line);
++		return (0);
++	}
++	*remaining -= size;
++	control_write(c, "%c%c%s", buffer, wrapped ? '+' : '-', line);
++	free(line);
++	return (1);
++}
++
++static enum cmd_retval
++cmd_capture_pane_snapshot(struct args *args, struct cmdq_item *item,
++    struct client *c, struct window_pane *wp)
++{
++	struct screen	*s = &wp->base;
++	struct grid	*gd = s->grid, *normal = s->saved_grid;
++	u_int		 history, y;
++	size_t		 remaining;
++	char		*cause;
++
++	if (c == NULL || (~c->flags & CLIENT_CONTROL)) {
++		cmdq_error(item, "capture-pane -K requires control mode");
++		return (CMD_RETURN_ERROR);
++	}
++	history = args_strtonum(args, 'K', 0, INT_MAX, &cause);
++	if (cause != NULL)
++		goto fail;
++	remaining = args_strtonum(args, 'L', 1, INT_MAX, &cause);
++	if (cause != NULL)
++		goto fail;
++
++	control_write(c, "screen %u %u %u %u %d %u %d %d", gd->sx, gd->sy,
++	    s->cx, s->cy, !!(s->mode & MODE_CURSOR), gd->hsize,
++	    normal != NULL, !!(s->mode & MODE_SYNC_OUTPUT));
++	input_capture_state(wp->ictx, c);
++
++	if (normal == NULL)
++		normal = gd;
++	for (y = 0; y < normal->sy; y++) {
++		if (!cmd_capture_pane_row(c, s, normal, normal->hsize + y, 'S',
++		    &remaining))
++			goto oversized;
++	}
++	if (gd != normal) {
++		for (y = 0; y < gd->sy; y++) {
++			if (!cmd_capture_pane_row(c, s, gd, gd->hsize + y, 'A',
++			    &remaining))
++				goto oversized;
++		}
++	}
++
++	/* Newest first so large histories stop at the reader's byte limit. */
++	for (y = 0; y < history && y < gd->hsize; y++) {
++		if (!cmd_capture_pane_row(c, s, gd, gd->hsize - y - 1, 'H',
++		    &remaining))
++			break;
++	}
++	return (CMD_RETURN_NORMAL);
++
++oversized:
++	control_write(c, "oversized");
++	return (CMD_RETURN_NORMAL);
++
++fail:
++	cmdq_error(item, "%s", cause);
++	free(cause);
++	return (CMD_RETURN_ERROR);
++}
++
+ static enum cmd_retval
+ cmd_capture_pane_exec(struct cmd *self, struct cmdq_item *item)
+ {
+@@ -213,6 +314,8 @@
+ 		return (CMD_RETURN_NORMAL);
+ 	}
+ 
++	if (args_has(args, 'K'))
++		return (cmd_capture_pane_snapshot(args, item, c, wp));
+ 	len = 0;
+ 	if (args_has(args, 'P'))
+ 		buf = cmd_capture_pane_pending(args, wp, &len);
+--- a/grid.c
++++ b/grid.c
+@@ -921,7 +921,7 @@
+  * Returns ANSI code to set particular attributes (colour, bold and so on)
+  * given a current state.
+  */
+-static void
++void
+ grid_string_cells_code(const struct grid_cell *lastgc,
+     const struct grid_cell *gc, char *buf, size_t len, int flags,
+     struct screen *sc, int *has_link)
+@@ -976,7 +976,7 @@
+ 		else
+ 			strlcat(buf, "\033[", len);
+ 		for (i = 0; i < n; i++) {
+-			if (s[i] < 10)
++			if (s[i] < 10 || s[i] == 53)
+ 				xsnprintf(tmp, sizeof tmp, "%d", s[i]);
+ 			else {
+ 				xsnprintf(tmp, sizeof tmp, "%d:%d", s[i] / 10,
+@@ -1069,7 +1069,8 @@
+ 		if (gc.flags & GRID_FLAG_PADDING)
+ 			continue;
+ 
+-		if (flags & GRID_STRING_WITH_SEQUENCES) {
++		if ((flags & GRID_STRING_WITH_SEQUENCES) &&
++		    (gc.us != (*lastgc)->us || !grid_cells_look_equal(&gc, *lastgc))) {
+ 			grid_string_cells_code(*lastgc, &gc, code, sizeof code,
+ 			    flags, s, &has_link);
+ 			codelen = strlen(code);
+@@ -1079,6 +1080,13 @@
+ 
+ 		data = gc.data.data;
+ 		size = gc.data.size;
++		/* A cleared cell is distinct from a space when a later EL
++		 * erases only the text to its right. */
++		if ((flags & GRID_STRING_RESTORE) &&
++		    (gc.flags & GRID_FLAG_CLEARED) && COLOUR_DEFAULT(gc.bg)) {
++			data = "\033[C";
++			size = 3;
++		}
+ 		if ((flags & GRID_STRING_ESCAPE_SEQUENCES) &&
+ 		    size == 1 &&
+ 		    *data == '\\') {
+--- a/grid-view.c
++++ b/grid-view.c
+@@ -106,7 +106,7 @@
+ grid_view_scroll_region_up(struct grid *gd, u_int rupper, u_int rlower,
+     u_int bg)
+ {
+-	if (gd->flags & GRID_HISTORY) {
++	if ((gd->flags & GRID_HISTORY) && rupper == 0) {
+ 		grid_collect_history(gd);
+ 		if (rupper == 0 && rlower == gd->sy - 1)
+ 			grid_scroll_history(gd, bg);
+--- a/input.c
++++ b/input.c
+@@ -110,6 +110,7 @@
+ 
+ 	int			ch;
+ 	int			last;
++#define INPUT_REP_UTF8 (-2)
+ 
+ 	int			flags;
+ #define INPUT_DISCARD 0x1
+@@ -774,6 +775,7 @@
+ 	memcpy(&ictx->old_cell, &ictx->cell, sizeof ictx->old_cell);
+ 	ictx->old_cx = 0;
+ 	ictx->old_cy = 0;
++	ictx->old_mode = MODE_WRAP;
+ }
+ 
+ /* Save screen state. */
+@@ -800,6 +802,10 @@
+ 		screen_write_mode_set(sctx, MODE_ORIGIN);
+ 	else
+ 		screen_write_mode_clear(sctx, MODE_ORIGIN);
++	if (ictx->old_mode & MODE_WRAP)
++		screen_write_mode_set(sctx, MODE_WRAP);
++	else
++		screen_write_mode_clear(sctx, MODE_WRAP);
+ 	screen_write_cursormove(sctx, ictx->old_cx, ictx->old_cy, 0);
+ }
+ 
+@@ -873,6 +879,113 @@
+ 	ictx->flags = 0;
+ }
+ 
++/* Capture parser state which is not part of the visible grid. */
++static void
++input_capture_cell(struct client *c, const char *name,
++    const struct input_cell *cell)
++{
++	char code[8192];
++	int has_link = 0;
++
++	grid_string_cells_code(&grid_default_cell, &cell->cell, code,
++	    sizeof code, 0, NULL, &has_link);
++	control_write(c, "%s %s\033(%c\033)%c%c", name, code,
++	    cell->g0set ? '0' : 'B', cell->g1set ? '0' : 'B',
++	    cell->set ? '\016' : '\017');
++}
++
++void
++input_capture_state(struct input_ctx *ictx, struct client *c)
++{
++	struct screen		*s = &ictx->wp->base;
++	struct input_cell	 saved;
++	struct evbuffer		*pending = ictx->since_ground;
++	struct utf8_data	*ud = &ictx->utf8data;
++	u_char			*data;
++	char			 hex[4097];
++	size_t			 size, offset, count, i;
++	static const struct {
++		int flag;
++		int number;
++	} modes[] = {
++		{ MODE_KCURSOR, 1 }, { MODE_MOUSE_STANDARD, 1000 },
++		{ MODE_MOUSE_BUTTON, 1002 }, { MODE_MOUSE_ALL, 1003 },
++		{ MODE_FOCUSON, 1004 }, { MODE_MOUSE_UTF8, 1005 },
++		{ MODE_MOUSE_SGR, 1006 }, { MODE_MOUSE_PIXELS, 1016 },
++		{ MODE_BRACKETPASTE, 2004 }, { MODE_SYNC_OUTPUT, 2026 }
++	};
++
++	control_write(c, "title %.*s", INPUT_BUF_LIMIT - 64, s->title);
++	control_write(c, "region %u %u %d", s->rupper, s->rlower,
++	    !!(s->mode & MODE_ORIGIN));
++	control_write(c, "saved %u %u %d %d", ictx->old_cx, ictx->old_cy,
++	    !!(ictx->old_mode & MODE_ORIGIN), !!(ictx->old_mode & MODE_WRAP));
++	input_capture_cell(c, "saved-style", &ictx->old_cell);
++	input_capture_cell(c, "style", &ictx->cell);
++	if (s->saved_grid != NULL && s->saved_cx != UINT_MAX) {
++		control_write(c, "normal %u %u", s->saved_cx, s->saved_cy);
++		memset(&saved, 0, sizeof saved);
++		saved.cell = s->saved_cell;
++		input_capture_cell(c, "normal-style", &saved);
++	}
++	for (i = 0; i < screen_size_x(s); i++) {
++		if (bit_test(s->tabs, i))
++			control_write(c, "tab %zu", i);
++	}
++	for (i = 0; i < nitems(modes); i++) {
++		if (s->mode & modes[i].flag)
++			control_write(c, "mode \033[?%dh", modes[i].number);
++	}
++	if (s->mode & MODE_KKEYPAD)
++		control_write(c, "mode \033=");
++	if (s->mode & MODE_INSERT)
++		control_write(c, "mode \033[4h");
++	if (~s->mode & MODE_WRAP)
++		control_write(c, "mode \033[?7l");
++	if (~s->mode & MODE_CURSOR)
++		control_write(c, "mode \033[?25l");
++	if (ictx->last != -1)
++		control_write(c, "last %u %.*s", ictx->cell.cell.data.width,
++		    (int)ictx->cell.cell.data.size, ictx->cell.cell.data.data);
++
++	if (ictx->utf8started) {
++		data = ud->data;
++		size = ud->have;
++	} else {
++		size = EVBUFFER_LENGTH(pending);
++		data = EVBUFFER_DATA(pending);
++	}
++	if (size > INPUT_BUF_LIMIT) {
++		control_write(c, "oversized");
++		return;
++	}
++	for (offset = 0; offset < size; offset += count) {
++		count = size - offset;
++		if (count > (sizeof hex - 1) / 2)
++			count = (sizeof hex - 1) / 2;
++		for (i = 0; i < count; i++)
++			xsnprintf(hex + 2 * i, 3, "%02x", data[offset + i]);
++		control_write(c, "pending %s", hex);
++	}
++}
++
++/* Reports are ordered behind the output block containing their terminator. */
++static void
++input_control_report(struct input_ctx *ictx, u_int option, const char *body)
++{
++	struct window_pane	*wp = ictx->wp;
++	struct client		*c;
++
++	if (wp == NULL || !utf8_isvalid(body))
++		return;
++	TAILQ_FOREACH(c, &clients, entry) {
++		if ((c->flags & CLIENT_CONTROL_FLOW) && c->session != NULL &&
++		    session_has(c->session, wp->window))
++			control_write(c, "%%pane-report %u %.*s", option,
++			    INPUT_BUF_LIMIT - 64, body);
++	}
++}
++
+ /* Return pending data. */
+ struct evbuffer *
+ input_pending(struct input_ctx *ictx)
+@@ -1286,6 +1399,7 @@
+ 
+ 	switch (entry->type) {
+ 	case INPUT_ESC_RIS:
++		input_control_report(ictx, 0, "");
+ 		colour_palette_clear(ictx->palette);
+ 		input_reset_cell(ictx);
+ 		screen_write_reset(sctx);
+@@ -1499,7 +1613,8 @@
+ 			input_reply(ictx, "\033[0n");
+ 			break;
+ 		case 6:
+-			input_reply(ictx, "\033[%u;%uR", s->cy + 1, s->cx + 1);
++			input_reply(ictx, "\033[%u;%uR", s->cy + 1,
++			    s->cx < screen_size_x(s) ? s->cx + 1 : screen_size_x(s));
+ 			break;
+ 		default:
+ 			log_debug("%s: unknown '%c'", __func__, ictx->ch);
+@@ -1575,6 +1690,11 @@
+ 		if (n > m)
+ 			n = m;
+ 
++		if (ictx->last == INPUT_REP_UTF8) {
++			for (i = 0; i < n; i++)
++				screen_write_collect_add(sctx, &ictx->cell.cell);
++			break;
++		}
+ 		if (ictx->last == -1)
+ 			break;
+ 		ictx->ch = ictx->last;
+@@ -1726,12 +1846,20 @@
+ 		case 1006:
+ 			screen_write_mode_clear(sctx, MODE_MOUSE_SGR);
+ 			break;
++		case 1016:
++			screen_write_mode_clear(sctx, MODE_MOUSE_PIXELS);
++			break;
++		case 2026:
++			screen_write_mode_clear(sctx, MODE_SYNC_OUTPUT);
++			break;
+ 		case 47:
+ 		case 1047:
+ 			screen_write_alternateoff(sctx, gc, 0);
+ 			break;
+ 		case 1049:
+ 			screen_write_alternateoff(sctx, gc, 1);
++			/* DECSET 1049 shares the normal buffer's DECSC slot. */
++			input_save_state(ictx);
+ 			break;
+ 		case 2004:
+ 			screen_write_mode_clear(sctx, MODE_BRACKETPASTE);
+@@ -1821,6 +1949,12 @@
+ 		case 1006:
+ 			screen_write_mode_set(sctx, MODE_MOUSE_SGR);
+ 			break;
++		case 1016:
++			screen_write_mode_set(sctx, MODE_MOUSE_PIXELS);
++			break;
++		case 2026:
++			screen_write_mode_set(sctx, MODE_SYNC_OUTPUT);
++			break;
+ 		case 47:
+ 		case 1047:
+ 			screen_write_alternateon(sctx, gc, 0);
+@@ -2354,8 +2488,6 @@
+ 	u_char			*p = ictx->input_buf;
+ 	u_int			 option;
+ 
+-	if (ictx->flags & INPUT_DISCARD)
+-		return;
+ 	if (ictx->input_len < 1 || *p < '0' || *p > '9')
+ 		return;
+ 
+@@ -2370,6 +2502,12 @@
+ 	if (*p == ';')
+ 		p++;
+ 
++	/* Notices keep bounded prefixes even if the OSC body was longer
++	 * than the parser buffer. Never interpret truncated status reports. */
++	if ((ictx->flags & INPUT_DISCARD) && option != 9 && option != 777)
++		return;
++	if (option == 9 || option == 777 || option == 133 || option == 7501)
++		input_control_report(ictx, option, p);
+ 	switch (option) {
+ 	case 0:
+ 	case 2:
+@@ -2541,6 +2679,8 @@
+ 
+ 	utf8_copy(&ictx->cell.cell.data, ud);
+ 	screen_write_collect_add(sctx, &ictx->cell.cell);
++	if (ud->width != 0)
++		ictx->last = INPUT_REP_UTF8;
+ 
+ 	return (0);
+ }
+--- a/tmux.h
++++ b/tmux.h
+@@ -594,6 +594,8 @@
+ #define MODE_KEXTENDED 0x8000
+ #define MODE_CURSOR_VERY_VISIBLE 0x10000
+ #define MODE_CURSOR_BLINKING_SET 0x20000
++#define MODE_SYNC_OUTPUT 0x40000
++#define MODE_MOUSE_PIXELS 0x80000
+ 
+ #define ALL_MODES 0xffffff
+ #define ALL_MOUSE_MODES (MODE_MOUSE_STANDARD|MODE_MOUSE_BUTTON|MODE_MOUSE_ALL)
+@@ -691,6 +693,7 @@
+ #define GRID_STRING_TRIM_SPACES 0x4
+ #define GRID_STRING_USED_ONLY 0x8
+ #define GRID_STRING_EMPTY_CELLS 0x10
++#define GRID_STRING_RESTORE 0x20
+ 
+ /* Cell positions. */
+ #define CELL_INSIDE 0
+@@ -2809,6 +2812,7 @@
+ 	     struct colour_palette *);
+ void	 input_free(struct input_ctx *);
+ void	 input_reset(struct input_ctx *, int);
++void	 input_capture_state(struct input_ctx *, struct client *);
+ struct evbuffer *input_pending(struct input_ctx *);
+ void	 input_parse_pane(struct window_pane *);
+ void	 input_parse_buffer(struct window_pane *, u_char *, size_t);
+@@ -2872,6 +2876,8 @@
+ void	 grid_clear_lines(struct grid *, u_int, u_int, u_int);
+ void	 grid_move_lines(struct grid *, u_int, u_int, u_int, u_int);
+ void	 grid_move_cells(struct grid *, u_int, u_int, u_int, u_int, u_int);
++void	 grid_string_cells_code(const struct grid_cell *, const struct grid_cell *,
++	     char *, size_t, int, struct screen *, int *);
+ char	*grid_string_cells(struct grid *, u_int, u_int, u_int,
+ 	     struct grid_cell **, int, struct screen *);
+ void	 grid_duplicate_lines(struct grid *, u_int, struct grid *, u_int,
+--- a/screen.c
++++ b/screen.c
+@@ -312,7 +312,15 @@
+ #ifdef ENABLE_SIXEL
+ 		image_free_all(s);
+ #endif
+-		screen_reflow(s, sx, &cx, &cy, cursor);
++		if (s->saved_grid == NULL)
++			screen_reflow(s, sx, &cx, &cy, cursor);
++		else {
++			/* When the main screen returns, adjust the saved row
++			 * for height changes but not for reflow of history. */
++			cy -= s->grid->hsize;
++			grid_reflow(s->grid, sx);
++			cy += s->grid->hsize;
++		}
+ 	}
+ 
+ 	if (cy >= s->grid->hsize) {
+@@ -402,7 +410,8 @@
+ 		 * Try to pull as much as possible out of scrolled history, if
+ 		 * is is enabled.
+ 		 */
+-		available = gd->hscrolled;
++		/* Leave rows below the cursor in place when the pane grows. */
++		available = s->cy + 1 == oldy ? gd->hscrolled : 0;
+ 		if (gd->flags & GRID_HISTORY && available > 0) {
+ 			if (available > needed)
+ 				available = needed;
+--- a/window.c
++++ b/window.c
+@@ -927,7 +927,6 @@
+ window_pane_create(struct window *w, u_int sx, u_int sy, u_int hlimit)
+ {
+ 	struct window_pane	*wp;
+-	char			 host[HOST_NAME_MAX + 1];
+ 
+ 	wp = xcalloc(1, sizeof *wp);
+ 	wp->window = w;
+@@ -957,9 +956,6 @@
+ 
+ 	screen_init(&wp->status_screen, 1, 1, 0);
+ 
+-	if (gethostname(host, sizeof host) == 0)
+-		screen_set_title(&wp->base, host);
+-
+ 	return (wp);
+ }
+ 
+--- a/screen-write.c
++++ b/screen-write.c
+@@ -1943,7 +1943,7 @@
+ 	struct grid_cell 	 tmp_gc, now_gc;
+ 	struct tty_ctx		 ttyctx;
+ 	u_int			 sx = screen_size_x(s), sy = screen_size_y(s);
+-	u_int		 	 width = ud->width, xx, not_wrap;
++	u_int		 	 width = ud->width, xx;
+ 	int			 selected, skip = 1;
+ 
+ 	/* Ignore padding cells. */
+@@ -1957,6 +1957,11 @@
+ 	/* Flush any existing scrolling. */
+ 	screen_write_collect_flush(ctx, 1, __func__);
+ 
++	/* Keep pending wrap across a change of DECAWM. With wrapping
++	 * disabled only the next printable character overwrites the margin. */
++	if ((~s->mode & MODE_WRAP) && s->cx == sx)
++		screen_write_set_cursor(ctx, sx - 1, -1);
++
+ 	/* If this character doesn't fit, ignore it. */
+ 	if ((~s->mode & MODE_WRAP) &&
+ 	    width > 1 &&
+@@ -2040,15 +2045,7 @@
+ 	if (selected)
+ 		skip = 0;
+ 
+-	/*
+-	 * Move the cursor. If not wrapping, stick at the last character and
+-	 * replace it.
+-	 */
+-	not_wrap = !(s->mode & MODE_WRAP);
+-	if (s->cx <= sx - not_wrap - width)
+-		screen_write_set_cursor(ctx, s->cx + width, -1);
+-	else
+-		screen_write_set_cursor(ctx,  sx - not_wrap, -1);
++	screen_write_set_cursor(ctx, s->cx + width, -1);
+ 
+ 	/* Create space for character in insert mode. */
+ 	if (s->mode & MODE_INSERT) {

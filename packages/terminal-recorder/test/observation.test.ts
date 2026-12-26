@@ -1,28 +1,16 @@
-import { setTimeout as delay } from "node:timers/promises";
 import { expect, test } from "vitest";
-import { Model } from "../src/model.js";
-
-const model = (cols = 10, rows = 3) =>
-  new Model(
-    { cols, rows, historyLines: 100 },
-    {
-      fault: (error) => {
-        throw error;
-      },
-      backlogChanged: () => {},
-    },
-  );
+import { startObservation } from "./support/observation.js";
 
 test("snapshots preserve queue order, pending wrap and partially parsed control sequences", async () => {
-  const terminal = model();
+  const terminal = await startObservation();
 
   try {
-    terminal.output(Buffer.from("1234567890"));
-    const first = terminal.observe({}, false);
+    await terminal.write(Buffer.from("1234567890"));
+    const first = terminal.observe({});
 
-    terminal.resize(12, 4);
-    terminal.output(Buffer.from("\r\n界🙂é\x1b[3"));
-    const second = terminal.observe({}, true);
+    await terminal.resizePane(12, 4);
+    await terminal.write(Buffer.from("\r\n界🙂é\x1b[3"));
+    const second = terminal.observe({});
 
     expect(await first).toMatchObject({
       cols: 10,
@@ -35,14 +23,13 @@ test("snapshots preserve queue order, pending wrap and partially parsed control 
     expect(await second).toMatchObject({
       cols: 12,
       rows: 4,
-      historyGap: true,
       position: { seq: 3 },
       screen: [{}, { text: "界🙂é", wrapped: false }, {}, {}],
     });
 
-    terminal.output(Buffer.from("1mX"));
+    await terminal.write(Buffer.from("1mX"));
 
-    expect(await terminal.observe({ attrs: true }, false)).toMatchObject({
+    expect(await terminal.observe({ attrs: true })).toMatchObject({
       screen: [{}, { text: "界🙂éX", attrs: [{ start: 5, end: 6, fg: { palette: 1 } }] }, {}, {}],
     });
   } finally {
@@ -51,10 +38,10 @@ test("snapshots preserve queue order, pending wrap and partially parsed control 
 });
 
 test("snapshots always include the screen and current input at an option-independent position", async () => {
-  const terminal = model();
+  const terminal = await startObservation();
 
   try {
-    const initial = await terminal.observe({}, false);
+    const initial = await terminal.observe({});
 
     expect(initial).toMatchObject({
       reason: "full",
@@ -64,14 +51,14 @@ test("snapshots always include the screen and current input at an option-indepen
     expect(initial.position).toEqual({ epoch: initial.position.epoch, seq: 0 });
     terminal.admitInput();
 
-    expect(await terminal.observe({}, false)).toMatchObject({
+    expect(await terminal.observe({})).toMatchObject({
       reason: "full",
       position: initial.position,
       input: { epoch: initial.position.epoch, inputSeq: 1 },
       screen: [{ text: "", wrapped: false }, {}, {}],
     });
 
-    const withTail = await terminal.observe({ tail: 0 }, false);
+    const withTail = await terminal.observe({ tail: 0 });
 
     expect(withTail).toMatchObject({
       reason: "full",
@@ -79,7 +66,7 @@ test("snapshots always include the screen and current input at an option-indepen
     });
 
     expect(withTail.position).toEqual(initial.position);
-    const withAttrs = await terminal.observe({ attrs: true }, false);
+    const withAttrs = await terminal.observe({ attrs: true });
 
     expect(withAttrs).toMatchObject({
       reason: "full",
@@ -87,9 +74,9 @@ test("snapshots always include the screen and current input at an option-indepen
     });
 
     expect(withAttrs.position).toEqual(initial.position);
-    terminal.output(Buffer.from("\x1b[H"));
+    await terminal.write(Buffer.from("\x1b[H"));
 
-    expect(await terminal.observe({}, false)).toMatchObject({
+    expect(await terminal.observe({})).toMatchObject({
       reason: "full",
       position: { seq: 1 },
       screen: [{ text: "" }, {}, {}],
@@ -100,14 +87,14 @@ test("snapshots always include the screen and current input at an option-indepen
 });
 
 test("attribute-only repaint changes position and reports named non-default cell spans", async () => {
-  const terminal = model();
+  const terminal = await startObservation();
 
   try {
-    terminal.output(Buffer.from("界🙂é"));
-    const first = await terminal.observe({ attrs: true }, false);
+    await terminal.write(Buffer.from("界🙂é"));
+    const first = await terminal.observe({ attrs: true });
 
-    terminal.output(Buffer.from("\r\x1b[7;1;38;2;1;2;3;48;5;4m界🙂\x1b[0mé"));
-    const second = await terminal.observe({ attrs: true }, false);
+    await terminal.write(Buffer.from("\r\x1b[7;1;38;2;1;2;3;48;5;4m界🙂\x1b[0mé"));
+    const second = await terminal.observe({ attrs: true });
 
     expect(second).toMatchObject({
       reason: "full",
@@ -139,12 +126,12 @@ test("attribute-only repaint changes position and reports named non-default cell
 });
 
 test("physical wrapped rows and normal history remain available while alternate is active", async () => {
-  const terminal = model(4, 2);
+  const terminal = await startObservation({ cols: 4, rows: 2 });
 
   try {
-    terminal.output(Buffer.from("12345\r\nH\r\nN"));
+    await terminal.write(Buffer.from("12345\r\nH\r\nN"));
 
-    expect(await terminal.observe({ tail: 1 }, false)).toMatchObject({
+    expect(await terminal.observe({ tail: 1 })).toMatchObject({
       active: "normal",
       screen: [
         { text: "H", wrapped: false },
@@ -153,13 +140,12 @@ test("physical wrapped rows and normal history remain available while alternate 
       tail: { buffer: "normal", omitted: 1, lines: [{ text: "5", wrapped: true }] },
     });
 
-    terminal.output(Buffer.from("\x1b[?1049h\x1b[H\x1b[2J\x1b[?25l\x1b[?2026hALT"));
+    await terminal.write(Buffer.from("\x1b[?1049h\x1b[H\x1b[2J\x1b[?25l\x1b[?2026hALT"));
 
-    expect(await terminal.observe({ tail: 2 }, true)).toMatchObject({
+    expect(await terminal.observe({ tail: 2 })).toMatchObject({
       active: "alternate",
       cursor: { x: 3, y: 0, visible: false },
       synchronizedOutput: true,
-      historyGap: true,
       screen: [{ text: "ALT" }, { text: "" }],
       tail: {
         buffer: "normal",
@@ -171,9 +157,9 @@ test("physical wrapped rows and normal history remain available while alternate 
       },
     });
 
-    terminal.output(Buffer.from("\x1b[?1049l\x1b[?2026l"));
+    await terminal.write(Buffer.from("\x1b[?1049l\x1b[?2026l"));
 
-    expect(await terminal.observe({}, false)).toMatchObject({
+    expect(await terminal.observe({})).toMatchObject({
       active: "normal",
       synchronizedOutput: false,
       screen: [{ text: "H" }, { text: "N" }],
@@ -184,28 +170,27 @@ test("physical wrapped rows and normal history remain available while alternate 
 });
 
 test("change sees earlier output and epoch resets; input alone times out with the full screen", async () => {
-  const terminal = model();
+  const terminal = await startObservation();
 
   try {
     const before = terminal.position();
 
-    terminal.output(Buffer.from("READY"));
-    await terminal.ordered(() => {});
+    await terminal.write(Buffer.from("READY"));
 
-    expect(
-      await terminal.wait({ mode: "change", after: before }, false, Date.now() + 200),
-    ).toMatchObject({ reason: "changed", snapshot: { screen: [{ text: "READY" }, {}, {}] } });
+    expect(await terminal.wait({ mode: "change", after: before }, Date.now() + 200)).toMatchObject({
+      reason: "changed",
+      snapshot: { screen: [{ text: "READY" }, {}, {}] },
+    });
 
     expect(
       await terminal.wait(
         { mode: "change", after: { epoch: "previous", seq: 99 } },
-        false,
         Date.now() + 200,
       ),
     ).toMatchObject({ reason: "reset", snapshot: { screen: [{ text: "READY" }, {}, {}] } });
 
     const current = terminal.position();
-    const waiting = terminal.wait({ mode: "change", after: current }, false, Date.now() + 30);
+    const waiting = terminal.wait({ mode: "change", after: current }, Date.now() + 30);
 
     terminal.admitInput();
 
@@ -219,26 +204,29 @@ test("change sees earlier output and epoch resets; input alone times out with th
 });
 
 test("quiet counts identical repaint activity and a shorter deadline returns the full screen", async () => {
-  const terminal = model();
+  const terminal = await startObservation();
   let timer: NodeJS.Timeout | undefined;
 
   try {
-    terminal.output(Buffer.from("SAME"));
+    await terminal.write(Buffer.from("SAME"));
     timer = setInterval(() => terminal.output(Buffer.from("\x1b[H")), 5);
 
-    expect(
-      await terminal.wait({ mode: "quiet", quietMs: 40 }, false, Date.now() + 100),
-    ).toMatchObject({ reason: "timeout", snapshot: { screen: [{ text: "SAME" }, {}, {}] } });
+    expect(await terminal.wait({ mode: "quiet", quietMs: 40 }, Date.now() + 100)).toMatchObject({
+      reason: "timeout",
+      snapshot: { screen: [{ text: "SAME" }, {}, {}] },
+    });
 
     clearInterval(timer);
 
-    expect(
-      await terminal.wait({ mode: "quiet", quietMs: 40 }, false, Date.now() + 10),
-    ).toMatchObject({ reason: "timeout", snapshot: { screen: [{ text: "SAME" }, {}, {}] } });
+    expect(await terminal.wait({ mode: "quiet", quietMs: 40 }, Date.now() + 10)).toMatchObject({
+      reason: "timeout",
+      snapshot: { screen: [{ text: "SAME" }, {}, {}] },
+    });
 
-    expect(
-      await terminal.wait({ mode: "quiet", quietMs: 20 }, false, Date.now() + 200),
-    ).toMatchObject({ reason: "quiet", snapshot: { screen: [{ text: "SAME" }, {}, {}] } });
+    expect(await terminal.wait({ mode: "quiet", quietMs: 20 }, Date.now() + 200)).toMatchObject({
+      reason: "quiet",
+      snapshot: { screen: [{ text: "SAME" }, {}, {}] },
+    });
   } finally {
     clearInterval(timer);
     await terminal.dispose();
@@ -259,15 +247,12 @@ test.each([
     expectedReason: "quiet",
   },
 ])("$name", async ({ quietMs, timeoutMs, expectedReason }) => {
-  const terminal = model();
+  const terminal = await startObservation();
   const callbackDelayMs = 120;
 
   try {
-    terminal.output(Buffer.from("READY"));
-    await terminal.ordered(() => {});
-    const waiting = terminal.wait({ mode: "quiet", quietMs }, false, Date.now() + timeoutMs);
-
-    await terminal.ordered(() => {});
+    await terminal.write(Buffer.from("READY"));
+    const waiting = terminal.wait({ mode: "quiet", quietMs }, Date.now() + timeoutMs);
 
     Atomics.wait(
       new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)),
@@ -285,82 +270,44 @@ test.each([
   }
 });
 
-test("quiet starts after queued parsing, even when parsing consumes the request deadline", async () => {
-  const terminal = model(80, 24);
-
-  try {
-    terminal.output(Buffer.from("x".repeat(1024 * 1024)));
-    let parsedAt = 0;
-
-    void terminal.ordered(() => {
-      parsedAt = Date.now();
-    });
-
-    const result = await terminal.wait({ mode: "quiet", quietMs: 30 }, false, Date.now() + 2000);
-
-    expect(result.reason).toBe("quiet");
-    expect(Date.now() - parsedAt).toBeGreaterThanOrEqual(30);
-    void terminal.ordered(() => delay(50));
-    terminal.output(Buffer.from("\r\nLAST"));
-    const timedOut = await terminal.wait({ mode: "quiet", quietMs: 30 }, false, Date.now() + 10);
-
-    expect(timedOut.reason).toBe("timeout");
-    expect(timedOut.snapshot.screen).toHaveLength(24);
-    expect(timedOut.snapshot.screen.some((line) => line.text === "LAST")).toBe(true);
-  } finally {
-    await terminal.dispose();
-  }
-});
-
 test("dispose rejects an outstanding wait and subsequent observations", async () => {
-  const terminal = model();
+  const terminal = await startObservation();
 
-  const waiting = terminal.wait(
-    { mode: "change", after: terminal.position() },
-    false,
-    Date.now() + 1000,
-  );
+  const waiting = terminal.wait({ mode: "change", after: terminal.position() }, Date.now() + 1000);
 
   const rejection = expect(waiting).rejects.toMatchObject({ code: "recording_unavailable" });
 
   await terminal.dispose();
   await rejection;
 
-  await expect(terminal.observe({}, false)).rejects.toMatchObject({
+  await expect(terminal.observe({})).rejects.toMatchObject({
     code: "recording_unavailable",
   });
 });
 
 test("an oversized styled history rejects the snapshot and leaves recording usable", async () => {
-  const faults: Error[] = [];
-
-  const terminal = new Model(
-    { cols: 512, rows: 2, historyLines: 100 },
-    { fault: (error) => faults.push(error), backlogChanged: () => {} },
-  );
+  const terminal = await startObservation({ cols: 512, rows: 2 });
 
   try {
     const line = "\x1b[31mx\x1b[32my".repeat(256);
 
-    terminal.output(Buffer.from((line + "\r\n").repeat(60) + "\x1b[0m"));
+    await terminal.write(Buffer.from((line + "\r\n").repeat(60) + "\x1b[0m"));
 
-    await expect(terminal.observe({ attrs: true, tail: 100 }, false)).rejects.toMatchObject({
+    await expect(terminal.observe({ attrs: true, tail: 100 })).rejects.toMatchObject({
       code: "limit_exceeded",
     });
 
     const before = terminal.position();
 
     terminal.admitInput();
-    terminal.output(Buffer.from("STILL_ALIVE"));
+    await terminal.write(Buffer.from("STILL_ALIVE"));
 
-    expect(await terminal.observe({}, false)).toMatchObject({
+    expect(await terminal.observe({})).toMatchObject({
       reason: "full",
       position: { epoch: before.epoch, seq: before.seq + 1 },
       input: { inputSeq: 1 },
       screen: [{}, { text: "STILL_ALIVE" }],
     });
-
-    expect(faults).toEqual([]);
   } finally {
     await terminal.dispose();
   }

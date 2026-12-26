@@ -38,7 +38,6 @@ export interface DisplayState {
   /** Ended because a session list no longer has it, not because an end frame arrived. */
   missing?: boolean;
   historyLimited?: boolean;
-  historyGap?: boolean;
 }
 export interface TerminalTarget {
   deviceId: string;
@@ -51,6 +50,7 @@ interface DisplayOptions {
   host: HTMLElement;
   target: TerminalTarget;
   history?: "retained" | "screen";
+  preserveSize?: boolean;
   events: {
     state: (state: DisplayState) => void;
     inputChanged?: () => void;
@@ -76,6 +76,11 @@ export class TerminalDisplay {
   private stopped = false;
   private disposed = false;
   private snapshotRemaining = 0;
+  private replay?: {
+    writer: WritableStreamDefaultWriter<BufferSource>;
+    parsed: Promise<void>;
+  };
+
   private consumed = 0;
   private proposed?: { cols: number; rows: number };
   private effective?: { cols: number; rows: number; width: number; font: number };
@@ -258,6 +263,15 @@ export class TerminalDisplay {
           limits.terminalSnapshotBytes,
         );
 
+        if (frame.encoding === "gzip") {
+          const stream = new DecompressionStream("gzip");
+
+          this.replay = {
+            writer: stream.writable.getWriter(),
+            parsed: this.readReplay(stream.readable).catch((error: unknown) => this.fail(error)),
+          };
+        }
+
         const styles = getComputedStyle(document.documentElement);
 
         const openLink = (event: MouseEvent, uri: string) => {
@@ -401,7 +415,6 @@ export class TerminalDisplay {
 
         this.change({
           status: "connecting",
-          historyGap: !!frame.historyGap,
           historyLimited: !!frame.historyLimited,
         });
 
@@ -489,7 +502,31 @@ export class TerminalDisplay {
     this.end({ exitCode: null, missing: true });
   }
 
-  private output(bytes: Uint8Array) {
+  private async readReplay(stream: ReadableStream<Uint8Array>): Promise<void> {
+    const reader = stream.getReader();
+    let remaining = limits.terminalReplayBytes;
+
+    try {
+      while (!this.disposed) {
+        const { done, value } = await reader.read();
+
+        if (done) {
+          return;
+        }
+
+        remaining -= value.length;
+        if (remaining < 0) {
+          throw new Error("Expanded terminal replay exceeds the size limit");
+        }
+
+        await new Promise<void>((resolve) => this.terminal!.write(value, resolve));
+      }
+    } finally {
+      await reader.cancel();
+    }
+  }
+
+  private async output(bytes: Uint8Array<ArrayBuffer>) {
     const terminal = this.terminal;
 
     if (this.disposed || this.state.status === "error") {
@@ -506,6 +543,18 @@ export class TerminalDisplay {
       }
 
       this.snapshotRemaining -= bytes.length;
+      if (this.replay) {
+        await this.replay.writer.write(bytes);
+        if (!this.snapshotRemaining) {
+          await this.replay.writer.close();
+          await this.replay.parsed;
+          this.replay = undefined;
+        }
+
+        this.acknowledge(terminalOutputCost(bytes.length));
+
+        return;
+      }
     }
 
     // Keep write's synchronous throw in the queue catch, which waits for earlier parsed writes.
@@ -704,6 +753,10 @@ export class TerminalDisplay {
 
     size.cols = Math.min(limits.terminalMaxCols, size.cols);
     size.rows = Math.min(limits.terminalMaxRows, size.rows);
+    if (this.options.preserveSize && !this.effective) {
+      this.proposed = size;
+    }
+
     this.effective = { ...size, width: bounds.width, font };
     this.keyboardViewport?.update(keyboard);
     if (size.cols !== this.proposed?.cols || size.rows !== this.proposed?.rows) {

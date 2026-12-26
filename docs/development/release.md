@@ -212,7 +212,7 @@ Linux agent 还需先在 [Azure99/node-static-builds](https://github.com/Azure99
 
 更新 `release/inputs.json` 的 tmux/libevent 及 `release/agent-macos.json` 的 `libeventVersion` 标签；Linux 的 libevent/ncurses Ubuntu 补丁在 `release/agent-linux.json`，Windows 的库和 DLL 集合在 `release/agent-windows.json` 的 MSYS2 包及 `runtimeFiles`。
 
-确认 [`native/tmux/series`](../../native/tmux/series) 的共用补丁和 Windows 的 [`cygwin-outfd.patch`](../../native/tmux/cygwin-outfd.patch) 仍可应用，并验证终端输入、粘贴、恢复和远程 TTY 接续。tmux 变化后重新运行 `pnpm native:build`。
+逐个[核对共用补丁是否仍需要](../../native/tmux/README.md)，确认保留的补丁和 Windows 的 [`cygwin-outfd.patch`](../../native/tmux/cygwin-outfd.patch) 仍可应用，并验证终端输入、粘贴、恢复和远程 TTY 接续。tmux 变化后重新运行 `pnpm native:build`。
 
 - 核对 `native/tmux/flow-control.patch` 新增的 client/pane 标志位与上游同一组标志没有重值；编译成功不能证明位值唯一。
 - tmux 3.8 调整了控制客户端缓冲；升级到该版本或更高版本时，重新检查流控补丁与缓冲逻辑的配合，并用双控制客户端背压测试确认停读受管客户端会阻塞 producer，恢复后输出完整。
@@ -242,10 +242,6 @@ runtime DLL 从固定源码包的 Cygwin tag 及有序 MSYS2 补丁重建，再�
 固定版本见 [`packages/web/package.json`](../../packages/web/package.json)、[`packages/terminal-recorder/package.json`](../../packages/terminal-recorder/package.json) 和 [`packages/shared/package.json`](../../packages/shared/package.json)。当前浏览器与 headless 版本来自同一上游源码提交，升级须联合核对两端和 addons。私有成员访问以 [`TerminalCore` 和 `core()`](../../packages/shared/src/terminal/index.ts) 为检查入口，另须核对 [`auxiliary-input.ts`](../../packages/web/src/terminal/auxiliary-input.ts) 使用的私有键盘编码。
 
 工作台直接编译 xterm 的 TypeScript 入口，构建和测试共用[源码 alias 与 legacy 参数装饰器配置](../../packages/web/xterm-config.ts)。现有补丁由 [`pnpm-workspace.yaml`](../../pnpm-workspace.yaml) 的 `patchedDependencies` 指向 `packages/web/patches/`；网页适配的依赖与目的见[终端](../design/terminal.md)，尺寸变化时的画面保留见[尺寸](../design/terminal.md#尺寸)。
-
-联合升级到已含 [#6235](https://github.com/xtermjs/xterm.js/pull/6235) 修复的上游版本时，删除 serializer 补丁及其登记。
-
-serializer 在生产中加载包的 UMD 主入口 `lib/addon-serialize.js`，修改 TypeScript 补丁时须同时生成 JS 和 source map，保留 UMD 导出与 MIT 许可。验证以 `packages/terminal-recorder/test/model.test.ts` 的实际主入口、原网格与 `isWrapped` 比较及 HTML 断言为准。
 
 维护当前版本的补丁时，在仓库根目录执行：
 

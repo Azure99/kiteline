@@ -58,7 +58,7 @@ function useClientWithoutFlowControl(): void {
 function controlFor(options: TerminalSource): Control {
   return new Control(
     options,
-    { output: () => {}, resize: () => {}, restore: () => {}, dead: () => {}, fault: () => {} },
+    { output: () => {}, resize: () => {}, report: () => {}, dead: () => {}, fault: () => {} },
     3000,
   );
 }

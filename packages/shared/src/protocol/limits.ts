@@ -17,6 +17,7 @@ export const limits = {
   terminalPendingBytes: 1024 * 1024,
   terminalDisplayBytes: 4 * 1024 * 1024,
   terminalSnapshotBytes: 16 * 1024 * 1024,
+  terminalReplayBytes: 32 * 1024 * 1024,
   terminalMaxCols: 500,
   terminalMaxRows: 200,
   terminalHistoryLines: 50_000,

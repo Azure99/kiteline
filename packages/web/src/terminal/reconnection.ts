@@ -25,6 +25,10 @@ export function automaticHistory(state: DisplayState): "retained" | "screen" | u
     return;
   }
 
+  if (state.error.code === "recording_unavailable") {
+    return "retained";
+  }
+
   if (state.error.code !== "limit_exceeded") {
     return;
   }

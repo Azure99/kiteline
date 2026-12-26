@@ -72,7 +72,6 @@ const session: Session = {
   historyLines: 5000,
   state: "running",
   webStatus: "available",
-  historyGap: false,
   programStatus: { states: ["working"], records: 1 },
 };
 
@@ -85,7 +84,6 @@ function screen(programStatus: ProgramStatusRecord[]): TerminalScreen {
     active: "normal",
     cursor: { x: 0, y: 0, visible: true },
     screen: [],
-    historyGap: false,
     synchronizedOutput: false,
     programStatus,
   };

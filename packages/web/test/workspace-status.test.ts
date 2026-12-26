@@ -51,7 +51,6 @@ function session(programStatus: ProgramStatusSummary, overrides: Partial<Session
     historyLines: 5000,
     state: "running",
     webStatus: "available",
-    historyGap: false,
     programStatus,
     ...overrides,
   };

@@ -64,7 +64,6 @@ test("empty and absent status summaries have the same text meaning", () => {
     historyLines: 100,
     state: "running",
     webStatus: "available",
-    historyGap: false,
   };
 
   expect(sessionLines([{ ...session, programStatus: { states: [], records: 0 } }])).toBe(

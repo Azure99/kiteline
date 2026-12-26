@@ -102,7 +102,7 @@ for (const name of ["C#Sharp", "literal#(printf changed)", "end;", "space ' \" $
         {
           output: (data) => output.append(data),
           resize: () => {},
-          restore: () => {},
+          report: () => {},
           dead: (exitCode) => paneDeaths.push({ exitCode }),
           fault: (error) => faults.push(error),
         },
@@ -188,7 +188,7 @@ test.skipIf(process.platform === "win32").each([
     {
       output: () => {},
       resize: () => {},
-      restore: () => {},
+      report: () => {},
       dead: end,
       fault: (error) => faults.push(error),
     },
@@ -241,7 +241,7 @@ test.skipIf(process.platform === "win32").each([undefined, "printf 'done;'; exit
 
     const control = new Control(
       options,
-      { output: () => {}, resize: () => {}, restore: () => {}, dead: end, fault: () => {} },
+      { output: () => {}, resize: () => {}, report: () => {}, dead: end, fault: () => {} },
       3000,
     );
 

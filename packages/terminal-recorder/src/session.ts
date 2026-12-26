@@ -15,7 +15,7 @@ import type {
 } from "@kiteline/shared/protocol/ipc";
 import { killTerminalServer, type PaneLife } from "@kiteline/shared/terminal/node";
 import { Control } from "./control.js";
-import { Model, modelLimits } from "./model.js";
+import { Model } from "./model.js";
 import { Attachment } from "./attachment.js";
 import { InputQueue, isMissingInputBuffer, webInputBuffer } from "./input.js";
 import { RecorderShutdown } from "./shutdown.js";
@@ -41,8 +41,8 @@ export class RecordedSession {
   private starting?: Promise<TerminalIdentity>;
   private naturalEnd?: Promise<void>;
   private exitCheck?: Promise<Error | undefined>;
+  private explicitSnapshot?: TerminalEndedResult;
   private closing?: Promise<void>;
-  private initialized: boolean;
   constructor(
     readonly options: TerminalSource,
     readonly config: RecorderConfig,
@@ -50,48 +50,31 @@ export class RecordedSession {
     private release: () => void,
     private readonly shutdown: RecorderShutdown = new RecorderShutdown(),
   ) {
-    this.initialized = options.type === "create";
-
-    this.model = new Model(
-      { cols: options.cols, rows: options.rows, historyLines: options.historyLines },
-      {
-        fault: (error) => this.fault(error),
-        backlogChanged: () => this.pressure(),
-        notice: (notice) => this.notice(notice),
-        programStatus: (summary) => {
-          // Current facts use the reliable lane, whose failure closes the recorder.
-          if (this.initialized && !this.failed) {
-            this.emit({ type: "program.status", sessionId: options.sessionId, summary });
-          }
-        },
-      },
-    );
-
     this.control = new Control(
       options,
       {
         output: (data) => this.model.output(data),
         resize: (cols, rows) => this.model.resize(cols, rows),
-        restore: (snapshot) => {
-          this.model.resize(snapshot.cols, snapshot.rows);
-          this.model.output(Buffer.from(snapshot.data));
-
-          // Keep synthetic restore silent and separate it from the next real output batch.
-          void this.model.ordered(() => {
-            this.initialized = true;
-          });
-        },
+        report: (code, body) => this.model.report(code, body),
         dead: (exitCode: number | null): void => {
           this.queueNaturalEnd(exitCode);
-
-          // A subscription can settle a stalled query before the model drains its last output.
-          if (this.exitCheck) {
-            this.control.dispose();
-          }
         },
         fault: (error: Error): void => this.reportControlFailure(error),
       },
       limits.interactionTimeout,
+    );
+
+    this.model = new Model(
+      options,
+      {
+        notice: (notice) => this.notice(notice),
+        programStatus: (summary) => {
+          if (!this.failed) {
+            this.emit({ type: "program.status", sessionId: options.sessionId, summary });
+          }
+        },
+      },
+      this.control,
     );
 
     this.input = new InputQueue(
@@ -115,7 +98,7 @@ export class RecordedSession {
   }
 
   private notice(notice: TerminalNotice): void {
-    if (!this.initialized || this.ended || this.failed) {
+    if (this.ended || this.failed) {
       return;
     }
 
@@ -144,31 +127,21 @@ export class RecordedSession {
   private async initialize(): Promise<TerminalIdentity> {
     const identity = await this.control.start();
 
-    if (!this.initialized) {
+    if (this.options.type === "recover" && !this.naturalEnd) {
       await this.control.command(`delete-buffer -b ${webInputBuffer}`).catch((error: unknown) => {
         if (!isMissingInputBuffer(error)) {
           throw error;
         }
       });
 
-      await this.control.capture();
-      await this.model.checkpointNow();
-      if (this.failed || this.ended) {
-        throw new AppError("recording_unavailable", "Terminal ended or recording interrupted");
-      }
-
       this.emit({
         type: "program.status",
         sessionId: this.options.sessionId,
         summary: this.model.programStatus.summary(),
       });
-
-      await this.input.redraw();
-      await this.model.checkpointNow();
-      if (this.failed && !this.ended) {
-        throw new AppError("recording_unavailable", "Terminal recording interrupted");
-      }
     }
+
+    await this.naturalEnd;
 
     return identity;
   }
@@ -188,7 +161,7 @@ export class RecordedSession {
     );
   }
 
-  async attach(id: string, history: "retained" | "screen", historyGap: boolean) {
+  async attach(id: string, history: "retained" | "screen") {
     if (this.ended || this.failed) {
       throw new AppError("recording_unavailable", "Terminal recording is unavailable");
     }
@@ -230,8 +203,7 @@ export class RecordedSession {
     try {
       display.unsubscribe = await this.model.attach(
         history,
-        limits.interactionTimeout,
-        (snapshot) => attachment.start(snapshot, this.options.historyLines, historyGap),
+        (snapshot) => attachment.start(snapshot, this.options.historyLines),
         attachment.output,
         abort.signal,
       );
@@ -251,21 +223,6 @@ export class RecordedSession {
     }
   }
 
-  private pressure() {
-    if (this.ended || this.failed) {
-      return;
-    }
-
-    const pending = this.model.backlog;
-
-    const threshold = this.control.paused
-      ? modelLimits.terminalModelLowWaterBytes
-      : modelLimits.terminalModelHighWaterBytes;
-
-    // Leave room for the current stdout chunk, which readLines still finishes after pause().
-    this.control.setPaused(pending >= threshold);
-  }
-
   detach(id: string) {
     this.displays.get(id)?.attachment.close();
   }
@@ -278,51 +235,37 @@ export class RecordedSession {
     return !this.ended && !this.failed && this.displays.get(id)?.ready;
   }
 
-  private finish({
-    exitCode,
-    explicit,
-    snapshotError,
-  }: Pick<TerminalEndedResult, "exitCode" | "explicit" | "snapshotError">): Promise<void> {
-    return this.model.ordered(() => {
-      if (this.ended || this.failed) {
-        return;
-      }
+  private async finish(
+    result: Pick<TerminalEndedResult, "exitCode" | "explicit" | "snapshotError">,
+  ): Promise<void> {
+    if (this.ended || this.failed) {
+      return;
+    }
 
-      this.model.finishProgramStatus();
-      this.ended = true;
-      void this.input.close();
-      this.control.dispose();
-      for (const display of this.displays.values()) {
-        display.attachment.end(exitCode);
-      }
+    this.model.finishProgramStatus();
+    this.ended = true;
+    void this.input.close();
 
-      this.emit(
-        {
-          type: "ended",
-          sessionId: this.options.sessionId,
-          result: this.initialized
-            ? this.model.endResult({
-                exitCode,
-                explicit,
-                snapshotError,
-                historyGap: this.options.type === "recover",
-              })
-            : {
-                reason: "ended",
-                exitCode,
-                explicit,
-                snapshotError: {
-                  code: "recording_unavailable",
-                  message: "Terminal ended before its screen could be recovered",
-                },
-              },
-        },
-        `ended:${this.options.sessionId}`,
-      );
+    const ended: TerminalEndedResult = this.explicitSnapshot
+      ? { ...this.explicitSnapshot, ...result }
+      : await this.model.endResult(
+          result,
+          result.explicit ? undefined : AbortSignal.timeout(limits.interactionTimeout),
+        );
 
-      void this.model.dispose();
-      this.maybeRelease();
-    });
+    this.control.dispose();
+
+    for (const display of this.displays.values()) {
+      display.attachment.end(result.exitCode);
+    }
+
+    this.emit(
+      { type: "ended", sessionId: this.options.sessionId, result: ended },
+      `ended:${this.options.sessionId}`,
+    );
+
+    await this.model.dispose();
+    this.maybeRelease();
   }
 
   private reportControlFailure(cause: unknown): void {
@@ -355,6 +298,8 @@ export class RecordedSession {
 
   async observe<T>(read: () => Promise<T>): Promise<T | { reason: "ended" }> {
     if (this.ended) {
+      await this.naturalEnd;
+
       return { reason: "ended" };
     }
 
@@ -362,6 +307,8 @@ export class RecordedSession {
       return await read();
     } catch (error) {
       if (this.ended) {
+        await this.naturalEnd;
+
         return { reason: "ended" };
       }
 
@@ -385,7 +332,7 @@ export class RecordedSession {
       return this.releaseControl({ deadline });
     }
 
-    this.exitCheck = this.releaseControl({ deadline, queryPaneId: paneId });
+    this.exitCheck = this.releaseControl({ deadline, queryPaneId: paneId, action: reason.type });
 
     return this.exitCheck;
   }
@@ -393,8 +340,10 @@ export class RecordedSession {
   private async releaseControl({
     deadline,
     queryPaneId,
+    action,
   }: {
     deadline: AbortSignal;
+    action?: "end" | "shutdown";
     queryPaneId?: string;
   }): Promise<Error | undefined> {
     const interrupt = (): void => {
@@ -423,6 +372,12 @@ export class RecordedSession {
         // The query reply and a disconnect can arrive in one read, in that order.
         if (pane.alive) {
           this.control.signal.throwIfAborted();
+          if (action === "end" && !this.naturalEnd) {
+            this.explicitSnapshot = await this.model.endResult({
+              explicit: true,
+              exitCode: null,
+            });
+          }
         } else {
           this.queueNaturalEnd(pane.exitCode);
         }
@@ -430,6 +385,7 @@ export class RecordedSession {
     } catch (error) {
       checkError = error instanceof Error ? error : new Error(String(error));
     } finally {
+      await this.naturalEnd;
       await this.control.close();
       deadline.removeEventListener("abort", interrupt);
     }
@@ -468,7 +424,7 @@ export class RecordedSession {
           }
         : undefined;
 
-      await this.finish({ ...result, snapshotError });
+      await this.finish(snapshotError ? { ...result, snapshotError } : result);
     } catch (error) {
       this.fault(error);
       throw error;

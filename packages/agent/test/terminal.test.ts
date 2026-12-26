@@ -8,6 +8,7 @@ import {
   AppError,
   errorReply,
   limits,
+  terminalNoticeBodyBytes,
   type AgentEvent,
   type Reply,
   type RpcParams,
@@ -29,6 +30,7 @@ import type { Creation, ReplyObserver } from "../src/terminal/recorder.js";
 import { testConfig } from "./support/config.js";
 import { delayRecorderOutput, type DelayedRecorderEnd } from "./support/recorder-output.js";
 import { controlProcessPid, observeControlProcess } from "./support/control-process.js";
+import { renderTerminalCells } from "../../terminal-recorder/test/support/screen.js";
 import {
   terminalDirectory,
   removeTerminalDirectory,
@@ -602,9 +604,7 @@ test.each(["create", "recover"] as const)(
         // Windows retires this recording before waiting for its pending creation confirmation.
         await expect.poll(() => cancellationAcknowledged, pollOptions).toBe(true);
 
-        await expect(
-          original({ type: "snapshot", sessionId, options: {}, historyGap: false }),
-        ).rejects.toMatchObject({
+        await expect(original({ type: "snapshot", sessionId, options: {} })).rejects.toMatchObject({
           code: "recording_unavailable",
           message: "Terminal recording is unavailable",
         });
@@ -612,9 +612,9 @@ test.each(["create", "recover"] as const)(
         expect(recorder.pid).toBe(recorderPid);
         expect(() => process.kill(recorderPid, 0)).not.toThrow();
       } else {
-        await expect(
-          original({ type: "snapshot", sessionId, options: {}, historyGap: false }),
-        ).resolves.toMatchObject({ cols: expect.any(Number), rows: expect.any(Number) });
+        await expect(original({ type: "snapshot", sessionId, options: {} })).resolves.toMatchObject(
+          { cols: expect.any(Number), rows: expect.any(Number) },
+        );
       }
 
       expect(closed).toBe(false);
@@ -713,7 +713,6 @@ test("real recorder captures Shell output, restores history and pastes while nat
     type: "attach",
     sessionId: session.id,
     attachmentId: "first",
-    historyGap: false,
     history: "retained",
   });
 
@@ -770,7 +769,6 @@ test("real recorder captures Shell output, restores history and pastes while nat
     type: "attach",
     sessionId: session.id,
     attachmentId: "second",
-    historyGap: false,
     history: "retained",
   });
 
@@ -815,10 +813,6 @@ test.skipIf(process.platform === "win32")(
       .toBe(true);
 
     expect(await pane()).toBe(before);
-
-    expect(agent.sessions.list().sessions.find((item) => item.id === session.id)!.historyGap).toBe(
-      true,
-    );
 
     await agent.close();
     expect(agent.sessions.list().sessions).toEqual([]);
@@ -884,6 +878,7 @@ test("workspace removal and terminal creation cannot both succeed", async () => 
 
 test("recorder death exits the old control client and recovery restores input and output", async () => {
   let output = "";
+  let restoredSize: Pick<CreateTerminal, "cols" | "rows"> | undefined;
   let ready = false;
   let consumed = 0;
 
@@ -892,6 +887,10 @@ test("recorder death exits the old control client and recovery restores input an
       frame: (message) => {
         if (message.type !== "frame" && message.type !== "bytes") {
           return;
+        }
+
+        if (message.type === "frame" && message.frame.type === "restore.begin") {
+          restoredSize = message.frame;
         }
 
         if (message.type === "frame" && message.frame.type === "ready") {
@@ -932,13 +931,12 @@ test("recorder death exits the old control client and recovery restores input an
       "#{pane_id} #{window_id} #{pane_pid} #{pane_width} #{pane_height}",
     ]);
 
-  await tmux(identity.socket, [
-    "send-keys",
-    "-l",
+  const pendingCommand =
     process.platform === "win32"
       ? "[System.IO.File]::WriteAllText('recovered.txt', 'RECOVERED')"
-      : "printf '%s' RECOVERED > recovered.txt",
-  ]);
+      : "printf '%s' RECOVERED > recovered.txt";
+
+  await tmux(identity.socket, ["send-keys", "-l", pendingCommand]);
 
   await tmux(identity.socket, [
     "set-buffer",
@@ -988,7 +986,6 @@ test("recorder death exits the old control client and recovery restores input an
 
   expect(agent.sessions.list().sessions.find((item) => item.id === session.id)!).toMatchObject({
     webStatus: "available",
-    historyGap: true,
   });
 
   expect(await pane()).toBe(before);
@@ -1002,12 +999,12 @@ test("recorder death exits the old control client and recovery restores input an
     type: "attach",
     sessionId: session.id,
     attachmentId: "recovered",
-    historyGap: true,
     history: "retained",
   });
 
   await expect.poll(() => ready, pollOptions).toBe(true);
-  expect(output.replaceAll("\x1b[0m", "").replaceAll("\r\n", "")).toContain("recovered.txt");
+  assert.isDefined(restoredSize);
+  expect(await renderTerminalCells(output, restoredSize)).toContain(pendingCommand);
 
   agent.sessions.recorder.send({
     type: "input",
@@ -1103,9 +1100,8 @@ test.skipIf(process.platform === "win32")(
       {
         id: stalled.id,
         webReason: "tmux exit check timed out while closing the recording",
-        historyGap: true,
       },
-      { id: live.id, webReason: "Terminal recorder exited with code 0", historyGap: true },
+      { id: live.id, webReason: "Terminal recorder exited with code 0" },
     ]);
   },
   15_000,
@@ -1382,12 +1378,7 @@ test.skipIf(process.platform === "win32")(
         )
         .toBe("running");
 
-      expect(agent.sessions.list().sessions.find((item) => item.id === id)?.webStatus).toBe(
-        "unavailable",
-      );
-
       Object.assign(limits, interactionTimeoutOverrides.recovery);
-      agent.sessions.recover({ workspaceId: workspace.id, sessionId: id });
 
       await expect
         .poll(
@@ -1781,7 +1772,6 @@ test.skipIf(process.platform === "win32")(
 
     expect(agent.sessions.list().sessions.find((item) => item.id === session.id)!).toMatchObject({
       webStatus: "unavailable",
-      historyGap: true,
     });
 
     expect(await pane()).toBe(before);
@@ -1809,7 +1799,6 @@ test.skipIf(process.platform === "win32")(
       type: "attach",
       sessionId: session.id,
       attachmentId: "after-kill",
-      historyGap: true,
       history: "retained",
     });
 
@@ -1904,7 +1893,9 @@ test("long OSC reports are bounded before Agent control delivery without losing 
       nodeCommand("process.stdout.write(require('node:fs').readFileSync(process.argv[1]))", [path]),
     );
 
-    await expect.poll(() => observedSizes, pollOptions).toEqual([2048, "after budget".length]);
+    await expect
+      .poll(() => observedSizes, pollOptions)
+      .toEqual([terminalNoticeBodyBytes, "after budget".length]);
     expect(logged).not.toHaveBeenCalled();
 
     await expect
@@ -1915,7 +1906,7 @@ test("long OSC reports are bounded before Agent control delivery without losing 
           workspaceId: workspace.id,
           sessionId: session.id,
           name: "Budget source",
-          notice: { title: "", body: "x".repeat(2048) },
+          notice: { title: "", body: "x".repeat(terminalNoticeBodyBytes) },
         },
         {
           type: "terminal.notice",
@@ -1993,7 +1984,6 @@ test("unattached terminal reports retain real source identity and survive an ove
         workspaceId: workspace.id,
         sessionId: session.id,
         name: "Actual source",
-        // xterm removes U+FEFF before the notice reaches the limiter.
         notice: { title: "", body: "first" },
       },
       {
@@ -2001,7 +1991,7 @@ test("unattached terminal reports retain real source identity and survive an ove
         workspaceId: workspace.id,
         sessionId: session.id,
         name: "Actual source",
-        notice: { title: "", body: "x".repeat(2048) },
+        notice: { title: "", body: "x".repeat(terminalNoticeBodyBytes) },
       },
       {
         type: "terminal.notice",
@@ -2200,7 +2190,6 @@ test("program records keep small summaries, recover unknown and drain output bef
       sessionId,
       attachmentId,
       history: "retained",
-      historyGap: true,
     });
   }
 
@@ -2471,7 +2460,6 @@ test.skipIf(process.platform === "win32")(
         sessionId: session.id,
         attachmentId,
         history: "retained",
-        historyGap: false,
       });
     }
 

@@ -13,6 +13,7 @@ import {
   sessionFiles,
   shellWords,
   terminalIdentityEnvironment,
+  tmux,
   tmuxBinary,
   tmuxEnvironment,
   tmuxSession,
@@ -45,18 +46,13 @@ interface Pending {
   // Runs before later pane events. A failed check or capture-group member faults Control;
   // its block stays pending until dispose rejects it too.
   consumeReply?: (lines: string[]) => void;
-}
-
-interface CapturedScreen {
-  cols: number;
-  rows: number;
-  data: string;
+  capture?: boolean;
 }
 
 interface ControlEvents {
   output: (data: Buffer) => void;
   resize: (cols: number, rows: number) => void;
-  restore: (screen: CapturedScreen) => void;
+  report: (code: number, body: string) => void;
   dead: (code: number | null) => void;
   fault: (error: Error) => void;
 }
@@ -103,20 +99,8 @@ export class Control {
   private startup: "checking" | "subscribed" | "query-replied" | "ready" = "checking";
   private startupWriteError?: ControlDisconnected;
   private initialDeath?: number | null;
-  // Pane events before the capture reply are already in the captured screen; later ones must
-  // reach the model.
-  private captured: boolean;
   identity?: TerminalIdentity;
-  paused = false;
   private stdout?: Readable;
-  private resumed = new Set<() => void>();
-  private deadlines = new Set<{
-    run: () => void;
-    remaining: number;
-    started: number;
-    timer?: NodeJS.Timeout;
-  }>();
-
   private abort = new AbortController();
   private get disposed(): boolean {
     return this.abort.signal.aborted;
@@ -131,75 +115,16 @@ export class Control {
   }
 
   schedule = (run: () => void) => {
-    const deadline = {
-      run,
-      remaining: this.timeout,
-      started: Date.now(),
-      timer: undefined as NodeJS.Timeout | undefined,
-    };
+    const timer = setTimeout(run, this.timeout);
 
-    const cancel = () => {
-      clearTimeout(deadline.timer);
-      this.deadlines.delete(deadline);
-    };
-
-    const fire = () => {
-      cancel();
-      run();
-    };
-
-    deadline.run = fire;
-    this.deadlines.add(deadline);
-    if (!this.paused) {
-      deadline.timer = setTimeout(fire, deadline.remaining);
-    }
-
-    return cancel;
+    return () => clearTimeout(timer);
   };
-
-  setPaused(paused: boolean) {
-    if (this.paused === paused || this.disposed) {
-      return;
-    }
-
-    this.paused = paused;
-    for (const deadline of this.deadlines) {
-      if (paused) {
-        clearTimeout(deadline.timer);
-        deadline.remaining = Math.max(0, deadline.remaining - (Date.now() - deadline.started));
-      } else {
-        deadline.started = Date.now();
-        deadline.timer = setTimeout(deadline.run, deadline.remaining);
-      }
-    }
-
-    if (paused) {
-      this.stdout?.pause();
-    } else {
-      this.stdout?.resume();
-      for (const resume of this.resumed) {
-        resume();
-      }
-
-      this.resumed.clear();
-    }
-  }
-
-  waitReadable() {
-    if (!this.paused || this.disposed) {
-      return Promise.resolve();
-    }
-
-    return new Promise<void>((resolve) => this.resumed.add(resolve));
-  }
 
   constructor(
     private options: TerminalSource,
     private events: ControlEvents,
     private timeout: number,
-  ) {
-    this.captured = options.type === "create";
-  }
+  ) {}
 
   start(): Promise<TerminalIdentity> {
     return (this.starting ??= this.completeStartup());
@@ -463,70 +388,75 @@ export class Control {
     });
   }
 
-  async capture(): Promise<void> {
-    if (this.disposed) {
-      throw new AppError("recording_unavailable", "Recording interrupted");
+  async capture(
+    historyLines: number,
+    consume: (lines: string[]) => void,
+    finalDeadline?: AbortSignal,
+  ): Promise<void> {
+    if (!this.identity || this.startup !== "ready") {
+      throw new AppError("busy", "Terminal startup is incomplete");
     }
 
-    const pane = this.identity!.paneId;
-    let fields: number[] = [];
+    const command = [
+      "capture-pane",
+      "-K",
+      String(historyLines),
+      "-L",
+      String(limits.terminalReplayBytes),
+      "-t",
+      this.identity.paneId,
+    ];
+    let failure: unknown;
 
-    const state = this.expect((format) => {
-      const values = format[0]?.split(" ").map(Number);
+    try {
+      this.signal.throwIfAborted();
 
-      if (!values || values.length !== 7 || values.some((value) => !Number.isSafeInteger(value))) {
-        throw new AppError("io_error", "Could not read the existing terminal screen");
+      const result = this.expect(
+        (lines) => {
+          // Projection and subscription share the exact output boundary. A reader
+          // hitting its own limit must not fault other observers.
+          try {
+            consume(lines);
+          } catch (error) {
+            failure = error;
+          }
+        },
+        { capture: true },
+      );
+
+      this.stdin!.write(command.join(" ") + "\n");
+      await result;
+    } catch (error) {
+      if (!finalDeadline || !this.disposed) {
+        throw error;
       }
 
-      fields = values;
-    });
-
-    const screen = this.expect((lines) => {
-      const [cols, rows, alternate, cursorX, cursorY, cursorVisible, applicationCursor] = fields;
-      const resetTerminal = "\x1bc";
-      const restoreBuffer = alternate ? "\x1b[?1049h" : "";
-      const disableWrapping = "\x1b[?7l";
-
-      // Position each row directly, including the last row, so recovery cannot scroll it away.
-      const restoreRows = lines
-        .slice(0, rows)
-        .map((line, index) => `\x1b[${index + 1};1H${line}\x1b[0m`)
-        .join("");
-
-      const enableWrapping = "\x1b[?7h";
-      const restoreCursor = `\x1b[${cursorY! + 1};${cursorX! + 1}H`;
-      const restoreCursorVisibility = `\x1b[?25${cursorVisible ? "h" : "l"}`;
-      const restoreCursorKeys = `\x1b[?1${applicationCursor ? "h" : "l"}`;
-
-      // Restore before readLines delivers notifications following this reply in the same chunk.
-      this.events.restore({
-        cols: cols!,
-        rows: rows!,
-        data:
-          resetTerminal +
-          restoreBuffer +
-          disableWrapping +
-          restoreRows +
-          enableWrapping +
-          restoreCursor +
-          restoreCursorVisibility +
-          restoreCursorKeys,
+      // A confirmed dead pane is immutable. Its control connection can fail
+      // just after the exit message, while tmux still owns the final screen.
+      const output = await tmux(this.identity.socket, ["-C", ...command], {
+        deadline: finalDeadline,
+        outputLimit: limits.terminalReplayBytes,
       });
 
-      this.captured = true;
-    });
+      const lines = output.split("\n");
+      const end = lines.findIndex((line) => line.startsWith("%end "));
 
-    const completed = Promise.all([state, screen]);
+      if (!lines[0]?.startsWith("%begin ") || end < 0) {
+        throw new AppError("io_error", "Incomplete final terminal snapshot");
+      }
 
-    this.stdin!.write(
-      `display-message -p -t ${pane} '#{pane_width} #{pane_height} #{alternate_on} #{cursor_x} #{cursor_y} #{cursor_flag} #{keypad_cursor_flag}' ; ` +
-        `capture-pane -p -e -t ${pane}\n`,
-    );
+      consume(lines.slice(1, end));
+    }
 
-    await completed;
+    if (failure) {
+      throw failure;
+    }
   }
 
-  private expect(consumeReply?: (lines: string[]) => void): Promise<string[]> {
+  private expect(
+    consumeReply?: (lines: string[]) => void,
+    options?: { capture: true },
+  ): Promise<string[]> {
     return new Promise<string[]>((resolve, reject) => {
       const cancel = this.schedule(() =>
         this.fail(new AppError("timeout", "tmux control command timed out")),
@@ -537,6 +467,7 @@ export class Control {
         reject,
         cancel,
         consumeReply,
+        capture: options?.capture,
       });
     });
   }
@@ -582,7 +513,7 @@ export class Control {
   }
 
   get paneForExitCheck(): string | undefined {
-    if (this.startup !== "ready" || !this.captured || this.disposed) {
+    if (this.startup !== "ready" || this.disposed) {
       return;
     }
 
@@ -644,7 +575,7 @@ export class Control {
         }
       } else {
         block.bytes += line.length;
-        if (block.bytes > limits.controlMessageBytes) {
+        if (!block.pending.capture && block.bytes > limits.controlMessageBytes) {
           throw new AppError("limit_exceeded", "tmux command result exceeds the size limit");
         }
 
@@ -683,9 +614,7 @@ export class Control {
 
       const data = decodeOutput(line.subarray(output[0].length));
 
-      if (this.captured) {
-        this.events.output(data);
-      }
+      this.events.output(data);
 
       return;
     }
@@ -705,14 +634,16 @@ export class Control {
         throw new Error("Managed terminal layout changed");
       }
 
-      if (this.captured) {
-        this.events.resize(Number(layout.cols), Number(layout.rows));
-      }
+      this.events.resize(Number(layout.cols), Number(layout.rows));
 
       return;
     }
 
-    if (text.startsWith("%subscription-changed life ")) {
+    const report = /^%pane-report (\d+) (.*)$/u.exec(text);
+
+    if (report) {
+      this.events.report(Number(report[1]), report[2]!);
+    } else if (text.startsWith("%subscription-changed life ")) {
       this.reportPaneExit(this.readSubscribedPaneLife(text));
     } else if (/^%exit(?: |$)/.test(text)) {
       throw new ControlDisconnected(`Terminal recording interrupted: ${text}`);
@@ -745,11 +676,6 @@ export class Control {
 
     this.abort.abort(error);
     this.stdout?.resume();
-    for (const resume of this.resumed) {
-      resume();
-    }
-
-    this.resumed.clear();
     if (this.block) {
       this.block.pending.cancel();
       this.block.pending.reject(error);

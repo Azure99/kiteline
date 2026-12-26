@@ -1,0 +1,38 @@
+--- a/grid.c
++++ b/grid.c
+@@ -863,8 +863,8 @@
+ grid_string_cells_add_code(char *buf, size_t len, u_int n, int *s, int *newc,
+     int *oldc, size_t nnewc, size_t noldc, int flags)
+ {
+-	u_int	i;
+-	char	tmp[64];
++	u_int	i, value;
++	char	tmp[64], *end = tmp;
+ 	int	reset = (n != 0 && s[0] == 0);
+ 
+ 	if (nnewc == 0)
+@@ -880,14 +880,18 @@
+ 		strlcat(buf, "\\033[", len);
+ 	else
+ 		strlcat(buf, "\033[", len);
++	/* Every colour component is in [0,255]. */
+ 	for (i = 0; i < nnewc; i++) {
+-		if (i + 1 < nnewc)
+-			xsnprintf(tmp, sizeof tmp, "%d;", newc[i]);
+-		else
+-			xsnprintf(tmp, sizeof tmp, "%d", newc[i]);
+-		strlcat(buf, tmp, len);
++		value = newc[i];
++		if (value >= 100)
++			*end++ = '0' + value / 100;
++		if (value >= 10)
++			*end++ = '0' + value / 10 % 10;
++		*end++ = '0' + value % 10;
++		*end++ = i + 1 < nnewc ? ';' : 'm';
+ 	}
+-	strlcat(buf, "m", len);
++	*end = 0;
++	strlcat(buf, tmp, len);
+ }
+ 
+ static int

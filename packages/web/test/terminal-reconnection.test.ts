@@ -87,6 +87,10 @@ function fixture(): {
 
 const recoverableFailures: { name: string; state: DisplayState }[] = [
   { name: "transport close", state: { status: "error", notice: "connectionLost" } },
+  {
+    name: "recorder interruption",
+    state: { status: "error", error: new ApiError("recording_unavailable", "inactive") },
+  },
   { name: "offline reply", state: { status: "error", error: new ApiError("offline", "offline") } },
 ];
 
@@ -166,7 +170,6 @@ test.each([
   "not_found",
   "unauthenticated",
   "forbidden",
-  "recording_unavailable",
   "limit_exceeded",
   "timeout",
   "busy",

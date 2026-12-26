@@ -143,11 +143,11 @@ Input is available after the session's display and history are restored. If a pr
 
 - "Connection closed": a visible terminal retries once when the device is online and the page has received a new message; click "Reconnect" if it fails. While waiting or after a failed attempt, the last screen remains read-only and can still be scrolled, selected and copied. It is replaced once the new display is fully restored. A display that falls behind output for too long also disconnects on its own and tries restoring only the current screen; the session and other displays are unaffected.
 - "The session no longer exists": the device can no longer find that session. The display keeps the last screen read-only and cannot reconnect; use "Close display" to close it.
-- Recording unavailable: click "Recover terminal". It rebuilds recording for the same program without restarting it; previous web history is no longer retained.
+- The device restores unavailable recording automatically. The page reconnects once recording resumes. The program keeps running and you can recover history still in device scrollback. You may miss notifications and program status changes during the interruption.
 - History restoration exceeds capacity or times out: click "Retry with less history" to restore only the current screen; history on the device is unchanged.
 - Connected but the display is garbled: use "Redraw program" in the terminal area menu. It briefly resizes the program to trigger a redraw, which can change other clients' displays and selections. If that does not help, use "Close display" and reopen it.
 
-A history gap means some output during a recorder failure was not captured in web history. Ended sessions are read-only and show their exit code.
+You may see "Older history was reduced" when restoring only the current screen or reaching the [size limit](reference.en.md#terminal). Device scrollback stays intact. Ended sessions are read-only and show their exit code.
 
 "End session" in the session menu asks once, then ends the session and every program in it.
 

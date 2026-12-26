@@ -1,3 +1,4 @@
+import * as terminalNode from "@kiteline/shared/terminal/node";
 import { EventEmitter } from "node:events";
 import { writeFile } from "node:fs/promises";
 import { PassThrough, Writable } from "node:stream";
@@ -12,7 +13,6 @@ import {
 } from "@kiteline/shared/protocol/ipc";
 import { sessionFiles, writePendingTerminalConfig } from "@kiteline/shared/terminal/node";
 import { Control } from "../src/control.js";
-import { modelLimits } from "../src/model.js";
 import { RecordedSession } from "../src/session.js";
 import { removeTerminalDirectory, terminalDirectory } from "./support/terminal.js";
 
@@ -169,7 +169,7 @@ async function fixture(chunks: Transcript): Promise<Control> {
 
   const control: Control = new Control(
     options,
-    { output: () => {}, resize: () => {}, restore: () => {}, dead: () => {}, fault: () => {} },
+    { output: () => {}, resize: () => {}, report: () => {}, dead: () => {}, fault: () => {} },
     3000,
   );
 
@@ -271,9 +271,10 @@ test.each([
 ])(
   "creation delivers one natural exit with the last screen: $scenario",
   async ({ reply, afterStart }: { reply: ReplayReply; afterStart?: string }): Promise<void> => {
-    const { session, stdout, outcomes }: SessionReplay = await prepareSession([
+    const { session, outcomes }: SessionReplay = await prepareSession([
       ...startupChecks,
       reply,
+      ...(afterStart ? [({ stdout }: ReplayConnection) => stdout.write(afterStart)] : []),
     ]);
 
     if (process.platform === "win32") {
@@ -283,24 +284,33 @@ test.each([
       await writeFile(sessionFiles(dirname(session.options.socket)).paneExit, status);
     }
 
-    const startAndCheckIdentity = async (): Promise<void> => {
-      await expect(session.start()).resolves.toMatchObject({ paneId: "%0", windowId: "@0" });
-    };
+    const lastScreen = [
+      "%begin 1 5 0",
+      "screen 80 24 4 0 1 0 0 0",
+      "region 0 23 0",
+      "saved 0 0 0 1",
+      "saved-style ",
+      "style ",
+      "S-LAST",
+      ...Array<string>(23).fill("S-"),
+      "%end 1 5 0",
+      "%exit",
+    ];
+
+    const retained = vi.spyOn(terminalNode, "tmux").mockResolvedValue(lastScreen.join("\n"));
 
     try {
-      if (afterStart) {
-        // Hold the model queue until the disconnect has reached the running session.
-        await session.model.ordered(async (): Promise<void> => {
-          await startAndCheckIdentity();
-          expect(outcomes).toHaveLength(0);
-          expect(session.control.signal.aborted).toBe(false);
-          stdout.write(afterStart);
-          expect(session.control.signal.aborted).toBe(true);
-        });
-      } else {
-        await startAndCheckIdentity();
-      }
+      const starting = session.start();
+
+      await expect(starting).resolves.toMatchObject({ paneId: "%0", windowId: "@0" });
+
+      expect(retained).toHaveBeenCalledExactlyOnceWith(
+        session.options.socket,
+        expect.arrayContaining(["-C", "capture-pane", "-t", "%0"]),
+        expect.any(Object),
+      );
     } finally {
+      retained.mockRestore();
       await session.close();
     }
 
@@ -415,24 +425,6 @@ test("an incomplete final reply cannot confirm creation on stream closure", asyn
   ]);
 
   await expect(control.start()).rejects.toThrow("tmux control connection closed");
-});
-
-test("a completed reply does not excuse a failure in the recording model", async (): Promise<void> => {
-  const { session, outcomes }: SessionReplay = await prepareSession([
-    ...startupChecks,
-    ({ stdout }: ReplayConnection): void => {
-      stdout.write(runningReply);
-      session.model.output(Buffer.alloc(modelLimits.terminalModelPendingBytes + 1));
-    },
-  ]);
-
-  try {
-    await expect(session.start()).rejects.toMatchObject({ code: "limit_exceeded" });
-  } finally {
-    await session.close();
-  }
-
-  expect(outcomes).toMatchObject([{ type: "fault", error: { code: "recording_unavailable" } }]);
 });
 
 test("a late live reply confirms creation and the first write error explains the fault", async (): Promise<void> => {

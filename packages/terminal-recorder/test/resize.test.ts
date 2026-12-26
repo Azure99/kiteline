@@ -1,4 +1,4 @@
-import { onTestFinished, expect, test, vi } from "vitest";
+import { onTestFinished, expect, test } from "vitest";
 import { tmux } from "@kiteline/shared/terminal/node";
 import { RecordedSession } from "../src/session.js";
 import {
@@ -65,7 +65,7 @@ test("redraw keeps preceding Web and actual tmux sizes while the model parses ou
 
 // This fixture requires stty raw -echo and a POSIX sleep process as its receiver.
 test.skipIf(process.platform === "win32")(
-  "Web resize merging respects RPC boundaries and an ordered expiry retains its capacity",
+  "Web resize merging respects RPC boundaries and a queued expiry releases its capacity",
   async () => {
     const directory = await terminalDirectory();
     const socket = directory + "/tmux.sock";
@@ -103,20 +103,8 @@ test.skipIf(process.platform === "win32")(
     const size = async () =>
       (await tmux(socket, ["display-message", "-p", "#{pane_width} #{pane_height}"])).trim();
 
-    let release!: () => void;
-
-    const blocked = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-
-    let ordered: ReturnType<typeof vi.spyOn> | undefined = undefined;
-    let barrier: Promise<void> | undefined = undefined;
-
     onTestFinished(async () => {
-      release();
-      await barrier;
-      ordered?.mockRestore();
-      session.control.setPaused(false);
+      session.control["stdout"]!.resume();
       await session.end();
       await session.close();
       await stopServer();
@@ -124,8 +112,7 @@ test.skipIf(process.platform === "win32")(
     }, 30000);
 
     await session.start();
-    await session.attach("web", "screen", false);
-    session.control.setPaused(true);
+    await session.attach("web", "screen");
     session.input.resize("web", 110, 6);
     session.input.resize("web", 120, 7);
 
@@ -137,14 +124,13 @@ test.skipIf(process.platform === "win32")(
         deadline: Date.now() + 2000,
       })
       .then((result) => {
-        expect([session.model.terminal.cols, session.model.terminal.rows]).toEqual([130, 8]);
+        expect([session.model.cols, session.model.rows]).toEqual([130, 8]);
 
         return result;
       });
 
     session.input.resize("web", 140, 9);
     session.input.resize("web", 150, 10);
-    session.control.setPaused(false);
     expect(await rpc).toEqual({ cols: 130, rows: 8 });
 
     const last = await session.input.operation({
@@ -163,8 +149,8 @@ test.skipIf(process.platform === "win32")(
 
     expect(await size()).toBe("150 10");
 
-    barrier = session.model.ordered(() => blocked);
-    ordered = vi.spyOn(session.model, "ordered");
+    session.control["stdout"]!.pause();
+    session.input.resize("reader", 150, 10);
 
     const expired = expect(
       session.input.operation({
@@ -175,8 +161,6 @@ test.skipIf(process.platform === "win32")(
       }),
     ).rejects.toMatchObject({ code: "timeout", outcome: "failed" });
 
-    await expect.poll(() => ordered!.mock.calls.length, { timeout: 1000 }).toBeGreaterThan(0);
-    ordered.mockRestore();
     await expired;
 
     const fullInput = () =>
@@ -186,8 +170,7 @@ test.skipIf(process.platform === "win32")(
         deadline: Date.now() + 2000,
       });
 
-    await expect(fullInput()).rejects.toMatchObject({ code: "limit_exceeded" });
-    release();
+    session.control["stdout"]!.resume();
 
     await session.input.operation({
       type: "session.send",

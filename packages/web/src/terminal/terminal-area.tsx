@@ -156,7 +156,6 @@ export function TerminalArea({
   const groups = remote.valid ? retainSessions(layout, retainedIds).groups : layout.groups;
   const shownGroup = groups.find((item) => item.id === group?.id);
   const members = shownGroup ? groupMembers(shownGroup) : [];
-  // Displays use the same list as the picker's "Ended" mark; it never reconnects them.
   const missing = new Set(remote.valid ? [...opened].filter((id) => !find(id)) : []);
   const targetKnown = !!routeSession && (!!find(routeSession) || opened.has(routeSession));
   const targetPending = !!routeSession && (!targetKnown || selected !== routeSession);
@@ -884,6 +883,7 @@ export function TerminalArea({
             workspaceId={workspace.id}
             workspacePath={workspace.path}
             name={name}
+            session={find}
             groups={groups}
             current={targetPending ? undefined : group?.id}
             opened={opened}

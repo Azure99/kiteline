@@ -1,3 +1,8 @@
 paste.patch
 flow-control.patch
 program-status-query.patch
+cell-memory.patch
+reflow-wide.patch
+reset-history.patch
+capture.patch
+sgr.patch

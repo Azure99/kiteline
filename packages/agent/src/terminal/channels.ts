@@ -59,7 +59,6 @@ class WebBackend {
         sessionId,
         attachmentId: id,
         history: this.history,
-        historyGap: target.historyGap,
       })
       .catch(this.actions.fail);
   }

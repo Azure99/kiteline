@@ -30,7 +30,7 @@ flowchart LR
 - **工作台**：server 提供的单页应用。浏览器只与 server 同源通信，从不直接连接设备。
 - **远程 CLI**（`kiteline`）：用选定设备的操作凭据经 server 访问设备。短命令走设备 RPC，交互接续走[终端数据通道](terminal.md#远程交互附着)，与工作台共用结果解释，与 agent 共用网络传输。使用方法见[远程 CLI](../guide/cli.md)。
 - **agent**（`kiteline-agent run`）：每台设备一个 Node 进程，以项目用户身份运行。agent 主动连接 server：一条控制 WebSocket 承载 RPC 和事件，每次文件读写、终端附着和开发服务请求另开一条数据 WebSocket。agent 不监听 TCP 端口；同一用户的本机命令行通过[本机 IPC](protocol.md#本机-ipc) 访问它。
-- **recorder**（`terminal-recorder`）：agent 在第一次需要时启动的 Node 子进程，每个 agent 最多一个，通过 stdin 和 stdout 与 agent 通信。它为每个终端会话运行一个 tmux control 客户端，把输出写入 `@xterm/headless` 屏幕模型，浏览器附着时从这个模型恢复画面。
+- **recorder**（`terminal-recorder`）：agent 在第一次需要时启动的 Node 子进程，每个 agent 最多一个，通过 stdin 和 stdout 与 agent 通信。它为每个终端会话运行一个 tmux control 客户端，转发输出并按需从 tmux 取屏。
 - **tmux server**：每个终端会话一个私有 tmux server，socket 为 `<运行目录>/<sessionId>/tmux.sock`，会话名固定为 `kiteline`（`packages/shared/src/terminal/node.ts` 的 `tmuxSession`）。终端程序运行在其中，浏览器断开或 recorder 退出都不会结束它。Windows 上 tmux 运行在随包的私有 MSYS2 环境中，见[平台实现](platforms.md#windows)。
 - **文件 helper**：Linux 和 macOS 上，不覆盖目标的改名由一次性进程 `rename-noreplace` 完成；macOS 另用 `entry-name` 查询目录项在磁盘上的实际名称。Windows 不使用 helper，同类能力由 agent 进程加载的原生 addon（`native/windows/`）提供。
 
@@ -59,7 +59,7 @@ flowchart LR
 | tmux socket 和配置                             | 运行目录 `<sessionId>/`                |                                                                                 |
 | 终端会话列表                                   | agent 内存                             | agent 重启后为空                                                                |
 | 终端中运行的程序                               | tmux server                            |                                                                                 |
-| 终端输出和屏幕模型                             | recorder 内存                          | 见[终端](terminal.md#输出记录与历史)                                            |
+| 终端屏幕和滚屏历史                             | 每会话的 tmux server                   | 见[终端](terminal.md#输出记录与历史)                                            |
 | 最近工作区、终端字号、语言、外观、系统通知开关 | 浏览器 `localStorage`                  | 按 origin（含端口）分别保存                                                     |
 | 文件字号                                       | 浏览器 `localStorage`                  | 见[文件字号](files.md#打开与编辑)                                               |
 | 当前设备、工作区、工具和打开的目标             | 页面 URL                               | 可刷新、收藏和前进后退                                                          |
@@ -101,7 +101,7 @@ server 不保存文件内容、diff、终端输出、定时任务的命令和输
 - **控制连接断开或被替换**：server 把该连接上进行中的 RPC 返回为结果未确认，关闭它的数据通道；agent 停止尚未启动的操作，让已开始的单项写入收尾，然后按 [WebSocket 连接](protocol.md#websocket-连接)中的规则重连。终端会话和定时任务继续。
 - **server 重启**：所有浏览器和 agent 连接断开，影响同上。登录会话保存在 SQLite 中，重启后仍然有效；设备版本和环境信息在 agent 重连后恢复。
 - **agent 停止**：正常停止会结束全部终端会话和正在运行的定时任务，见[启动与停止](agent-lifecycle.md#启动与停止)。异常退出后的终端清理和任务恢复分别见[资源与清理](terminal.md#资源与清理)及[持久化与恢复](scheduled-tasks.md#持久化与恢复)。
-- **recorder 退出**：终端程序继续在 tmux 中运行；浏览器附着收到 `recording_unavailable`，可以用“恢复终端”重新建立记录，见[恢复动作](terminal.md#恢复动作)。
+- **recorder 退出**。终端程序继续在 tmux 中运行。agent [自动恢复记录](terminal.md#记录故障后的恢复)，网页在恢复后重新附着。
 - **设备被删除**：server 删除设备记录，以关闭码 4003 关闭控制连接，agent 停止重连；设备上的终端会话继续运行。重新接入见[重新绑定](../guide/devices.md#重新绑定)。
 
 ## 技术选择

@@ -66,7 +66,6 @@ export interface Session {
   historyLines: number;
   state: "starting" | "running";
   webStatus: "available" | "recovering" | "unavailable";
-  historyGap: boolean;
   webReason?: string;
   programStatus?: import("./program-status.js").ProgramStatusSummary;
 }

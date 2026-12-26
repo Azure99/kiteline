@@ -138,14 +138,20 @@ export function tmuxEnvironment() {
 }
 
 export function terminalPreset(options: CreateTerminal) {
+  // tmux 3.4 evicts one tenth of a full history at once.
+  const historyLimit = Math.ceil(options.historyLines / 0.9);
+
   return [
     ...(process.platform === "win32" ? ["set -g default-shell /usr/bin/bash"] : []),
     "set -g status off",
+    "set -g scroll-on-clear off",
     "set -g window-size latest",
     "set -g default-terminal tmux-256color",
-    `set -g history-limit ${options.historyLines}`,
+    `set -g history-limit ${historyLimit}`,
     `set -g default-size ${options.cols}x${options.rows}`,
     "set -g remain-on-exit on",
+    // A nonempty exit banner scrolls the last program row out of view.
+    'set -g remain-on-exit-format ""',
     "set -g mouse on",
     "set -g allow-passthrough off",
     "set -g program-status on",
@@ -190,7 +196,7 @@ class TmuxClientInterrupted extends AppError {
 }
 
 type TmuxCommand =
-  | { deadline?: AbortSignal; input?: undefined }
+  | { deadline?: AbortSignal; input?: undefined; outputLimit?: number }
   | { deadline: AbortSignal; input: Uint8Array; cancelInput: AbortSignal };
 
 function waitForTmuxClient(
@@ -264,13 +270,16 @@ export async function tmux(
     });
   }
 
+  const outputLimit = options.input
+    ? limits.controlMessageBytes
+    : (options.outputLimit ?? limits.controlMessageBytes);
   const stdout: Buffer[] = [];
   const stderr = new BytePrefix(8192);
   let outputBytes = 0;
 
   child.stdout!.on("data", (data: Buffer) => {
     outputBytes += data.length;
-    if (outputBytes <= limits.controlMessageBytes) {
+    if (outputBytes <= outputLimit) {
       stdout.push(data);
     }
   });
@@ -312,7 +321,7 @@ export async function tmux(
     code = await waitForTmuxClient(child, options);
   }
 
-  if (outputBytes > limits.controlMessageBytes) {
+  if (outputBytes > outputLimit) {
     throw new AppError("limit_exceeded", "tmux output exceeds the size limit");
   }
 

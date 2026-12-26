@@ -231,14 +231,12 @@ async function main(): Promise<void> {
 
         switch (message.type) {
           case "snapshot":
-            result = await session.observe(() =>
-              session.model.observe(message.options, message.historyGap),
-            );
+            result = await session.observe(() => session.model.observe(message.options));
 
             break;
           case "wait":
             result = await session.observe(() =>
-              session.model.wait(message.options, message.historyGap, message.deadline),
+              session.model.wait(message.options, message.deadline),
             );
 
             break;
@@ -247,7 +245,7 @@ async function main(): Promise<void> {
             result = await session.input.operation(message);
             break;
           case "attach":
-            await session.attach(message.attachmentId, message.history, message.historyGap);
+            await session.attach(message.attachmentId, message.history);
             result = {};
             break;
           case "end":

@@ -20,7 +20,7 @@ import { serverFixture } from "../../server/test/fixture.js";
 import { terminalScreen } from "../../cli/test/support/terminal-screen.js";
 import { Agent } from "../src/agent.js";
 import { LocalServer, localRequest } from "../src/local.js";
-import { Model } from "../../terminal-recorder/src/model.js";
+import { startObservation } from "../../terminal-recorder/test/support/observation.js";
 import { testConfig } from "./support/config.js";
 import {
   terminalDirectory,
@@ -288,32 +288,22 @@ test("local terminal targets keep workspace and require explicit send/end sessio
 });
 
 test("contains reads the current terminal before later output can overwrite its match", async () => {
-  const model = new Model(
-    { cols: 40, rows: 3, historyLines: 0 },
-    {
-      fault: (error) => {
-        throw error;
-      },
-      backlogChanged() {},
-    },
-  );
+  const model = await startObservation({ cols: 40, rows: 3, historyLines: 0 });
 
-  cleanups.push(() => model.dispose());
-  model.output(Buffer.from("MATCH-中文\r\nprogress 0"));
-  expect((await model.observe({}, false)).screen[0]?.text).toBe("MATCH-中文");
+  await model.write(Buffer.from("MATCH-中文\r\nprogress 0"));
+  expect((await model.observe({})).screen[0]?.text).toBe("MATCH-中文");
 
   const root = await ipc(async (method, params) => {
     const reading =
       method === "sessions.snapshot"
-        ? model.observe(parseScreenOptions(params), false)
+        ? model.observe(parseScreenOptions(params))
         : model.wait(
             parseScreenWait(params),
-            false,
             Date.now() + parseTerminalTimeoutMs(params.timeoutMs),
           );
 
-    model.output(Buffer.from("\x1b[2;1Hprogress 1\x1b[2;1Hprogress 2"));
-    model.output(Buffer.from("\x1b[1;1HOVERWRITTEN\x1b[K"));
+    await model.write(Buffer.from("\x1b[2;1Hprogress 1\x1b[2;1Hprogress 2"));
+    await model.write(Buffer.from("\x1b[1;1HOVERWRITTEN\x1b[K"));
 
     return reading;
   });
@@ -341,7 +331,7 @@ test("contains reads the current terminal before later output can overwrite its 
   });
 
   expect(value.result.snapshot.screen[0].text).toBe("MATCH-中文");
-  expect((await model.observe({}, false)).screen[0]?.text).toBe("OVERWRITTEN");
+  expect((await model.observe({})).screen[0]?.text).toBe("OVERWRITTEN");
 });
 
 test("local contains accepts a long total budget without overflowing its initial request", async () => {

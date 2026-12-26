@@ -54,7 +54,7 @@ export type TerminalSource =
   | ({ type: "create" } & CreateTerminal)
   | ({ type: "recover" } & RecoverTerminal);
 export type TerminalEvent =
-  | { type: "output"; data: string }
+  | { type: "output"; data: Uint8Array }
   | { type: "resize"; cols: number; rows: number };
 export type BrowserTerminalInput =
   | { type: "paste"; text: string }
@@ -71,8 +71,8 @@ export type TerminalFrame =
       rows: number;
       historyLines: number;
       snapshotBytes: number;
+      encoding?: "gzip";
       historyLimited: boolean;
-      historyGap: boolean;
     }
   | { type: "resize"; cols: number; rows: number }
   | { type: "ready" }
@@ -88,14 +88,12 @@ export type RecorderRequest =
       id: string;
       sessionId: string;
       options: ScreenOptions;
-      historyGap: boolean;
     }
   | {
       type: "wait";
       id: string;
       sessionId: string;
       options: ScreenWait;
-      historyGap: boolean;
       deadline: number;
     }
   | ({ id: string } & TerminalSource)
@@ -106,7 +104,6 @@ export type RecorderRequest =
       id: string;
       sessionId: string;
       attachmentId: string;
-      historyGap: boolean;
       history: "retained" | "screen";
     }
   | { type: "input"; sessionId: string; attachmentId: string; dataBase64: string }

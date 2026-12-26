@@ -22,37 +22,20 @@ import {
   terminalCommand,
 } from "./support/terminal.js";
 import { JsonWriter, readLines } from "@kiteline/shared/protocol/stdio";
-import { Model } from "../src/model.js";
+import { startObservation } from "./support/observation.js";
 import { RecordedSession } from "../src/session.js";
 
-function model(cols = 500, rows = 200): Model {
-  const result = new Model(
-    { cols, rows, historyLines: 100 },
-    {
-      fault: (error) => {
-        throw error;
-      },
-      backlogChanged: () => {},
-    },
-  );
-
-  onTestFinished(() => result.dispose());
-
-  return result;
-}
-
 test("end projection keeps whole bottom rows under the complete UTF-8 result budget", async () => {
-  const terminal = model();
+  const terminal = await startObservation({ cols: 500, rows: 200 });
   const line = "\x1b[31m界\x1b[32mx".repeat(166);
 
-  terminal.output(Buffer.from((line + "\r\n").repeat(199) + "\x1b[34mLAST\x1b[0m"));
-  await terminal.ordered(() => {});
+  await terminal.write(Buffer.from((line + "\r\n").repeat(199) + "\x1b[34mLAST\x1b[0m"));
 
-  await expect(terminal.observe({ attrs: true }, false)).rejects.toMatchObject({
+  await expect(terminal.observe({ attrs: true })).rejects.toMatchObject({
     code: "limit_exceeded",
   });
 
-  const result = terminal.endResult({ exitCode: 0xffffffff, explicit: false, historyGap: true });
+  const result = await terminal.endResult({ exitCode: 0xffffffff, explicit: false });
 
   expect(result).toMatchObject({
     reason: "ended",
@@ -60,7 +43,6 @@ test("end projection keeps whole bottom rows under the complete UTF-8 result bud
     explicit: false,
     snapshot: {
       rows: 200,
-      historyGap: true,
     },
   });
 
@@ -88,7 +70,7 @@ test("end projection keeps whole bottom rows under the complete UTF-8 result bud
 });
 
 test("oversized non-row metadata preserves ended with a snapshot diagnostic", async () => {
-  const terminal = model(80, 24);
+  const terminal = await startObservation({ cols: 80, rows: 24 });
   const message = "界".repeat(682);
 
   for (let i = 0; i < 256; i++) {
@@ -103,7 +85,7 @@ test("oversized non-row metadata preserves ended with a snapshot diagnostic", as
     );
   }
 
-  const result = terminal.endResult({ exitCode: 7, explicit: false, historyGap: false });
+  const result = await terminal.endResult({ exitCode: 7, explicit: false });
 
   expect(result).toEqual({
     reason: "ended",
@@ -120,21 +102,19 @@ test("oversized non-row metadata preserves ended with a snapshot diagnostic", as
 });
 
 test("a final-screen diagnostic shares the complete result budget with styled rows", async () => {
-  const terminal = model();
+  const terminal = await startObservation({ cols: 500, rows: 200 });
   const line = "\x1b[31m界\x1b[32mx".repeat(166);
 
-  terminal.output(Buffer.from((line + "\r\n").repeat(199) + "LAST"));
-  await terminal.ordered(() => {});
+  await terminal.write(Buffer.from((line + "\r\n").repeat(199) + "LAST"));
 
   const snapshotError = {
     code: "recording_unavailable" as const,
     message: "Final screen may omit output written after recording stopped",
   };
 
-  const result = terminal.endResult({
+  const result = await terminal.endResult({
     exitCode: 7,
     explicit: false,
-    historyGap: false,
     snapshotError,
   });
 
@@ -145,12 +125,11 @@ test("a final-screen diagnostic shares the complete result budget with styled ro
 });
 
 test("end projection trims whole rows when status metadata pushes a screen over the message budget", async () => {
-  const terminal = model();
+  const terminal = await startObservation({ cols: 500, rows: 200 });
   const row = "\x1b[38;5;1mX\x1b[38;5;2mX".repeat(250) + "\r\n";
 
-  terminal.output(Buffer.from(row));
-  await terminal.ordered(() => {});
-  const sample = await terminal.observe({ attrs: true }, false);
+  await terminal.write(Buffer.from(row));
+  const sample = await terminal.observe({ attrs: true });
 
   if (!("screen" in sample)) {
     throw new Error("Expected the live sample screen");
@@ -168,13 +147,12 @@ test("end projection trims whole rows when status metadata pushes a screen over 
 
   expect(filledRows).toBeGreaterThan(1);
   expect(filledRows).toBeLessThan(sample.rows);
-  terminal.output(Buffer.from(row.repeat(filledRows - 1)));
-  await terminal.ordered(() => {});
+  await terminal.write(Buffer.from(row.repeat(filledRows - 1)));
   for (let i = 0; i < 64; i++) {
     terminal.programStatus.apply({ id: `child${i}`, state: "done", msg: "m".repeat(2048) }, 0);
   }
 
-  const live = await terminal.observe({ attrs: true }, false);
+  const live = await terminal.observe({ attrs: true });
 
   expect("screen" in live).toBe(true);
   if (!("screen" in live)) {
@@ -205,7 +183,7 @@ test("end projection trims whole rows when status metadata pushes a screen over 
     writer.send({ type: "reply", reply: { id: "live", outcome: "succeeded", result: live } }),
   ).toThrowError(expect.objectContaining({ code: "limit_exceeded" }));
 
-  const result = terminal.endResult({ exitCode: 37, explicit: false, historyGap: false });
+  const result = await terminal.endResult({ exitCode: 37, explicit: false });
 
   expect(result.snapshot?.programStatus).toHaveLength(64);
   expect(result.snapshot?.screenOmitted).toBeGreaterThan(0);
@@ -287,7 +265,10 @@ test("multiple full end events retain independent budgets and FIFO ordering", as
     );
 
     onTestFinished(() => session.close());
-    session.model.output(Buffer.from(("\x1b[31mx\x1b[32my".repeat(250) + "\r\n").repeat(200)));
+    const sample = await startObservation({ cols: 500, rows: 200 });
+
+    await sample.write(("\x1b[31mx\x1b[32my".repeat(250) + "\r\n").repeat(200));
+    vi.spyOn(session.model, "endResult").mockImplementation((result) => sample.endResult(result));
     await session.end();
     await session.close();
 
@@ -513,7 +494,6 @@ async function startRecorderWithLargeScreens(
               sessionId: program.sessionId,
               id: `recorded-${program.sessionId}-${snapshotSequence++}`,
               options: {},
-              historyGap: false,
             }),
           { timeout: readinessTimeoutMs },
         )
@@ -873,12 +853,11 @@ test.skipIf(process.platform === "win32")(
               type: "snapshot",
               id: "check-admission",
               sessionId,
-              historyGap: true,
               options: {},
             }),
           { timeout: readinessTimeoutMs },
         )
-        .toMatchObject({ reply: { outcome: "succeeded" } });
+        .toMatchObject({ reply: { outcome: "failed", error: { code: "busy" } } });
 
       const end: RecorderRequest = { type: "end", id: "end", sessionId };
 
@@ -1023,7 +1002,6 @@ test.each([
             sessionId: "other",
             id: `ready-other-${readySnapshotSequence++}`,
             options: {},
-            historyGap: false,
           });
 
           return JSON.stringify(snapshot);
@@ -1048,7 +1026,6 @@ test.each([
           sessionId: program.sessionId,
           id: `wait-${program.sessionId}-${waiter}`,
           options: { mode: "state", states: ["idle"], attrs: true },
-          historyGap: false,
           deadline: waitDeadline,
         }),
       ),
@@ -1063,7 +1040,6 @@ test.each([
             sessionId: program.sessionId,
             id: `registered-${program.sessionId}`,
             options: {},
-            historyGap: false,
           }),
         ).toMatchObject({ reply: { outcome: "succeeded", result: { reason: "full" } } });
       }),
@@ -1090,7 +1066,6 @@ test.each([
       sessionId: "other",
       id: "read-other",
       options: {},
-      historyGap: false,
     });
 
     const creating = request({ ...during, id: "create-during" });
@@ -1189,7 +1164,6 @@ test.each([
               sessionId: "other",
               id: `input-snapshot-${reads++}`,
               options: {},
-              historyGap: false,
             }),
           ),
         { timeout: 10000 },
@@ -1202,7 +1176,6 @@ test.each([
         sessionId: "other",
         id: "wait-other",
         options: { mode: "quiet", quietMs: 20 },
-        historyGap: false,
         deadline: Date.now() + 10000,
       }),
     ).toMatchObject({ reply: { outcome: "succeeded", result: { reason: "quiet" } } });

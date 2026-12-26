@@ -527,7 +527,6 @@ test.each([
       historyLines: defaultTerminalHistoryLines,
       state: "running",
       webStatus: "available",
-      historyGap: false,
     };
 
     await serveRpc(

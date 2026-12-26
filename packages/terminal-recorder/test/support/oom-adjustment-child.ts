@@ -34,7 +34,7 @@ const control = new Control(
   {
     output: (data) => (output += data.toString()),
     resize: () => {},
-    restore: () => {},
+    report: () => {},
     dead: finish,
     fault: () => {},
   },

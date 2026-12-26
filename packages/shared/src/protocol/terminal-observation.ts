@@ -51,7 +51,6 @@ export interface TerminalScreen {
   screen: ScreenLine[];
   screenOmitted?: number;
   tail?: { buffer: "normal"; omitted: number; lines: ScreenLine[] };
-  historyGap: boolean;
   synchronizedOutput: boolean;
   programStatus: ProgramStatusRecord[];
 }

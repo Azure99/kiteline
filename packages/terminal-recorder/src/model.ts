@@ -15,9 +15,7 @@ import type {
   ObservedProgramStatusRecord,
   TerminalEndedResult,
 } from "@kiteline/shared/protocol";
-import { StringDecoder } from "node:string_decoder";
 import headless from "@xterm/headless";
-import serialize from "@xterm/addon-serialize";
 import {
   AppError,
   asError,
@@ -26,37 +24,16 @@ import {
   ProgramStatusStore,
   parseProgramStatus,
 } from "@kiteline/shared/protocol";
-import {
-  atGround,
-  mouseEncodingVT,
-  adaptTerminalProfile,
-  terminalOptions,
-  initializeTerminalUnicode,
-} from "@kiteline/shared/terminal";
+import { terminalOptions, initializeTerminalUnicode } from "@kiteline/shared/terminal";
 import type { TerminalEvent } from "@kiteline/shared/protocol/ipc";
+import { decodeSnapshot, prepareReplay, type Snapshot } from "./capture.js";
+import type { Control } from "./control.js";
 import { limitTerminalNotice, terminalNotice } from "./notice.js";
 
 const { Terminal } = headless;
-const { SerializeAddon } = serialize;
 
-// SerializeAddon omits the window title, so a new display would lose it until the program
-// sends another one. Control characters cannot appear inside the replayed OSC 2.
-function titleVT(title: string) {
-  // eslint-disable-next-line no-control-regex
-  const text = title.replace(/[\x00-\x1f\x7f-\x9f]/g, "");
-
-  return text ? `\x1b]2;${text}\x07` : "";
-}
-
-export interface Snapshot {
-  data: Buffer;
-  cols: number;
-  rows: number;
-  historyLimited: boolean;
-  tail: TerminalEvent[];
-}
 export function eventCost(event: TerminalEvent) {
-  return event.type === "output" ? Buffer.byteLength(event.data) : 32;
+  return event.type === "output" ? event.data.length : 32;
 }
 
 interface ModelOptions {
@@ -66,14 +43,13 @@ interface ModelOptions {
 }
 
 interface ModelEvents {
-  fault: (error: Error) => void;
-  backlogChanged: () => void;
   notice?: (notice: TerminalNotice) => void;
   programStatus?: (summary: ProgramStatusSummary) => void;
 }
 
 export class Model {
-  readonly terminal: InstanceType<typeof Terminal>;
+  cols: number;
+  rows: number;
   readonly programStatus = new ProgramStatusStore();
   private epoch = randomUUID();
   private seq = 0;
@@ -81,189 +57,92 @@ export class Model {
   private discardedProgramEventSeq = 0;
   private inputSeq = 0;
   private observers = new AbortController();
-  private serializer = new SerializeAddon();
-  private decoder = new StringDecoder("utf8");
-  private queue: Promise<unknown> = Promise.resolve();
-  private pendingOutput?: { parts: string[]; bytes: number };
-  private pendingBytes = 0;
-  private checkpoint?: Omit<Snapshot, "tail">;
-  private title = "";
-  private tail: TerminalEvent[] = [];
-  private tailBytes = 0;
-  private snapshotError?: Error;
+  private statusListeners = new Set<() => void>();
+  private listeners = new Set<(event: TerminalEvent) => void>();
   private get stopped() {
     return this.observers.signal.aborted;
   }
 
-  private listeners = new Set<(event: TerminalEvent) => void>();
-  private waiting = new Set<() => void>();
   constructor(
-    options: ModelOptions,
+    private options: ModelOptions,
     private events: ModelEvents,
+    private control: Control,
   ) {
-    const { cols, rows, historyLines } = options;
+    this.cols = options.cols;
+    this.rows = options.rows;
+  }
 
-    this.terminal = new Terminal({ ...terminalOptions(historyLines), cols, rows });
-    initializeTerminalUnicode(this.terminal);
-    adaptTerminalProfile(this.terminal);
-    this.terminal.loadAddon(this.serializer);
-
-    this.terminal.onTitleChange((title) => {
-      this.title = title;
-    });
-
-    for (const code of [9, 777]) {
-      this.terminal.parser.registerOscHandler(code, (body) => {
-        const report = terminalNotice(code, body);
-
-        if (report) {
-          this.events.notice?.(report);
-        }
-
-        return true;
-      });
-    }
-
-    this.terminal.parser.registerOscHandler(7501, (body) => {
-      const report = parseProgramStatus(body);
-
-      if (report) {
-        // OSC handlers run before record() advances this output batch's position.
-        const appeared = this.programStatus.apply(report, this.seq + 1);
-
-        if (appeared && report.state !== "clear") {
-          this.programEvents.push({ ...report, appearanceSeq: this.seq + 1 });
-          if (this.programEvents.length > limits.terminalStateHistoryAppearances) {
-            this.discardedProgramEventSeq = this.programEvents.shift()!.appearanceSeq;
-          }
-        }
-
-        this.events.programStatus?.(this.programStatus.summary());
-        if (
-          appeared &&
-          (report.state === "blocked" ||
-            (report.id === "" && (report.state === "done" || report.state === "error")))
-        ) {
-          this.events.notice?.(
-            limitTerminalNotice({
-              title: report.title ?? "",
-              body: report.msg ?? "",
-              state: report.state,
-            }),
-          );
-        }
-      }
-
-      return true;
-    });
-
-    this.terminal.parser.registerOscHandler(133, (body) => {
-      if (body === "A" || body.startsWith("A;")) {
-        this.finishProgramStatus();
-      }
-
-      return false;
-    });
-
-    this.terminal.parser.registerEscHandler({ final: "c" }, () => {
+  report(code: number, body: string): void {
+    if (code === 0) {
       this.programStatus.reset();
       this.events.programStatus?.(this.programStatus.summary());
 
-      return false;
-    });
-
-    this.rotate();
-  }
-
-  get backlog() {
-    return this.pendingBytes;
-  }
-
-  ordered<T>(action: () => T | Promise<T>): Promise<T> {
-    // Only adjacent output that has not started parsing can share a batch.
-    this.pendingOutput = undefined;
-    const next = this.queue.then(action);
-
-    this.queue = next.catch(() => {});
-
-    return next;
-  }
-
-  output(raw: Buffer) {
-    if (this.stopped) {
       return;
     }
 
-    const data = this.decoder.write(raw);
+    if (code === 9 || code === 777) {
+      const report = terminalNotice(code, body.replaceAll("\uFEFF", ""));
 
-    if (!data) {
-      return;
-    }
+      if (report) {
+        this.events.notice?.(report);
+      }
+    } else if (code === 133 && (body === "A" || body.startsWith("A;"))) {
+      this.finishProgramStatus();
+    } else if (code === 7501) {
+      const report = parseProgramStatus(body);
 
-    const bytes = Buffer.byteLength(data);
-
-    this.pendingBytes += bytes;
-    this.events.backlogChanged();
-    if (this.pendingBytes > modelLimits.terminalModelPendingBytes) {
-      this.events.fault(
-        new AppError("limit_exceeded", "Terminal recording parser backlog exceeds the limit"),
-      );
-
-      return;
-    }
-
-    if (this.pendingOutput && this.pendingOutput.bytes + bytes <= limits.dataChunkBytes) {
-      this.pendingOutput.parts.push(data);
-      this.pendingOutput.bytes += bytes;
-
-      return;
-    }
-
-    const batch = { parts: [data], bytes };
-
-    void this.ordered(async () => {
-      if (this.pendingOutput === batch) {
-        this.pendingOutput = undefined;
+      if (!report) {
+        return;
       }
 
-      try {
-        if (this.stopped) {
-          return;
+      const appeared = this.programStatus.apply(report, this.seq);
+
+      if (appeared && report.state !== "clear") {
+        this.programEvents.push({ ...report, appearanceSeq: this.seq });
+        if (this.programEvents.length > limits.terminalStateHistoryAppearances) {
+          this.discardedProgramEventSeq = this.programEvents.shift()!.appearanceSeq;
         }
-
-        const data = batch.parts.join("");
-
-        await new Promise<void>((resolve) => this.terminal.write(data, resolve));
-        this.record({ type: "output", data });
-      } finally {
-        this.pendingBytes -= batch.bytes;
-        this.events.backlogChanged();
       }
-    }).catch((error: Error) => this.events.fault(error));
 
-    this.pendingOutput = batch;
+      this.events.programStatus?.(this.programStatus.summary());
+      if (appeared) {
+        for (const listener of this.statusListeners) {
+          listener();
+        }
+      }
+
+      if (
+        appeared &&
+        (report.state === "blocked" ||
+          (report.id === "" && (report.state === "done" || report.state === "error")))
+      ) {
+        this.events.notice?.(
+          limitTerminalNotice({
+            title: report.title ?? "",
+            body: report.msg ?? "",
+            state: report.state,
+          }),
+        );
+      }
+    }
+  }
+
+  output(data: Buffer) {
+    if (this.stopped || !data.length) {
+      return;
+    }
+
+    this.record({ type: "output", data });
   }
 
   resize(cols: number, rows: number) {
-    const event: TerminalEvent = { type: "resize", cols, rows };
-    const bytes = eventCost(event);
+    if (this.stopped || (this.cols === cols && this.rows === rows)) {
+      return;
+    }
 
-    this.pendingBytes += bytes;
-    this.events.backlogChanged();
-
-    void this.ordered(() => {
-      try {
-        if (this.stopped || (this.terminal.cols === cols && this.terminal.rows === rows)) {
-          return;
-        }
-
-        this.terminal.resize(cols, rows);
-        this.record(event);
-      } finally {
-        this.pendingBytes -= bytes;
-        this.events.backlogChanged();
-      }
-    }).catch((error: Error) => this.events.fault(error));
+    this.cols = cols;
+    this.rows = rows;
+    this.record({ type: "resize", cols, rows });
   }
 
   waitForSize(
@@ -280,7 +159,7 @@ export class Model {
       };
 
       const check = () => {
-        if (this.terminal.cols === cols && this.terminal.rows === rows) {
+        if (this.cols === cols && this.rows === rows) {
           cleanup();
           resolve();
         }
@@ -304,92 +183,15 @@ export class Model {
       }
 
       this.listeners.add(check);
-      void this.ordered(check);
+      check();
     });
-  }
-
-  async checkpointNow() {
-    await this.ordered(() => {
-      if (this.stopped) {
-        throw new AppError("recording_unavailable", "Recording interrupted");
-      }
-
-      if (atGround(this.terminal)) {
-        this.rotate();
-      }
-    });
-  }
-
-  private serialize(screen = false): Omit<Snapshot, "tail"> {
-    let scrollback = screen ? 0 : this.terminal.buffer.normal.baseY;
-    const original = this.terminal.buffer.normal.baseY;
-
-    while (true) {
-      const data = Buffer.from(
-        this.serializer.serialize({ scrollback }) +
-          mouseEncodingVT(this.terminal) +
-          titleVT(this.title),
-      );
-
-      if (data.length <= limits.terminalSnapshotBytes) {
-        return {
-          data,
-          cols: this.terminal.cols,
-          rows: this.terminal.rows,
-          historyLimited: scrollback < original,
-        };
-      }
-
-      if (scrollback === 0) {
-        throw new AppError(
-          "limit_exceeded",
-          "Current terminal screen exceeds the recovery size limit",
-        );
-      }
-
-      scrollback = Math.floor(scrollback / 2);
-    }
-  }
-
-  private rotate() {
-    try {
-      this.checkpoint = this.serialize();
-      this.tail = [];
-      this.tailBytes = 0;
-      this.snapshotError = undefined;
-    } catch (error) {
-      this.snapshotError = error as Error;
-    }
   }
 
   private record(event: TerminalEvent) {
     this.seq++;
-    this.tailBytes += eventCost(event);
-    if (this.checkpoint) {
-      this.tail.push(event);
-    }
-
-    if (
-      (this.tailBytes >= modelLimits.terminalCheckpointIntervalBytes || !this.checkpoint) &&
-      atGround(this.terminal)
-    ) {
-      this.rotate();
-    }
-
-    if (this.tailBytes > modelLimits.terminalRecoveryTailBytes) {
-      this.checkpoint = undefined;
-      this.tail = [];
-    }
-
     for (const listener of this.listeners) {
       listener(event);
     }
-
-    for (const resume of this.waiting) {
-      resume();
-    }
-
-    this.waiting.clear();
   }
 
   finishProgramStatus() {
@@ -399,83 +201,80 @@ export class Model {
 
   async attach(
     history: "retained" | "screen",
-    timeout: number,
     begin: (snapshot: Snapshot) => void,
     live: (event: TerminalEvent) => void,
     signal: AbortSignal,
   ) {
-    const deadline = Date.now() + timeout;
+    const historyLines = history === "retained" ? this.options.historyLines : 0;
 
-    while (true) {
+    let block!: string[];
+
+    await this.control.capture(historyLines, (lines) => {
       signal.throwIfAborted();
+      block = lines;
+      this.listeners.add(live);
+    });
 
-      const attached = await this.ordered(() => {
-        if (this.stopped) {
-          throw new AppError("recording_unavailable", "Recording interrupted");
-        }
+    const unsubscribe = () => this.listeners.delete(live);
 
-        let snapshot: Snapshot | undefined;
+    try {
+      const snapshot = await prepareReplay(block, this.options.historyLines);
 
-        if (history === "screen") {
-          if (atGround(this.terminal)) {
-            snapshot = { ...this.serialize(true), tail: [] };
-          }
-        } else {
-          if (atGround(this.terminal) && (!this.checkpoint || this.tail.length > 0)) {
-            this.rotate();
-          }
+      signal.throwIfAborted();
+      begin(snapshot);
 
-          if (this.checkpoint) {
-            snapshot = { ...this.checkpoint, tail: this.tail.slice() };
-          } else if (this.snapshotError && atGround(this.terminal)) {
-            throw this.snapshotError;
-          }
-        }
+      return unsubscribe;
+    } catch (error) {
+      unsubscribe();
+      throw error;
+    }
+  }
 
-        if (!snapshot) {
-          return false;
-        }
+  private async projected<T>(
+    tail: number | undefined,
+    read: (
+      terminal: InstanceType<typeof Terminal>,
+      at: { epoch: string; seq: number },
+      input: InputPosition,
+      capture: Snapshot,
+      status: ProgramStatusRecord[],
+    ) => T,
+    { atBoundary, finalDeadline }: { atBoundary?: () => void; finalDeadline?: AbortSignal } = {},
+  ): Promise<T> {
+    const history = Math.min(tail ?? 0, this.options.historyLines);
+    let captured!: Snapshot;
+    let position!: { epoch: string; seq: number };
+    let input!: InputPosition;
+    let status!: ProgramStatusRecord[];
 
-        signal.throwIfAborted();
-        begin(snapshot);
-        this.listeners.add(live);
+    await this.control.capture(
+      history,
+      (lines) => {
+        atBoundary?.();
+        captured = decodeSnapshot(lines, this.options.historyLines, { scrollback: history });
+        position = this.position();
+        input = this.inputState();
+        status = this.programStatus.snapshot();
+      },
+      finalDeadline,
+    );
 
-        return true;
-      });
+    const terminal = new Terminal({
+      ...terminalOptions(history),
+      cols: captured.cols,
+      rows: captured.rows,
+    });
 
-      if (attached) {
-        return () => this.listeners.delete(live);
+    try {
+      initializeTerminalUnicode(terminal);
+      await new Promise<void>((resolve) => terminal.write(captured.data, resolve));
+      if (terminal.buffer.normal.baseY < Math.min(history, captured.historySize)) {
+        throw new AppError("limit_exceeded", "Terminal observation exceeds the size limit");
       }
 
-      if (Date.now() >= deadline) {
-        throw new AppError("busy", "A complete recovery boundary is not yet available; try again");
-      }
-
-      await new Promise<void>((resolve, reject) => {
-        const cleanup = () => {
-          clearTimeout(timer);
-          this.waiting.delete(finish);
-          signal.removeEventListener("abort", abort);
-        };
-
-        const finish = () => {
-          cleanup();
-          resolve();
-        };
-
-        const abort = () => {
-          cleanup();
-          reject(signal.reason);
-        };
-
-        const timer = setTimeout(finish, Math.max(1, deadline - Date.now()));
-
-        this.waiting.add(finish);
-        signal.addEventListener("abort", abort, { once: true });
-        if (signal.aborted) {
-          abort();
-        }
-      });
+      return read(terminal, position, input, captured, status);
+    } finally {
+      terminal.dispose();
     }
   }
 
@@ -503,12 +302,14 @@ export class Model {
   }
 
   private screen(
+    terminal: InstanceType<typeof Terminal>,
+    position: { epoch: string; seq: number },
+    input: InputPosition,
+    captured: Snapshot,
+    programStatus: ProgramStatusRecord[],
     options: ScreenOptions,
-    historyGap: boolean,
     ended?: Pick<TerminalEndedResult, "reason" | "exitCode" | "explicit" | "snapshotError">,
   ): TerminalScreen {
-    const position = this.position();
-    const terminal = this.terminal;
     const active = terminal.buffer.active;
     let lineBytes = 0;
 
@@ -602,19 +403,18 @@ export class Model {
     };
 
     const normal = terminal.buffer.normal;
-    const omitted = Math.max(0, normal.baseY - (options.tail ?? 0));
+    const omitted = Math.max(0, captured.historySize - normal.baseY);
 
     const snapshot: TerminalScreen = {
       position,
-      input: this.inputState(),
+      input,
       cols: terminal.cols,
       rows: terminal.rows,
       active: active.type,
       cursor: { x: active.cursorX, y: active.cursorY, visible: terminal.modes.showCursor },
       screen: [],
-      historyGap,
-      synchronizedOutput: terminal.modes.synchronizedOutputMode,
-      programStatus: this.programStatus.snapshot(),
+      synchronizedOutput: captured.synchronizedOutput,
+      programStatus,
     };
 
     if (ended) {
@@ -650,9 +450,7 @@ export class Model {
         snapshot.tail = {
           buffer: "normal",
           omitted,
-          lines: Array.from({ length: normal.baseY - omitted }, (_, y) =>
-            project(normal.getLine(omitted + y)!),
-          ),
+          lines: Array.from({ length: normal.baseY }, (_, y) => project(normal.getLine(y)!)),
         };
       }
     }
@@ -660,14 +458,14 @@ export class Model {
     return snapshot;
   }
 
-  endResult({
-    exitCode,
-    explicit,
-    historyGap,
-    snapshotError,
-  }: Pick<TerminalEndedResult, "exitCode" | "explicit" | "snapshotError"> & {
-    historyGap: boolean;
-  }): TerminalEndedResult {
+  async endResult(
+    {
+      exitCode,
+      explicit,
+      snapshotError,
+    }: Pick<TerminalEndedResult, "exitCode" | "explicit" | "snapshotError">,
+    finalDeadline?: AbortSignal,
+  ): Promise<TerminalEndedResult> {
     const ended: Pick<TerminalEndedResult, "reason" | "exitCode" | "explicit" | "snapshotError"> = {
       reason: "ended",
       exitCode,
@@ -679,34 +477,44 @@ export class Model {
     }
 
     try {
-      return { ...ended, snapshot: this.screen({ attrs: true }, historyGap, ended) };
+      return {
+        ...ended,
+        snapshot: await this.projected(
+          0,
+          (terminal, at, input, captured, status) =>
+            this.screen(terminal, at, input, captured, status, { attrs: true }, ended),
+          { finalDeadline },
+        ),
+      };
     } catch (error) {
-      return { ...ended, snapshotError: asError(error) };
+      return { ...ended, snapshotError: snapshotError ?? asError(error) };
     }
   }
 
-  observe(
-    options: ScreenOptions,
-    historyGap: boolean,
-  ): Promise<Exclude<SnapshotResult, TerminalEndedResult>> {
-    return this.ordered(() => ({ ...this.screen(options, historyGap), reason: "full" }));
+  observe(options: ScreenOptions): Promise<Exclude<SnapshotResult, TerminalEndedResult>> {
+    return this.projected(options.tail, (terminal, at, input, captured, status) => ({
+      ...this.screen(terminal, at, input, captured, status, options),
+      reason: "full" as const,
+    }));
   }
 
   wait(
     options: ScreenWait,
-    historyGap: boolean,
     deadline: number,
   ): Promise<Exclude<ScreenWaitResult, TerminalEndedResult>> {
-    return new Promise<Exclude<ScreenWaitResult, TerminalEndedResult>>((resolve, reject) => {
+    type WaitingResult = Exclude<ScreenWaitResult, TerminalEndedResult>;
+
+    return new Promise<WaitingResult>((resolve, reject) => {
       let timer: NodeJS.Timeout | undefined;
       let quietAt = 0;
-      let done = false;
+      let capturing = false;
       let stateAfter = options.mode === "state" ? options.after : undefined;
+      let matched: ObservedProgramStatusRecord | undefined;
 
       const cleanup = () => {
-        done = true;
         clearTimeout(timer);
         this.listeners.delete(activity);
+        this.statusListeners.delete(check);
         this.observers.signal.removeEventListener("abort", abort);
       };
 
@@ -715,93 +523,120 @@ export class Model {
         reject(this.observers.signal.reason);
       };
 
+      const decision = (): WaitingResult["reason"] | undefined => {
+        const position = this.position();
+
+        if (options.mode === "state") {
+          const matches = (record: ProgramStatusRecord) =>
+            record.id === "" && options.states.includes(record.state);
+
+          if (!stateAfter) {
+            matched = this.programStatus.find(matches);
+            stateAfter = position;
+          } else {
+            if (position.epoch !== stateAfter.epoch) {
+              return "reset";
+            }
+
+            const after = stateAfter;
+
+            matched =
+              this.programEvents.findLast(
+                (event) => event.appearanceSeq > after.seq && matches(event),
+              ) ?? matched;
+
+            if (!matched && after.seq < this.discardedProgramEventSeq) {
+              return "gap";
+            }
+
+            // A control block may deliver multiple reports after the same
+            // output. Keep the current position open until its last report.
+            if (position.seq > after.seq) {
+              stateAfter = { epoch: position.epoch, seq: position.seq - 1 };
+            }
+          }
+
+          if (matched) {
+            return "matched";
+          }
+        }
+
+        if (options.mode === "change") {
+          if (position.epoch !== options.after.epoch) {
+            return "reset";
+          }
+
+          if (position.seq > options.after.seq) {
+            return "changed";
+          }
+        }
+
+        if (options.mode === "quiet" && quietAt <= deadline && Date.now() >= quietAt) {
+          return "quiet";
+        }
+
+        if (Date.now() >= deadline) {
+          return "timeout";
+        }
+      };
+
       const check = () => {
-        if (done) {
+        if (capturing) {
           return;
         }
 
-        try {
-          const position = this.position();
-          let reason: Exclude<ScreenWaitResult, TerminalEndedResult>["reason"] | undefined;
-          let matched: ObservedProgramStatusRecord | undefined;
+        clearTimeout(timer);
+        if (!decision()) {
+          const wakeAt = options.mode === "quiet" ? Math.min(deadline, quietAt) : deadline;
 
-          if (options.mode === "state") {
-            const matches = (record: ProgramStatusRecord) =>
-              record.id === "" && options.states.includes(record.state);
+          timer = setTimeout(check, Math.max(1, wakeAt - Date.now()));
 
-            if (stateAfter === undefined) {
-              matched = this.programStatus.find(matches);
-            } else if (position.epoch !== stateAfter.epoch) {
-              reason = "reset";
-            } else {
-              const after = stateAfter;
+          return;
+        }
 
-              matched = this.programEvents.findLast(
-                (event) => event.appearanceSeq > after.seq && matches(event),
-              );
+        capturing = true;
+        let reason: WaitingResult["reason"] | undefined;
+        let retainedAfter = 0;
 
-              if (!matched && after.seq < this.discardedProgramEventSeq) {
-                reason = "gap";
+        // Output already queued in tmux can change the decision, especially
+        // quiet or the latest matching state, before the capture boundary.
+        void this.projected(
+          options.tail,
+          (terminal, at, input, captured, status) =>
+            this.screen(terminal, at, input, captured, status, options),
+          {
+            atBoundary: () => {
+              reason = decision();
+              if (reason) {
+                retainedAfter = this.discardedProgramEventSeq;
+                cleanup();
               }
-            }
-
-            if (matched) {
-              reason = "matched";
-            } else if (!reason) {
-              stateAfter = position;
-            }
-          }
-
-          if (options.mode === "change") {
-            if (position.epoch !== options.after.epoch) {
-              reason = "reset";
-            } else if (position.seq > options.after.seq) {
-              reason = "changed";
-            }
-          }
-
-          if (options.mode === "quiet" && quietAt <= deadline && Date.now() >= quietAt) {
-            reason = "quiet";
-          }
-
-          if (!reason && Date.now() >= deadline) {
-            reason = "timeout";
-          }
-
-          if (reason) {
-            cleanup();
-            const snapshot = this.screen(options, historyGap);
-
-            if (reason === "matched") {
+            },
+          },
+        ).then(
+          (snapshot) => {
+            if (!reason) {
+              capturing = false;
+              if (!this.stopped) {
+                check();
+              }
+            } else if (reason === "matched") {
               resolve({ reason, snapshot, record: matched! });
             } else if (reason === "gap") {
               resolve({
                 reason,
                 snapshot,
-                retainedAfter: { epoch: this.epoch, seq: this.discardedProgramEventSeq },
+                retainedAfter: { epoch: this.epoch, seq: retainedAfter },
               });
             } else {
               resolve({ reason, snapshot });
             }
-
-            return;
-          }
-
-          clearTimeout(timer);
-
-          timer = setTimeout(
-            () => {
-              void this.ordered(check);
-            },
-            Math.max(
-              1,
-              Math.min(deadline, options.mode === "quiet" ? quietAt : deadline) - Date.now(),
-            ),
-          );
-        } catch (error) {
-          cleanup();
-          reject(error);
-        }
+          },
+          (error: unknown) => {
+            cleanup();
+            reject(error);
+          },
+        );
       };
 
       const activity = () => {
@@ -812,43 +647,25 @@ export class Model {
         check();
       };
 
-      void this.ordered(() => {
-        if (this.observers.signal.aborted) {
-          abort();
+      if (this.stopped) {
+        abort();
 
-          return;
-        }
+        return;
+      }
 
-        if (options.mode === "quiet") {
-          quietAt = Date.now() + options.quietMs;
-        }
-
+      if (options.mode === "state") {
+        this.statusListeners.add(check);
+      } else {
         this.listeners.add(activity);
-        this.observers.signal.addEventListener("abort", abort, { once: true });
-        check();
-      });
+      }
+
+      this.observers.signal.addEventListener("abort", abort, { once: true });
+      activity();
     });
   }
 
   async dispose() {
     this.observers.abort(new AppError("recording_unavailable", "Recording interrupted"));
-    for (const resume of this.waiting) {
-      resume();
-    }
-
-    this.waiting.clear();
     this.listeners.clear();
-    this.checkpoint = undefined;
-    this.tail = [];
-    await this.queue;
-    this.terminal.dispose();
   }
 }
-
-export const modelLimits = {
-  terminalModelHighWaterBytes: 512 * 1024,
-  terminalModelLowWaterBytes: 128 * 1024,
-  terminalModelPendingBytes: 8 * 1024 * 1024,
-  terminalCheckpointIntervalBytes: 4 * 1024 * 1024,
-  terminalRecoveryTailBytes: 8 * 1024 * 1024,
-} as const;

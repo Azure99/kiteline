@@ -239,6 +239,7 @@ agent 数据目录中的 `agent.json`、`connection.json` 和 `tasks/` 由 agent
 | Web/短命令单次粘贴和待发送输入        | 256 KiB                             | `terminalInputBytes`        |
 | Web live 待发或 CLI attach 未消费输出 | 每连接 4 MiB                        | 固定                        |
 | 新会话滚屏行数                        | 默认 5,000，可设 0 至 50,000        | 网页“终端设置”              |
+| 网页单次恢复                          | 传输 16 MiB，解压后 32 MiB          | 固定                        |
 | 每终端程序当前记录                    | 256                                 | 固定                        |
 | 状态等待出现历史                      | 每个 recorder epoch 最近 256 次出现 | 固定                        |
 | 运行目录路径                          | 76 字节（UTF-8）                    | 固定                        |

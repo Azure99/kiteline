@@ -1,39 +1,14 @@
 import { expect, test } from "vitest";
-import { Control } from "../src/control.js";
-import { Model } from "../src/model.js";
+
+import { startObservation } from "./support/observation.js";
 import { InputQueue } from "../src/input.js";
 import { RecorderShutdown } from "../src/shutdown.js";
 import type { TerminalFrame } from "@kiteline/shared/protocol/ipc";
 
 test("Web admission, detach, competing conditions and queued expiry share one input sequence", async () => {
-  const model = new Model(
-    { cols: 10, rows: 3, historyLines: 100 },
-    {
-      fault: (error) => {
-        throw error;
-      },
-      backlogChanged: () => {},
-    },
-  );
+  const model = await startObservation();
 
-  const control = new Control(
-    {
-      type: "create",
-      sessionId: "admission",
-      socket: "/unused",
-      workspaceId: "workspace",
-      workspacePath: "/unused",
-      shell: "/bin/bash",
-      cols: 10,
-      rows: 3,
-      historyLines: 100,
-    },
-    { output: () => {}, resize: () => {}, restore: () => {}, dead: () => {}, fault: () => {} },
-    1000,
-  );
-
-  // The existing flow-control pause holds execution while admission remains synchronous.
-  control.setPaused(true);
+  const control = model["control"];
   const errors: TerminalFrame[] = [];
 
   const queue: InputQueue = new InputQueue(
@@ -55,8 +30,10 @@ test("Web admission, detach, competing conditions and queued expiry share one in
     });
 
   try {
-    const initial = await model.observe({}, false);
+    const initial = await model.observe({});
 
+    control["stdout"]!.pause();
+    queue.resize("reader", model.cols, model.rows);
     queue.input("web", Buffer.from("a"));
     queue.input("web", Buffer.from("b"));
     expect(model.inputState()).toEqual({ epoch: initial.position.epoch, inputSeq: 2 });
@@ -86,14 +63,16 @@ test("Web admission, detach, competing conditions and queued expiry share one in
     await expect(send(condition)).rejects.toMatchObject({ code: "conflict" });
     queue.detach("web");
 
-    expect(await model.observe({}, false)).toMatchObject({
+    await expires;
+    control["stdout"]!.resume();
+
+    expect(await model.observe({})).toMatchObject({
       reason: "full",
       position: initial.position,
       input: { epoch: initial.position.epoch, inputSeq: 3 },
       screen: [{ text: "" }, {}, {}],
     });
 
-    await expires;
     expect(model.inputState().inputSeq).toBe(3);
     expect(model.position()).toEqual({ epoch: initial.position.epoch, seq: 0 });
     queue.resize("web", 20, 4);
@@ -101,7 +80,7 @@ test("Web admission, detach, competing conditions and queued expiry share one in
   } finally {
     const closing = queue.close();
 
-    control.dispose();
+    control["stdout"]!.resume();
     await closing;
     await model.dispose();
   }

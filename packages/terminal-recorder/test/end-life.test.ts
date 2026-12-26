@@ -194,22 +194,12 @@ const notificationTimings = [
 ] as const;
 
 test.each(notificationTimings)(
-  "recorder shutdown drains queued output with the natural exit notification %s",
+  "recorder shutdown reads the last screen with the natural exit notification %s",
   async (notification: (typeof notificationTimings)[number]): Promise<void> => {
     const exitCode: number = 8;
 
     const { root, socket, messages, session }: NaturalExit =
       await startProgramWaitingForExitFile(exitCode);
-
-    let resume!: () => void;
-
-    const blocked: Promise<void> = new Promise<void>((resolve): void => {
-      resume = resolve;
-    });
-
-    onTestFinished((): void => resume());
-
-    const precedingOutput: Promise<void> = session.model.ordered((): Promise<void> => blocked);
 
     await writeFile(join(root, "go"), "go");
 
@@ -238,16 +228,14 @@ test.each(notificationTimings)(
 
     if (notification === "received during a stalled exit check") {
       deliverDeath();
-      // Withhold the query reply and keep the model blocked until control has shut down.
-      session.control.setPaused(true);
+      // Withhold the query reply until control has shut down.
+      session.control["stdout"]!.pause();
 
       await vi.waitUntil((): boolean => session.control.signal.aborted, {
         timeout: naturalExitTestTimeoutMs,
       });
     }
 
-    resume();
-    await precedingOutput;
     await closing;
 
     const outcomes: RecorderMessage[] = messages.filter(
@@ -280,7 +268,7 @@ test.each([7, ...(process.platform === "win32" ? [0xc0000005] : [])])(
 
     const droppedBefore: number = transport.dropped;
 
-    session.control.setPaused(true);
+    session.control["stdout"]!.pause();
     await writeFile(join(root, "go"), "go");
 
     await expect
@@ -299,7 +287,7 @@ test.each([7, ...(process.platform === "win32" ? [0xc0000005] : [])])(
     // Let the end request run while the program's final output is still in the control pipe.
     await setImmediate();
 
-    session.control.setPaused(false);
+    session.control["stdout"]!.resume();
     await ending;
     const endings = messages.filter((message) => message.type === "ended");
 
@@ -316,7 +304,7 @@ test(
   async (): Promise<void> => {
     const { messages, session }: NaturalExit = await startProgramWaitingForExitFile(0);
 
-    session.control.setPaused(true);
+    session.control["stdout"]!.pause();
     await session.end();
 
     const outcomes: RecorderMessage[] = messages.filter(

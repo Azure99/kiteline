@@ -40,7 +40,6 @@ const session: Session = {
   historyLines: defaultTerminalHistoryLines,
   state: "running",
   webStatus: "available",
-  historyGap: false,
 };
 
 const target: TerminalTarget = {
@@ -359,7 +358,6 @@ const lastOutput: TerminalScreen = {
   rows: 1,
   active: "normal",
   cursor: { x: 0, y: 0, visible: false },
-  historyGap: false,
   synchronizedOutput: false,
   programStatus: [],
   screen: [{ text: "LAST", wrapped: false, attrs: [] }],

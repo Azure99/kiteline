@@ -281,7 +281,7 @@ export class Sessions {
     const item: Managed = this.get(target);
 
     if (item.session.webStatus !== "available" || item.ending) {
-      throw new AppError("recording_unavailable", "Recover terminal recording first");
+      throw new AppError("recording_unavailable", "Terminal recording is unavailable");
     }
 
     return item.session;
@@ -522,8 +522,7 @@ export class Sessions {
     return this.observe<Exclude<SnapshotResult, TerminalEndedResult>>(
       target,
       options,
-      ({ id: sessionId, historyGap }) =>
-        this.recorder.request({ type: "snapshot", sessionId, options, historyGap }),
+      ({ id: sessionId }) => this.recorder.request({ type: "snapshot", sessionId, options }),
       signal,
     );
   }
@@ -547,8 +546,7 @@ export class Sessions {
     return this.observe<Exclude<ScreenWaitResult, TerminalEndedResult>>(
       target,
       options,
-      ({ id: sessionId, historyGap }) =>
-        this.recorder.request({ type: "wait", sessionId, options, historyGap, deadline }),
+      ({ id: sessionId }) => this.recorder.request({ type: "wait", sessionId, options, deadline }),
       signal,
       deadline,
     );
@@ -580,7 +578,6 @@ export class Sessions {
     return {
       socket: item.socket,
       webStatus: item.session.webStatus,
-      historyGap: item.session.historyGap,
     };
   }
 
@@ -708,7 +705,6 @@ export class Sessions {
             historyLines: metadata.settings.historyLines,
             state: "starting",
             webStatus: "unavailable",
-            historyGap: false,
           },
           socket,
         };
@@ -935,7 +931,6 @@ export class Sessions {
 
   recover(target: SessionTarget): Session {
     const item: Managed = this.get(target);
-    const { id, workspaceId } = item.session;
 
     if (this.closing || item.ending) {
       throw new AppError("cancelled", "Terminal is ending");
@@ -949,54 +944,58 @@ export class Sessions {
       return { ...item.session };
     }
 
+    this.beginRecovery(item);
+
+    return { ...item.session };
+  }
+
+  private beginRecovery(item: Managed, observed?: TerminalFacts): void {
     item.session.webStatus = "recovering";
     delete item.session.webReason;
     item.recordingInterrupted.abort();
-    this.events.changed(workspaceId);
+    this.events.changed(item.session.workspaceId);
 
     item.recovery = this.track(
-      (async () => {
-        try {
-          const facts = await this.refreshPaneFacts(item);
-
-          if (facts.kind === "missing" || !facts.alive) {
-            const outcome: EndOutcome = await this.startOrJoinCleanup(item, { pane: facts });
-
-            if (outcome.kind === "unconfirmed") {
-              this.recordingFailed(item, asError(outcome.error).message);
-            } else if (outcome.kind === "released" && "error" in outcome) {
-              console.error(outcome.error);
-            }
-
-            return;
-          }
-
-          await this.recorder.request(
-            {
-              type: "recover",
-              sessionId: id,
-              ...facts.identity,
-              cols: facts.cols,
-              rows: facts.rows,
-              historyLines: item.session.historyLines,
-            },
-            {
-              onReply: (reply: Reply): void => {
-                if (reply.outcome === "succeeded") {
-                  this.finishRecovery(item);
-                }
-              },
-            },
-          );
-        } catch (error) {
+      this.reconnectRecorder(item, observed)
+        .catch((error: unknown): void => {
           this.recordingFailed(item, asError(error).message);
-        } finally {
+        })
+        .finally((): void => {
           item.recovery = undefined;
-        }
-      })(),
+        }),
     );
+  }
 
-    return { ...item.session };
+  private async reconnectRecorder(item: Managed, observed?: TerminalFacts): Promise<void> {
+    const facts: TerminalFacts = observed ?? (await this.refreshPaneFacts(item));
+
+    if (facts.kind === "missing" || !facts.alive) {
+      await this.cleanupOrThrow(item, { pane: facts });
+
+      return;
+    }
+
+    await this.openRecording(item, facts);
+  }
+
+  private async openRecording(item: Managed, facts: Extract<TerminalFacts, { kind: "pane" }>) {
+    await this.recorder.request(
+      {
+        type: "recover",
+        sessionId: item.session.id,
+        ...facts.identity,
+        cols: facts.cols,
+        rows: facts.rows,
+        historyLines: item.session.historyLines,
+      },
+      {
+        onReply: (reply: Reply): void => {
+          if (facts.alive && reply.outcome === "succeeded") {
+            this.finishRecovery(item);
+          }
+        },
+      },
+    );
   }
 
   private finishRecovery(item: Managed): void {
@@ -1029,7 +1028,6 @@ export class Sessions {
       return;
     }
 
-    item.session.historyGap = true;
     this.markUnavailable(item, reason);
   }
 
@@ -1174,11 +1172,18 @@ export class Sessions {
           continue;
         }
 
-        if (facts.kind === "missing" || !facts.alive) {
+        if (this.closing || item.cleanup || item.ending || item.recovery) {
+          continue;
+        }
+
+        if (facts.kind === "missing" || !facts.alive || item.program.status === "ended") {
           await this.cleanupOrThrow(item, { pane: facts }).catch(console.error);
-        } else if (item.session.state === "starting" && item.paneStartup.kind !== "rejected") {
+          continue;
+        }
+
+        if (item.paneStartup.kind !== "rejected") {
           item.session.state = "running";
-          this.events.changed(item.session.workspaceId);
+          this.beginRecovery(item, facts);
         }
       }
     } finally {
@@ -1259,6 +1264,21 @@ export class Sessions {
         }
       }
 
+      // endSession drains any prior result first. If no recorder saw this
+      // natural exit, read the retained pane before destroying its server.
+      if (pane?.kind === "pane" && !pane.alive && item.program.status === "awaiting-end") {
+        try {
+          await this.openRecording(item, pane);
+        } catch (error) {
+          this.settleEnd(item, {
+            reason: "ended",
+            explicit: false,
+            exitCode: pane.exitCode,
+            snapshotError: asError(error),
+          });
+        }
+      }
+
       // The recorder can exit while endSession waits. An unclaimed config still needs a probe.
       if (item.paneStartup.kind === "unclaimed-config") {
         await this.refreshPaneFacts(item);
@@ -1274,11 +1294,13 @@ export class Sessions {
         const stopping: TerminalTermination = stopProgram();
         const stopped: TerminationEvidence = await stopping.confirmed;
 
-        this.settleEnd(item, {
-          reason: "ended",
-          exitCode: stopped.exitCode,
-          explicit: reason === "end" && stopped.explicit,
-        });
+        if (item.program.status === "awaiting-end") {
+          this.settleEnd(item, {
+            reason: "ended",
+            exitCode: stopped.exitCode,
+            explicit: reason === "end" && stopped.explicit,
+          });
+        }
 
         await stopping.closed;
       }

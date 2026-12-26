@@ -52,7 +52,6 @@ const known: Session = {
   historyLines: 5000,
   state: "running",
   webStatus: "available",
-  historyGap: false,
 };
 
 function ignore(): void {}

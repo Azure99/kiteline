@@ -1,3 +1,4 @@
+import type { Session } from "@kiteline/shared/protocol";
 import { browserConnection, type BrowserConnection } from "../lib/browser-connection";
 import { TerminalReconnection } from "./reconnection";
 import type { Terminal } from "@xterm/xterm";
@@ -139,9 +140,31 @@ export class TerminalScreens {
     void this.current.display.disconnectAndRetainScreen();
   }
 
-  context({ visible }: { visible: boolean }): void {
+  context({ visible, recording }: { visible: boolean; recording?: Session["webStatus"] }): void {
     this.visible = visible;
+    if (visible && recording === "available" && this.recordingInterrupted()) {
+      this.restore("retained");
+
+      return;
+    }
+
     this.recovery.restoreWhenReady();
+  }
+
+  private recordingInterrupted(): boolean {
+    const { error } = this.feedback;
+
+    return error instanceof ApiError && error.code === "recording_unavailable";
+  }
+
+  sessionMissing(): void {
+    if (this.recordingInterrupted() && !this.endResult) {
+      void this.checkEndResult();
+
+      return;
+    }
+
+    this.current?.display.sessionMissing();
   }
 
   get display() {
@@ -357,6 +380,7 @@ export class TerminalScreens {
         host,
         target: this.target,
         history,
+        preserveSize: role === "candidate",
         events: {
           state: (state) => this.stateChanged(screen, state),
           inputChanged: publishIfCurrent,

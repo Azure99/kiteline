@@ -6,7 +6,8 @@ import {
   programStatusApp,
 } from "@kiteline/shared/protocol";
 import type { TerminalEvent } from "@kiteline/shared/protocol/ipc";
-import { Model, type Snapshot } from "../src/model.js";
+import { startObservation } from "./support/observation.js";
+import type { Snapshot } from "../src/capture.js";
 
 const osc = (body: string) => `\x1b]7501;${body}\x1b\\`;
 const base64 = (text: string) => Buffer.from(text).toString("base64");
@@ -93,22 +94,22 @@ test("unknown and malformed fields have protocol semantics and invalid text reje
 });
 
 test("blocked notices follow new appearances and survive later record changes", async () => {
-  const { target, notices } = model();
+  const { target, notices } = await model();
 
   try {
     const blocked = osc(`state=blocked:title=${base64("Question")}:msg=${base64("Continue?")}`);
 
-    await write(target, blocked + blocked);
+    await target.write(blocked + blocked);
     expect(notices).toEqual([{ title: "Question", body: "Continue?", state: "blocked" }]);
-    await write(target, osc(`state=blocked:msg=${base64("Another question?")}`));
+    await target.write(osc(`state=blocked:msg=${base64("Another question?")}`));
     expect(notices).toHaveLength(2);
     expect(notices[1]).toEqual({ title: "", body: "Another question?", state: "blocked" });
-    await write(target, osc("state=working") + blocked);
+    await target.write(osc("state=working") + blocked);
     expect(notices).toHaveLength(3);
-    await write(target, osc("state=clear"));
+    await target.write(osc("state=clear"));
     expect(notices).toHaveLength(3);
     expect(target.programStatus.summary()).toEqual({ states: [], records: 0 });
-    await write(target, blocked);
+    await target.write(blocked);
     expect(notices).toHaveLength(4);
   } finally {
     await target.dispose();
@@ -116,10 +117,10 @@ test("blocked notices follow new appearances and survive later record changes", 
 });
 
 test("a blocked kind change alone creates another notice", async () => {
-  const { target, notices } = model();
+  const { target, notices } = await model();
 
   try {
-    await write(target, osc("state=blocked:kind=question") + osc("state=blocked:kind=permission"));
+    await target.write(osc("state=blocked:kind=question") + osc("state=blocked:kind=permission"));
     expect(notices).toHaveLength(2);
 
     expect(target.programStatus.snapshot()).toEqual([
@@ -136,17 +137,17 @@ test.each([
 ] as const)(
   "mixed states remain visible with root $root and child $child",
   async ({ root, child }) => {
-    const { target } = model();
+    const { target } = await model();
 
     try {
-      await write(target, osc(`state=${root}`) + osc(`state=${child}:id=worker`));
+      await target.write(osc(`state=${root}`) + osc(`state=${child}:id=worker`));
 
       expect(target.programStatus.summary()).toEqual({
         states: [child, root],
         records: 2,
       });
 
-      const snapshot = await target.observe({}, false);
+      const snapshot = await target.observe({});
 
       expect("programStatus" in snapshot && snapshot.programStatus).toEqual([
         { id: "", state: root },
@@ -199,61 +200,46 @@ test("changed blocked fields move the record; working updates and repeats do not
   expect(store.summary().states).toEqual(["blocked", "working"]);
 });
 
-function model() {
+async function model() {
   const notices: unknown[] = [];
-
-  const target = new Model(
-    { cols: 80, rows: 5, historyLines: 100 },
-    {
-      fault: (error) => {
-        throw error;
-      },
-      backlogChanged: () => {},
-      notice: (notice) => notices.push(notice),
-    },
-  );
+  const target = await startObservation({
+    cols: 80,
+    rows: 5,
+    notice: (notice) => notices.push(notice),
+  });
 
   return { target, notices };
 }
 
-async function write(target: Model, data: string) {
-  for (const byte of Buffer.from(data)) {
-    target.output(Buffer.from([byte]));
-  }
-
-  await target.ordered(() => {});
-}
-
 test("prompt/exit expire active records; alternate screen and DECSTR preserve them; RIS clears", async () => {
-  const { target } = model();
+  const { target } = await model();
 
   try {
-    await write(
-      target,
+    await target.write(
       osc("state=working") +
         osc("state=blocked:id=a") +
         osc("state=done:id=b") +
         osc("state=error:id=c"),
     );
 
-    await write(target, "\x1b[?1049h\x1b[?1049l\x1b[!p");
+    await target.write("\x1b[?1049h\x1b[?1049l\x1b[!p");
     expect(target.programStatus.snapshot()).toHaveLength(4);
-    await write(target, "\x1b]133;A\x07");
+    await target.write("\x1b]133;A\x07");
 
     expect(target.programStatus.snapshot().map((record) => record.state)).toEqual([
       "done",
       "error",
     ]);
 
-    await write(target, osc("state=working:id=d"));
-    await target.ordered(() => target.finishProgramStatus());
-    const snapshot = await target.observe({}, false);
+    await target.write(osc("state=working:id=d"));
+    target.finishProgramStatus();
+    const snapshot = await target.observe({});
 
     expect(
       "programStatus" in snapshot && snapshot.programStatus.map((record) => record.state),
     ).toEqual(["done", "error"]);
 
-    await write(target, "\x1bc");
+    await target.write("\x1bc");
     expect(target.programStatus.snapshot()).toEqual([]);
   } finally {
     await target.dispose();
@@ -261,7 +247,7 @@ test("prompt/exit expire active records; alternate screen and DECSTR preserve th
 });
 
 test("screen recovery and final output stay separate from JSON program status", async () => {
-  const { target, notices } = model();
+  const { target, notices } = await model();
   const viewer = new headless.Terminal({ cols: 80, rows: 5, allowProposedApi: true });
   const replies: string[] = [];
 
@@ -273,16 +259,12 @@ test("screen recovery and final output stay separate from JSON program status", 
     new Promise<void>((resolve) => viewer.write(data, resolve));
 
   try {
-    await write(
-      target,
+    await target.write(
       osc("?") + osc("state=blocked:id=a:kind=question") + osc("state=done:id=b") + "BEFORE\r\n",
     );
 
-    await target.checkpointNow();
-
     const detach = await target.attach(
       "retained",
-      1000,
       (value) => {
         snapshot = value;
       },
@@ -292,15 +274,15 @@ test("screen recovery and final output stay separate from JSON program status", 
 
     expect(snapshot.data.toString()).not.toContain("7501");
     await output(snapshot.data);
-    await write(target, "FINAL_TAIL_23" + "\x1b]7501;state=working");
-    await target.ordered(() => target.finishProgramStatus());
+    await target.write("FINAL_TAIL_23" + "\x1b]7501;state=working");
+    target.finishProgramStatus();
     for (const event of live) {
       if (event.type === "output") {
         await output(event.data);
       }
     }
 
-    const observed = await target.observe({}, false);
+    const observed = await target.observe({});
 
     expect("programStatus" in observed && observed.programStatus).toEqual([
       { id: "b", state: "done" },

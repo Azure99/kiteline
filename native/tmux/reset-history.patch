@@ -1,0 +1,10 @@
+--- a/input.c
++++ b/input.c
+@@ -1289,6 +1289,7 @@
+ 		colour_palette_clear(ictx->palette);
+ 		input_reset_cell(ictx);
+ 		screen_write_reset(sctx);
++		screen_write_clearhistory(sctx);
+ 		screen_write_fullredraw(sctx);
+ 		break;
+ 	case INPUT_ESC_IND:

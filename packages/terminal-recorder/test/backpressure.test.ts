@@ -1,6 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { onTestFinished, expect, test, vi } from "vitest";
+import { onTestFinished, expect, test } from "vitest";
 import headless from "@xterm/headless";
 import { terminalOutputCost, type RecorderMessage } from "@kiteline/shared/protocol/ipc";
 import { tmux } from "@kiteline/shared/terminal/node";
@@ -164,17 +164,6 @@ test("slow displays recover within their budget or fail without blocking the pro
     () => {},
   );
 
-  let pauseCount = 0;
-  const setPaused = session.control.setPaused.bind(session.control);
-
-  const pauseObservation = vi.spyOn(session.control, "setPaused").mockImplementation((paused) => {
-    if (paused && !session.control.paused) {
-      pauseCount++;
-    }
-
-    setPaused(paused);
-  });
-
   const slow = outputs.get("slow")!;
   const fast = outputs.get("fast")!;
 
@@ -198,9 +187,6 @@ test("slow displays recover within their budget or fail without blocking the pro
         faults,
         faultCount,
         slowAcknowledgementsStopped: stopped,
-        paused: session.control.paused,
-        pauseCount,
-        modelBacklog: session.model.backlog,
         pane: await paneFailureState(socket, "ROUND_" + currentRound),
       };
 
@@ -209,7 +195,6 @@ test("slow displays recover within their budget or fail without blocking the pro
       });
     } finally {
       try {
-        pauseObservation.mockRestore();
         await session.close();
         await tmux(socket, ["kill-server"]);
       } finally {
@@ -220,8 +205,8 @@ test("slow displays recover within their budget or fail without blocking the pro
   }, 35000);
 
   await session.start();
-  await session.attach("slow", "retained", false);
-  await session.attach("fast", "retained", false);
+  await session.attach("slow", "retained");
+  await session.attach("fast", "retained");
   // One round exceeds the ACK window but fits the per-display backlog budget.
   stopped = true;
   await writeFile(join(directory, "go-0"), "");
@@ -252,7 +237,7 @@ test("slow displays recover within their budget or fail without blocking the pro
 
   const disconnectedData = slow.data;
 
-  await session.attach("reconnected", "retained", false);
+  await session.attach("reconnected", "retained");
 
   await expect
     .poll(() => outputs.get("reconnected")!.data.includes("ROUND_" + (scenario.rounds - 1)))
@@ -346,7 +331,7 @@ test("a stopped control reader holds the producer while another control client k
       }
     },
     resize: () => {},
-    restore: () => {},
+    report: () => {},
     dead: () => {},
     fault: (error: Error) => {
       if (faults.length < 16) {
@@ -370,7 +355,7 @@ test("a stopped control reader holds the producer while another control client k
         received,
         lastReceivedAt,
         faults: faults.map((error) => ({ message: error.message, stack: error.stack })),
-        paused: { slow: slow.paused, fast: fast?.paused },
+        paused: { slow: slow["stdout"]!.isPaused(), fast: fast?.["stdout"]?.isPaused() },
         pauseCount,
         pane: await paneFailureState(socket, "x"),
         progress: await queryFailureState((signal) =>
@@ -399,7 +384,7 @@ test("a stopped control reader holds the producer while another control client k
 
   fast = new Control({ ...options, type: "recover", ...identity }, events("fast"), 5000);
   await fast.start();
-  await fast.capture();
+  await fast.capture(0, () => {});
 
   const flags = (
     await tmux(socket, ["list-clients", "-F", "#{client_control_mode} #{client_flags}"])
@@ -413,7 +398,7 @@ test("a stopped control reader holds the producer while another control client k
   }
 
   stage = "observing a stalled producer";
-  slow.setPaused(true);
+  slow["stdout"]!.pause();
   pauseCount++;
   await writeFile(join(directory, "go"), "");
 
@@ -449,7 +434,7 @@ test("a stopped control reader holds the producer while another control client k
   expect(heldBytes).toBeLessThan(totalBytes);
   expect(received.fast).toBeLessThan(totalBytes);
   stage = "draining both control readers";
-  slow.setPaused(false);
+  slow["stdout"]!.resume();
 
   await expect
     .poll(() => readFile(join(directory, "done"), "utf8"), { timeout: 10000 })

@@ -1,3 +1,4 @@
+import headless from "@xterm/headless";
 import { onTestFinished, expect, test } from "vitest";
 import { join } from "node:path";
 import { tmux } from "@kiteline/shared/terminal/node";
@@ -56,20 +57,14 @@ test.each([
     {
       output: () => {},
       resize: () => {},
-      restore: (captured) => {
-        model.resize(captured.cols, captured.rows);
-        model.output(Buffer.from(captured.data));
-      },
+      report: () => {},
       dead: () => {},
       fault: (error) => faults.push(error),
     },
     3000,
   );
 
-  const model = new Model(
-    { cols: 1, rows: 1, historyLines: 100 },
-    { fault: (error) => faults.push(error), backlogChanged: () => {} },
-  );
+  const model = new Model(options, {}, control);
 
   onTestFinished(async () => {
     try {
@@ -108,9 +103,7 @@ test.each([
     )
     .toEqual({ state: expectedState, lines: [firstLine, "READY", lastLine] });
 
-  await control.capture();
-
-  expect(await model.observe({ attrs: true }, true)).toMatchObject({
+  expect(await model.observe({ attrs: true })).toMatchObject({
     cols,
     rows,
     active: sample.buffer,
@@ -126,6 +119,21 @@ test.each([
     ],
   });
 
-  expect(model.terminal.modes.applicationCursorKeysMode).toBe(sample.applicationCursor);
+  const viewer = new headless.Terminal({ cols, rows, allowProposedApi: true });
+  let painted!: Promise<void>;
+
+  const detach = await model.attach(
+    "retained",
+    ({ data }) => {
+      painted = new Promise<void>((resolve) => viewer.write(data, resolve));
+    },
+    () => {},
+    new AbortController().signal,
+  );
+
+  await painted;
+  expect(viewer.modes.applicationCursorKeysMode).toBe(sample.applicationCursor);
+  detach();
+  viewer.dispose();
   expect(faults).toEqual([]);
 });

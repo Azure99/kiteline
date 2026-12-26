@@ -1481,7 +1481,6 @@ test("recorder death leaves a live session unavailable until recovered or explic
 
   expect(await context.agent.sessions.snapshot(target)).toMatchObject({
     reason: "full",
-    historyGap: true,
   });
 
   await context.agent.sessions.end(target);
@@ -1786,7 +1785,6 @@ test(
       expect(await creating).toMatchObject({
         state: "running",
         webStatus: "available",
-        historyGap: false,
       });
 
       return;
@@ -1824,7 +1822,6 @@ test(
         expect.objectContaining({
           id: pending.sessionId,
           state: "starting",
-          historyGap: false,
         }),
       );
     } catch (error) {
@@ -2754,7 +2751,7 @@ test("an end rejected by the IPC backlog leaves a concurrent recovery usable", a
   }
 
   expect(sessions.list().sessions).toMatchObject([
-    { id: target.sessionId, webStatus: "available", historyGap: true },
+    { id: target.sessionId, webStatus: "available" },
   ]);
 
   expect(await sessions.snapshot({ ...target })).toMatchObject({ reason: "full" });
@@ -2811,7 +2808,6 @@ test.each(["with a prior fault", "without a prior fault"] as const)(
         state: "running",
         webStatus: "unavailable",
         webReason: diagnostic ?? "Recorder did not acknowledge the operation",
-        historyGap: true,
       });
 
       expect(published).toEqual([created]);
@@ -2853,11 +2849,10 @@ test(
 
     reply.forward();
 
-    const recording: Pick<Session, "id" | "state" | "webStatus" | "historyGap" | "webReason"> = {
+    const recording: Pick<Session, "id" | "state" | "webStatus" | "webReason"> = {
       id: sessionId,
       state: "running",
       webStatus: "unavailable",
-      historyGap: true,
       webReason: string(record(fault.value.error).message),
     };
 
@@ -3161,7 +3156,7 @@ test.skipIf(process.platform === "win32")(
     await unavailable(context, target);
 
     expect(context.agent.sessions.list().sessions).toMatchObject([
-      { id: target.sessionId, webStatus: "unavailable", historyGap: false },
+      { id: target.sessionId, webStatus: "unavailable" },
     ]);
 
     expect(await serverAlive()).toBe(true);

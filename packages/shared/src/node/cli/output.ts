@@ -199,10 +199,6 @@ export function sessionLines(sessions: Session[]): string {
         session.webStatus,
       ];
 
-      if (session.historyGap) {
-        fields.push("historyGap");
-      }
-
       if (session.webReason) {
         fields.push(session.webReason);
       }
@@ -330,7 +326,6 @@ export function writeScreenResult(
       `dims=${snapshot.cols}x${snapshot.rows}`,
       `cursor=${snapshot.cursor.x},${snapshot.cursor.y} visible=${snapshot.cursor.visible}`,
       `active=${snapshot.active}`,
-      `historyGap=${snapshot.historyGap}`,
       `synchronizedOutput=${snapshot.synchronizedOutput}`,
       `screen=${snapshot.screen.length} printed=${Math.max(0, lines.length - tailCount)}`,
     );

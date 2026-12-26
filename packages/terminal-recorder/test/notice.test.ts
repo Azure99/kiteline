@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import type { TerminalNotice } from "@kiteline/shared/protocol";
 import { terminalNotice, limitTerminalNotice } from "../src/notice.js";
-import { Model } from "../src/model.js";
+import { startObservation } from "./support/observation.js";
 
 test("notice text removes only direction controls and keeps complete UTF-8 prefixes", () => {
   const title = "\uFEFF\u200B" + "中".repeat(100);
@@ -56,29 +56,23 @@ test("OSC 777 notifications preserve titles and semicolons", () => {
   expect(terminalNotice(777, "notify;Build")).toBeUndefined();
 });
 
-test("headless Model receives fragmented reports without any display attachment", async () => {
+test("tmux receives fragmented reports without any display attachment", async () => {
   const reports: TerminalNotice[] = [];
-  const faults: Error[] = [];
-
-  const model = new Model(
-    { cols: 80, rows: 24, historyLines: 100 },
-    {
-      fault: (error) => faults.push(error),
-      backlogChanged: () => {},
-      notice: (report) => reports.push(report),
-    },
-  );
+  const model = await startObservation({
+    cols: 80,
+    rows: 24,
+    notice: (report) => reports.push(report),
+  });
 
   try {
     const bytes = Buffer.from(
       `before\x1b]9;123\x07\x1b]777;notify;Build;Done;next\x1b\\\x1b]7501;state=blocked:msg=${base64("确认")}\x07after`,
     );
 
-    for (const byte of bytes) {
-      model.output(Buffer.from([byte]));
-    }
+    const split = bytes.indexOf("notify") + 1;
 
-    await model.ordered(() => {});
+    await model.write(bytes.subarray(0, split));
+    await model.write(bytes.subarray(split));
 
     expect(reports).toEqual([
       { title: "", body: "123" },
@@ -86,8 +80,7 @@ test("headless Model receives fragmented reports without any display attachment"
       { title: "", body: "确认", state: "blocked" },
     ]);
 
-    expect(model.terminal.buffer.active.getLine(0)?.translateToString(true)).toBe("beforeafter");
-    expect(faults).toEqual([]);
+    expect((await model.observe({})).screen[0]?.text).toBe("beforeafter");
   } finally {
     await model.dispose();
   }
@@ -96,24 +89,18 @@ test("headless Model receives fragmented reports without any display attachment"
 test("new root done/error appearances notify while child done/error remain current state only", async () => {
   const notices: TerminalNotice[] = [];
 
-  const model = new Model(
-    { cols: 80, rows: 24, historyLines: 100 },
-    {
-      fault: (error) => {
-        throw error;
-      },
-      backlogChanged: () => {},
-      notice: (notice) => notices.push(notice),
-    },
-  );
+  const model = await startObservation({
+    cols: 80,
+    rows: 24,
+    notice: (report) => notices.push(report),
+  });
 
   try {
-    model.output(
+    await model.write(
       Buffer.from("\x1b]7501;state=done:id=child-done\x07\x1b]7501;state=error:id=child-error\x07"),
     );
 
-    await model.ordered(() => {});
-    const children = await model.observe({}, false);
+    const children = await model.observe({});
 
     expect("programStatus" in children && children.programStatus).toMatchObject([
       { id: "child-done", state: "done" },
@@ -131,8 +118,7 @@ test("new root done/error appearances notify while child done/error remain curre
       `state=blocked:id=worker:msg=${base64("Approve?")}`,
     ];
 
-    model.output(Buffer.from(reports.map((report) => `\x1b]7501;${report}\x07`).join("")));
-    await model.ordered(() => {});
+    await model.write(Buffer.from(reports.map((report) => `\x1b]7501;${report}\x07`).join("")));
 
     expect(notices).toEqual([
       { title: "Finished", body: "", state: "done" },

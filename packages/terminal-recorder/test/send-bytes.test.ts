@@ -4,7 +4,6 @@ import { onTestFinished, expect, test, vi } from "vitest";
 import { writePendingTerminalConfig, shellWords, tmux } from "@kiteline/shared/terminal/node";
 import { terminalKeys } from "@kiteline/shared/protocol";
 import type { TerminalSource } from "@kiteline/shared/protocol/ipc";
-import { modelLimits } from "../src/model.js";
 import { RecordedSession } from "../src/session.js";
 import { terminalDirectory, removeTerminalDirectory } from "./support/terminal.js";
 
@@ -63,7 +62,7 @@ async function receiver({
       await expect
         .poll(
           async () => {
-            const snapshot = await session.model.observe({}, false);
+            const snapshot = await session.model.observe({});
 
             return snapshot.screen.some((line) => line.text === "READY");
           },
@@ -103,7 +102,7 @@ test.skipIf(process.platform === "win32").each([false, true])(
     }, 30000);
 
     await fixture.ready();
-    const before = await session.model.observe({}, false);
+    const before = await session.model.observe({});
 
     const first = await session.input.operation({
       type: "session.send",
@@ -137,7 +136,7 @@ test.skipIf(process.platform === "win32").each([false, true])(
 
     expect(session.model.inputState().inputSeq).toBe(10);
 
-    expect(await session.model.observe({}, false)).toMatchObject({
+    expect(await session.model.observe({})).toMatchObject({
       reason: "full",
       input: { inputSeq: 10 },
     });
@@ -145,57 +144,30 @@ test.skipIf(process.platform === "win32").each([false, true])(
   10000,
 );
 
-// This fixture uses a stty raw -echo byte receiver that has not been ported to Windows.
+// The receiver uses POSIX stty raw mode.
 test.skipIf(process.platform === "win32")(
-  "parser pressure pauses at high water and resumes only below low water before real input",
+  "a full-size paste delivers one Enter after the closing bracket",
   async () => {
-    const fixture = await receiver();
-    const { session } = fixture;
-    const highWater = modelLimits.terminalModelHighWaterBytes;
-    const lowWater = modelLimits.terminalModelLowWaterBytes;
-    let release!: () => void;
+    const terminalInputBytes = 256 * 1024;
+    const fixture = await receiver({ bracketedPaste: true, terminalInputBytes });
+    const text = "x".repeat(terminalInputBytes - 1);
 
-    const blocked = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-
-    let barrier: Promise<void> | undefined = undefined;
-
-    onTestFinished(async () => {
-      release();
-      await barrier;
-      session.control.setPaused(false);
-      await fixture.close();
-    }, 30000);
-
+    onTestFinished(fixture.close, 30000);
     await fixture.ready();
-    barrier = session.model.ordered(() => blocked);
-    session.model.output(Buffer.alloc(highWater - lowWater, "x"));
-    // Separate parsing batches so their completion leaves exactly low water, then one byte less.
-    const atLowWater = session.model.ordered(() => session.control.paused);
 
-    session.model.output(Buffer.from("x"));
-    const belowLowWater = session.model.ordered(() => session.control.paused);
-
-    session.model.output(Buffer.alloc(lowWater - 1, "x"));
-    expect(session.control.paused).toBe(true);
-
-    release();
-    await session.model.ordered(() => {});
-    expect(await atLowWater).toBe(true);
-    expect(await belowLowWater).toBe(false);
-
-    await session.input.operation({
+    await fixture.session.input.operation({
       type: "session.send",
-      input: { type: "text", text: "AFTER_PRESSURE" },
-      deadline: Date.now() + 2000,
+      input: { type: "paste", text, enter: true },
+      deadline: Date.now() + 5000,
     });
+
+    const expected = "\x1b[200~" + text + "\x1b[201~\r";
 
     await expect
-      .poll(() => readFile(fixture.directory + "/received", "utf8"), { timeout: 2000 })
-      .toBe("AFTER_PRESSURE");
+      .poll(() => readFile(fixture.directory + "/received", "utf8"), { timeout: 5000 })
+      .toBe(expected);
   },
-  10000,
+  15000,
 );
 
 // This fixture uses a stty raw -echo byte receiver that has not been ported to Windows.
@@ -215,14 +187,14 @@ test.skipIf(process.platform === "win32")(
 
     onTestFinished(async () => {
       resize?.mockRestore();
-      session.control.setPaused(false);
+      session.control["stdout"]!.resume();
       await fixture.close();
     }, 30000);
 
     await fixture.ready();
 
     resize = vi.spyOn(session.control, "resize").mockImplementation((cols, rows, signal) => {
-      session.control.setPaused(true);
+      session.control["stdout"]!.pause();
       started();
 
       return originalResize(cols, rows, signal);
@@ -256,10 +228,10 @@ test.skipIf(process.platform === "win32")(
       sent = true;
     });
 
-    await session.model.ordered(() => {});
+    await Promise.resolve();
     expect(sent).toBe(false);
     expect(session.model.inputState().inputSeq).toBe(1);
-    session.control.setPaused(false);
+    session.control["stdout"]!.resume();
     await next;
 
     await expect
@@ -277,12 +249,13 @@ test.skipIf(process.platform === "win32")(
     const { session } = fixture;
 
     onTestFinished(async () => {
-      session.control.setPaused(false);
+      session.control["stdout"]!.resume();
       await fixture.close();
     }, 30000);
 
     await fixture.ready();
-    session.control.setPaused(true);
+    session.control["stdout"]!.pause();
+    session.input.resize("reader", session.model.cols, session.model.rows);
     session.input.input("drop", Buffer.from("DROP-1"));
     session.input.input("keep", Buffer.from("a"));
     session.input.input("keep", Buffer.from("b"));
@@ -310,7 +283,7 @@ test.skipIf(process.platform === "win32")(
     session.input.detach("drop");
     expect(session.model.inputState().inputSeq).toBe(10);
     await expires;
-    session.control.setPaused(false);
+    session.control["stdout"]!.resume();
     await retained;
 
     const last = await session.input.operation({
@@ -334,48 +307,24 @@ test.skipIf(process.platform === "win32")(
   async () => {
     const fixture = await receiver();
     const { session } = fixture;
-    let release!: () => void;
 
-    const blocked = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-
-    let output: ReturnType<typeof vi.spyOn> | undefined = undefined;
-    let barrier: Promise<void> | undefined = undefined;
-
-    onTestFinished(async () => {
-      release();
-      await barrier;
-      output?.mockRestore();
-      await fixture.close();
-    }, 30000);
+    onTestFinished(fixture.close, 30000);
 
     await fixture.ready();
-    let entered!: () => void;
-
-    const waiting = new Promise<void>((resolve) => {
-      entered = resolve;
-    });
-
-    barrier = session.model.ordered(() => {
-      entered();
-
-      return blocked;
-    });
-
-    await waiting;
-    const originalOutput = session.model.output.bind(session.model);
-    let delivered = "";
-
-    output = vi.spyOn(session.model, "output").mockImplementation((data) => {
-      originalOutput(data);
-      delivered += data.toString();
-    });
-
     await writeFile(fixture.directory + "/application-mode", "");
-    await expect.poll(() => delivered.includes("MODE_CHANGED"), { timeout: 2000 }).toBe(true);
-    expect(session.model.terminal.modes.applicationCursorKeysMode).toBe(false);
-    const before = session.model.ordered(() => session.model.position());
+
+    await expect
+      .poll(
+        async () => {
+          const snapshot = await session.model.observe({});
+
+          return snapshot.screen.some((line) => line.text.includes("MODE_CHANGED"));
+        },
+        { timeout: 2000 },
+      )
+      .toBe(true);
+
+    const before = session.model.position();
 
     const operation = session.input.operation({
       type: "session.send",
@@ -383,9 +332,7 @@ test.skipIf(process.platform === "win32")(
       deadline: Date.now() + 2000,
     });
 
-    release();
-    expect(await operation).toMatchObject({ before: await before, input: { inputSeq: 1 } });
-    expect(session.model.terminal.modes.applicationCursorKeysMode).toBe(true);
+    expect(await operation).toMatchObject({ before, input: { inputSeq: 1 } });
 
     await expect
       .poll(() => readFile(fixture.directory + "/received"), { timeout: 2000 })

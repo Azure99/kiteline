@@ -5,7 +5,8 @@ import type {
   TerminalFrame,
   TerminalSlowDisplayDetails,
 } from "@kiteline/shared/protocol/ipc";
-import { eventCost, type Snapshot } from "./model.js";
+import { eventCost } from "./model.js";
+import type { Snapshot } from "./capture.js";
 
 type Piece = Buffer | TerminalFrame;
 
@@ -23,26 +24,23 @@ function* eventPieces(event: TerminalEvent): Generator<Piece> {
   }
 }
 
-function* restore(snapshot: Snapshot, historyLines: number, historyGap: boolean): Generator<Piece> {
+function* restore(snapshot: Snapshot, historyLines: number): Generator<Piece> {
   yield {
     type: "restore.begin",
     cols: snapshot.cols,
     rows: snapshot.rows,
     historyLines,
     snapshotBytes: snapshot.data.length,
+    ...(snapshot.encoding && { encoding: snapshot.encoding }),
     historyLimited: snapshot.historyLimited,
-    historyGap,
   };
 
   yield* chunks(snapshot.data);
-  for (const event of snapshot.tail) {
-    yield* eventPieces(event);
-  }
-
   yield { type: "ready" };
 }
 
 export class Attachment {
+  private preparing = true;
   private restoration?: Generator<Piece>;
   private pieces?: Generator<Piece>;
   private pieceCost = 0;
@@ -58,8 +56,9 @@ export class Attachment {
     private onClose: () => void,
   ) {}
 
-  start(snapshot: Snapshot, historyLines: number, historyGap: boolean) {
-    this.restoration = restore(snapshot, historyLines, historyGap);
+  start(snapshot: Snapshot, historyLines: number) {
+    this.preparing = false;
+    this.restoration = restore(snapshot, historyLines);
     this.pump();
   }
 
@@ -148,7 +147,7 @@ export class Attachment {
   }
 
   private pump(): void {
-    while (!this.closed) {
+    while (!this.preparing && !this.closed) {
       const piece = this.held ?? this.next();
 
       if (!piece) {

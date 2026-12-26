@@ -34,7 +34,6 @@ const original: Session = {
   historyLines: 5000,
   state: "running",
   webStatus: "available",
-  historyGap: false,
 };
 
 const elsewhere: Session = {

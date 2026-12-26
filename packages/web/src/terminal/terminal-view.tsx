@@ -1,3 +1,4 @@
+import type { Session } from "@kiteline/shared/protocol";
 import { createPortal, flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
@@ -25,7 +26,7 @@ import {
   type RetainedTerminalScreen,
 } from "./screens";
 import { IconButton } from "../components/icon-button";
-import { ApiError, api, rpc } from "../lib/api";
+import { api, rpc } from "../lib/api";
 import { useWebCompatible, webCompatible } from "../lib/release";
 import { Terminal } from "@xterm/xterm";
 import { ErrorNotice } from "../components/error-notice";
@@ -67,6 +68,7 @@ export function TerminalView({
   workspacePath,
   sessionId,
   sessionName,
+  session,
   sessionMissing,
   ref,
   onCapabilities,
@@ -85,6 +87,7 @@ export function TerminalView({
   workspacePath: string;
   sessionId: string;
   sessionName: string;
+  session?: Session;
   /** A successful session list no longer contains this session. */
   sessionMissing: boolean;
   ref?: Ref<TerminalActions>;
@@ -235,7 +238,6 @@ export function TerminalView({
   );
 
   useEffect(() => () => onCapabilities(sessionId, undefined), [onCapabilities, sessionId]);
-  const [recovering, setRecovering] = useState(false);
   const operations = useRef(new AbortController());
 
   useEffect(() => {
@@ -292,47 +294,6 @@ export function TerminalView({
     },
   }));
 
-  async function recover(): Promise<void> {
-    const signal = operations.current.signal;
-    const display = screens.current?.display;
-
-    onRequestFocus();
-    setRecovering(true);
-    try {
-      let session = await rpc(deviceId, "sessions.recover", { workspaceId, sessionId }, signal);
-
-      while (!signal.aborted && session.webStatus === "recovering") {
-        await new Promise((resolve) => setTimeout(resolve, 500));
-        const result = await rpc(deviceId, "sessions.list", { workspaceId }, signal);
-        const current = result.sessions.find((value) => value.id === sessionId);
-
-        if (!current) {
-          throw new ApiError("not_found", "Terminal session is no longer registered");
-        }
-
-        session = current;
-      }
-
-      if (signal.aborted || screens.current?.display !== display) {
-        return;
-      }
-
-      if (session.webStatus !== "available") {
-        throw new Error(session.webReason ?? "Terminal recovery failed");
-      }
-
-      redisplay();
-    } catch (error) {
-      if (!signal.aborted && screens.current?.display === display) {
-        setNotice(error);
-      }
-    } finally {
-      if (!signal.aborted) {
-        setRecovering(false);
-      }
-    }
-  }
-
   async function redraw(): Promise<void> {
     const signal = operations.current.signal;
 
@@ -376,8 +337,8 @@ export function TerminalView({
   }, [deviceId, workspaceId, sessionId, retained, recordFirstAttachmentAndCheckEnd]);
 
   useEffect(() => {
-    screens.current?.context({ visible: visible && compatible });
-  }, [visible, compatible]);
+    screens.current?.context({ visible: visible && compatible, recording: session?.webStatus });
+  }, [visible, compatible, session]);
 
   useLayoutEffect(() => {
     if (state.status === "ready") {
@@ -387,7 +348,7 @@ export function TerminalView({
 
   useEffect(() => {
     if (sessionMissing && state.status === "error") {
-      screens.current?.display?.sessionMissing();
+      screens.current?.sessionMissing();
     }
   }, [sessionMissing, state.status]);
 
@@ -547,9 +508,7 @@ export function TerminalView({
           state={state}
           endResult={snapshot.endResult}
           notice={notice}
-          recovering={recovering}
           compatible={compatible}
-          onRecover={recover}
           onRestore={(scope) => {
             onRequestFocus();
             redisplay(scope);

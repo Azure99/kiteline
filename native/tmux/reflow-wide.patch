@@ -1,0 +1,15 @@
+--- a/grid.c
++++ b/grid.c
+@@ -1249,8 +1249,11 @@
+ 		 * line if this line is full.
+ 		 */
+ 		grid_get_cell1(&gd->linedata[line], 0, &gc);
+-		if (width + gc.data.width > sx)
++		if (width + gc.data.width > sx) {
++			/* This line was not consumed, so the target still wraps. */
++			wrapped = 1;
+ 			break;
++		}
+ 		width += gc.data.width;
+ 		grid_set_cell(target, at, to, &gc);
+ 		at++;
