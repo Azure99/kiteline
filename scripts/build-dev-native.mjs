@@ -1,7 +1,13 @@
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, cpSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { prepareRipgrep } from "./prepare-ripgrep.mjs";
-import { fetchPinned, releaseCache, run as execute, tmuxPatchFiles } from "./release-inputs.mjs";
+import {
+  fetchPinned,
+  releaseCache,
+  run as execute,
+  tmuxPatchFiles,
+  writeTerminalWidths,
+} from "./release-inputs.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const destination = resolve(root, "dist/native");
@@ -19,6 +25,7 @@ try {
   run("tar", ["-xzf", tarball]);
   const source = resolve(directory, `tmux-${tmux.version}`);
 
+  writeTerminalWidths(root, source);
   for (const file of tmuxPatchFiles(root)) {
     run("patch", ["--fuzz=0", "-p1", "-i", resolve(root, file)], source);
   }

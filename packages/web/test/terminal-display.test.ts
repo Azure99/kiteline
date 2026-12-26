@@ -326,6 +326,32 @@ async function connectedDisplay(): Promise<{
   };
 }
 
+test("only nonempty snapshot data renews the initial restore deadline", async (): Promise<void> => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+  try {
+    const { display, socket, begin } = await connectedDisplay();
+    const restoreTimeoutMs: number = 30_000;
+    const halfTimeoutMs: number = restoreTimeoutMs / 2;
+    const snapshotBytes: number = 2;
+
+    try {
+      begin("", snapshotBytes);
+      await vi.advanceTimersByTimeAsync(halfTimeoutMs);
+      socket.output("a");
+      await vi.advanceTimersByTimeAsync(halfTimeoutMs);
+      expect(display.state.status).toBe("connecting");
+      socket.output("");
+      await vi.advanceTimersByTimeAsync(halfTimeoutMs);
+      expect(display.state).toMatchObject({ status: "error", notice: "connectionLost" });
+    } finally {
+      display.dispose();
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 function oscCopy(text: string) {
   return `\x1b]52;c;${Buffer.from(text).toString("base64")}\x07`;
 }
@@ -820,6 +846,126 @@ for (const transport of ["error", "close"] as const) {
   });
 }
 
+test("a cut during a resize keeps the prompt and its keyboard mode instead of partial history", async (): Promise<void> => {
+  const { display, socket, begin } = await connectedDisplay();
+
+  try {
+    begin("\x1b[?1hprompt");
+    socket.frame({ type: "ready" });
+    await vi.waitFor(() => expect(display.acceptsInput).toBe(true));
+    socket.frame({ type: "resize", cols: 20, rows: 4 });
+    const first = "\x18\x1bchistory";
+
+    begin(first, first.length + "prompt".length);
+    socket.close();
+    socket.onclose?.();
+
+    await vi.waitFor(() => expect(display.state.status).toBe("error"));
+    expect(display.terminal?.modes.applicationCursorKeysMode).toBe(true);
+    expect(display.terminal?.buffer.active.getLine(0)?.translateToString(true)).toBe("prompt");
+  } finally {
+    display.dispose();
+  }
+});
+
+test("opening a wide terminal reports its width without resizing it until takeover", async (): Promise<void> => {
+  const { display, socket, begin } = await connectedDisplay();
+
+  try {
+    begin("prompt");
+    socket.frame({ type: "ready" });
+    await vi.waitFor(() => expect(display.acceptsInput).toBe(true));
+
+    const terminal: Terminal = display.terminal!;
+    const fit = { cols: terminal.cols - 1, rows: terminal.rows };
+    const before: number = socket.sent.length;
+
+    vi.spyOn(FitAddon.prototype, "proposeDimensions").mockReturnValue(fit);
+    display.syncViewportAndInput();
+    expect(display.state.clippedColumns).toBe(terminal.cols);
+    expect(socket.sent).toHaveLength(before);
+
+    display.takeOver();
+    expect(socket.sent.at(-1)).toBe(JSON.stringify({ type: "resize", ...fit }));
+    socket.frame({ type: "resize", ...fit });
+    await vi.waitFor(() => expect(display.state.clippedColumns).toBeUndefined());
+  } finally {
+    display.dispose();
+  }
+});
+
+test("scrolling up holds queued writes until an interrupt resumes the redraw and its tail", async (): Promise<void> => {
+  const { display, socket, begin } = await connectedDisplay();
+
+  try {
+    begin("reading\r\nnext\r\nmore\r\nlast\r\nprompt");
+    socket.frame({ type: "ready" });
+    await vi.waitFor(() => expect(display.acceptsInput).toBe(true));
+    const terminal: Terminal = display.terminal!;
+
+    vi.spyOn(FitAddon.prototype, "proposeDimensions").mockReturnValue({
+      cols: terminal.cols,
+      rows: terminal.rows,
+    });
+
+    display.syncViewportAndInput();
+    const creditBeforeReading: number = socket.sent.length;
+
+    vi.useFakeTimers();
+    // A scroll can land between enqueue and parsing, even with just one outstanding write.
+    const historyLines: number = terminal.options.scrollback!;
+
+    socket.output("new line\r\n".repeat(historyLines));
+    await Promise.resolve();
+    terminal.scrollToTop();
+    begin("\x18\x1bcnew screen");
+    socket.frame({ type: "ready" });
+    socket.output(" + tail");
+    await vi.runOnlyPendingTimersAsync();
+    expect(display.acceptsInput).toBe(true);
+    expect(socket.sent).toHaveLength(creditBeforeReading);
+    const buffer = terminal.buffer.active;
+
+    expect(buffer.getLine(buffer.viewportY)?.translateToString(true)).toBe("reading");
+    const interrupt = "\x03";
+
+    terminal.input(interrupt, true);
+    expect(socket.sent.at(-1)).toEqual(new TextEncoder().encode(interrupt));
+    await vi.runAllTimersAsync();
+    vi.useRealTimers();
+
+    await vi.waitFor(() => {
+      const current = terminal.buffer.active;
+
+      expect(current.getLine(current.baseY)?.translateToString(true)).toBe("new screen + tail");
+    });
+  } finally {
+    vi.useRealTimers();
+    display.dispose();
+  }
+});
+
+test("a redraw followed by exit publishes only the final live copy request", async (): Promise<void> => {
+  const { display, socket, requests, begin } = await connectedDisplay();
+
+  try {
+    begin("prompt");
+    socket.frame({ type: "ready" });
+    await vi.waitFor(() => expect(display.acceptsInput).toBe(true));
+    socket.frame({ type: "resize", cols: 20, rows: 4 });
+    begin("\x18\x1bc" + oscCopy("old"));
+    socket.frame({ type: "ready" });
+    socket.output(oscCopy("live"));
+    socket.frame({ type: "ended", exitCode: 0 });
+
+    await vi.waitFor(() => expect(display.state.status).toBe("ended"));
+    expect(requests).toEqual([{ text: "live" }]);
+    expect(display.acceptsInput).toBe(false);
+  } finally {
+    display.dispose();
+  }
+});
+
 test("only live OSC 52 after parsed snapshot and tail creates a local copy request", async () => {
   const { display, socket, requests, clipboard, begin } = await connectedDisplay();
 
@@ -915,19 +1061,80 @@ test("terminal links require Ctrl or Meta and leave local selections alone", asy
   }
 });
 
+function observePainting(): {
+  paint: (rows: number) => void;
+  refresh: Terminal["refresh"];
+} {
+  const refresh = vi.spyOn(Terminal.prototype, "refresh").mockImplementation(() => {});
+  let paint = (_rows: number): void => {};
+
+  vi.mocked(Terminal.prototype.open).mockImplementation(function (this: Terminal): void {
+    const onRender: Terminal["onRender"] = (notify) => {
+      paint = (rows) => notify({ start: 0, end: rows - 1 });
+
+      return { dispose() {} };
+    };
+
+    Object.defineProperty(this, "onRender", { value: onRender });
+  });
+
+  return { paint: (rows) => paint(rows), refresh };
+}
+
+test("wheel reports wait for the new coordinates while typed keys continue", async (): Promise<void> => {
+  const { host, display, socket, begin } = await connectedDisplay();
+  const { paint } = observePainting();
+  const wheelUp = "\x1b[<64;3;2M";
+
+  vi.spyOn(FitAddon.prototype, "proposeDimensions").mockReturnValue({ cols: 20, rows: 4 });
+
+  try {
+    begin("\x1b[?1000h\x1b[?1006h");
+    socket.frame({ type: "ready" });
+    await vi.waitFor(() => expect(display.acceptsInput).toBe(true));
+    display.syncViewportAndInput();
+    host.addEventListener("wheel", () => display.terminal?.input(wheelUp));
+
+    const sent = (): string[] =>
+      socket.sent
+        .filter((item) => typeof item !== "string")
+        .map((data) => new TextDecoder().decode(data));
+
+    host.dispatchEvent(new Event("wheel"));
+    expect(sent()).toEqual([]);
+    paint(4);
+    host.dispatchEvent(new Event("wheel"));
+    expect(sent()).toEqual([wheelUp]);
+
+    socket.frame({ type: "resize", cols: 18, rows: 4 });
+    await vi.waitFor(() => expect(display.terminal?.cols).toBe(18));
+    host.dispatchEvent(new Event("wheel"));
+    display.terminal?.input("q");
+    expect(sent()).toEqual([wheelUp, "q"]);
+  } finally {
+    display.dispose();
+  }
+});
+
 test.each([
   { button: 0, name: "primary" },
   { button: 1, name: "middle" },
   { button: 2, name: "right" },
 ])("the first $name click only takes over a resized mouse application", async ({ button }) => {
   const { host, display, socket, begin } = await connectedDisplay();
+  const resizedDimensions = { cols: 30, rows: 5 };
 
   try {
+    const { paint, refresh } = observePainting();
+
     vi.spyOn(Terminal.prototype, "focus").mockImplementation(() => {});
-    vi.spyOn(FitAddon.prototype, "proposeDimensions").mockReturnValue({ cols: 30, rows: 5 });
+    vi.spyOn(FitAddon.prototype, "proposeDimensions").mockReturnValue(resizedDimensions);
     begin("\x1b[?1000h\x1b[?1006h");
     socket.frame({ type: "ready" });
     await vi.waitFor(() => expect(display.state.status).toBe("ready"));
+
+    paint(4);
+
     const resizes = () =>
       socket.sent.filter(
         (value) => typeof value === "string" && JSON.parse(value).type === "resize",
@@ -936,7 +1143,7 @@ test.each([
     display.syncViewportAndInput();
     expect(resizes()).toHaveLength(0);
 
-    function click(modifiers: Partial<MouseEvent> = {}) {
+    function click(modifiers: Partial<MouseEvent> = {}): boolean[] {
       return ["mousedown", "mouseup"].map((type) =>
         host.dispatchEvent(
           Object.assign(new Event(type, { cancelable: true }), { button, ...modifiers }),
@@ -959,9 +1166,36 @@ test.each([
     expect(click()).toEqual([false, false]);
     expect(resizes()).toHaveLength(2);
 
-    socket.frame({ type: "resize", cols: 30, rows: 5 });
-    await vi.waitFor(() => expect(display.terminal?.cols).toBe(30));
+    socket.frame({ type: "resize", ...resizedDimensions });
+    await vi.waitFor(() => expect(display.terminal?.cols).toBe(resizedDimensions.cols));
+    expect(click()).toEqual([false, false]);
+
+    const restored = "\x18\x1bc\x1b[?1000h\x1b[?1006hReady";
+
+    socket.frame({
+      type: "restore.begin",
+      ...resizedDimensions,
+      historyLines: 100,
+      snapshotBytes: new TextEncoder().encode(restored).length,
+    });
+
+    socket.output(restored);
+    socket.frame({ type: "ready" });
+
+    await vi.waitFor(() => {
+      const buffer = display.terminal?.buffer.active;
+
+      expect(buffer?.getLine(buffer.baseY)?.translateToString(true)).toBe("Ready");
+    });
+
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledWith(0, resizedDimensions.rows - 1));
+
+    expect(click()).toEqual([false, false]);
+    paint(1);
+    expect(click()).toEqual([false, false]);
+    paint(resizedDimensions.rows);
     expect(click()).toEqual([true, true]);
+    expect(resizes()).toHaveLength(2);
   } finally {
     display.dispose();
   }
@@ -1091,6 +1325,7 @@ describe("fitting visible terminal panes", () => {
     await hidden.receive(wider);
     vi.advanceTimersByTime(settleMs);
     expect([...first.sent(), ...beside.sent(), ...hidden.sent()]).toEqual([]);
+    expect(beside.display.state.clippedColumns).toBe(wider.cols);
 
     const smaller = { cols: initialGrid.cols / 2, rows: initialGrid.rows / 2 };
 
@@ -1104,12 +1339,14 @@ describe("fitting visible terminal panes", () => {
     expect(hidden.sent()).toEqual([]);
   });
 
-  test("dragging back before a reply restores the old grid", async (): Promise<void> => {
+  test("dragging back before a reply restores the old grid without flashing a width hint", async (): Promise<void> => {
     const pane = await openPane(new TerminalLayoutFit());
     const narrow = { cols: 10, rows: 4 };
 
     pane.resize(narrow);
+    expect(pane.display.state.clippedColumns).toBeUndefined();
     vi.advanceTimersByTime(settleMs);
+    expect(pane.display.state.clippedColumns).toBeUndefined();
     pane.resize(initialGrid);
     vi.advanceTimersByTime(settleMs);
 
@@ -1138,5 +1375,6 @@ describe("fitting visible terminal panes", () => {
     pane.resize(initialGrid);
     vi.advanceTimersByTime(settleMs);
     expect(pane.sent()).toHaveLength(1);
+    expect(pane.display.state.clippedColumns).toBe(40);
   });
 });

@@ -158,7 +158,7 @@ Web owner 在 `POST /api/credentials` 提交 `{id, name, deviceIds, expiresAt}`�
 
 写操作开始时取消同资源的在途常驻请求，保留此前已接纳结果的有效性；写完给当时仍启用的读取补读一次，不阻止写期间新发起的请求。文件资源按设备覆盖列表、正文和磁盘观察等受影响读取。
 
-终端只对传输断开、`offline` 和显示积压自动重连；显示积压使用 `limit_exceeded` 的 `details.reason: "slow_display"` 区别于其他容量限制。自动重连需要该终端正在显示、设备在线，并且出错后收到过事件帧；事件连接中途断开会作废此前收到过帧的事实，必须在重新连上后再收到帧。一次失败后由用户重试。终端恢复使用新显示，完成后才替换保留的旧屏。
+终端会在传输断开、`offline` 或 `recording_unavailable` 时自动重连。自动重连需要该终端正在显示、设备在线，并且出错后收到过事件帧；事件连接中途断开会作废此前收到过帧的事实，必须在重新连上后再收到帧。触发一次自动重连后，须重新取得上述资格或由用户重试。终端恢复使用新显示，完成后才替换保留的旧屏。
 
 | 路径                                | 发起方       | 检查               |
 | ----------------------------------- | ------------ | ------------------ |
@@ -304,7 +304,7 @@ Agent 根据 `rpcTraits.deadline` 选择 `rpcTimeout`、`searchTimeout` 或 `git
 ### 流控与期限
 
 - **文件**：接收端处理完一帧才读取下一帧，未处理的帧最多 `filePendingFrames` 帧、`filePendingBytes`，超过时以 `limit_exceeded` 结束；HTTP 一侧的写入背压同样传到数据通道。传输开始后，在 `fileIdleTimeout` 内没有进展时以 `timeout` 结束。
-- **终端**：Web 的二进制输出与有序 JSON 共用累计信用，浏览器完成处理后用 `consumed` 推进；TTY 的 `consumed.bytes` 是从零开始、已写入本机终端的累计二进制字节数，必须单调且不超过已发送量。Web live 待发量、TTY 未消费输出分别受 `terminalDisplayBytes` 限制，超限只结束该附着。TTY 不因等待 ACK 暂停 PTY 读取；recorder 自身的模型积压仍通过真实 PTY 背压限制。server 和 agent 每条 socket 的发送积压超过 `terminalPendingBytes` 时，以 `limit_exceeded` 关闭异常附着。计量和暂停规则见[附着与恢复](terminal.md#附着与恢复)。
+- **终端**的 Web 二进制输出与有序 JSON 共用累计信用，浏览器完成处理后用 `consumed` 推进。TTY 的 `consumed.bytes` 是从零开始、已写入本机终端的累计二进制字节数，必须单调且不超过已发送量。Web 待发输出达到[上限](../guide/reference.md#终端)时在同一连接中重取画面和历史。TTY 只计尚未消费的输出，超限只结束该附着。TTY 不因等待 ACK 暂停 PTY 读取。录制进程跟不上输出时，tmux 的控制连接可对原 pane 施加背压。server 和 agent 每条 socket 的发送积压超过 `terminalPendingBytes` 时，以 `limit_exceeded` 关闭异常附着。计量和暂停规则见[附着与恢复](terminal.md#附着与恢复)。
 - **开发服务**：使用 WebSocket 流的背压，按 `dataChunkBytes` 分块；内部数据块上限不限制代理业务的 HTTP 正文或完整 WebSocket 消息，见[请求转发](http-access.md#请求转发)和[WebSocket 升级](http-access.md#websocket-升级)。不设空闲期限，见[连接寿命](http-access.md#连接寿命)。
 
 ### 结束与取消

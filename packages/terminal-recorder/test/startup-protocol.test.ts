@@ -11,10 +11,10 @@ import {
   type RecorderMessage,
   type TerminalSource,
 } from "@kiteline/shared/protocol/ipc";
-import { sessionFiles, writePendingTerminalConfig } from "@kiteline/shared/terminal/node";
+import { sessionFiles } from "@kiteline/shared/terminal/node";
 import { Control } from "../src/control.js";
 import { RecordedSession } from "../src/session.js";
-import { removeTerminalDirectory, terminalDirectory } from "./support/terminal.js";
+import { prepareTerminal, removeTerminalDirectory, terminalDirectory } from "./support/terminal.js";
 
 interface ReplayChild extends EventEmitter {
   stdin: Writable;
@@ -165,7 +165,7 @@ async function prepareReplay(chunks: Transcript): Promise<Replay> {
   };
 
   if (process.platform !== "win32") {
-    await writePendingTerminalConfig(options);
+    onTestFinished(await prepareTerminal(options));
   }
 
   await writeFile(sessionFiles(directory).launchAllowed, "");
@@ -320,7 +320,7 @@ test.each([
 
     const lastScreen = [
       "%begin 1 5 0",
-      "screen 80 24 4 0 1 0 0 0",
+      "screen 80 24 4 0 0 0 0",
       "input 0",
       "region 0 23 0",
       "saved 0 0 0 1",
@@ -355,7 +355,10 @@ test.each([
         result: {
           explicit: false,
           exitCode,
-          snapshot: { screen: expect.arrayContaining([expect.objectContaining({ text: "LAST" })]) },
+          snapshot: {
+            input: { inputSeq: 0 },
+            screen: expect.arrayContaining([expect.objectContaining({ text: "LAST" })]),
+          },
         },
       },
     ]);

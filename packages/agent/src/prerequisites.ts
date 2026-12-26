@@ -28,6 +28,7 @@ type Command = (file: string, args: string[], env?: NodeJS.ProcessEnv) => Promis
 type Check = (name: string, action: () => Promise<string>) => Promise<void>;
 
 const gitRequirement = { file: "git", major: 2, minor: 25 };
+const setupCommandTimeout: number = 5_000;
 
 async function checkBundledRipgrep(command: Command) {
   const identity = JSON.parse(await readFile(join(nativeDirectory, "identity.json"), "utf8"));
@@ -62,7 +63,7 @@ async function checkToolVersion(
 
 export async function checkWindowsShell(
   shell: string,
-  command: Command = (file, args) => toolCommand(file, args, { timeout: 5000 }),
+  command: Command = (file, args) => toolCommand(file, args, { timeout: setupCommandTimeout }),
 ) {
   const { version, edition } = JSON.parse(
     await command(shell, [
@@ -106,9 +107,18 @@ async function checkFileHelper(path: string, command: Command) {
   throw new Error("Helper did not return the expected usage status");
 }
 
-export async function checkComponents(check: Check, command: Command) {
+export async function checkComponents(
+  check: Check,
+  options: { timeout?: number; signal?: AbortSignal },
+): Promise<void> {
   const windows = process.platform === "win32";
   const macos = process.platform === "darwin";
+
+  // On Windows the first launch after installation can take longer than a host tool probe.
+  const timeout = windows ? limits.interactionTimeout : options.timeout;
+
+  const command: Command = (file, args, env) =>
+    toolCommand(file, args, { env, timeout, signal: options.signal });
 
   await check("Bundled ripgrep", () => checkBundledRipgrep(command));
   await check("Bundled tmux", () => command(tmuxBinary, ["-V"], tmuxEnvironment()));
@@ -201,11 +211,11 @@ export async function checkPrerequisites(config: AgentConfig): Promise<{ passed:
     }
   }
 
-  const command = (file: string, args: string[], env = process.env) =>
-    toolCommand(file, args, { env, timeout: 5000 });
+  const hostCommand: Command = (file, args, env) =>
+    toolCommand(file, args, { env, timeout: setupCommandTimeout });
 
-  await checkComponents(check, command);
-  await checkHostEnvironment(config.shell, check, command);
+  await checkComponents(check, { timeout: setupCommandTimeout });
+  await checkHostEnvironment(config.shell, check, hostCommand);
 
   await check("Runtime directory", async () => {
     checkRunDir(config.runDir);

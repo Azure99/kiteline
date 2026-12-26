@@ -16,7 +16,8 @@ import {
   ripgrepInput,
   ripgrepLicenseFiles,
   run,
-  tmuxPatchFiles,
+  tmuxSourceFiles,
+  writeTerminalWidths,
   verifyComponentFiles,
   verifyPreparedInputs,
   writeJson,
@@ -42,8 +43,7 @@ const inputSourceFiles = [
   "scripts/build-windows-addon.sh",
   "scripts/prepare-windows-notices.mjs",
   "scripts/windows-components.ts",
-  "native/tmux/series",
-  ...tmuxPatchFiles(root),
+  ...tmuxSourceFiles(root),
   "native/tmux/cygwin-outfd.patch",
   "native/msys/ctrl-c.patch",
   "native/msys/conpty.patch",
@@ -158,6 +158,8 @@ function buildWindowsMsys(directory, destination) {
       MSYS2_ARG_CONV_EXCL: "*",
       MSYS2_ENV_CONV_EXCL: "*",
     };
+
+    writeTerminalWidths(directory, join(temporary, "source"));
 
     run(
       join(msys, "usr/bin/bash.exe"),

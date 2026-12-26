@@ -4,6 +4,7 @@ program-status-query.patch
 cell-memory.patch
 reflow-wide.patch
 reset-history.patch
+input-position.patch
 capture.patch
 sgr.patch
-input-position.patch
+unicode-width.patch

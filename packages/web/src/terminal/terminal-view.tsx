@@ -40,6 +40,7 @@ import { TerminalSearch } from "./terminal-search";
 import { TerminalAuxKeys } from "./terminal-aux-keys";
 import { TerminalNotice } from "./terminal-notice";
 import type { TerminalLayoutFit } from "./layout-fit";
+import { onFirstLayout, revealFinalRow } from "./clipped-screen";
 import { FinalScreen } from "./end-result";
 import type { CreatedSessionChecks } from "./use-sessions";
 import { ContextMenu as ContextMenuPrimitive } from "@base-ui/react/context-menu";
@@ -374,6 +375,8 @@ export function TerminalView({
   useLayoutEffect(() => {
     if (state.status === "ready" && visible) {
       return screens.current?.display?.followLayout(layoutFit);
+    } else if (state.status === "ended" && terminal) {
+      return onFirstLayout(terminal.element!.parentElement!, () => revealFinalRow(terminal));
     }
   }, [terminal, state.status, visible, layoutFit]);
 
@@ -558,6 +561,14 @@ export function TerminalView({
           state.status === "ended" && "flex-col",
         )}
       >
+        {state.status === "ready" && state.clippedColumns && (
+          <div
+            role="status"
+            className="terminal-width-hint absolute inset-x-0 top-0 truncate bg-muted px-2 text-xs text-muted-foreground"
+          >
+            {t(($) => $.terminal.widthHint, { columns: state.clippedColumns })}
+          </div>
+        )}
         <ContextMenuPrimitive.Root
           actionsRef={contextMenu}
           disabled={mobile}

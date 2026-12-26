@@ -13,7 +13,8 @@ import {
   ripgrepInput,
   ripgrepLicenseFiles,
   run,
-  tmuxPatchFiles,
+  tmuxSourceFiles,
+  writeTerminalWidths,
   verifyComponentFiles,
   verifyPreparedInputs,
   writeJson,
@@ -32,8 +33,7 @@ const sourceFiles = [
   "native/macos/rename-noreplace.c",
   "native/macos/entry-name.c",
   "native/terminal/pty-bridge.c",
-  "native/tmux/series",
-  ...tmuxPatchFiles(root),
+  ...tmuxSourceFiles(root),
   "native/tmux/tmux.terminfo",
 ];
 
@@ -147,6 +147,8 @@ function buildMacosComponents(directory, destination, architecture) {
   const temporary = mkdtempSync("/var/tmp/kiteline-macos-build-");
 
   try {
+    writeTerminalWidths(directory, join(temporary, "tmux"));
+
     run(
       "/bin/bash",
       [join(directory, "scripts/build-macos-native.sh"), directory, destination, temporary],

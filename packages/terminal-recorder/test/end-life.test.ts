@@ -29,6 +29,7 @@ interface LifeTransport {
   dropped: number;
   wrapped: number;
   deliverDeath?: () => void;
+  delivered?: PassThrough;
 }
 
 const transport: LifeTransport = vi.hoisted((): LifeTransport => ({ dropped: 0, wrapped: 0 }));
@@ -82,6 +83,8 @@ function withholdLife(stdout: Readable): PassThrough {
   delete transport.deliverDeath;
   const delivered: PassThrough = new PassThrough();
 
+  transport.delivered = delivered;
+
   readLines(
     stdout,
     (line: Buffer): void => {
@@ -107,6 +110,7 @@ function withholdLife(stdout: Readable): PassThrough {
 }
 
 interface NaturalExit {
+  output: PassThrough;
   root: string;
   socket: string;
   paneId: string;
@@ -183,7 +187,13 @@ async function startProgramWaitingForExitFile(exitCode: number): Promise<Natural
 
   await expect.poll(() => readFile(join(root, "ready"), "utf8"), { timeout: 10000 }).toBe("ready");
 
-  return { root, socket: options.socket, paneId: identity.paneId, messages, session };
+  const output = transport.delivered;
+
+  if (!output) {
+    throw new Error("Expected a gated tmux control pipe");
+  }
+
+  return { root, socket: options.socket, paneId: identity.paneId, messages, session, output };
 }
 
 const notificationTimings = [
@@ -198,7 +208,7 @@ test.each(notificationTimings)(
   async (notification: (typeof notificationTimings)[number]): Promise<void> => {
     const exitCode: number = 8;
 
-    const { root, socket, messages, session }: NaturalExit =
+    const { root, socket, messages, session, output }: NaturalExit =
       await startProgramWaitingForExitFile(exitCode);
 
     await writeFile(join(root, "go"), "go");
@@ -229,7 +239,7 @@ test.each(notificationTimings)(
     if (notification === "received during a stalled exit check") {
       deliverDeath();
       // Withhold the query reply until control has shut down.
-      session.control["stdout"]!.pause();
+      output.pause();
 
       await vi.waitUntil((): boolean => session.control.signal.aborted, {
         timeout: naturalExitTestTimeoutMs,
@@ -263,12 +273,12 @@ test.each(notificationTimings)(
 test.each([7, ...(process.platform === "win32" ? [0xc0000005] : [])])(
   "end reads an already dead pane and its queued output before the life notification (%s)",
   async (exitCode: number): Promise<void> => {
-    const { root, session, socket, messages }: NaturalExit =
+    const { root, session, socket, messages, output }: NaturalExit =
       await startProgramWaitingForExitFile(exitCode);
 
     const droppedBefore: number = transport.dropped;
 
-    session.control["stdout"]!.pause();
+    output.pause();
     await writeFile(join(root, "go"), "go");
 
     await expect
@@ -287,7 +297,7 @@ test.each([7, ...(process.platform === "win32" ? [0xc0000005] : [])])(
     // Let the end request run while the program's final output is still in the control pipe.
     await setImmediate();
 
-    session.control["stdout"]!.resume();
+    output.resume();
     await ending;
     const endings = messages.filter((message) => message.type === "ended");
 
@@ -302,9 +312,9 @@ test.each([7, ...(process.platform === "win32" ? [0xc0000005] : [])])(
 test(
   "explicit end still stops the program and reports a screen gap if the control reader stalls",
   async (): Promise<void> => {
-    const { messages, session }: NaturalExit = await startProgramWaitingForExitFile(0);
+    const { messages, session, output }: NaturalExit = await startProgramWaitingForExitFile(0);
 
-    session.control["stdout"]!.pause();
+    output.pause();
     await session.end();
 
     const outcomes: RecorderMessage[] = messages.filter(

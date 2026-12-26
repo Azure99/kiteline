@@ -37,9 +37,15 @@ export class TerminalConnection {
 
   constructor(private options: TerminalConnectionOptions) {}
 
+  private startDeadline(): void {
+    clearTimeout(this.deadline);
+    this.deadline = setTimeout(() => this.disconnect(), establishmentTimeoutMs);
+  }
+
   async start(): Promise<void> {
     this.abort = new AbortController();
-    this.deadline = setTimeout(() => this.disconnect(), establishmentTimeoutMs);
+    this.startDeadline();
+
     try {
       const channel = await this.options.open(this.abort.signal);
 
@@ -50,12 +56,10 @@ export class TerminalConnection {
       }
 
       this.channelId = channel.channelId;
-      clearTimeout(this.deadline);
       const socket = this.options.socket(channel);
 
       this.socket = socket;
-      // This step includes restoration, rather than merely the WebSocket handshake.
-      this.deadline = setTimeout(() => this.disconnect(), establishmentTimeoutMs);
+      this.startDeadline();
       const current = () => !this.stopped;
 
       socket.onmessage = (event) => {
@@ -76,8 +80,15 @@ export class TerminalConnection {
     }
   }
 
+  renewRestoreDeadline(): void {
+    if (!this.stopped && this.deadline !== undefined) {
+      this.startDeadline();
+    }
+  }
+
   ready(): void {
     clearTimeout(this.deadline);
+    this.deadline = undefined;
   }
 
   private fail(error: unknown): void {

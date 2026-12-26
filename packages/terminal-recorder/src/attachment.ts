@@ -1,14 +1,25 @@
 import { AppError, limits } from "@kiteline/shared/protocol";
-import { terminalOutputCost, terminalSlowDisplayReason } from "@kiteline/shared/protocol/ipc";
-import type {
-  TerminalEvent,
-  TerminalFrame,
-  TerminalSlowDisplayDetails,
-} from "@kiteline/shared/protocol/ipc";
-import { eventCost } from "./model.js";
+import { terminalOutputCost } from "@kiteline/shared/protocol/ipc";
+import type { TerminalEvent, TerminalFrame } from "@kiteline/shared/protocol/ipc";
 import type { Snapshot } from "./capture.js";
 
 type Piece = Buffer | TerminalFrame;
+
+interface AttachmentEvents {
+  send(piece: Piece): boolean;
+  onClose(): void;
+  requestRedraw(): void;
+}
+
+interface Redraw {
+  type: "redraw";
+  frames?: Generator<Piece>;
+  replacesOutput: boolean;
+}
+
+function eventCost(event: TerminalEvent): number {
+  return terminalOutputCost(event.type === "output" ? event.data.length : 0);
+}
 
 function* chunks(data: Buffer): Generator<Buffer> {
   for (let offset = 0; offset < data.length; offset += limits.dataChunkBytes) {
@@ -41,39 +52,69 @@ function* restore(snapshot: Snapshot, historyLines: number): Generator<Piece> {
 
 export class Attachment {
   private preparing = true;
-  private restoration?: Generator<Piece>;
   private pieces?: Generator<Piece>;
-  private pieceCost = 0;
+  private skippedOutput = false;
   private held?: Piece;
-  private pending: (TerminalEvent | { type: "ended"; exitCode: number | null })[] = [];
+  private pending: (TerminalEvent | Redraw | { type: "ended"; exitCode: number | null })[] = [];
   private pendingBytes = 0;
   private sent = 0;
   private consumed = 0;
   private closed = false;
+
   constructor(
     readonly id: string,
-    private send: (piece: Piece) => boolean,
-    private onClose: () => void,
+    private readonly events: AttachmentEvents,
   ) {}
 
-  start(snapshot: Snapshot, historyLines: number) {
+  get needsRedraw(): boolean {
+    return this.skippedOutput;
+  }
+
+  start(snapshot: Snapshot, historyLines: number): void {
     this.preparing = false;
-    this.restoration = restore(snapshot, historyLines);
+    this.pieces = restore(snapshot, historyLines);
     this.pump();
   }
 
-  output = (event: TerminalEvent) => {
-    if (this.closed) {
+  queueRedraw(historyLines: number): (snapshot: Snapshot) => void {
+    // A pending recovery may be the only thing bridging a gap in the live stream.
+    // Its replacement must also cover all intervening output.
+    const replacesOutput =
+      this.skippedOutput ||
+      this.pending.some((event) => event.type === "redraw" && event.replacesOutput);
+
+    const redraw: Redraw = { type: "redraw", replacesOutput };
+
+    this.skippedOutput = false;
+    if (replacesOutput) {
+      this.pending = [];
+      this.pendingBytes = 0;
+    } else {
+      this.pending = this.pending.filter((event) => event.type !== "redraw");
+    }
+
+    this.pending.push(redraw);
+
+    return (snapshot) => {
+      redraw.frames = restore(snapshot, historyLines);
+      this.pump();
+    };
+  }
+
+  output(event: TerminalEvent): void {
+    if (this.closed || this.skippedOutput) {
       return;
     }
 
     const bytes = eventCost(event);
 
     if (this.pendingBytes + bytes > limits.terminalDisplayBytes) {
-      this.fail(
-        new AppError("limit_exceeded", "Display is receiving output too slowly; reconnect"),
-        { reason: terminalSlowDisplayReason },
-      );
+      // Keep the active frame and any reserved capture. Even a large snapshot
+      // must make progress while the application is still writing.
+      this.pending = this.pending.filter((item) => item.type === "redraw");
+      this.pendingBytes = 0;
+      this.skippedOutput = true;
+      this.pump();
 
       return;
     }
@@ -81,7 +122,7 @@ export class Attachment {
     this.pending.push(event);
     this.pendingBytes += bytes;
     this.pump();
-  };
+  }
 
   end(exitCode: number | null) {
     if (!this.closed) {
@@ -108,16 +149,6 @@ export class Attachment {
   }
 
   private next(): Piece | undefined {
-    if (this.restoration) {
-      const next = this.restoration.next();
-
-      if (!next.done) {
-        return next.value;
-      }
-
-      this.restoration = undefined;
-    }
-
     if (this.pieces) {
       const next = this.pieces.next();
 
@@ -126,21 +157,31 @@ export class Attachment {
       }
 
       this.pieces = undefined;
-      this.pendingBytes -= this.pieceCost;
-      this.pieceCost = 0;
     }
 
-    const event = this.pending.shift();
+    const event = this.pending[0];
 
     if (!event) {
       return;
     }
 
+    if (event.type === "redraw") {
+      if (!event.frames) {
+        return;
+      }
+
+      this.pending.shift();
+      this.pieces = event.frames;
+
+      return this.next();
+    }
+
+    this.pending.shift();
     if (event.type === "ended") {
       return event;
     }
 
-    this.pieceCost = eventCost(event);
+    this.pendingBytes -= eventCost(event);
     this.pieces = eventPieces(event);
 
     return this.next();
@@ -151,6 +192,10 @@ export class Attachment {
       const piece = this.held ?? this.next();
 
       if (!piece) {
+        if (this.skippedOutput && !this.pending.length && this.sent === this.consumed) {
+          this.events.requestRedraw();
+        }
+
         break;
       }
 
@@ -164,13 +209,12 @@ export class Attachment {
       }
 
       this.held = undefined;
-      if (!this.send(piece)) {
+      if (!this.events.send(piece)) {
         this.fail(
           new AppError(
             "limit_exceeded",
             "Display transmission backlog exceeds the limit; reconnect",
           ),
-          { reason: terminalSlowDisplayReason },
         );
 
         return;
@@ -185,16 +229,15 @@ export class Attachment {
     }
   }
 
-  fail(error: Error, details?: TerminalSlowDisplayDetails): void {
+  fail(error: Error): void {
     if (this.closed) {
       return;
     }
 
-    this.send({
+    this.events.send({
       type: "error",
       code: error instanceof AppError ? error.code : "io_error",
       message: error.message,
-      ...(details ? { details } : {}),
     });
 
     this.close();
@@ -208,9 +251,8 @@ export class Attachment {
     this.closed = true;
     this.pending = [];
     this.held = undefined;
-    this.restoration = undefined;
     this.pieces = undefined;
-    this.onClose();
+    this.events.onClose();
   }
 }
 

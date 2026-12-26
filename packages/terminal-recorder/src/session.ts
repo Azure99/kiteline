@@ -15,15 +15,17 @@ import type {
 } from "@kiteline/shared/protocol/ipc";
 import { killTerminalServer, type PaneLife } from "@kiteline/shared/terminal/node";
 import { Control } from "./control.js";
+import { prepareReplay } from "./capture.js";
 import { Model } from "./model.js";
 import { Attachment } from "./attachment.js";
 import { InputQueue, isMissingInputBuffer, webInputBuffer } from "./input.js";
 import { RecorderShutdown } from "./shutdown.js";
 
+type History = "retained" | "screen";
+
 interface Display {
   attachment: Attachment;
-  abort: AbortController;
-  unsubscribe?: () => void;
+  history: History;
   ready: boolean;
 }
 
@@ -36,6 +38,7 @@ export class RecordedSession {
   readonly control: Control;
   readonly input: InputQueue;
   readonly displays = new Map<string, Display>();
+  private readonly redraws = new Map<History, { targets: Set<Attachment>; done: Promise<void> }>();
   private ended = false;
   private failed = false;
   private starting?: Promise<TerminalIdentity>;
@@ -86,6 +89,78 @@ export class RecordedSession {
         this.frame(id, frame);
       },
     );
+  }
+
+  private redraw(
+    attachment: Attachment,
+    history: History,
+    finalDeadline?: AbortSignal,
+  ): Promise<void> {
+    const pending = this.redraws.get(history);
+
+    if (pending) {
+      pending.targets.add(attachment);
+
+      return pending.done;
+    }
+
+    const targets: Set<Attachment> = new Set([attachment]);
+    const done: Promise<void> = this.captureAndPublish(targets, history, finalDeadline);
+
+    this.redraws.set(history, { targets, done });
+
+    return done;
+  }
+
+  private async captureAndPublish(
+    targets: Set<Attachment>,
+    history: History,
+    finalDeadline?: AbortSignal,
+  ): Promise<void> {
+    const historyLines: number = this.options.historyLines;
+
+    try {
+      const { lines, publish } = await this.model.captureForDisplay(
+        history,
+        (lines) => {
+          // Share a tmux layout across displays requesting the same history. Reserve its position
+          // in each output stream before compression can yield to later events.
+          this.redraws.delete(history);
+          const publish = Array.from(targets, (target) => target.queueRedraw(historyLines));
+
+          return { lines, publish };
+        },
+        finalDeadline,
+      );
+
+      const snapshot = await prepareReplay(lines, historyLines);
+
+      for (const complete of publish) {
+        complete(snapshot);
+      }
+    } catch (reason) {
+      if (this.redraws.get(history)?.targets === targets) {
+        this.redraws.delete(history);
+      }
+
+      const error = reason instanceof Error ? reason : new Error(String(reason));
+
+      for (const target of targets) {
+        target.fail(error);
+      }
+    }
+  }
+
+  private async captureSkippedOutput(finalDeadline?: AbortSignal): Promise<void> {
+    const captures: Promise<void>[] = [];
+
+    for (const { attachment, history } of this.displays.values()) {
+      if (attachment.needsRedraw) {
+        captures.push(this.redraw(attachment, history, finalDeadline));
+      }
+    }
+
+    await Promise.all(captures);
   }
 
   start(): Promise<TerminalIdentity> {
@@ -161,7 +236,7 @@ export class RecordedSession {
     );
   }
 
-  async attach(id: string, history: "retained" | "screen") {
+  async attach(id: string, history: History): Promise<void> {
     if (this.ended || this.failed) {
       throw new AppError("recording_unavailable", "Terminal recording is unavailable");
     }
@@ -172,9 +247,8 @@ export class RecordedSession {
 
     const abort = new AbortController();
 
-    const attachment = new Attachment(
-      id,
-      (piece) =>
+    const attachment: Attachment = new Attachment(id, {
+      send: (piece) =>
         Buffer.isBuffer(piece)
           ? this.emit(
               {
@@ -186,31 +260,32 @@ export class RecordedSession {
               id,
             )
           : this.frame(id, piece),
-      () => {
-        const display = this.displays.get(id);
-
+      onClose: () => {
         this.displays.delete(id);
-        display?.unsubscribe?.();
         abort.abort(new AppError("cancelled", "Display closed"));
         this.input.detach(id);
         this.maybeRelease();
       },
-    );
+      requestRedraw: () => void this.redraw(attachment, history),
+    });
 
-    const display: Display = { attachment, abort, ready: false };
-
-    this.displays.set(id, display);
+    this.displays.set(id, { attachment, history, ready: false });
     try {
-      display.unsubscribe = await this.model.attach(
+      await this.model.attach(
         history,
         (snapshot) => attachment.start(snapshot, this.options.historyLines),
-        attachment.output,
+        (event) => {
+          if (this.explicitSnapshot) {
+            return;
+          }
+
+          attachment.output(event);
+          if (event.type === "resize" && !attachment.needsRedraw && !abort.signal.aborted) {
+            void this.redraw(attachment, history);
+          }
+        },
         abort.signal,
       );
-
-      if (abort.signal.aborted) {
-        display.unsubscribe();
-      }
     } catch (error) {
       attachment.fail(error instanceof Error ? error : new Error(String(error)));
       throw error;
@@ -246,12 +321,17 @@ export class RecordedSession {
     this.ended = true;
     void this.input.close();
 
+    const finalDeadline: AbortSignal | undefined = result.explicit
+      ? undefined
+      : AbortSignal.timeout(limits.interactionTimeout);
+
     const ended: TerminalEndedResult = this.explicitSnapshot
       ? { ...this.explicitSnapshot, ...result }
-      : await this.model.endResult(
-          result,
-          result.explicit ? undefined : AbortSignal.timeout(limits.interactionTimeout),
-        );
+      : await this.model.endResult(result, finalDeadline);
+
+    if (!this.explicitSnapshot) {
+      await this.captureSkippedOutput(finalDeadline);
+    }
 
     this.control.dispose();
 
@@ -377,6 +457,8 @@ export class RecordedSession {
               explicit: true,
               exitCode: null,
             });
+
+            await this.captureSkippedOutput();
           }
         } else {
           this.queueNaturalEnd(pane.exitCode);

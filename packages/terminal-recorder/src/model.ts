@@ -6,7 +6,8 @@ import type {
   ScreenWait,
   ScreenWaitResult,
   SnapshotResult,
-  InputPosition,
+  ScreenWaitDecision,
+  TerminalPosition,
   CellStyle,
   TerminalNotice,
   ProgramStatusSummary,
@@ -31,10 +32,6 @@ import { limitTerminalNotice, terminalNotice } from "./notice.js";
 
 const { Terminal } = headless;
 
-export function eventCost(event: TerminalEvent) {
-  return event.type === "output" ? event.data.length : 32;
-}
-
 interface ModelOptions {
   cols: number;
   rows: number;
@@ -46,11 +43,21 @@ interface ModelEvents {
   programStatus?: (summary: ProgramStatusSummary) => void;
 }
 
+interface Observation {
+  captured: Snapshot;
+  position: TerminalPosition;
+  history: number;
+  programStatus: ProgramStatusRecord[];
+  decision?: ScreenWaitDecision;
+}
+
+type EndMetadata = Pick<TerminalEndedResult, "reason" | "exitCode" | "explicit" | "snapshotError">;
+
 export class Model {
   cols: number;
   rows: number;
   readonly programStatus = new ProgramStatusStore();
-  private get epoch() {
+  private get epoch(): string {
     return this.control.epoch;
   }
 
@@ -128,7 +135,7 @@ export class Model {
     }
   }
 
-  output(data: Buffer) {
+  output(data: Buffer): void {
     if (this.stopped || !data.length) {
       return;
     }
@@ -200,65 +207,66 @@ export class Model {
     this.events.programStatus?.(this.programStatus.summary());
   }
 
+  captureForDisplay<T>(
+    history: "retained" | "screen",
+    read: (lines: string[]) => T,
+    finalDeadline?: AbortSignal,
+  ): Promise<T> {
+    return this.control.capture(
+      history === "retained" ? this.options.historyLines : 0,
+      read,
+      finalDeadline,
+    );
+  }
+
   async attach(
     history: "retained" | "screen",
     begin: (snapshot: Snapshot) => void,
     live: (event: TerminalEvent) => void,
     signal: AbortSignal,
-  ) {
-    const historyLines = history === "retained" ? this.options.historyLines : 0;
-
-    let block!: string[];
-
-    await this.control.capture(historyLines, (lines) => {
+  ): Promise<void> {
+    const block = await this.captureForDisplay(history, (lines) => {
       signal.throwIfAborted();
-      block = lines;
       this.listeners.add(live);
+      signal.addEventListener("abort", () => this.listeners.delete(live), { once: true });
+
+      return lines;
     });
 
-    const unsubscribe = () => this.listeners.delete(live);
+    const snapshot = await prepareReplay(block, this.options.historyLines);
 
-    try {
-      const snapshot = await prepareReplay(block, this.options.historyLines);
-
-      signal.throwIfAborted();
-      begin(snapshot);
-
-      return unsubscribe;
-    } catch (error) {
-      unsubscribe();
-      throw error;
-    }
+    signal.throwIfAborted();
+    begin(snapshot);
   }
 
-  private async projected<T>(
-    tail: number | undefined,
-    read: (
-      terminal: InstanceType<typeof Terminal>,
-      at: { epoch: string; seq: number },
-      input: InputPosition,
-      capture: Snapshot,
-      status: ProgramStatusRecord[],
-    ) => T,
-    { atBoundary, finalDeadline }: { atBoundary?: () => void; finalDeadline?: AbortSignal } = {},
-  ): Promise<T> {
+  private captureObservation(
+    { tail }: ScreenOptions,
+    {
+      decide,
+      finalDeadline,
+    }: { decide?: () => ScreenWaitDecision | undefined; finalDeadline?: AbortSignal } = {},
+  ): Promise<Observation> {
     const history = Math.min(tail ?? 0, this.options.historyLines);
-    let captured!: Snapshot;
-    let position!: { epoch: string; seq: number };
-    let input!: InputPosition;
-    let status!: ProgramStatusRecord[];
 
-    await this.control.capture(
+    return this.control.capture(
       history,
-      (lines) => {
-        atBoundary?.();
-        captured = decodeSnapshot(lines, this.options.historyLines, { scrollback: history });
-        position = this.position();
-        input = { epoch: this.epoch, inputSeq: captured.inputSeq };
-        status = this.programStatus.snapshot();
-      },
+      (lines) => ({
+        decision: decide?.(),
+        captured: decodeSnapshot(lines, this.options.historyLines, { scrollback: history }),
+        position: this.position(),
+        history,
+        programStatus: this.programStatus.snapshot(),
+      }),
       finalDeadline,
     );
+  }
+
+  private async renderScreen(
+    observation: Observation,
+    options: ScreenOptions,
+    ended?: EndMetadata,
+  ): Promise<TerminalScreen> {
+    const { captured, history } = observation;
 
     const terminal = new Terminal({
       ...terminalOptions(history),
@@ -273,7 +281,7 @@ export class Model {
         throw new AppError("limit_exceeded", "Terminal observation exceeds the size limit");
       }
 
-      return read(terminal, position, input, captured, status);
+      return this.screen(terminal, observation, options, ended);
     } finally {
       terminal.dispose();
     }
@@ -289,12 +297,9 @@ export class Model {
 
   private screen(
     terminal: InstanceType<typeof Terminal>,
-    position: { epoch: string; seq: number },
-    input: InputPosition,
-    captured: Snapshot,
-    programStatus: ProgramStatusRecord[],
+    { position, captured, programStatus }: Observation,
     options: ScreenOptions,
-    ended?: Pick<TerminalEndedResult, "reason" | "exitCode" | "explicit" | "snapshotError">,
+    ended?: EndMetadata,
   ): TerminalScreen {
     const active = terminal.buffer.active;
     let lineBytes = 0;
@@ -393,7 +398,7 @@ export class Model {
 
     const snapshot: TerminalScreen = {
       position,
-      input,
+      input: { epoch: position.epoch, inputSeq: captured.inputSeq },
       cols: terminal.cols,
       rows: terminal.rows,
       active: active.type,
@@ -452,7 +457,7 @@ export class Model {
     }: Pick<TerminalEndedResult, "exitCode" | "explicit" | "snapshotError">,
     finalDeadline?: AbortSignal,
   ): Promise<TerminalEndedResult> {
-    const ended: Pick<TerminalEndedResult, "reason" | "exitCode" | "explicit" | "snapshotError"> = {
+    const ended: EndMetadata = {
       reason: "ended",
       exitCode,
       explicit,
@@ -463,25 +468,20 @@ export class Model {
     }
 
     try {
-      return {
-        ...ended,
-        snapshot: await this.projected(
-          0,
-          (terminal, at, input, captured, status) =>
-            this.screen(terminal, at, input, captured, status, { attrs: true }, ended),
-          { finalDeadline },
-        ),
-      };
+      const observation = await this.captureObservation({}, { finalDeadline });
+      const snapshot = await this.renderScreen(observation, { attrs: true }, ended);
+
+      return { ...ended, snapshot };
     } catch (error) {
       return { ...ended, snapshotError: snapshotError ?? asError(error) };
     }
   }
 
-  observe(options: ScreenOptions): Promise<Exclude<SnapshotResult, TerminalEndedResult>> {
-    return this.projected(options.tail, (terminal, at, input, captured, status) => ({
-      ...this.screen(terminal, at, input, captured, status, options),
-      reason: "full" as const,
-    }));
+  async observe(options: ScreenOptions): Promise<Exclude<SnapshotResult, TerminalEndedResult>> {
+    const observation = await this.captureObservation(options);
+    const snapshot = await this.renderScreen(observation, options);
+
+    return { ...snapshot, reason: "full" };
   }
 
   wait(
@@ -509,7 +509,7 @@ export class Model {
         reject(this.observers.signal.reason);
       };
 
-      const decision = (): WaitingResult["reason"] | undefined => {
+      const decision = (): ScreenWaitDecision | undefined => {
         const position = this.position();
 
         if (options.mode === "state") {
@@ -521,7 +521,7 @@ export class Model {
             stateAfter = position;
           } else {
             if (position.epoch !== stateAfter.epoch) {
-              return "reset";
+              return { reason: "reset" };
             }
 
             const after = stateAfter;
@@ -532,7 +532,10 @@ export class Model {
               ) ?? matched;
 
             if (!matched && after.seq < this.discardedProgramEventSeq) {
-              return "gap";
+              return {
+                reason: "gap",
+                retainedAfter: { epoch: position.epoch, seq: this.discardedProgramEventSeq },
+              };
             }
 
             // A control block may deliver multiple reports after the same
@@ -543,26 +546,26 @@ export class Model {
           }
 
           if (matched) {
-            return "matched";
+            return { reason: "matched", record: matched };
           }
         }
 
         if (options.mode === "change") {
           if (position.epoch !== options.after.epoch) {
-            return "reset";
+            return { reason: "reset" };
           }
 
           if (position.seq > options.after.seq) {
-            return "changed";
+            return { reason: "changed" };
           }
         }
 
         if (options.mode === "quiet" && quietAt <= deadline && Date.now() >= quietAt) {
-          return "quiet";
+          return { reason: "quiet" };
         }
 
         if (Date.now() >= deadline) {
-          return "timeout";
+          return { reason: "timeout" };
         }
       };
 
@@ -581,48 +584,40 @@ export class Model {
         }
 
         capturing = true;
-        let reason: WaitingResult["reason"] | undefined;
-        let retainedAfter = 0;
 
+        void resolveAtBoundary().catch((error: unknown) => {
+          cleanup();
+          reject(error);
+        });
+      };
+
+      const resolveAtBoundary = async (): Promise<void> => {
         // Output already queued in tmux can change the decision, especially
         // quiet or the latest matching state, before the capture boundary.
-        void this.projected(
-          options.tail,
-          (terminal, at, input, captured, status) =>
-            this.screen(terminal, at, input, captured, status, options),
-          {
-            atBoundary: () => {
-              reason = decision();
-              if (reason) {
-                retainedAfter = this.discardedProgramEventSeq;
-                cleanup();
-              }
-            },
-          },
-        ).then(
-          (snapshot) => {
-            if (!reason) {
-              capturing = false;
-              if (!this.stopped) {
-                check();
-              }
-            } else if (reason === "matched") {
-              resolve({ reason, snapshot, record: matched! });
-            } else if (reason === "gap") {
-              resolve({
-                reason,
-                snapshot,
-                retainedAfter: { epoch: this.epoch, seq: retainedAfter },
-              });
-            } else {
-              resolve({ reason, snapshot });
+        const observation = await this.captureObservation(options, {
+          decide: () => {
+            const result = decision();
+
+            if (result) {
+              cleanup();
             }
+
+            return result;
           },
-          (error: unknown) => {
-            cleanup();
-            reject(error);
-          },
-        );
+        });
+
+        if (!observation.decision) {
+          capturing = false;
+          if (!this.stopped) {
+            check();
+          }
+
+          return;
+        }
+
+        const snapshot = await this.renderScreen(observation, options);
+
+        resolve({ ...observation.decision, snapshot });
       };
 
       const activity = () => {

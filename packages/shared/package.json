@@ -32,7 +32,6 @@
     "./node/paths": "./dist/node/paths.js"
   },
   "dependencies": {
-    "@xterm/addon-unicode11": "0.9.0",
     "ws": "8.21.0",
     "https-proxy-agent": "9.1.0",
     "proxy-from-env": "2.0.0",

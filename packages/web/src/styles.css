@@ -407,6 +407,13 @@ body {
 .terminal-viewport {
   padding: 10px 8px 4px;
 }
+/* Keep the same grid height when fitting the width removes this hint. */
+.terminal-viewport:has(.terminal-width-hint) {
+  padding-block: 14px 0;
+}
+.terminal-width-hint {
+  line-height: 14px;
+}
 .terminal-canvas {
   overflow: hidden;
 }

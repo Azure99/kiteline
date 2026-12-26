@@ -630,6 +630,8 @@ test.each(["deadline", "cancellation"] as const)(
     const controller = new AbortController();
     const cancelled = new AppError("cancelled", "Caller cancelled an inflight read");
     const waitRequested = packetEvent();
+    const readDeadlineMs: number = 1_000;
+    const timeoutMs: number = boundary === "cancellation" ? polling.timeout : readDeadlineMs;
 
     context.pipes.input = (packet): void => {
       if (packet.type === "wait") {
@@ -640,7 +642,7 @@ test.each(["deadline", "cancellation"] as const)(
     };
 
     const observing = context.agent.sessions.wait(
-      { ...target, mode: "state", states: ["idle"], timeoutMs: 1000 },
+      { ...target, mode: "state", states: ["idle"], timeoutMs },
       controller.signal,
     );
 
@@ -1872,6 +1874,37 @@ test.skipIf(process.platform === "win32")(
   },
 );
 
+test("a same-name directory replacement cannot run the pending command", async (): Promise<void> => {
+  const { agent, pipes, directory, signal }: Fixture = await fixture();
+  const workspacePath: string = join(directory, "workspace");
+
+  await mkdir(workspacePath);
+  const workspaceId: string = (await agent.metadata.add(workspacePath)).id;
+  const requested: Promise<RecorderPacket> = holdCreateRequest(pipes);
+  const output: string = join(directory, "ran");
+
+  const command: string = finishingNodeCommand(
+    `
+    const { writeFileSync } = require("node:fs");
+    const [outputPath] = process.argv.slice(1);
+
+    writeFileSync(outputPath, "ran");
+  `,
+    [output],
+  );
+
+  const creating: Promise<Session> = agent.sessions.create({ workspaceId, command }, signal);
+  const request: RecorderPacket = await requested;
+
+  await rename(workspacePath, join(directory, "moved"));
+  await mkdir(workspacePath);
+  request.forward();
+
+  await expect(creating).rejects.toMatchObject({ outcome: "failed", code: "conflict" });
+  await expect(access(output)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(agent.sessions.list().sessions).toEqual([]);
+});
+
 test("a direct pre-launch failure reports the recorder diagnosis once", async (): Promise<void> => {
   const { agent, pipes, workspaceId, signal, directory }: Fixture = await fixture();
   const pending: Promise<RecorderPacket> = holdCreateRequest(pipes);
@@ -1968,7 +2001,7 @@ test.skipIf(process.platform === "win32").each(["inspection", "end"] as const)(
     await mkdir(workspacePath);
     const workspaceId: string = (await context.agent.metadata.add(workspacePath)).id;
 
-    const requested = holdCreateRequest(context.pipes);
+    const requested: Promise<RecorderPacket> = holdCreateRequest(context.pipes);
     const confirmation: Promise<RecorderPacket> = holdReply(context.pipes, "create");
     let reply: RecorderPacket;
 
@@ -1976,7 +2009,7 @@ test.skipIf(process.platform === "win32").each(["inspection", "end"] as const)(
     try {
       const creating: Promise<Session> = sessions.create({ workspaceId }, context.signal);
 
-      const launch = await requested;
+      const launch: RecorderPacket = await requested;
 
       await filesystem.rename(workspacePath, join(context.directory, "moved"));
       launch.forward();
@@ -2770,7 +2803,7 @@ test.each(["with a prior fault", "without a prior fault"] as const)(
     let diagnostic: string | undefined;
 
     const sessions: Sessions = new Sessions(agent.config, agent.metadata, {
-      changed(session): void {
+      changed(session: Session | Target): void {
         if ("state" in session && session.state === "running") {
           published.push({ ...session });
         }

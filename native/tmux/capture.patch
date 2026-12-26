@@ -9,10 +9,28 @@
  	.usage = "[-aCeJNpPqT] " CMD_BUFFER_USAGE " [-E end-line] "
  		 "[-S start-line] " CMD_TARGET_PANE_USAGE,
  
-@@ -195,6 +195,107 @@
+@@ -195,6 +195,171 @@
  	return (buf);
  }
  
++static char
++cmd_capture_pane_wrap(struct grid *gd, u_int row)
++{
++	const struct grid_line *previous;
++	struct grid_cell	cell;
++
++	if (row == 0)
++		return ('-');
++	previous = grid_peek_line(gd, row - 1);
++	if (~previous->flags & GRID_LINE_WRAPPED)
++		return ('-');
++	/* An erase can shorten a row without breaking its wrap. */
++	grid_get_cell(gd, gd->sx - 1, row - 1, &cell);
++	if (previous->cellsize < gd->sx || (cell.flags & GRID_FLAG_CLEARED))
++		return ('~');
++	return ('+');
++}
++
 +/*
 + * One control block owns the screen and the point at which live output
 + * resumes. Prefix every line, including empty ones, to protect the guards.
@@ -22,19 +40,18 @@
 +    u_int y, char buffer, size_t *remaining)
 +{
 +	struct grid_cell	*last = NULL;
-+	const struct grid_line	*previous, *row = grid_peek_line(gd, y);
++	const struct grid_line	*row = grid_peek_line(gd, y);
 +	struct grid_cell	 cell;
 +	u_int			 width = row->cellsize;
 +	char			*line;
-+	int			 wrapped = 0;
++	char			 wrap = '-';
 +	size_t			 size;
 +
-+	if (y != 0) {
-+		previous = grid_peek_line(gd, y - 1);
-+		wrapped = previous->flags & GRID_LINE_WRAPPED;
-+	}
-+	/* History keeps its original width while the alternate grid is active. */
-+	if (buffer != 'H' && width > gd->sx)
++	if (gd == s->saved_grid && y == 0)
++		wrap = cmd_capture_pane_wrap(s->grid, screen_hsize(s));
++	else if (buffer != 'A' || y != gd->hsize)
++		wrap = cmd_capture_pane_wrap(gd, y);
++	if (width > gd->sx)
 +		width = gd->sx;
 +	while (width != 0) {
 +		grid_get_cell(gd, width - 1, y, &cell);
@@ -50,9 +67,42 @@
 +		return (0);
 +	}
 +	*remaining -= size;
-+	control_write(c, "%c%c%s", buffer, wrapped ? '+' : '-', line);
++	control_write(c, "%c%c%s", buffer, wrap, line);
 +	free(line);
 +	return (1);
++}
++
++/*
++ * Exiting the alternate screen resizes normal rows and history together.
++ * Apply that operation to a temporary copy so intermediate sizes cannot
++ * discard normal rows or clamp the cursor before the program returns.
++ */
++static void
++cmd_capture_pane_project_normal(struct screen *s, struct screen *projection)
++{
++	struct grid	*active = s->grid;
++	struct grid	*saved = s->saved_grid;
++	struct grid	*grid;
++	int		 restore_cursor = s->saved_cy != UINT_MAX;
++
++	grid = grid_create(active->sx, active->hsize + active->sy, active->hlimit);
++	grid->flags = active->flags;
++	grid->sy = active->sy;
++	grid->hsize = active->hsize;
++	grid->hscrolled = active->hscrolled;
++	grid_duplicate_lines(grid, 0, active, 0, active->hsize);
++
++	*projection = (struct screen) {
++		.grid = grid,
++		.cx = s->cx,
++		.cy = s->cy,
++		.saved_grid = grid_create(saved->sx, saved->sy, 0),
++		.saved_cx = s->saved_cx,
++		.saved_cy = s->saved_cy,
++		.saved_flags = s->saved_flags
++	};
++	grid_duplicate_lines(projection->saved_grid, 0, saved, 0, saved->sy);
++	screen_alternate_off(projection, NULL, restore_cursor);
 +}
 +
 +static enum cmd_retval
@@ -60,8 +110,12 @@
 +    struct client *c, struct window_pane *wp)
 +{
 +	struct screen	*s = &wp->base;
-+	struct grid	*gd = s->grid, *normal = s->saved_grid;
-+	u_int		 history, y;
++	struct screen	 projection = { 0 };
++	struct grid	*gd = s->grid;
++	struct grid	*normal = s->saved_grid;
++	struct grid	*scrollback = gd;
++	u_int		 history;
++	u_int		 y;
 +	size_t		 remaining;
 +	char		*cause;
 +
@@ -76,13 +130,20 @@
 +	if (cause != NULL)
 +		goto fail;
 +
-+	control_write(c, "screen %u %u %u %u %d %u %d %d", gd->sx, gd->sy,
-+	    s->cx, s->cy, !!(s->mode & MODE_CURSOR), gd->hsize,
-+	    normal != NULL, !!(s->mode & MODE_SYNC_OUTPUT));
-+	input_capture_state(wp->ictx, c);
-+
 +	if (normal == NULL)
 +		normal = gd;
++	else if (normal->sx != gd->sx || normal->sy != gd->sy) {
++		cmd_capture_pane_project_normal(s, &projection);
++		normal = projection.grid;
++		scrollback = normal;
++	}
++
++	control_write(c, "screen %u %u %u %u %u %d %d", gd->sx, gd->sy,
++	    s->cx, s->cy, scrollback->hsize,
++	    normal != gd, !!(s->mode & MODE_SYNC_OUTPUT));
++	control_write(c, "input %llu", wp->input_seq);
++	input_capture_state(wp->ictx, c, &projection);
++
 +	for (y = 0; y < normal->sy; y++) {
 +		if (!cmd_capture_pane_row(c, s, normal, normal->hsize + y, 'S',
 +		    &remaining))
@@ -97,15 +158,18 @@
 +	}
 +
 +	/* Newest first so large histories stop at the reader's byte limit. */
-+	for (y = 0; y < history && y < gd->hsize; y++) {
-+		if (!cmd_capture_pane_row(c, s, gd, gd->hsize - y - 1, 'H',
-+		    &remaining))
++	for (y = 0; y < history && y < scrollback->hsize; y++) {
++		if (!cmd_capture_pane_row(c, s, scrollback,
++		    scrollback->hsize - y - 1, 'H', &remaining))
 +			break;
 +	}
-+	return (CMD_RETURN_NORMAL);
++	goto done;
 +
 +oversized:
 +	control_write(c, "oversized");
++done:
++	if (projection.grid != NULL)
++		screen_free(&projection);
 +	return (CMD_RETURN_NORMAL);
 +
 +fail:
@@ -117,7 +181,7 @@
  static enum cmd_retval
  cmd_capture_pane_exec(struct cmd *self, struct cmdq_item *item)
  {
-@@ -213,6 +314,8 @@
+@@ -213,6 +378,8 @@
  		return (CMD_RETURN_NORMAL);
  	}
  
@@ -128,7 +192,66 @@
  		buf = cmd_capture_pane_pending(args, wp, &len);
 --- a/grid.c
 +++ b/grid.c
-@@ -921,7 +921,7 @@
+@@ -207,6 +207,7 @@
+ 			grid_get_extended_cell(gl, gce, gce->flags);
+ 			gee = grid_extended_cell(gl, gce, &grid_cleared_cell);
+ 			gee->bg = bg;
++			gee->flags |= GRID_FLAG_CLEARED;
+ 		} else {
+ 			if (bg & COLOUR_FLAG_256)
+ 				gce->flags |= GRID_FLAG_BG256;
+@@ -643,6 +644,18 @@
+ 	}
+ }
+ 
++/* The history above the alternate screen belongs to the normal screen. */
++void
++grid_set_wrap_before(struct grid *gd, u_int row, enum grid_wrap action)
++{
++	if (row == 0 || (row == gd->hsize && (~gd->flags & GRID_HISTORY)))
++		return;
++	if (action == GRID_WRAP_JOIN)
++		gd->linedata[row - 1].flags |= GRID_LINE_WRAPPED;
++	else
++		gd->linedata[row - 1].flags &= ~GRID_LINE_WRAPPED;
++}
++
+ /* Clear lines. This just frees and truncates the lines. */
+ void
+ grid_clear_lines(struct grid *gd, u_int py, u_int ny, u_int bg)
+@@ -661,8 +674,7 @@
+ 		grid_free_line(gd, yy);
+ 		grid_empty_line(gd, yy, bg);
+ 	}
+-	if (py != 0)
+-		gd->linedata[py - 1].flags &= ~GRID_LINE_WRAPPED;
++	grid_set_wrap_before(gd, py, GRID_WRAP_BREAK);
+ }
+ 
+ /* Move a group of lines. */
+@@ -689,8 +701,6 @@
+ 			continue;
+ 		grid_free_line(gd, yy);
+ 	}
+-	if (dy != 0)
+-		gd->linedata[dy - 1].flags &= ~GRID_LINE_WRAPPED;
+ 
+ 	memmove(&gd->linedata[dy], &gd->linedata[py],
+ 	    ny * (sizeof *gd->linedata));
+@@ -703,8 +713,10 @@
+ 		if (yy < dy || yy >= dy + ny)
+ 			grid_empty_line(gd, yy, bg);
+ 	}
+-	if (py != 0 && (py < dy || py >= dy + ny))
+-		gd->linedata[py - 1].flags &= ~GRID_LINE_WRAPPED;
++
++	/* Keep the links inside the moved block, not across its new edges. */
++	grid_set_wrap_before(gd, dy < py ? dy : py, GRID_WRAP_BREAK);
++	grid_set_wrap_before(gd, dy + ny, GRID_WRAP_BREAK);
+ }
+ 
+ /* Move a group of cells. */
+@@ -921,7 +933,7 @@
   * Returns ANSI code to set particular attributes (colour, bold and so on)
   * given a current state.
   */
@@ -137,7 +260,7 @@
  grid_string_cells_code(const struct grid_cell *lastgc,
      const struct grid_cell *gc, char *buf, size_t len, int flags,
      struct screen *sc, int *has_link)
-@@ -976,7 +976,7 @@
+@@ -976,7 +988,7 @@
  		else
  			strlcat(buf, "\033[", len);
  		for (i = 0; i < n; i++) {
@@ -146,7 +269,7 @@
  				xsnprintf(tmp, sizeof tmp, "%d", s[i]);
  			else {
  				xsnprintf(tmp, sizeof tmp, "%d:%d", s[i] / 10,
-@@ -1069,7 +1069,8 @@
+@@ -1069,7 +1081,8 @@
  		if (gc.flags & GRID_FLAG_PADDING)
  			continue;
  
@@ -156,42 +279,58 @@
  			grid_string_cells_code(*lastgc, &gc, code, sizeof code,
  			    flags, s, &has_link);
  			codelen = strlen(code);
-@@ -1079,6 +1080,13 @@
+@@ -1079,6 +1092,18 @@
  
  		data = gc.data.data;
  		size = gc.data.size;
++		/* A clipped wide glyph must not wrap into the next physical row.
++		 * Keep its one visible cell and leave the original grid intact. */
++		if ((flags & GRID_STRING_RESTORE) && xx + gc.data.width > px + nx) {
++			data = " ";
++			size = 1;
++		}
 +		/* A cleared cell is distinct from a space when a later EL
 +		 * erases only the text to its right. */
-+		if ((flags & GRID_STRING_RESTORE) &&
-+		    (gc.flags & GRID_FLAG_CLEARED) && COLOUR_DEFAULT(gc.bg)) {
-+			data = "\033[C";
-+			size = 3;
++		if ((flags & GRID_STRING_RESTORE) && (gc.flags & GRID_FLAG_CLEARED)) {
++			data = COLOUR_DEFAULT(gc.bg) ? "\033[C" : "\033[X\033[C";
++			size = strlen(data);
 +		}
  		if ((flags & GRID_STRING_ESCAPE_SEQUENCES) &&
  		    size == 1 &&
  		    *data == '\\') {
 --- a/grid-view.c
 +++ b/grid-view.c
-@@ -106,7 +106,7 @@
- grid_view_scroll_region_up(struct grid *gd, u_int rupper, u_int rlower,
+@@ -107,6 +107,7 @@
      u_int bg)
  {
--	if (gd->flags & GRID_HISTORY) {
-+	if ((gd->flags & GRID_HISTORY) && rupper == 0) {
+ 	if (gd->flags & GRID_HISTORY) {
++		grid_set_wrap_before(gd, grid_view_y(gd, rlower) + 1, GRID_WRAP_BREAK);
  		grid_collect_history(gd);
  		if (rupper == 0 && rlower == gd->sy - 1)
  			grid_scroll_history(gd, bg);
+@@ -159,7 +160,8 @@
+ 
+ 	ny2 = rlower + 1 - py - ny;
+ 	grid_move_lines(gd, rlower + 1 - ny2, py, ny2, bg);
+-	grid_clear(gd, 0, py + ny2, gd->sx, ny - ny2, bg);
++	if (ny > ny2)
++		grid_clear_lines(gd, py + ny2, ny - ny2, bg);
+ }
+ 
+ /* Delete lines. */
+@@ -189,7 +191,8 @@
+ 
+ 	ny2 = rlower + 1 - py - ny;
+ 	grid_move_lines(gd, py, py + ny, ny2, bg);
+-	grid_clear(gd, 0, py + ny2, gd->sx, ny - ny2, bg);
++	if (ny > ny2)
++		grid_clear_lines(gd, py + ny2, ny - ny2, bg);
+ }
+ 
+ /* Insert characters. */
 --- a/input.c
 +++ b/input.c
-@@ -110,6 +110,7 @@
- 
- 	int			ch;
- 	int			last;
-+#define INPUT_REP_UTF8 (-2)
- 
- 	int			flags;
- #define INPUT_DISCARD 0x1
-@@ -774,6 +775,7 @@
+@@ -774,6 +774,7 @@
  	memcpy(&ictx->old_cell, &ictx->cell, sizeof ictx->old_cell);
  	ictx->old_cx = 0;
  	ictx->old_cy = 0;
@@ -199,18 +338,7 @@
  }
  
  /* Save screen state. */
-@@ -800,6 +802,10 @@
- 		screen_write_mode_set(sctx, MODE_ORIGIN);
- 	else
- 		screen_write_mode_clear(sctx, MODE_ORIGIN);
-+	if (ictx->old_mode & MODE_WRAP)
-+		screen_write_mode_set(sctx, MODE_WRAP);
-+	else
-+		screen_write_mode_clear(sctx, MODE_WRAP);
- 	screen_write_cursormove(sctx, ictx->old_cx, ictx->old_cy, 0);
- }
- 
-@@ -873,6 +879,113 @@
+@@ -873,6 +874,124 @@
  	ictx->flags = 0;
  }
  
@@ -230,10 +358,10 @@
 +}
 +
 +void
-+input_capture_state(struct input_ctx *ictx, struct client *c)
++input_capture_state(struct input_ctx *ictx, struct client *c,
++    const struct screen *projection)
 +{
 +	struct screen		*s = &ictx->wp->base;
-+	struct input_cell	 saved;
 +	struct evbuffer		*pending = ictx->since_ground;
 +	struct utf8_data	*ud = &ictx->utf8data;
 +	u_char			*data;
@@ -256,13 +384,27 @@
 +	control_write(c, "saved %u %u %d %d", ictx->old_cx, ictx->old_cy,
 +	    !!(ictx->old_mode & MODE_ORIGIN), !!(ictx->old_mode & MODE_WRAP));
 +	input_capture_cell(c, "saved-style", &ictx->old_cell);
-+	input_capture_cell(c, "style", &ictx->cell);
-+	if (s->saved_grid != NULL && s->saved_cx != UINT_MAX) {
-+		control_write(c, "normal %u %u", s->saved_cx, s->saved_cy);
-+		memset(&saved, 0, sizeof saved);
-+		saved.cell = s->saved_cell;
-+		input_capture_cell(c, "normal-style", &saved);
++	if (s->saved_grid != NULL) {
++		struct input_cell normal = ictx->old_cell;
++		u_int normal_x = ictx->old_cx;
++		u_int normal_y = ictx->old_cy;
++
++		/* 1049 saves the normal cursor with its grid. */
++		if (s->saved_cy != UINT_MAX) {
++			normal.cell = s->saved_cell;
++			normal_x = s->saved_cx;
++			normal_y = s->saved_cy;
++			if (projection->grid != NULL) {
++				normal_x = projection->cx;
++				normal_y = projection->cy;
++			}
++		}
++		control_write(c, "normal %u %u %d %d", normal_x, normal_y,
++		    !!(ictx->old_mode & MODE_ORIGIN),
++		    !!(ictx->old_mode & MODE_WRAP));
++		input_capture_cell(c, "normal-style", &normal);
 +	}
++	input_capture_cell(c, "style", &ictx->cell);
 +	for (i = 0; i < screen_size_x(s); i++) {
 +		if (bit_test(s->tabs, i))
 +			control_write(c, "tab %zu", i);
@@ -279,9 +421,6 @@
 +		control_write(c, "mode \033[?7l");
 +	if (~s->mode & MODE_CURSOR)
 +		control_write(c, "mode \033[?25l");
-+	if (ictx->last != -1)
-+		control_write(c, "last %u %.*s", ictx->cell.cell.data.width,
-+		    (int)ictx->cell.cell.data.size, ictx->cell.cell.data.data);
 +
 +	if (ictx->utf8started) {
 +		data = ud->data;
@@ -324,7 +463,16 @@
  /* Return pending data. */
  struct evbuffer *
  input_pending(struct input_ctx *ictx)
-@@ -1286,6 +1399,7 @@
+@@ -1243,6 +1362,8 @@
+ 	case '\012':	/* LF */
+ 	case '\013':	/* VT */
+ 	case '\014':	/* FF */
++		/* A hard newline ends a line that may previously have wrapped. */
++		grid_set_wrap_before(s->grid, s->grid->hsize + s->cy + 1, GRID_WRAP_BREAK);
+ 		screen_write_linefeed(sctx, 0, ictx->cell.cell.bg);
+ 		if (s->mode & MODE_CRLF)
+ 			screen_write_carriagereturn(sctx);
+@@ -1286,6 +1407,7 @@
  
  	switch (entry->type) {
  	case INPUT_ESC_RIS:
@@ -332,29 +480,7 @@
  		colour_palette_clear(ictx->palette);
  		input_reset_cell(ictx);
  		screen_write_reset(sctx);
-@@ -1499,7 +1613,8 @@
- 			input_reply(ictx, "\033[0n");
- 			break;
- 		case 6:
--			input_reply(ictx, "\033[%u;%uR", s->cy + 1, s->cx + 1);
-+			input_reply(ictx, "\033[%u;%uR", s->cy + 1,
-+			    s->cx < screen_size_x(s) ? s->cx + 1 : screen_size_x(s));
- 			break;
- 		default:
- 			log_debug("%s: unknown '%c'", __func__, ictx->ch);
-@@ -1575,6 +1690,11 @@
- 		if (n > m)
- 			n = m;
- 
-+		if (ictx->last == INPUT_REP_UTF8) {
-+			for (i = 0; i < n; i++)
-+				screen_write_collect_add(sctx, &ictx->cell.cell);
-+			break;
-+		}
- 		if (ictx->last == -1)
- 			break;
- 		ictx->ch = ictx->last;
-@@ -1726,12 +1846,20 @@
+@@ -1726,6 +1848,12 @@
  		case 1006:
  			screen_write_mode_clear(sctx, MODE_MOUSE_SGR);
  			break;
@@ -367,15 +493,7 @@
  		case 47:
  		case 1047:
  			screen_write_alternateoff(sctx, gc, 0);
- 			break;
- 		case 1049:
- 			screen_write_alternateoff(sctx, gc, 1);
-+			/* DECSET 1049 shares the normal buffer's DECSC slot. */
-+			input_save_state(ictx);
- 			break;
- 		case 2004:
- 			screen_write_mode_clear(sctx, MODE_BRACKETPASTE);
-@@ -1821,6 +1949,12 @@
+@@ -1821,11 +1949,18 @@
  		case 1006:
  			screen_write_mode_set(sctx, MODE_MOUSE_SGR);
  			break;
@@ -388,7 +506,13 @@
  		case 47:
  		case 1047:
  			screen_write_alternateon(sctx, gc, 0);
-@@ -2354,8 +2488,6 @@
+ 			break;
+ 		case 1049:
++			input_save_state(ictx);
+ 			screen_write_alternateon(sctx, gc, 1);
+ 			break;
+ 		case 2004:
+@@ -2354,8 +2489,6 @@
  	u_char			*p = ictx->input_buf;
  	u_int			 option;
  
@@ -397,7 +521,7 @@
  	if (ictx->input_len < 1 || *p < '0' || *p > '9')
  		return;
  
-@@ -2370,6 +2502,12 @@
+@@ -2370,6 +2503,12 @@
  	if (*p == ';')
  		p++;
  
@@ -410,15 +534,52 @@
  	switch (option) {
  	case 0:
  	case 2:
-@@ -2541,6 +2679,8 @@
+--- a/screen-write.c
++++ b/screen-write.c
+@@ -1417,16 +1417,11 @@
+ {
+ 	struct screen		*s = ctx->s;
+ 	struct grid		*gd = s->grid;
+-	struct grid_line	*gl;
+ #ifdef ENABLE_SIXEL
+ 	int			 redraw = 0;
+ #endif
+ 	u_int			 rupper = s->rupper, rlower = s->rlower;
  
- 	utf8_copy(&ictx->cell.cell.data, ud);
- 	screen_write_collect_add(sctx, &ictx->cell.cell);
-+	if (ud->width != 0)
-+		ictx->last = INPUT_REP_UTF8;
+-	gl = grid_get_line(gd, gd->hsize + s->cy);
+-	if (wrapped)
+-		gl->flags |= GRID_LINE_WRAPPED;
+-
+ 	log_debug("%s: at %u,%u (region %u-%u)", __func__, s->cx, s->cy,
+ 	    rupper, rlower);
  
- 	return (0);
+@@ -1449,6 +1444,12 @@
+ 		ctx->scrolled++;
+ 	} else if (s->cy < screen_size_y(s) - 1)
+ 		screen_write_set_cursor(ctx, -1, s->cy + 1);
++	else
++		return;
++
++	/* Scrolling breaks both edges. Only autowrap joins the new row. */
++	if (wrapped)
++		grid_set_wrap_before(gd, gd->hsize + s->cy, GRID_WRAP_JOIN);
  }
+ 
+ /* Scroll up. */
+--- a/screen.c
++++ b/screen.c
+@@ -626,10 +626,9 @@
+ 	}
+ 	memcpy(&s->saved_cell, gc, sizeof s->saved_cell);
+ 
+-	grid_view_clear(s->grid, 0, 0, sx, sy, 8);
+-
+ 	s->saved_flags = s->grid->flags;
+ 	s->grid->flags &= ~GRID_HISTORY;
++	grid_view_clear(s->grid, 0, 0, sx, sy, 8);
+ }
+ 
+ /* Exit alternate screen mode and restore the copied grid. */
 --- a/tmux.h
 +++ b/tmux.h
 @@ -594,6 +594,8 @@
@@ -438,15 +599,32 @@
  
  /* Cell positions. */
  #define CELL_INSIDE 0
-@@ -2809,6 +2812,7 @@
+@@ -748,6 +751,11 @@
+ 	u_char			flags;
+ } __packed;
+ 
++enum grid_wrap {
++	GRID_WRAP_BREAK,
++	GRID_WRAP_JOIN
++};
++
+ /* Grid line. */
+ struct grid_line {
+ 	struct grid_cell_entry	*celldata;
+@@ -2810,6 +2818,8 @@
  	     struct colour_palette *);
  void	 input_free(struct input_ctx *);
  void	 input_reset(struct input_ctx *, int);
-+void	 input_capture_state(struct input_ctx *, struct client *);
++void	 input_capture_state(struct input_ctx *, struct client *,
++	     const struct screen *);
  struct evbuffer *input_pending(struct input_ctx *);
  void	 input_parse_pane(struct window_pane *);
  void	 input_parse_buffer(struct window_pane *, u_char *, size_t);
-@@ -2872,6 +2876,8 @@
+@@ -2870,9 +2880,12 @@
+ struct grid_line *grid_get_line(struct grid *, u_int);
+ void	 grid_adjust_lines(struct grid *, u_int);
+ void	 grid_clear(struct grid *, u_int, u_int, u_int, u_int, u_int);
++void	 grid_set_wrap_before(struct grid *, u_int, enum grid_wrap);
  void	 grid_clear_lines(struct grid *, u_int, u_int, u_int);
  void	 grid_move_lines(struct grid *, u_int, u_int, u_int, u_int);
  void	 grid_move_cells(struct grid *, u_int, u_int, u_int, u_int, u_int);
@@ -455,35 +633,6 @@
  char	*grid_string_cells(struct grid *, u_int, u_int, u_int,
  	     struct grid_cell **, int, struct screen *);
  void	 grid_duplicate_lines(struct grid *, u_int, struct grid *, u_int,
---- a/screen.c
-+++ b/screen.c
-@@ -312,7 +312,15 @@
- #ifdef ENABLE_SIXEL
- 		image_free_all(s);
- #endif
--		screen_reflow(s, sx, &cx, &cy, cursor);
-+		if (s->saved_grid == NULL)
-+			screen_reflow(s, sx, &cx, &cy, cursor);
-+		else {
-+			/* When the main screen returns, adjust the saved row
-+			 * for height changes but not for reflow of history. */
-+			cy -= s->grid->hsize;
-+			grid_reflow(s->grid, sx);
-+			cy += s->grid->hsize;
-+		}
- 	}
- 
- 	if (cy >= s->grid->hsize) {
-@@ -402,7 +410,8 @@
- 		 * Try to pull as much as possible out of scrolled history, if
- 		 * is is enabled.
- 		 */
--		available = gd->hscrolled;
-+		/* Leave rows below the cursor in place when the pane grows. */
-+		available = s->cy + 1 == oldy ? gd->hscrolled : 0;
- 		if (gd->flags & GRID_HISTORY && available > 0) {
- 			if (available > needed)
- 				available = needed;
 --- a/window.c
 +++ b/window.c
 @@ -927,7 +927,6 @@
@@ -504,43 +653,3 @@
  	return (wp);
  }
  
---- a/screen-write.c
-+++ b/screen-write.c
-@@ -1943,7 +1943,7 @@
- 	struct grid_cell 	 tmp_gc, now_gc;
- 	struct tty_ctx		 ttyctx;
- 	u_int			 sx = screen_size_x(s), sy = screen_size_y(s);
--	u_int		 	 width = ud->width, xx, not_wrap;
-+	u_int		 	 width = ud->width, xx;
- 	int			 selected, skip = 1;
- 
- 	/* Ignore padding cells. */
-@@ -1957,6 +1957,11 @@
- 	/* Flush any existing scrolling. */
- 	screen_write_collect_flush(ctx, 1, __func__);
- 
-+	/* Keep pending wrap across a change of DECAWM. With wrapping
-+	 * disabled only the next printable character overwrites the margin. */
-+	if ((~s->mode & MODE_WRAP) && s->cx == sx)
-+		screen_write_set_cursor(ctx, sx - 1, -1);
-+
- 	/* If this character doesn't fit, ignore it. */
- 	if ((~s->mode & MODE_WRAP) &&
- 	    width > 1 &&
-@@ -2040,15 +2045,7 @@
- 	if (selected)
- 		skip = 0;
- 
--	/*
--	 * Move the cursor. If not wrapping, stick at the last character and
--	 * replace it.
--	 */
--	not_wrap = !(s->mode & MODE_WRAP);
--	if (s->cx <= sx - not_wrap - width)
--		screen_write_set_cursor(ctx, s->cx + width, -1);
--	else
--		screen_write_set_cursor(ctx,  sx - not_wrap, -1);
-+	screen_write_set_cursor(ctx, s->cx + width, -1);
- 
- 	/* Create space for character in insert mode. */
- 	if (s->mode & MODE_INSERT) {

@@ -28,6 +28,8 @@ process.stdin.on("data", (data) => {
   }
 });
 
+write("READY\r\n");
+
 for (let round = 0; round < rounds; round++) {
   while (!existsSync(join(directory, "go-" + round))) {
     await delay(gatePollIntervalMs);

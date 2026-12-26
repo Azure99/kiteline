@@ -26,10 +26,10 @@ import { startObservation } from "./support/observation.js";
 import { RecordedSession } from "../src/session.js";
 
 test("end projection keeps whole bottom rows under the complete UTF-8 result budget", async () => {
-  const terminal = await startObservation({ cols: 500, rows: 200 });
+  const { model: terminal, write } = await startObservation({ cols: 500, rows: 200 });
   const line = "\x1b[31m界\x1b[32mx".repeat(166);
 
-  await terminal.write(Buffer.from((line + "\r\n").repeat(199) + "\x1b[34mLAST\x1b[0m"));
+  await write(Buffer.from((line + "\r\n").repeat(199) + "\x1b[34mLAST\x1b[0m"));
 
   await expect(terminal.observe({ attrs: true })).rejects.toMatchObject({
     code: "limit_exceeded",
@@ -70,7 +70,7 @@ test("end projection keeps whole bottom rows under the complete UTF-8 result bud
 });
 
 test("oversized non-row metadata preserves ended with a snapshot diagnostic", async () => {
-  const terminal = await startObservation({ cols: 80, rows: 24 });
+  const { model: terminal } = await startObservation({ output: "literal", cols: 80, rows: 24 });
   const message = "界".repeat(682);
 
   for (let i = 0; i < 256; i++) {
@@ -102,10 +102,10 @@ test("oversized non-row metadata preserves ended with a snapshot diagnostic", as
 });
 
 test("a final-screen diagnostic shares the complete result budget with styled rows", async () => {
-  const terminal = await startObservation({ cols: 500, rows: 200 });
+  const { model: terminal, write } = await startObservation({ cols: 500, rows: 200 });
   const line = "\x1b[31m界\x1b[32mx".repeat(166);
 
-  await terminal.write(Buffer.from((line + "\r\n").repeat(199) + "LAST"));
+  await write(Buffer.from((line + "\r\n").repeat(199) + "LAST"));
 
   const snapshotError = {
     code: "recording_unavailable" as const,
@@ -125,10 +125,10 @@ test("a final-screen diagnostic shares the complete result budget with styled ro
 });
 
 test("end projection trims whole rows when status metadata pushes a screen over the message budget", async () => {
-  const terminal = await startObservation({ cols: 500, rows: 200 });
+  const { model: terminal, write } = await startObservation({ cols: 500, rows: 200 });
   const row = "\x1b[38;5;1mX\x1b[38;5;2mX".repeat(250) + "\r\n";
 
-  await terminal.write(Buffer.from(row));
+  await write(Buffer.from(row));
   const sample = await terminal.observe({ attrs: true });
 
   if (!("screen" in sample)) {
@@ -147,7 +147,7 @@ test("end projection trims whole rows when status metadata pushes a screen over 
 
   expect(filledRows).toBeGreaterThan(1);
   expect(filledRows).toBeLessThan(sample.rows);
-  await terminal.write(Buffer.from(row.repeat(filledRows - 1)));
+  await write(Buffer.from(row.repeat(filledRows - 1)));
   for (let i = 0; i < 64; i++) {
     terminal.programStatus.apply({ id: `child${i}`, state: "done", msg: "m".repeat(2048) }, 0);
   }
@@ -265,9 +265,9 @@ test("multiple full end events retain independent budgets and FIFO ordering", as
     );
 
     onTestFinished(() => session.close());
-    const sample = await startObservation({ cols: 500, rows: 200 });
+    const { model: sample, write } = await startObservation({ cols: 500, rows: 200 });
 
-    await sample.write(("\x1b[31mx\x1b[32my".repeat(250) + "\r\n").repeat(200));
+    await write(("\x1b[31mx\x1b[32my".repeat(250) + "\r\n").repeat(200));
     vi.spyOn(session.model, "endResult").mockImplementation((result) => sample.endResult(result));
     await session.end();
     await session.close();

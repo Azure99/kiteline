@@ -12,10 +12,10 @@ import {
   type RecoverTerminal,
   type TerminalEvent,
 } from "@kiteline/shared/protocol/ipc";
-import { writePendingTerminalConfig, shellWords, tmux } from "@kiteline/shared/terminal/node";
+import { shellWords, tmux } from "@kiteline/shared/terminal/node";
 import { RecordedSession } from "../src/session.js";
 import { Control } from "../src/control.js";
-import { terminalDirectory, removeTerminalDirectory } from "./support/terminal.js";
+import { prepareTerminal, terminalDirectory, removeTerminalDirectory } from "./support/terminal.js";
 
 const transport = vi.hoisted(() => ({
   wrap: undefined as ((child: ChildProcessWithoutNullStreams) => void) | undefined,
@@ -172,7 +172,7 @@ async function fixture(buffer: "normal" | "alternate"): Promise<{
     }
   }, 30000);
 
-  await writePendingTerminalConfig(options);
+  onTestFinished(await prepareTerminal(options));
   const identity = await original.start();
 
   await expect.poll(() => readFile(join(directory, "ready"), "utf8")).toMatch(/^\d+$/);
@@ -232,6 +232,120 @@ async function fixture(buffer: "normal" | "alternate"): Promise<{
     },
   };
 }
+
+// The recovery fixture uses a POSIX shell to launch the foreground process.
+test.skipIf(process.platform === "win32")(
+  "an attached display receives the pane layout after a resize, before the next input echo",
+  async () => {
+    const target = await fixture("normal");
+    const session = target.recover();
+
+    await session.start();
+    await session.attach("browser", "retained");
+    target.messages.length = 0;
+
+    const cols = "BEFORE".length;
+    const rows = target.recovery.rows;
+
+    await session.control.resize(cols, rows);
+
+    const frames = () =>
+      target.messages.filter((message) => message.type === "frame").map((message) => message.frame);
+
+    await expect
+      .poll(frames)
+      .toMatchObject([
+        { type: "resize", cols, rows },
+        { type: "restore.begin", cols, rows },
+        { type: "ready" },
+      ]);
+
+    session.input.input("browser", Buffer.from("x"));
+
+    const output = (): Buffer =>
+      Buffer.concat(
+        target.messages
+          .filter((message) => message.type === "bytes")
+          .map((message) => Buffer.from(message.dataBase64, "base64")),
+      );
+
+    await expect.poll(() => output().at(-1)).toBe("X".charCodeAt(0));
+    const display = new headless.Terminal({ cols, rows });
+
+    try {
+      await new Promise<void>((resolve) => display.write(output(), resolve));
+      const active = display.buffer.active;
+
+      expect(active.getLine(active.baseY)?.translateToString(true)).toBe("BEFORE");
+      const pane = await target.compare(session);
+
+      expect(pane.screen[1]?.text.trim()).toBe("X");
+      expect(active.getLine(active.baseY + 1)?.translateToString(true)).toBe(pane.screen[1]?.text);
+
+      expect(pane.cursor).toMatchObject({
+        x: active.cursorX,
+        y: active.cursorY,
+      });
+    } finally {
+      display.dispose();
+    }
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "a resize preserves each display's choice to omit or restore scrollback",
+  async (): Promise<void> => {
+    const target = await fixture("normal");
+    const session = target.recover();
+    const { cols, rows } = target.recovery;
+
+    await session.start();
+    await target.send("x".repeat(rows * cols));
+
+    await expect
+      .poll(async (): Promise<string | undefined> => {
+        const screen = await session.model.observe({ tail: rows });
+
+        return screen.tail?.lines[0]?.text;
+      })
+      .toBe("BEFORE");
+
+    await session.attach("full", "retained");
+    await session.attach("limited", "screen");
+    target.messages.length = 0;
+    await session.control.resize(cols - 1, rows);
+
+    const restored = (): Map<string, boolean> => {
+      const limited = new Map<string, boolean>();
+
+      for (const message of target.messages) {
+        if (message.type === "frame" && message.frame.type === "restore.begin") {
+          limited.set(message.attachmentId, message.frame.historyLimited);
+        }
+      }
+
+      return limited;
+    };
+
+    await expect.poll(restored).toEqual(
+      new Map([
+        ["full", false],
+        ["limited", true],
+      ]),
+    );
+
+    const output = (display: string): string =>
+      target.messages
+        .filter((message) => message.type === "bytes")
+        .filter((message) => message.attachmentId === display)
+        .map((message) => Buffer.from(message.dataBase64, "base64").toString())
+        .join("");
+
+    expect(output("full")).toContain("BEFORE");
+    expect(output("limited")).toContain("X");
+    expect(output("limited")).not.toContain("BEFORE");
+  },
+);
 
 // Held capture replies wrap POSIX child_process.spawn; Windows Control uses spawnJob instead.
 test.skipIf(process.platform === "win32").each([
@@ -324,11 +438,13 @@ test.skipIf(process.platform === "win32")(
 
     await session.start();
 
+    const displayLifetime = new AbortController();
+
     const attaching = session.model.attach(
       "retained",
       () => {},
       (event) => events.push(event),
-      new AbortController().signal,
+      displayLifetime.signal,
     );
 
     await delivery.ready;
@@ -336,10 +452,10 @@ test.skipIf(process.platform === "win32")(
 
     await expect.poll(delivery.text).toContain("52x10");
     delivery.release();
-    const detach = await attaching;
+    await attaching;
 
     await resized;
-    detach();
+    displayLifetime.abort();
 
     expect(events).toMatchObject([{ type: "resize", cols: 52, rows: 10 }]);
 

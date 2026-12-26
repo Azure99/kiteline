@@ -879,6 +879,7 @@ test.each(["list first", "attachment first"])(
   "one more attempt after recording resumes with %s",
   async (order) => {
     const { screens, current, inbound } = await createScreens();
+
     const interrupted: DisplayState = {
       status: "error",
       error: new ApiError("recording_unavailable", "fault"),
@@ -907,10 +908,12 @@ test.each(["list first", "attachment first"])(
 
 test("returning to a workspace preserves a retry before the next heartbeat", async () => {
   const { screens, inbound } = await createScreens();
+
   screens.detach();
   screens.attach(document.createElement("div"), () => {});
   screens.context({ visible: true });
   const reopened = displays[1]!;
+
   reopened.change({ status: "ready" });
   reopened.disconnect();
   inbound(false);

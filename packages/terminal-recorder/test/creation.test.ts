@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { TerminalSource } from "@kiteline/shared/protocol/ipc";
-import { writePendingTerminalConfig, tmux } from "@kiteline/shared/terminal/node";
+import { tmux } from "@kiteline/shared/terminal/node";
 import { BytePrefix } from "@kiteline/shared/node/buffers";
 import { Control } from "../src/control.js";
 import {
@@ -206,7 +206,7 @@ test.skipIf(process.platform === "win32").each([
 
   await mkdir(workspacePath);
   await symlink("/bin/bash", shell);
-  await writePendingTerminalConfig(options);
+  onTestFinished(await prepareTerminal(options));
   await control.start();
   expect(await ended).toBe(0);
   expect(await readFile(join(workspacePath, "cwd.txt"), "utf8")).toBe(`${workspacePath}\n`);
@@ -254,7 +254,7 @@ test.skipIf(process.platform === "win32").each([undefined, "printf 'done;'; exit
       await removeTerminalDirectory(root);
     }, 30000);
 
-    await writePendingTerminalConfig(options);
+    onTestFinished(await prepareTerminal(options));
     await control.start();
 
     await expect

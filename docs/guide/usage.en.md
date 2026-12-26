@@ -99,6 +99,8 @@ Shortcuts run one command in the login shell; the session ends when that command
 - Desktop: drag to select text. If a program such as htop handles the mouse, hold Shift while dragging, or Option on macOS. Copy through the context menu, or Cmd-C on macOS. Paste with Ctrl-V, Ctrl-Shift-V, Cmd-V or the context menu. Ctrl-C is sent to the program.
 - Phone: tap the terminal to operate program controls that support mouse clicks and open the keyboard. Long-press text or blank space to open the menu and paste; adjust the selection with the handles if needed before copying. Paste appears when the browser supports reading the clipboard.
 
+When copying a command that spans several lines, check the line breaks in an editor before pasting it into a shell. On Windows, copying a wrapped command can add a newline that makes the shell run the first part immediately.
+
 Oversized pastes are not sent and show "Pasted text exceeds the input limit". The web terminal does not display images from programs.
 
 When a program requests a copy through OSC 52, the workbench shows a “Program copy” prompt. Nothing is written to your local clipboard until you click it; dismissing it discards the request.
@@ -147,7 +149,8 @@ Leaving a workspace releases its terminal connections and keeps only the last sc
 
 Input is available after the session's display and history are restored. If a problem occurs:
 
-- If you see "Connection closed", a visible terminal tries to restore the screen and scrollback when the device is online and the page has received a new message. If the page or device disconnects again, the terminal gets another attempt when the connection returns. Click "Reconnect" if recovery fails. While waiting or after a failed attempt, the last screen remains read-only and can still be scrolled, selected and copied. It is replaced once the new display is fully restored. A display that falls behind output for too long also disconnects on its own and tries restoring only the current screen; the session and other displays are unaffected.
+- If you see "Connection closed", a visible terminal tries to restore the screen and scrollback when the device is online and the page has received a new message. If the page or device disconnects again, the terminal gets another attempt when the connection returns. Click "Reconnect" if recovery fails. While waiting or after a failed attempt, the last screen remains read-only and can still be scrolled, selected and copied. It is replaced once the new display is fully restored.
+- When output outpaces the display, the browser fetches a fresh screen and scrollback. Updates pause while you read history and resume when you return to the bottom. You can still press Ctrl+C to interrupt the program. Save output to a file if you need a complete record. Lines beyond the scrollback limit cannot be recovered.
 - "The session no longer exists": the device can no longer find that session. The display keeps the last screen read-only and cannot reconnect; use "Close display" to close it.
 - The device restores unavailable recording automatically. The page reconnects once recording resumes. The program keeps running and you can recover history still in device scrollback. You may miss notifications and program status changes during the interruption.
 - History restoration exceeds capacity or times out: click "Retry with less history" to restore only the current screen; history on the device is unchanged.

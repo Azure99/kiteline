@@ -84,6 +84,7 @@ test.each(["closed", "error"] as const)(
     f.opened();
     await Promise.resolve();
     f.connection.ready();
+    f.connection.renewRestoreDeadline();
     await vi.advanceTimersByTimeAsync(establishmentTimeoutMs);
     expect(f.options.failed).not.toHaveBeenCalled();
     f.socket[event]();

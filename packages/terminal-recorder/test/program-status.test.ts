@@ -2,11 +2,12 @@ import { expect, test } from "vitest";
 import headless from "@xterm/headless";
 import {
   ProgramStatusStore,
+  type TerminalNotice,
   parseProgramStatus,
   programStatusApp,
 } from "@kiteline/shared/protocol";
 import type { TerminalEvent } from "@kiteline/shared/protocol/ipc";
-import { startObservation } from "./support/observation.js";
+import { startObservation, type ObservationFixture } from "./support/observation.js";
 import type { Snapshot } from "../src/capture.js";
 
 const osc = (body: string) => `\x1b]7501;${body}\x1b\\`;
@@ -97,39 +98,31 @@ test("unknown and malformed fields have protocol semantics and invalid text reje
 test("blocked notices follow new appearances and survive later record changes", async () => {
   const { target, notices } = await model();
 
-  try {
-    const blocked = osc(`state=blocked:title=${base64("Question")}:msg=${base64("Continue?")}`);
+  const blocked = osc(`state=blocked:title=${base64("Question")}:msg=${base64("Continue?")}`);
 
-    await target.write(blocked + blocked);
-    expect(notices).toEqual([{ title: "Question", body: "Continue?", state: "blocked" }]);
-    await target.write(osc(`state=blocked:msg=${base64("Another question?")}`));
-    expect(notices).toHaveLength(2);
-    expect(notices[1]).toEqual({ title: "", body: "Another question?", state: "blocked" });
-    await target.write(osc("state=working") + blocked);
-    expect(notices).toHaveLength(3);
-    await target.write(osc("state=clear"));
-    expect(notices).toHaveLength(3);
-    expect(target.programStatus.summary()).toEqual({ states: [], records: 0 });
-    await target.write(blocked);
-    expect(notices).toHaveLength(4);
-  } finally {
-    await target.dispose();
-  }
+  await target.write(blocked + blocked);
+  expect(notices).toEqual([{ title: "Question", body: "Continue?", state: "blocked" }]);
+  await target.write(osc(`state=blocked:msg=${base64("Another question?")}`));
+  expect(notices).toHaveLength(2);
+  expect(notices[1]).toEqual({ title: "", body: "Another question?", state: "blocked" });
+  await target.write(osc("state=working") + blocked);
+  expect(notices).toHaveLength(3);
+  await target.write(osc("state=clear"));
+  expect(notices).toHaveLength(3);
+  expect(target.model.programStatus.summary()).toEqual({ states: [], records: 0 });
+  await target.write(blocked);
+  expect(notices).toHaveLength(4);
 });
 
 test("a blocked kind change alone creates another notice", async () => {
   const { target, notices } = await model();
 
-  try {
-    await target.write(osc("state=blocked:kind=question") + osc("state=blocked:kind=permission"));
-    expect(notices).toHaveLength(2);
+  await target.write(osc("state=blocked:kind=question") + osc("state=blocked:kind=permission"));
+  expect(notices).toHaveLength(2);
 
-    expect(target.programStatus.snapshot()).toEqual([
-      { id: "", state: "blocked", kind: "permission" },
-    ]);
-  } finally {
-    await target.dispose();
-  }
+  expect(target.model.programStatus.snapshot()).toEqual([
+    { id: "", state: "blocked", kind: "permission" },
+  ]);
 });
 
 test.each([
@@ -140,24 +133,20 @@ test.each([
   async ({ root, child }) => {
     const { target } = await model();
 
-    try {
-      await target.write(osc(`state=${root}`) + osc(`state=${child}:id=worker`));
+    await target.write(osc(`state=${root}`) + osc(`state=${child}:id=worker`));
 
-      expect(target.programStatus.summary()).toEqual({
-        states: [child, root],
-        records: 2,
-        rootState: root,
-      });
+    expect(target.model.programStatus.summary()).toEqual({
+      states: [child, root],
+      records: 2,
+      rootState: root,
+    });
 
-      const snapshot = await target.observe({});
+    const snapshot = await target.model.observe({});
 
-      expect("programStatus" in snapshot && snapshot.programStatus).toEqual([
-        { id: "", state: root },
-        { id: "worker", state: child },
-      ]);
-    } finally {
-      await target.dispose();
-    }
+    expect("programStatus" in snapshot && snapshot.programStatus).toEqual([
+      { id: "", state: root },
+      { id: "worker", state: child },
+    ]);
   },
 );
 
@@ -202,8 +191,8 @@ test("changed blocked fields move the record; working updates and repeats do not
   expect(store.summary().states).toEqual(["blocked", "working"]);
 });
 
-async function model() {
-  const notices: unknown[] = [];
+async function model(): Promise<{ target: ObservationFixture; notices: TerminalNotice[] }> {
+  const notices: TerminalNotice[] = [];
 
   const target = await startObservation({
     cols: 80,
@@ -217,36 +206,32 @@ async function model() {
 test("prompt/exit expire active records; alternate screen and DECSTR preserve them; RIS clears", async () => {
   const { target } = await model();
 
-  try {
-    await target.write(
-      osc("state=working") +
-        osc("state=blocked:id=a") +
-        osc("state=done:id=b") +
-        osc("state=error:id=c"),
-    );
+  await target.write(
+    osc("state=working") +
+      osc("state=blocked:id=a") +
+      osc("state=done:id=b") +
+      osc("state=error:id=c"),
+  );
 
-    await target.write("\x1b[?1049h\x1b[?1049l\x1b[!p");
-    expect(target.programStatus.snapshot()).toHaveLength(4);
-    await target.write("\x1b]133;A\x07");
+  await target.write("\x1b[?1049h\x1b[?1049l\x1b[!p");
+  expect(target.model.programStatus.snapshot()).toHaveLength(4);
+  await target.write("\x1b]133;A\x07");
 
-    expect(target.programStatus.snapshot().map((record) => record.state)).toEqual([
-      "done",
-      "error",
-    ]);
+  expect(target.model.programStatus.snapshot().map((record) => record.state)).toEqual([
+    "done",
+    "error",
+  ]);
 
-    await target.write(osc("state=working:id=d"));
-    target.finishProgramStatus();
-    const snapshot = await target.observe({});
+  await target.write(osc("state=working:id=d"));
+  target.model.finishProgramStatus();
+  const snapshot = await target.model.observe({});
 
-    expect(
-      "programStatus" in snapshot && snapshot.programStatus.map((record) => record.state),
-    ).toEqual(["done", "error"]);
+  expect(
+    "programStatus" in snapshot && snapshot.programStatus.map((record) => record.state),
+  ).toEqual(["done", "error"]);
 
-    await target.write("\x1bc");
-    expect(target.programStatus.snapshot()).toEqual([]);
-  } finally {
-    await target.dispose();
-  }
+  await target.write("\x1bc");
+  expect(target.model.programStatus.snapshot()).toEqual([]);
 });
 
 test("screen recovery and final output stay separate from JSON program status", async () => {
@@ -266,26 +251,28 @@ test("screen recovery and final output stay separate from JSON program status", 
       osc("?") + osc("state=blocked:id=a:kind=question") + osc("state=done:id=b") + "BEFORE\r\n",
     );
 
-    const detach = await target.attach(
+    const displayLifetime = new AbortController();
+
+    await target.model.attach(
       "retained",
       (value) => {
         snapshot = value;
       },
       (event) => live.push(event),
-      new AbortController().signal,
+      displayLifetime.signal,
     );
 
     expect(snapshot.data.toString()).not.toContain("7501");
     await output(snapshot.data);
     await target.write("FINAL_TAIL_23" + "\x1b]7501;state=working");
-    target.finishProgramStatus();
+    target.model.finishProgramStatus();
     for (const event of live) {
       if (event.type === "output") {
         await output(event.data);
       }
     }
 
-    const observed = await target.observe({});
+    const observed = await target.model.observe({});
 
     expect("programStatus" in observed && observed.programStatus).toEqual([
       { id: "b", state: "done" },
@@ -294,9 +281,8 @@ test("screen recovery and final output stay separate from JSON program status", 
     expect(viewer.buffer.active.getLine(1)!.translateToString(true)).toBe("FINAL_TAIL_23");
     expect(notices).toHaveLength(1);
     expect(replies).toEqual([]);
-    detach();
+    displayLifetime.abort();
   } finally {
     viewer.dispose();
-    await target.dispose();
   }
 });

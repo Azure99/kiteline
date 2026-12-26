@@ -288,9 +288,9 @@ test("local terminal targets keep workspace and require explicit send/end sessio
 });
 
 test("contains reads the current terminal before later output can overwrite its match", async () => {
-  const model = await startObservation({ cols: 40, rows: 3, historyLines: 0 });
+  const { model, write } = await startObservation({ cols: 40, rows: 3, historyLines: 0 });
 
-  await model.write(Buffer.from("MATCH-中文\r\nprogress 0"));
+  await write(Buffer.from("MATCH-中文\r\nprogress 0"));
   expect((await model.observe({})).screen[0]?.text).toBe("MATCH-中文");
 
   const root = await ipc(async (method, params) => {
@@ -302,8 +302,8 @@ test("contains reads the current terminal before later output can overwrite its 
             Date.now() + parseTerminalTimeoutMs(params.timeoutMs),
           );
 
-    await model.write(Buffer.from("\x1b[2;1Hprogress 1\x1b[2;1Hprogress 2"));
-    await model.write(Buffer.from("\x1b[1;1HOVERWRITTEN\x1b[K"));
+    await write(Buffer.from("\x1b[2;1Hprogress 1\x1b[2;1Hprogress 2"));
+    await write(Buffer.from("\x1b[1;1HOVERWRITTEN\x1b[K"));
 
     return reading;
   });

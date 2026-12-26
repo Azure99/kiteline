@@ -1,9 +1,10 @@
-import type { ReactElement } from "react";
+import { useLayoutEffect, useRef, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import type { ScreenLine } from "@kiteline/shared/protocol";
 import { ErrorDetails } from "../components/error-notice";
 import { cn } from "../lib/utils";
 import { apiError } from "../lib/api";
+import { onFirstLayout } from "./clipped-screen";
 import type { EndResultCheck } from "./use-sessions";
 
 export function EndResultStatus({ result }: { result: EndResultCheck }): ReactElement {
@@ -54,6 +55,18 @@ export function FinalScreen({
 }): ReactElement | null {
   const { t } = useTranslation();
 
+  const screen = useRef<HTMLPreElement>(null);
+
+  useLayoutEffect(() => {
+    const element = screen.current;
+
+    if (element) {
+      return onFirstLayout(element, () => {
+        element.scrollTop = element.scrollHeight;
+      });
+    }
+  }, [result]);
+
   if (result.reason !== "ended" || !result.snapshot?.screen.length) {
     return null;
   }
@@ -70,6 +83,7 @@ export function FinalScreen({
 
   return (
     <pre
+      ref={screen}
       tabIndex={0}
       role="region"
       aria-label={t(($) => $.terminal.finalScreen)}
@@ -78,7 +92,7 @@ export function FinalScreen({
         className,
       )}
     >
-      {lines.join("\n")}
+      {lines.join("\n").trimEnd()}
     </pre>
   );
 }

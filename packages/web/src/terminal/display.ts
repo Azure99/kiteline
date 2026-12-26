@@ -39,6 +39,7 @@ export interface DisplayState {
   /** Ended because a session list no longer has it, not because an end frame arrived. */
   missing?: boolean;
   historyLimited?: boolean;
+  clippedColumns?: number;
 }
 export interface TerminalTarget {
   deviceId: string;
@@ -83,6 +84,14 @@ export class TerminalDisplay {
   private stopped = false;
   private disposed = false;
   private snapshotRemaining = 0;
+  private layout: "current" | "resizing" | "restoring" | "painting" = "current";
+  private resumeOutput?: () => void;
+  private redraw?: {
+    chunks: Uint8Array<ArrayBuffer>[];
+    compressed: boolean;
+    historyLimited: boolean;
+  };
+
   private replay?: {
     writer: WritableStreamDefaultWriter<BufferSource>;
     parsed: Promise<void>;
@@ -149,6 +158,10 @@ export class TerminalDisplay {
   }
 
   private change(state: DisplayState) {
+    if (state.status === "error" || state.status === "ended") {
+      this.redraw = undefined;
+    }
+
     this.state = state;
     if (!this.disposed) {
       this.options.events.state(state);
@@ -191,11 +204,15 @@ export class TerminalDisplay {
         this.queue = this.queue
           .then(async () => {
             await this.parsed;
+            if (frame.type === "resize" || frame.type === "restore.begin") {
+              await this.waitForReader();
+            }
+
             if (this.disposed || this.state.status === "error") {
               return;
             }
 
-            await this.frame(frame);
+            this.frame(frame);
             if (countsTowardCredit) {
               this.acknowledge(credit);
             }
@@ -232,6 +249,7 @@ export class TerminalDisplay {
     const wasAcceptingInput = this.acceptsInput;
 
     this.stopped = true;
+    this.resumeOutput?.();
     if (this.terminal) {
       this.terminal.options.disableStdin = true;
     }
@@ -266,16 +284,37 @@ export class TerminalDisplay {
   private frame(frame: Record<string, unknown>): void {
     switch (frame.type) {
       case "restore.begin": {
-        if (this.terminal) {
+        if (this.terminal && (!this.ready || this.layout === "restoring")) {
           throw new Error("Invalid terminal restoration boundary");
         }
 
         this.snapshotRemaining = integer(
           frame.snapshotBytes,
           "snapshotBytes",
-          0,
+          this.terminal ? 1 : 0,
           limits.terminalSnapshotBytes,
         );
+
+        const cols = integer(frame.cols, "cols", 1, maxReceivedDimension);
+        const rows = integer(frame.rows, "rows", 1, maxReceivedDimension);
+
+        if (this.terminal) {
+          this.proposed = undefined;
+          if (this.terminal.cols !== cols || this.terminal.rows !== rows) {
+            this.terminal.resize(cols, rows);
+          }
+
+          // Keep the last readable screen if the connection breaks in the middle of history.
+          this.layout = "restoring";
+
+          this.redraw = {
+            chunks: [],
+            compressed: frame.encoding === "gzip",
+            historyLimited: !!frame.historyLimited,
+          };
+
+          break;
+        }
 
         const styles = getComputedStyle(document.documentElement);
 
@@ -315,8 +354,8 @@ export class TerminalDisplay {
           ...terminalOptions(
             integer(frame.historyLines, "historyLines", 0, limits.terminalHistoryLines),
           ),
-          cols: integer(frame.cols, "cols", 1, maxReceivedDimension),
-          rows: integer(frame.rows, "rows", 1, maxReceivedDimension),
+          cols,
+          rows,
           fontFamily: "'Cascadia Code', 'DejaVu Sans Mono', monospace",
           fontSize: clampFontSize(savedFontSize || (isMobile() ? 12 : 13)),
           lineHeight: 1.2,
@@ -333,11 +372,12 @@ export class TerminalDisplay {
         });
 
         this.terminal = terminal;
+        terminal.waitBeforeParse = () => this.waitForReader();
 
         const clipboard = terminal.parser.registerOscHandler(52, (body) => {
           // Snapshot and tail bytes replay old requests before the ordered ready frame.
           // Use ready, not acceptsInput: live output received before the stop still drains.
-          if (!this.ready) {
+          if (!this.ready || this.layout === "restoring") {
             return true;
           }
 
@@ -404,6 +444,11 @@ export class TerminalDisplay {
         const readingEvents = [
           terminal.onScroll(this.reportReading),
           terminal.onWriteParsed(this.reportReading),
+          terminal.onRender(({ start, end }) => {
+            if (this.layout === "painting" && start === 0 && end === terminal.rows - 1) {
+              this.layout = "current";
+            }
+          }),
           terminal.buffer.onBufferChange(this.reportReading),
         ];
 
@@ -447,12 +492,13 @@ export class TerminalDisplay {
           const rows = integer(frame.rows, "rows", 1, maxReceivedDimension);
 
           this.proposed = undefined;
+          this.layout = "resizing";
           this.terminal?.resize(cols, rows);
         }
 
         break;
       case "ready":
-        if (this.stopped) {
+        if (this.stopped && !this.ready) {
           return;
         }
 
@@ -460,8 +506,14 @@ export class TerminalDisplay {
           throw new Error("Terminal restoration is incomplete");
         }
 
-        this.connection.ready();
-        this.change({ ...this.state, status: "ready" });
+        // Parsing can finish while the old coordinates are still visible.
+        this.layout = "painting";
+        this.terminal.refresh(0, this.terminal.rows - 1);
+        if (!this.ready) {
+          this.connection.ready();
+          this.change({ ...this.state, status: "ready" });
+        }
+
         break;
       case "ended":
         this.end({ exitCode: frame.exitCode === null ? null : Number(frame.exitCode) });
@@ -472,6 +524,7 @@ export class TerminalDisplay {
       case "input.error":
         // A rejected resize produces no size frame. Retry only on the next takeover.
         this.proposed = undefined;
+        this.reportClippedColumns();
 
         this.change({
           ...this.state,
@@ -540,13 +593,16 @@ export class TerminalDisplay {
         }
 
         await new Promise<void>((resolve) => terminal.write(value, resolve));
+        if (value.length > 0) {
+          this.connection.renewRestoreDeadline();
+        }
       }
     } finally {
       await reader.cancel();
     }
   }
 
-  private async output(bytes: Uint8Array<ArrayBuffer>) {
+  private async output(bytes: Uint8Array<ArrayBuffer>): Promise<void> {
     const terminal = this.terminal;
 
     if (this.disposed || this.state.status === "error") {
@@ -563,6 +619,31 @@ export class TerminalDisplay {
       }
 
       this.snapshotRemaining -= bytes.length;
+      if (bytes.length > 0) {
+        this.connection.renewRestoreDeadline();
+      }
+
+      if (this.redraw) {
+        const { chunks, compressed, historyLimited } = this.redraw;
+
+        chunks.push(bytes);
+        if (!this.snapshotRemaining) {
+          this.redraw = undefined;
+          const stream = new Blob(chunks).stream();
+
+          await this.readReplay(
+            terminal,
+            compressed ? stream.pipeThrough(new DecompressionStream("gzip")) : stream,
+          );
+
+          this.change({ ...this.state, historyLimited });
+        }
+
+        this.acknowledge(terminalOutputCost(bytes.length));
+
+        return;
+      }
+
       if (this.replay) {
         await this.replay.writer.write(bytes);
         if (!this.snapshotRemaining) {
@@ -620,7 +701,15 @@ export class TerminalDisplay {
       return;
     }
 
-    this.keyboardViewport?.followInput();
+    // xterm forwards pointer motion and wheel reports synchronously.
+    const passive = this.passivePointer && this.passivePointer.eventPhase !== Event.NONE;
+
+    if (!passive && this.isReading()) {
+      this.scrollToBottom();
+    } else {
+      this.keyboardViewport?.followInput();
+    }
+
     if (
       data.length > limits.dataChunkBytes ||
       socket.bufferedAmount + data.length > limits.terminalPendingBytes
@@ -629,9 +718,6 @@ export class TerminalDisplay {
 
       return;
     }
-
-    // xterm forwards pointer motion and wheel reports synchronously.
-    const passive = this.passivePointer && this.passivePointer.eventPhase !== Event.NONE;
 
     if (!passive) {
       this.requestFit();
@@ -697,8 +783,7 @@ export class TerminalDisplay {
       this.requestFit();
       this.send({ type: "paste", text });
       this.options.events.input?.();
-      this.keyboardViewport?.followInput();
-      this.terminal?.scrollToBottom();
+      this.scrollToBottom();
     } catch (error) {
       this.change({ ...this.state, error, notice: undefined });
     }
@@ -722,7 +807,7 @@ export class TerminalDisplay {
     this.keyboard?.activate();
   }
 
-  takeOver() {
+  takeOver(): boolean {
     if (!this.syncViewportAndInput()) {
       return false;
     }
@@ -746,6 +831,7 @@ export class TerminalDisplay {
       try {
         this.send({ type: "resize", cols, rows });
         this.proposed = { cols, rows };
+        this.reportClippedColumns();
       } catch (error) {
         this.fail(error);
       }
@@ -773,6 +859,7 @@ export class TerminalDisplay {
 
     // xterm reserves Shift (Option on macOS) for local text selection.
     const forceSelection = navigator.platform?.startsWith("Mac") ? event.altKey : event.shiftKey;
+
     if (forceSelection) {
       return;
     }
@@ -780,7 +867,7 @@ export class TerminalDisplay {
     const reading = tracking && this.isReading();
     const resizing = this.takeOver();
 
-    if (!resizing && !reading) {
+    if (!resizing && !reading && this.layout === "current") {
       return;
     }
 
@@ -804,6 +891,13 @@ export class TerminalDisplay {
 
   private onPassivePointer = (event: MouseEvent) => {
     this.passivePointer = event;
+
+    if (this.layout !== "current" && this.terminal?.modes.mouseTrackingMode !== "none") {
+      event.stopImmediatePropagation();
+
+      return;
+    }
+
     if (this.suppressedButton !== undefined && event.buttons !== 0) {
       event.stopImmediatePropagation();
     }
@@ -816,7 +910,7 @@ export class TerminalDisplay {
     }
   }
 
-  private isReading() {
+  private isReading(): boolean {
     const buffer = this.terminal?.buffer.active;
 
     return (
@@ -829,11 +923,30 @@ export class TerminalDisplay {
     );
   }
 
-  private reportReading = () => {
-    this.options.events.reading?.(this.isReading());
+  // Do not evict the line being read, even if it has already rolled out of tmux.
+  // Holding the receive queue also holds its credit, without blocking keyboard input.
+  private waitForReader(): Promise<void> | undefined {
+    if (this.stopped || !this.ready || !this.isReading()) {
+      return;
+    }
+
+    return new Promise<void>((resolve) => {
+      this.resumeOutput = resolve;
+    });
+  }
+
+  private reportReading = (): void => {
+    const reading: boolean = this.isReading();
+
+    if (!reading) {
+      this.resumeOutput?.();
+      this.resumeOutput = undefined;
+    }
+
+    this.options.events.reading?.(reading);
   };
 
-  scrollToBottom() {
+  scrollToBottom(): void {
     this.keyboardViewport?.followInput(true);
     this.terminal?.scrollToBottom();
     if (this.options.host.classList.contains("terminal-readonly")) {
@@ -841,6 +954,22 @@ export class TerminalDisplay {
     }
 
     this.reportReading();
+  }
+
+  private reportClippedColumns(): void {
+    if (!this.terminal || !this.effective) {
+      return;
+    }
+
+    const cols: number = this.terminal.cols;
+    const fitting: boolean = this.layoutFit?.pending || !!this.proposed;
+
+    const clippedColumns: number | undefined =
+      !fitting && cols > this.effective.cols ? cols : undefined;
+
+    if (clippedColumns !== this.state.clippedColumns) {
+      this.change({ ...this.state, clippedColumns });
+    }
   }
 
   followLayout(layout: TerminalLayoutFit): () => void {
@@ -905,6 +1034,7 @@ export class TerminalDisplay {
       font,
     };
 
+    this.reportClippedColumns();
     this.keyboardViewport?.update(keyboard);
   }
 
@@ -944,6 +1074,7 @@ export class TerminalDisplay {
     }
 
     this.stopped = true;
+    this.resumeOutput?.();
     if (this.terminal) {
       this.terminal.options.disableStdin = true;
     }
@@ -960,6 +1091,7 @@ export class TerminalDisplay {
 
   dispose(): void {
     this.disposed = true;
+    this.resumeOutput?.();
     this.observer.disconnect();
     window.removeEventListener("kiteline:viewport", this.viewportChanged);
     this.keyboardViewport?.dispose();

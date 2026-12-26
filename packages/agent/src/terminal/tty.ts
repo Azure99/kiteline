@@ -11,6 +11,7 @@ import {
   tmuxEnvironment,
 } from "@kiteline/shared/terminal/node";
 
+const unconsumedTtyBytes: number = 4 * 1024 * 1024;
 const frameHeaderBytes = 5;
 const frameLengthOffset = 1;
 const resizePayloadBytes = 4;
@@ -73,7 +74,7 @@ export class TtyBridge {
       }
 
       try {
-        if (this.sent - this.consumed + data.length > limits.terminalDisplayBytes) {
+        if (this.sent - this.consumed + data.length > unconsumedTtyBytes) {
           throw new AppError("limit_exceeded", "Terminal output was not consumed; reconnect");
         }
 

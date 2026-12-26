@@ -1,11 +1,12 @@
+import { startWithControlOutput } from "./support/control-output.js";
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { onTestFinished, expect, test, vi } from "vitest";
-import { writePendingTerminalConfig, shellWords, tmux } from "@kiteline/shared/terminal/node";
+import { onTestFinished, expect, test } from "vitest";
+import { shellWords, tmux } from "@kiteline/shared/terminal/node";
 import { terminalKeys } from "@kiteline/shared/protocol";
 import type { TerminalSource } from "@kiteline/shared/protocol/ipc";
 import { RecordedSession } from "../src/session.js";
-import { terminalDirectory, removeTerminalDirectory } from "./support/terminal.js";
+import { prepareTerminal, terminalDirectory, removeTerminalDirectory } from "./support/terminal.js";
 
 async function receiver({
   bracketedPaste = false,
@@ -44,7 +45,7 @@ async function receiver({
     historyLines: 100,
   };
 
-  await writePendingTerminalConfig(options);
+  onTestFinished(await prepareTerminal(options));
 
   const session = new RecordedSession(
     options,
@@ -174,28 +175,15 @@ test.skipIf(process.platform === "win32")(
   async () => {
     const fixture = await receiver();
     const { session } = fixture;
-    const originalResize = session.control.resize.bind(session.control);
-    let started!: () => void;
 
-    const entered = new Promise<void>((resolve) => {
-      started = resolve;
-    });
+    onTestFinished(() => fixture.close(), 30000);
 
-    let resize: ReturnType<typeof vi.spyOn> | undefined = undefined;
+    const { output } = await startWithControlOutput(() => fixture.ready());
 
-    onTestFinished(async () => {
-      resize?.mockRestore();
-      session.control["stdout"]!.resume();
-      await fixture.close();
-    }, 30000);
+    output.pause();
 
-    await fixture.ready();
-
-    resize = vi.spyOn(session.control, "resize").mockImplementation((cols, rows, signal) => {
-      session.control["stdout"]!.pause();
-      started();
-
-      return originalResize(cols, rows, signal);
+    onTestFinished(() => {
+      output.resume();
     });
 
     const operation = session.input.operation({
@@ -210,9 +198,8 @@ test.skipIf(process.platform === "win32")(
       outcome: "unknown",
     });
 
-    await entered;
     await expired;
-    resize.mockRestore();
+    await expect.poll(() => output.readableLength).toBeGreaterThan(0);
 
     const next = session.input.operation({
       type: "session.send",
@@ -220,15 +207,8 @@ test.skipIf(process.platform === "win32")(
       deadline: Date.now() + 2000,
     });
 
-    let sent = false;
-
-    void next.then(() => {
-      sent = true;
-    });
-
-    await Promise.resolve();
-    expect(sent).toBe(false);
-    session.control["stdout"]!.resume();
+    expect(await readFile(fixture.directory + "/received")).toHaveLength(0);
+    output.resume();
     await next;
 
     await expect
@@ -245,13 +225,16 @@ test.skipIf(process.platform === "win32")(
     const fixture = await receiver();
     const { session } = fixture;
 
-    onTestFinished(async () => {
-      session.control["stdout"]!.resume();
-      await fixture.close();
-    }, 30000);
+    onTestFinished(() => fixture.close(), 30000);
 
-    await fixture.ready();
-    session.control["stdout"]!.pause();
+    const { output } = await startWithControlOutput(() => fixture.ready());
+
+    output.pause();
+
+    onTestFinished(() => {
+      output.resume();
+    });
+
     session.input.resize("reader", session.model.cols, session.model.rows);
     session.input.input("drop", Buffer.from("DROP-1"));
     session.input.input("keep", Buffer.from("a"));
@@ -279,7 +262,7 @@ test.skipIf(process.platform === "win32")(
     session.input.input("drop", Buffer.from("DROP-3"));
     session.input.detach("drop");
     await expires;
-    session.control["stdout"]!.resume();
+    output.resume();
     await retained;
 
     const last = await session.input.operation({

@@ -20,25 +20,72 @@ function cursor(x: number, y: number): string {
   return `\x1b[${y + 1};${x + 1}H`;
 }
 
-function cellRow(line: string): string {
-  const text = line.slice(2);
-
-  return text.includes("\x1b") || text.includes("\x0e") ? text + reset : text;
+interface CapturedRow {
+  advance: string;
+  cells: string;
 }
 
-// tmux reports whether this row continues the preceding one. Keep soft wraps
-// intact so that later resizes reflow the same lines.
-function paintRows(lines: string[]): string {
-  return lines
-    .map((line, index) => {
-      const newline = index && line[1] !== "+" ? "\r\n" : "";
+const newLine = "\r\n";
 
-      return newline + cellRow(line);
-    })
-    .join("");
+function capturedRow(line: string, cols: number): CapturedRow {
+  const text = line.slice(2);
+  const cells = text.includes("\x1b") || text.includes("\x0e") ? text + reset : text;
+  const continuation = line[1];
+
+  switch (continuation) {
+    case "-":
+      return { advance: newLine, cells };
+    case "~":
+      // An ideographic space wraps even from the last free column. ECH removes
+      // it without changing either the short preceding line or the wrap flag.
+      return { advance: `\x1b[${cols}G\u3000\r\x1b[2X`, cells };
+    case "+":
+      // A leading cursor movement would cancel a pending wrap.
+      return { advance: !text || text.startsWith("\x1b") ? " \r\x1b[X" : "", cells };
+    default:
+      throw new AppError("io_error", "Invalid tmux row continuation");
+  }
+}
+
+function paintRows(lines: CapturedRow[]): string {
+  return lines.map(({ advance, cells }, index) => (index ? advance : "") + cells).join("");
+}
+
+function required(properties: Map<string, string>, field: string): string {
+  const value = properties.get(field);
+
+  if (value === undefined) {
+    throw new AppError("io_error", `Missing tmux snapshot field ${field}`);
+  }
+
+  return value;
+}
+
+// Save the absolute row before setting the current margins. DECRC clamps
+// it to the region in force when the program actually restores the cursor.
+function saveCursor(properties: Map<string, string>, slot: "saved" | "normal"): string {
+  const saved = /^(?<x>\d+) (?<y>\d+) (?<origin>[01]) (?<wrap>[01])$/.exec(
+    required(properties, slot),
+  )?.groups;
+
+  if (!saved) {
+    throw new AppError("io_error", "Invalid tmux saved cursor");
+  }
+
+  let state = saved.origin === "1" ? "\x1b[?6h" : "";
+
+  if (saved.wrap === "0") {
+    state += "\x1b[?7l";
+  }
+
+  state +=
+    cursor(Number(saved.x), Number(saved.y)) + required(properties, `${slot}-style`) + "\x1b7";
+
+  return state + reset + "\x1b(B" + drawingSet + "\x1b[?7h\x1b[?6l";
 }
 
 const compress = promisify(gzip);
+const replayCompressionLevel: number = 3;
 
 export async function prepareReplay(lines: string[], historyLines: number): Promise<Snapshot> {
   const replay = decodeSnapshot(lines, historyLines);
@@ -49,7 +96,7 @@ export async function prepareReplay(lines: string[], historyLines: number): Prom
 
   // Only dense colours and very long histories need compression. Keep the
   // ordinary path free of both compression and decompression.
-  const data = await compress(replay.data, { level: 1 });
+  const data = await compress(replay.data, { level: replayCompressionLevel });
 
   if (data.length > limits.terminalSnapshotBytes) {
     return decodeSnapshot(lines, historyLines, { maxBytes: limits.terminalSnapshotBytes });
@@ -58,16 +105,27 @@ export async function prepareReplay(lines: string[], historyLines: number): Prom
   return { ...replay, data, encoding: "gzip" };
 }
 
-export function decodeSnapshot(
-  lines: string[],
-  historyLines: number,
-  {
-    maxBytes = limits.terminalReplayBytes,
-    scrollback = historyLines,
-  }: { maxBytes?: number; scrollback?: number } = {},
-): Snapshot {
+interface Capture {
+  cols: number;
+  rows: number;
+  x: number;
+  y: number;
+  historySize: number;
+  usingAlternate: boolean;
+  synchronizedOutput: boolean;
+  normal: CapturedRow[];
+  alternate: CapturedRow[];
+  history: CapturedRow[];
+  properties: Map<string, string>;
+  modes: string;
+  keyboardModes: string;
+  tabs: string;
+  pending: Buffer[];
+}
+
+function readCapture(lines: string[]): Capture {
   const header =
-    /^screen (?<cols>\d+) (?<rows>\d+) (?<x>\d+) (?<y>\d+) (?<visible>[01]) (?<history>\d+) (?<alternate>[01]) (?<synchronized>[01])$/.exec(
+    /^screen (?<cols>\d+) (?<rows>\d+) (?<x>\d+) (?<y>\d+) (?<history>\d+) (?<alternate>[01]) (?<synchronized>[01])$/.exec(
       lines[0] ?? "",
     )?.groups;
 
@@ -79,26 +137,39 @@ export function decodeSnapshot(
   const rows = Number(header.rows);
   const x = Number(header.x);
   const y = Number(header.y);
-  const historySize = Math.min(historyLines, Number(header.history));
-  const normal: string[] = [];
-  const alternate: string[] = [];
-  const history: string[] = [];
+  const normal: CapturedRow[] = [];
+  const alternate: CapturedRow[] = [];
+  const history: CapturedRow[] = [];
   const properties = new Map<string, string>();
   const pending: Buffer[] = [];
   let modes = "";
+  let keyboardModes = "";
   let tabs = "\x1b[3g";
 
   for (const line of lines) {
     if (line[0] === "H") {
-      history.push(line);
+      history.push(capturedRow(line, cols));
     } else if (line[0] === "S") {
-      normal.push(line);
+      normal.push(capturedRow(line, cols));
     } else if (line[0] === "A") {
-      alternate.push(line);
+      alternate.push(capturedRow(line, cols));
     } else if (line.startsWith("mode ")) {
-      modes += line.slice("mode ".length);
+      const mode = line.slice("mode ".length);
+
+      // Key presses during a large redraw must use the application's encoding immediately.
+      if (mode === "\x1b[?1h" || mode === "\x1b=") {
+        keyboardModes += mode;
+      } else {
+        modes += mode;
+      }
     } else if (line.startsWith("tab ")) {
-      tabs += cursor(Number(line.slice("tab ".length)), 0) + "\x1bH";
+      const column = Number(line.slice("tab ".length));
+
+      if (!Number.isInteger(column) || column < 0 || column >= cols) {
+        throw new AppError("io_error", "Invalid tmux tab stop");
+      }
+
+      tabs += cursor(column, 0) + "\x1bH";
     } else if (line.startsWith("pending ")) {
       pending.push(Buffer.from(line.slice("pending ".length), "hex"));
     } else if (line === "oversized") {
@@ -113,72 +184,103 @@ export function decodeSnapshot(
     }
   }
 
-  const active = header.alternate === "1" ? alternate : normal;
+  return {
+    cols,
+    rows,
+    x,
+    y,
+    historySize: Number(header.history),
+    usingAlternate: header.alternate === "1",
+    synchronizedOutput: header.synchronized === "1",
+    normal,
+    alternate,
+    history,
+    properties,
+    modes,
+    keyboardModes,
+    tabs,
+    pending,
+  };
+}
 
-  if (active.length !== rows) {
-    throw new AppError("io_error", "Incomplete terminal snapshot");
+function replayScreen(capture: Capture, currentRow: CapturedRow): string {
+  const { cols, x, y, normal, alternate, properties, modes, tabs } = capture;
+
+  const region = /^(?<top>\d+) (?<bottom>\d+) (?<origin>[01])$/.exec(
+    required(properties, "region"),
+  )?.groups;
+
+  if (!region) {
+    throw new AppError("io_error", "Invalid tmux scroll region");
   }
-
-  const [top, bottom, origin] = properties.get("region")!.split(" ").map(Number);
-  const [savedX, savedY, savedOrigin, savedWrap] = properties.get("saved")!.split(" ").map(Number);
-
-  let saveCursor = savedOrigin ? "\x1b[?6h" : "";
-
-  if (!savedWrap) {
-    saveCursor += "\x1b[?7l";
-  }
-
-  saveCursor += cursor(savedX!, savedY! - (savedOrigin ? top! : 0));
-
-  saveCursor +=
-    properties.get("saved-style") + "\x1b7" + reset + "\x1b(B" + drawingSet + "\x1b[?7h\x1b[?6l";
 
   let screen = paintRows(normal);
-  const title = properties.get("title");
 
   if (alternate.length) {
-    screen += tabs;
-    const position = properties.get("normal");
-
-    if (position) {
-      const [normalX, normalY] = position.split(" ").map(Number);
-
-      screen += cursor(normalX!, normalY!) + properties.get("normal-style") + "\x1b[?1049h";
-    } else {
-      screen += saveCursor + "\x1b[?1047h";
-    }
-
-    screen += "\x1b[H" + reset + drawingSet + paintRows(alternate);
+    screen += tabs + saveCursor(properties, "normal");
+    screen += required(properties, "normal-style") + "\x1b[?1047h";
+    screen += "\x1b[H" + reset + "\x1b(B" + drawingSet + paintRows(alternate);
   }
+
+  const title = properties.get("title");
 
   if (title) {
     screen += `\x1b]2;${title}\x07`;
   }
 
-  screen += tabs + `\x1b[${top! + 1};${bottom! + 1}r`;
-  screen += saveCursor;
+  const top = Number(region.top);
+  const bottom = Number(region.bottom);
+  const origin = region.origin === "1";
+  const cursorY = origin ? y - top : y;
+
+  screen += tabs + saveCursor(properties, "saved");
+  screen += `\x1b[${top + 1};${bottom + 1}r`;
   screen += origin ? "\x1b[?6h" : "\x1b[?6l";
-  const cursorY = y - (origin ? top! : 0);
 
   // CUP clamps to the last column. Printing it leaves the cursor pending wrap.
-  const last = properties.get("last");
   const atMargin = x >= cols;
 
   if (atMargin) {
-    screen += cursor(0, cursorY) + cellRow(active[y]!);
+    screen += cursor(0, cursorY) + currentRow.cells;
   } else {
     screen += cursor(x, cursorY);
   }
 
-  screen += modes + properties.get("style");
+  screen += "\x1b[?2026l" + modes + required(properties, "style");
 
-  if (last && x > 0 && !atMargin && !modes.includes("\x1b[4h")) {
-    const width = Number(last[0]);
+  return screen;
+}
 
-    screen += cursor(x - width, cursorY) + last.slice(2);
+export function decodeSnapshot(
+  lines: string[],
+  historyLines: number,
+  {
+    maxBytes = limits.terminalReplayBytes,
+    scrollback = historyLines,
+  }: { maxBytes?: number; scrollback?: number } = {},
+): Snapshot {
+  const capture = readCapture(lines);
+  const { cols, rows, history, pending } = capture;
+  const historySize = Math.min(historyLines, capture.historySize);
+  const active = capture.usingAlternate ? capture.alternate : capture.normal;
+  const currentRow = active[capture.y];
+  const firstRow = capture.normal[0];
+
+  if (!firstRow || !currentRow || active.length !== rows) {
+    throw new AppError("io_error", "Incomplete terminal snapshot");
   }
 
-  const prefix = "\x1bc" + drawingSet;
+  const input = required(capture.properties, "input");
+  const inputSeq = Number(input);
+
+  if (!input || !Number.isSafeInteger(inputSeq) || inputSeq < 0) {
+    throw new AppError("io_error", "Invalid tmux input position");
+  }
+
+  const screen = replayScreen(capture, currentRow);
+  // A resize can interrupt an escape sequence. Cancel it before resetting the existing display.
+  // Keep rendered history out of view while replacing an existing layout.
+  const prefix = "\x18\x1bc\x1b[?2026h" + capture.keyboardModes + drawingSet;
   const end = Buffer.concat([Buffer.from(screen), ...pending]);
   let remaining = maxBytes - Buffer.byteLength(prefix) - end.length;
 
@@ -187,10 +289,10 @@ export function decodeSnapshot(
   }
 
   const kept: string[] = [];
-  let next = normal[0]!;
+  let next = firstRow;
 
   for (const line of history) {
-    const row = cellRow(line) + (next[1] === "+" ? "" : "\r\n");
+    const row = line.cells + next.advance;
 
     remaining -= Buffer.byteLength(row);
     if (remaining < 0) {
@@ -203,10 +305,10 @@ export function decodeSnapshot(
 
   // A full scrollback may begin in the middle of a wrapped logical line.
   // Trigger a wrap from a predecessor that will be evicted on the last row.
-  const margin = `\x1b[${cols}G `;
+  const margin = `\x1b[${cols}G  \r\x1b[X`;
 
   const wrap =
-    kept.length === scrollback && next[1] === "+" && next.length > 2 && remaining >= margin.length
+    kept.length === scrollback && next.advance !== newLine && remaining >= margin.length
       ? margin
       : "";
 
@@ -214,8 +316,8 @@ export function decodeSnapshot(
     cols,
     rows,
     historySize,
-    synchronizedOutput: header.synchronized === "1",
-    inputSeq: Number(properties.get("input")),
+    synchronizedOutput: capture.synchronizedOutput,
+    inputSeq,
     historyLimited: kept.length < historySize,
     data: Buffer.concat([Buffer.from(prefix + wrap + kept.reverse().join("")), end]),
   };

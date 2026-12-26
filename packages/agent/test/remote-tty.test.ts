@@ -219,67 +219,93 @@ function holdTtyStart() {
   return { created: () => created, release, restore: () => held.mockRestore() };
 }
 
-test("TTY uses CLI credentials, shares the existing pane with Web, and detaches independently", async () => {
-  const f = await fixture();
-  const pane = () => tmux(f.tmuxSocket, ["display-message", "-p", "#{pane_pid} #{pane_dead}"]);
-  const before = await pane();
-  const web = await f.open("web", { mode: undefined });
+// The first Windows TTY bridge can take several seconds to start before tmux sees a client.
+const firstTtyOutputTimeoutMs: number = process.platform === "win32" ? 15_000 : polling.timeout;
+const sharedPaneTestTimeoutMs: number = process.platform === "win32" ? 30_000 : 15_000;
 
-  await expect.poll(() => web.frames.some((frame) => frame.type === "ready"), polling).toBe(true);
-  web.socket.send(JSON.stringify({ type: "resize", cols: 0, rows: 24 }));
+test(
+  "TTY uses CLI credentials, shares the existing pane with Web, and detaches independently",
+  async () => {
+    const f = await fixture();
+    const pane = () => tmux(f.tmuxSocket, ["display-message", "-p", "#{pane_pid} #{pane_dead}"]);
+    const before = await pane();
+    const web = await f.open("web", { mode: undefined });
 
-  await expect
-    .poll(() => web.frames, polling)
-    .toContainEqual(expect.objectContaining({ type: "input.error", code: "invalid_argument" }));
+    await expect.poll(() => web.frames.some((frame) => frame.type === "ready"), polling).toBe(true);
+    web.socket.send(JSON.stringify({ type: "resize", cols: 0, rows: 24 }));
 
-  expect(web.socket.readyState).toBe(WebSocket.OPEN);
-  const tty = await f.open("tty");
+    await expect
+      .poll(() => web.frames, polling)
+      .toContainEqual(expect.objectContaining({ type: "input.error", code: "invalid_argument" }));
 
-  tty.socket.send(
-    Buffer.from(
-      nodeCommand("require('node:fs').writeFileSync('shared.txt', process.argv[1] + '\\n')", [
-        "中文",
-      ]) + "\r",
-    ),
-  );
+    expect(web.socket.readyState).toBe(WebSocket.OPEN);
+    const beforeInput = await f.agent.sessions.snapshot(f.params);
 
-  await expect.poll(tty.output, polling).toContain("\x1b");
+    assert(beforeInput.reason === "full");
+    const tty = await f.open("tty");
 
-  await expect
-    .poll(() => readFile(join(f.root, "shared.txt")), polling)
-    .toEqual(Buffer.from("中文\n"));
+    tty.socket.send(
+      Buffer.from(
+        nodeCommand("require('node:fs').writeFileSync('shared.txt', process.argv[1] + '\\n')", [
+          "中文",
+        ]) + "\r",
+      ),
+    );
 
-  tty.socket.send(JSON.stringify({ type: "resize", cols: 93, rows: 31 }));
+    await expect
+      .poll(tty.output, { ...polling, timeout: firstTtyOutputTimeoutMs })
+      .toContain("\x1b");
 
-  await expect
-    .poll(
-      () => tmux(f.tmuxSocket, ["display-message", "-p", "#{pane_width}x#{pane_height}"]),
-      polling,
-    )
-    .toBe("93x31\n");
+    await expect
+      .poll(() => readFile(join(f.root, "shared.txt")), polling)
+      .toEqual(Buffer.from("中文\n"));
 
-  tty.socket.send(Buffer.from([2, 100]));
-  await tty.closed;
-  expect(tty.frames).toContainEqual({ type: "ended", exitCode: 0 });
-  expect(await pane()).toBe(before);
-  web.socket.send(Buffer.from(nodeCommand("process.stdout.write('AFTER-CLI\\n')") + "\r"));
-  await expect.poll(web.output, polling).toContain("AFTER-CLI\r\n");
-  const second = await f.open("tty");
+    const afterInput = await f.agent.sessions.snapshot(f.params);
 
-  await expect.poll(second.output, polling).toContain("AFTER-CLI");
-  second.socket.terminate();
-  await second.closed;
-  const cancelled = await f.open("tty");
+    assert(afterInput.reason === "full");
+    expect(afterInput.input.inputSeq).toBeGreaterThan(beforeInput.input.inputSeq);
 
-  cancelled.socket.terminate();
-  await cancelled.closed;
+    await expect(
+      f.agent.sessions.send({
+        ...f.params,
+        input: { type: "text", text: "stale" },
+        ifInput: beforeInput.input,
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
 
-  await expect
-    .poll(() => tmux(f.tmuxSocket, ["list-clients", "-F", "#{client_control_mode}"]), polling)
-    .toBe("1\n");
+    tty.socket.send(JSON.stringify({ type: "resize", cols: 93, rows: 31 }));
 
-  expect(await pane()).toBe(before);
-}, 15000);
+    await expect
+      .poll(
+        () => tmux(f.tmuxSocket, ["display-message", "-p", "#{pane_width}x#{pane_height}"]),
+        polling,
+      )
+      .toBe("93x31\n");
+
+    tty.socket.send(Buffer.from([2, 100]));
+    await tty.closed;
+    expect(tty.frames).toContainEqual({ type: "ended", exitCode: 0 });
+    expect(await pane()).toBe(before);
+    web.socket.send(Buffer.from(nodeCommand("process.stdout.write('AFTER-CLI\\n')") + "\r"));
+    await expect.poll(web.output, polling).toContain("AFTER-CLI\r\n");
+    const second = await f.open("tty");
+
+    await expect.poll(second.output, polling).toContain("AFTER-CLI");
+    second.socket.terminate();
+    await second.closed;
+    const cancelled = await f.open("tty");
+
+    cancelled.socket.terminate();
+    await cancelled.closed;
+
+    await expect
+      .poll(() => tmux(f.tmuxSocket, ["list-clients", "-F", "#{client_control_mode}"]), polling)
+      .toBe("1\n");
+
+    expect(await pane()).toBe(before);
+  },
+  sharedPaneTestTimeoutMs,
+);
 
 test("recorder failure closes an attached Web display while TTY keeps the same pane", async () => {
   const f = await fixture();

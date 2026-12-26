@@ -154,18 +154,6 @@ test("an ended retained screen cannot reopen while waiting for the server", () =
   expect(f.restore).not.toHaveBeenCalled();
 });
 
-test("only the slow display limit retries with the current screen", () => {
-  const f = fixture();
-
-  f.change({
-    status: "error",
-    error: new ApiError("limit_exceeded", "slow", "failed", { reason: "slow_display" }),
-  });
-
-  f.observer.inbound({ pong: false, snapshot: f.connection.snapshot() });
-  expect(f.restore).toHaveBeenCalledExactlyOnceWith("screen");
-});
-
 test.each([
   "not_found",
   "unauthenticated",

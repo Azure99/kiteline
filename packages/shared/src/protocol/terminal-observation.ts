@@ -89,10 +89,12 @@ export interface StateWait {
 }
 export type ScreenWait = ScreenOptions &
   ({ mode: "quiet"; quietMs: number } | { mode: "change"; after: TerminalPosition } | StateWait);
+export type ScreenWaitDecision =
+  | { reason: "quiet" | "changed" | "reset" | "timeout" }
+  | { reason: "matched"; record: ObservedProgramStatusRecord }
+  | { reason: "gap"; retainedAfter: TerminalPosition };
 export type ScreenWaitResult =
-  | { reason: "quiet" | "changed" | "reset" | "timeout"; snapshot: TerminalScreen }
-  | { reason: "matched"; snapshot: TerminalScreen; record: ObservedProgramStatusRecord }
-  | { reason: "gap"; snapshot: TerminalScreen; retainedAfter: TerminalPosition }
+  | (ScreenWaitDecision & { snapshot: TerminalScreen })
   | TerminalEndedResult;
 export type TerminalOperation =
   | { type: "session.send"; input: SessionInput; ifInput?: InputPosition; deadline: number }

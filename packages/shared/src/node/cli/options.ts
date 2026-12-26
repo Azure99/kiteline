@@ -123,7 +123,7 @@ const deviceTarget: TargetDefinition<DeviceSelection> = {
   select: (raw) => ({ kind: "device", device: raw.device }),
 };
 
-function requireLocalWorkspace(raw: RawOptions, transport: Transport, command: string) {
+function requireLocalWorkspace(raw: RawOptions, transport: Transport, command: string): void {
   if (transport === "local" && raw.workspace === undefined) {
     throw new CliInputError("invalid_argument", `${command} requires an explicit --workspace.`);
   }

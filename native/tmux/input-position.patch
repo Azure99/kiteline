@@ -101,13 +101,3 @@
  	}
  
  	if (pb != NULL && args_has(args, 'd'))
---- a/cmd-capture-pane.c
-+++ b/cmd-capture-pane.c
-@@ -261,6 +261,7 @@
- 	control_write(c, "screen %u %u %u %u %d %u %d %d", gd->sx, gd->sy,
- 	    s->cx, s->cy, !!(s->mode & MODE_CURSOR), gd->hsize,
- 	    normal != NULL, !!(s->mode & MODE_SYNC_OUTPUT));
-+	control_write(c, "input %llu", wp->input_seq);
- 	input_capture_state(wp->ictx, c);
- 
- 	if (normal == NULL)

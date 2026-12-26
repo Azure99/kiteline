@@ -179,7 +179,7 @@ Linux arm64 主机可将上述 `amd64` 改为 `arm64`。完整多平台产物请
 
 ### 第三方许可
 
-- 包根 `LICENSE` 是项目许可；`runtime/LICENSE` 是 Node 许可；生产依赖在 `node_modules` 中保留自己的许可文件，`proxy-agent-negotiate` 的许可另在 `shared/licenses/proxy-agent-negotiate.txt`。
+- 包根 `LICENSE` 是项目许可；`runtime/LICENSE` 是 Node 许可；生产依赖在 `node_modules` 中保留自己的许可文件。`shared/licenses/` 另存 `proxy-agent-negotiate` 和终端格宽数据的许可。
 - server 的 `web/dist/licenses/` 保存工作台许可，生成规则见[工作台构建配置](../../packages/web/vite.config.ts)。
 - agent 的 `dist/native/licenses/` 保留原生组件许可。
 - Windows 的 `dist/native/sources/` 还包含 MSYS2 源码包，含构建配方和补丁。
@@ -212,6 +212,8 @@ Linux agent 还需先在 [Azure99/node-static-builds](https://github.com/Azure99
 
 更新 `release/inputs.json` 的 tmux/libevent 及 `release/agent-macos.json` 的 `libeventVersion` 标签；Linux 的 libevent/ncurses Ubuntu 补丁在 `release/agent-linux.json`，Windows 的库和 DLL 集合在 `release/agent-windows.json` 的 MSYS2 包及 `runtimeFiles`。
 
+tmux、网页和 CLI 快照共用[终端格宽表](../../packages/shared/src/terminal/widths.json)。按 ICU 74.2 的 Unicode 15.1 属性取闭区间，未列出的码点占一格。已分配的 W/F 字符占两格，Mn、Me、Cf、Hangul V/T 和 C0/C1 控制字符占零格。为匹配 Bash 在 glibc 2.39 下的光标移动，软连字符和 Prepended_Concatenation_Mark 取一格，U+3248–324F 和 U+4DC0–4DFF 取两格。更新时同步终端配置版本及[数据许可](../../packages/shared/licenses/unicode.txt)，在行末编辑含中文、组合音标和 emoji 的命令，对照程序光标报告、附着和恢复画面。
+
 逐个[核对共用补丁是否仍需要](../../native/tmux/README.md)，确认保留的补丁和 Windows 的 [`cygwin-outfd.patch`](../../native/tmux/cygwin-outfd.patch) 仍可应用，并验证终端输入、粘贴、恢复和远程 TTY 接续。tmux 变化后重新运行 `pnpm native:build`。
 
 - 核对 `native/tmux/flow-control.patch` 新增的 client/pane 标志位与上游同一组标志没有重值；编译成功不能证明位值唯一。
@@ -239,7 +241,7 @@ runtime DLL 从固定源码包的 Cygwin tag 及有序 MSYS2 补丁重建，再�
 
 ### xterm.js
 
-固定版本见 [`packages/web/package.json`](../../packages/web/package.json)、[`packages/terminal-recorder/package.json`](../../packages/terminal-recorder/package.json) 和 [`packages/shared/package.json`](../../packages/shared/package.json)。当前浏览器与 headless 版本来自同一上游源码提交，升级须联合核对两端和 addons。私有成员访问以 [`TerminalCore` 和 `core()`](../../packages/shared/src/terminal/index.ts) 为检查入口，另须核对 [`auxiliary-input.ts`](../../packages/web/src/terminal/auxiliary-input.ts) 使用的私有键盘编码。
+固定版本见 [`packages/web/package.json`](../../packages/web/package.json) 和 [`packages/terminal-recorder/package.json`](../../packages/terminal-recorder/package.json)。当前浏览器与 headless 版本来自同一上游源码提交，升级须联合核对两端和 addons。私有成员访问以 [`TerminalCore` 和 `core()`](../../packages/shared/src/terminal/index.ts) 为检查入口，另须核对 [`auxiliary-input.ts`](../../packages/web/src/terminal/auxiliary-input.ts) 使用的私有键盘编码。
 
 工作台直接编译 xterm 的 TypeScript 入口，构建和测试共用[源码 alias 与 legacy 参数装饰器配置](../../packages/web/xterm-config.ts)。现有补丁由 [`pnpm-workspace.yaml`](../../pnpm-workspace.yaml) 的 `patchedDependencies` 指向 `packages/web/patches/`；网页适配的依赖与目的见[终端](../design/terminal.md)，尺寸变化时的画面保留见[尺寸](../design/terminal.md#尺寸)。
 

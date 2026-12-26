@@ -100,7 +100,7 @@ export async function diagnose(
     }
   }
 
-  await checkComponents(check, command);
+  await checkComponents(check, { signal });
   if (!runtime) {
     add(
       "Runtime environment",

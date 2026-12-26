@@ -45,8 +45,8 @@ interface Pending {
   resolve: (result: string[]) => void;
   reject: (error: Error) => void;
   cancel: () => void;
-  // Runs before later pane events. A failed check or capture-group member faults Control;
-  // its block stays pending until dispose rejects it too.
+  // A failed setup check or rejected capture command faults the ordered
+  // stream. A projection error after a successful capture affects one reader.
   consumeReply?: (lines: string[]) => void;
   capture?: boolean;
 }
@@ -392,11 +392,11 @@ export class Control {
     });
   }
 
-  async capture(
+  async capture<T>(
     historyLines: number,
-    consume: (lines: string[]) => void,
+    read: (lines: string[]) => T,
     finalDeadline?: AbortSignal,
-  ): Promise<void> {
+  ): Promise<T> {
     if (!this.identity || this.startup !== "ready") {
       throw new AppError("busy", "Terminal startup is incomplete");
     }
@@ -411,26 +411,28 @@ export class Control {
       this.identity.paneId,
     ];
 
-    let failure: unknown;
-
     try {
       this.signal.throwIfAborted();
 
-      const result = this.expect(
-        (lines) => {
-          // Projection and subscription share the exact output boundary. A reader
-          // hitting its own limit must not fault other observers.
-          try {
-            consume(lines);
-          } catch (error) {
-            failure = error;
-          }
-        },
-        { capture: true },
-      );
+      const result = new Promise<T>((resolve, reject) => {
+        this.enqueueReply({
+          capture: true,
+          reject,
+          resolve(lines) {
+            // Read before the next output event. A projection error belongs
+            // to this reader and must not take down the control connection.
+            try {
+              resolve(read(lines));
+            } catch (error) {
+              reject(error);
+            }
+          },
+        });
+      });
 
       this.stdin!.write(command.join(" ") + "\n");
-      await result;
+
+      return await result;
     } catch (error) {
       if (!finalDeadline || !this.disposed) {
         throw error;
@@ -451,30 +453,21 @@ export class Control {
         throw new AppError("io_error", "Incomplete final terminal snapshot");
       }
 
-      consume(lines.slice(1, end));
-    }
-
-    if (failure) {
-      throw failure;
+      return read(lines.slice(1, end));
     }
   }
 
-  private expect(
-    consumeReply?: (lines: string[]) => void,
-    options?: { capture: true },
-  ): Promise<string[]> {
-    return new Promise<string[]>((resolve, reject) => {
-      const cancel = this.schedule(() =>
-        this.fail(new AppError("timeout", "tmux control command timed out")),
-      );
+  private enqueueReply(reply: Omit<Pending, "cancel">): void {
+    const cancel = this.schedule(() =>
+      this.fail(new AppError("timeout", "tmux control command timed out")),
+    );
 
-      this.pending.push({
-        resolve,
-        reject,
-        cancel,
-        consumeReply,
-        capture: options?.capture,
-      });
+    this.pending.push({ ...reply, cancel });
+  }
+
+  private expect(consumeReply?: (lines: string[]) => void): Promise<string[]> {
+    return new Promise<string[]>((resolve, reject) => {
+      this.enqueueReply({ resolve, reject, consumeReply });
     });
   }
 
@@ -566,7 +559,10 @@ export class Control {
           ? new AppError("command_failed", block.lines.join("\n"))
           : undefined;
 
-        if (error && (this.startup !== "ready" || block.pending.consumeReply)) {
+        const required =
+          this.startup !== "ready" || !!block.pending.consumeReply || !!block.pending.capture;
+
+        if (error && required) {
           throw error;
         }
 

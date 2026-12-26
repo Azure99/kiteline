@@ -139,7 +139,9 @@ export function tmuxEnvironment() {
   return environment;
 }
 
-export function terminalPreset(options: Pick<CreateTerminal, "cols" | "rows" | "historyLines">) {
+export function terminalPreset(
+  options: Pick<CreateTerminal, "cols" | "rows" | "historyLines">,
+): string {
   // tmux 3.4 evicts one tenth of a full history at once.
   const historyLimit = Math.ceil(options.historyLines / 0.9);
 
@@ -188,7 +190,7 @@ export function workspaceIdentity(path: string | number): string {
   return `${stat.dev}:${stat.ino}`;
 }
 
-export async function writePaneLaunch(options: CreateTerminal, workspace?: number): Promise<void> {
+export async function writePaneLaunch(options: CreateTerminal, workspace: number): Promise<void> {
   const windows = process.platform === "win32";
   const { paneLaunch } = sessionFiles(dirname(options.socket));
   const args = windows ? ["-NoLogo"] : [options.command === undefined ? "-l" : "-lc"];
@@ -205,7 +207,7 @@ export async function writePaneLaunch(options: CreateTerminal, workspace?: numbe
     shell: options.shell,
     args,
     workspacePath: options.workspacePath,
-    workspaceIdentity: workspaceIdentity(workspace ?? options.workspacePath),
+    workspaceIdentity: workspaceIdentity(workspace),
     environment: windows ? { ...process.env, ...terminalIdentityEnvironment(options) } : undefined,
   };
 
@@ -214,7 +216,7 @@ export async function writePaneLaunch(options: CreateTerminal, workspace?: numbe
 
 export const paneLauncher = resolve(import.meta.dirname, "pane.js");
 
-export function paneCommand(socket: string) {
+export function paneCommand(socket: string): string[] {
   const command = [process.execPath, paneLauncher, sessionFiles(dirname(socket)).paneLaunch];
 
   return process.platform === "win32" ? command.map(msysPath) : command;
@@ -222,7 +224,7 @@ export function paneCommand(socket: string) {
 
 export async function writePendingTerminalConfig(
   options: CreateTerminal,
-  workspace?: number,
+  workspace: number,
 ): Promise<void> {
   const { pendingConfig } = sessionFiles(dirname(options.socket));
 
@@ -303,7 +305,11 @@ function waitForTmuxClient(
 }
 
 // MSYS control clients block on a plain pipe, including one-shot captures.
-export function spawnWindowsControl(socket: string, args: string[], cwd?: string) {
+export function spawnWindowsControl(
+  socket: string,
+  args: string[],
+  cwd?: string,
+): Promise<JobChild> {
   const command = [msysPath(tmuxBinary), "-N", "-S", msysPath(socket), "-C", ...args];
 
   return spawnJob(

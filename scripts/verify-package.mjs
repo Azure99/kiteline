@@ -112,10 +112,9 @@ const same = (packaged, original) => assert.equal(actual.get(packaged), digest(o
 
 same("LICENSE", join(source, "LICENSE"));
 
-same(
-  "shared/licenses/proxy-agent-negotiate.txt",
-  join(source, "packages/shared/licenses/proxy-agent-negotiate.txt"),
-);
+for (const notice of ["proxy-agent-negotiate.txt", "unicode.txt"]) {
+  same(`shared/licenses/${notice}`, join(source, "packages/shared/licenses", notice));
+}
 
 assert.ok(readFileSync(join(directory, "runtime/LICENSE"), "utf8").trim());
 

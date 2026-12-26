@@ -1,5 +1,49 @@
 import type { Terminal } from "@xterm/xterm";
 
+// Inactive tabs have no layout when the program exits. Reveal once, without
+// taking over scrolling again when the user returns or resizes.
+export function onFirstLayout(element: HTMLElement, reveal: () => void): () => void {
+  const observer = new ResizeObserver(() => {
+    if (element.clientWidth && element.clientHeight) {
+      observer.disconnect();
+      reveal();
+    }
+  });
+
+  observer.observe(element);
+
+  return () => observer.disconnect();
+}
+
+export function revealFinalRow(terminal: Terminal): void {
+  const buffer = terminal.buffer.active;
+
+  if (buffer.viewportY < buffer.baseY) {
+    return;
+  }
+
+  const container = terminal.element!.parentElement!;
+  const screen = terminal.screenElement!;
+  const cellHeight: number = terminal.dimensions!.css.cell.height;
+
+  // The exit notice shrinks the viewport. Blank rows below short output must
+  // not push the first line out of sight.
+  for (let row = terminal.rows - 1; row >= 0; row--) {
+    if (buffer.getLine(buffer.baseY + row)?.translateToString(true)) {
+      const bottom = screen.getBoundingClientRect().top + (row + 1) * cellHeight;
+
+      const clip =
+        container.getBoundingClientRect().top + container.clientTop + container.clientHeight;
+
+      if (bottom > clip) {
+        container.scrollTop += Math.ceil(bottom - clip);
+      }
+
+      return;
+    }
+  }
+}
+
 export function revealTerminalSelection(terminal: Terminal) {
   const container = terminal.element!.parentElement!;
 

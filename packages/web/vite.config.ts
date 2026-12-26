@@ -18,6 +18,7 @@ export default defineConfig({
       generateBundle() {
         for (const [name, source] of [
           ["project.txt", new URL("../../LICENSE", import.meta.url)],
+          ["unicode.txt", new URL("../shared/licenses/unicode.txt", import.meta.url)],
           [
             "tailwindcss.txt",
             new URL("./LICENSE", import.meta.resolve("tailwindcss/package.json")),

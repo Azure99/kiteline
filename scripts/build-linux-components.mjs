@@ -10,7 +10,8 @@ import {
   ripgrepInput,
   run,
   staticNodeInput,
-  tmuxPatchFiles,
+  tmuxSourceFiles,
+  writeTerminalWidths,
   writeJson,
 } from "./release-inputs.mjs";
 import { prepareRipgrep } from "./prepare-ripgrep.mjs";
@@ -26,8 +27,7 @@ const sourceFiles = [
   "scripts/build-linux-native.sh",
   "scripts/release-inputs.mjs",
   "scripts/prepare-ripgrep.mjs",
-  "native/tmux/series",
-  ...tmuxPatchFiles(root),
+  ...tmuxSourceFiles(root),
   "native/linux/rename-noreplace.c",
   "native/terminal/pty-bridge.c",
   "native/tmux/tmux.terminfo",
@@ -67,6 +67,7 @@ export function buildLinuxComponents(destination, architecture) {
       downloadCache: join(releaseCache, "static-sources"),
     });
 
+    writeTerminalWidths(temporary, join(temporary, "native/tmux"));
     run("tar", ["-xzf", join(temporary, "node.tar.gz"), "-C", temporary]);
     const nodeBuild = json(join(temporary, "runtime/build.json"));
 

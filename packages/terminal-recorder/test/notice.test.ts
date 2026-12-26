@@ -66,75 +66,67 @@ test("OSC 777 notifications preserve titles and semicolons", () => {
 test("tmux receives fragmented reports without any display attachment", async () => {
   const reports: TerminalNotice[] = [];
 
-  const model = await startObservation({
+  const { model, write } = await startObservation({
     cols: 80,
     rows: 24,
     notice: (report) => reports.push(report),
   });
 
-  try {
-    const bytes = Buffer.from(
-      `before\x1b]9;123\x07\x1b]777;notify;Build;Done;next\x1b\\\x1b]7501;state=blocked:msg=${base64("确认")}\x07after`,
-    );
+  const bytes = Buffer.from(
+    `before\x1b]9;123\x07\x1b]777;notify;Build;Done;next\x1b\\\x1b]7501;state=blocked:msg=${base64("确认")}\x07after`,
+  );
 
-    const split = bytes.indexOf("notify") + 1;
+  const split = bytes.indexOf("notify") + 1;
 
-    await model.write(bytes.subarray(0, split));
-    await model.write(bytes.subarray(split));
+  await write(bytes.subarray(0, split));
+  await write(bytes.subarray(split));
 
-    expect(reports).toEqual([
-      { title: "", body: "123" },
-      { title: "Build", body: "Done;next" },
-      { title: "", body: "确认", state: "blocked" },
-    ]);
+  expect(reports).toEqual([
+    { title: "", body: "123" },
+    { title: "Build", body: "Done;next" },
+    { title: "", body: "确认", state: "blocked" },
+  ]);
 
-    expect((await model.observe({})).screen[0]?.text).toBe("beforeafter");
-  } finally {
-    await model.dispose();
-  }
+  expect((await model.observe({})).screen[0]?.text).toBe("beforeafter");
 });
 
 test("new root done/error appearances notify while child done/error remain current state only", async () => {
   const notices: TerminalNotice[] = [];
 
-  const model = await startObservation({
+  const { model, write } = await startObservation({
     cols: 80,
     rows: 24,
     notice: (report) => notices.push(report),
   });
 
-  try {
-    await model.write(
-      Buffer.from("\x1b]7501;state=done:id=child-done\x07\x1b]7501;state=error:id=child-error\x07"),
-    );
+  await write(
+    Buffer.from("\x1b]7501;state=done:id=child-done\x07\x1b]7501;state=error:id=child-error\x07"),
+  );
 
-    const children = await model.observe({});
+  const children = await model.observe({});
 
-    expect("programStatus" in children && children.programStatus).toMatchObject([
-      { id: "child-done", state: "done" },
-      { id: "child-error", state: "error" },
-    ]);
+  expect("programStatus" in children && children.programStatus).toMatchObject([
+    { id: "child-done", state: "done" },
+    { id: "child-error", state: "error" },
+  ]);
 
-    expect(notices).toEqual([]);
+  expect(notices).toEqual([]);
 
-    const reports = [
-      `state=done:title=${base64("Finished")}`,
-      `state=done:title=${base64("Finished")}`,
-      `state=error:msg=${base64("Failed")}`,
-      `state=error:msg=${base64("Failed")}`,
-      `state=error:msg=${base64("New failure")}`,
-      `state=blocked:id=worker:msg=${base64("Approve?")}`,
-    ];
+  const reports = [
+    `state=done:title=${base64("Finished")}`,
+    `state=done:title=${base64("Finished")}`,
+    `state=error:msg=${base64("Failed")}`,
+    `state=error:msg=${base64("Failed")}`,
+    `state=error:msg=${base64("New failure")}`,
+    `state=blocked:id=worker:msg=${base64("Approve?")}`,
+  ];
 
-    await model.write(Buffer.from(reports.map((report) => `\x1b]7501;${report}\x07`).join("")));
+  await write(Buffer.from(reports.map((report) => `\x1b]7501;${report}\x07`).join("")));
 
-    expect(notices).toEqual([
-      { title: "Finished", body: "", state: "done" },
-      { title: "", body: "Failed", state: "error" },
-      { title: "", body: "New failure", state: "error" },
-      { title: "", body: "Approve?", state: "blocked" },
-    ]);
-  } finally {
-    await model.dispose();
-  }
+  expect(notices).toEqual([
+    { title: "Finished", body: "", state: "done" },
+    { title: "", body: "Failed", state: "error" },
+    { title: "", body: "New failure", state: "error" },
+    { title: "", body: "Approve?", state: "blocked" },
+  ]);
 });

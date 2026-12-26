@@ -1,3 +1,4 @@
+import { closeSync, openSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { TerminalSource } from "@kiteline/shared/protocol/ipc";
@@ -41,8 +42,10 @@ const control = new Control(
   3000,
 );
 
+const workspace = openSync(options.workspacePath, "r");
+
 try {
-  await writePendingTerminalConfig(options);
+  await writePendingTerminalConfig(options, workspace);
   await control.start();
   const exitCode = await ended;
   const result = await readFile(join(directory, "shell-result"), "utf8");
@@ -50,6 +53,7 @@ try {
 
   console.log(JSON.stringify({ denied, exitCode, result, output }));
 } finally {
+  closeSync(workspace);
   await control.close();
   await tmux(socket, ["kill-server"]);
 }

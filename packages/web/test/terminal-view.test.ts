@@ -137,6 +137,7 @@ test("initial viewing requires a confirmed new, visible navigation to a terminal
     tool: "terminal",
     focusInput: false,
   });
+
   page.window.location.hash = "#notification";
   expect(load("navigate")?.focusInput).toBe(true);
 

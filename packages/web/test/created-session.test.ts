@@ -320,7 +320,7 @@ test.each([
   { status: "error", error: new ApiError("timeout", "Attachment timed out") },
   {
     status: "error",
-    error: new ApiError("limit_exceeded", "Display too slow", "failed", { reason: "slow_display" }),
+    error: new ApiError("limit_exceeded", "Display transmission failed"),
   },
 ] satisfies DisplayState[])(
   "a first attachment with $status leaves no check for a later reconnect",

@@ -19,8 +19,8 @@ import {
 export async function startTerminalServer(
   options: CreateTerminal,
   timeout: number,
-  workspace?: number,
-) {
+  workspace: number,
+): ReturnType<typeof startConfiguredServer> {
   const { config } = sessionFiles(dirname(options.socket));
 
   await writePaneLaunch(options, workspace);

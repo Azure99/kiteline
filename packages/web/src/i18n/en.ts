@@ -494,6 +494,7 @@ export const en = {
     returnAttach: "Return to attach · {{name}}",
     maximized: "Maximized",
     openFile: "Open file · workspace root",
+    widthHint: "{{columns}} columns. Click or tap to fit.",
     openFileHint: "Ctrl/Cmd+click to open",
     search: "Search terminal",
     searchPrevious: "Previous result",

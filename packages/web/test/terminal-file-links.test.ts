@@ -3,6 +3,7 @@ import { Terminal, type ILink, type ILinkProvider } from "@xterm/xterm";
 import { terminalFileLinks, terminalFileTarget } from "../src/terminal/file-links";
 
 const terminals: Terminal[] = [];
+const terminalRows: number = 10;
 
 afterEach(() => {
   for (const terminal of terminals.splice(0)) {
@@ -11,7 +12,7 @@ afterEach(() => {
 });
 
 async function createTerminal(text: string, cols = 100): Promise<Terminal> {
-  const terminal = new Terminal({ cols, rows: 10 });
+  const terminal: Terminal = new Terminal({ cols, rows: terminalRows });
 
   terminals.push(terminal);
   await new Promise<void>((resolve) => terminal.write(text, resolve));
@@ -21,6 +22,20 @@ async function createTerminal(text: string, cols = 100): Promise<Terminal> {
 
 function readLinks(provider: ILinkProvider, row = 1): Promise<ILink[]> {
   return new Promise((resolve) => provider.provideLinks(row, (links) => resolve(links ?? [])));
+}
+
+async function readFileLinkTexts(terminal: Terminal, row: number): Promise<string[]> {
+  const provider: ILinkProvider = terminalFileLinks(
+    terminal,
+    "/work/app",
+    (): void => {},
+    (): void => {},
+    (): void => {},
+  );
+
+  const links: ILink[] = await readLinks(provider, row);
+
+  return links.map((link: ILink): string => link.text);
 }
 
 test("terminal paths use the source workspace root and only consume the line suffix", () => {
@@ -157,6 +172,100 @@ test("a diagnostic link spans wrapped terminal rows and excludes the following b
 
   expect(await readLinks(provider, 3)).toEqual([]);
 });
+
+test.each([
+  { name: "a line feed", topRow: 2, advance: "\r\n", path: "src/new.ts" },
+  {
+    name: "an automatic wrap",
+    topRow: 1,
+    advance: "",
+    path: "src/lib/component.ts",
+  },
+])(
+  "scrolling by $name keeps the line number below the region out of a new file link",
+  async ({ topRow, advance, path }): Promise<void> => {
+    const bottomRow: number = 4;
+    const moveToBottom: string = `\x1b[${bottomRow};1H`;
+    const scrollRegion: string = `\x1b[${topRow};${bottomRow}r`;
+    const oldPath: string = "src/old.ts";
+
+    const terminal: Terminal = await createTerminal(
+      `${moveToBottom}${oldPath}:42${scrollRegion}${moveToBottom}${advance}${path}`,
+      oldPath.length,
+    );
+
+    const lastRow: number = terminal.buffer.active.baseY + bottomRow;
+
+    expect(await readFileLinkTexts(terminal, lastRow)).toEqual([path]);
+    expect(await readFileLinkTexts(terminal, lastRow + 1)).toEqual([]);
+  },
+);
+
+// Removing the middle row of this wrapped path must not turn src/app.ts into src/app.tsx.
+const pathAtMargin: string = "src/app.ts";
+const wrappedPath: string = `${pathAtMargin}.backup.tsx`;
+const localScrollRegion: string = "\x1b[2;4r";
+const moveToRegionTop: string = "\x1b[2;1H";
+const moveToRegionBottom: string = "\x1b[4;1H";
+
+test.each([
+  { name: "NEL", output: `${moveToRegionBottom}\x1bE`, row: 1, expected: pathAtMargin },
+  { name: "SU", output: "\x1b[S", row: 1, expected: pathAtMargin },
+  { name: "DL", output: `${moveToRegionTop}\x1b[M`, row: 1, expected: pathAtMargin },
+  { name: "RI", output: `${moveToRegionTop}\x1bM${pathAtMargin}`, row: 2, expected: pathAtMargin },
+  { name: "SD", output: `${moveToRegionTop}\x1b[T${pathAtMargin}`, row: 2, expected: pathAtMargin },
+  { name: "IL", output: `${moveToRegionTop}\x1b[L${pathAtMargin}`, row: 2, expected: pathAtMargin },
+  {
+    name: "IND without scrolling",
+    output: `${moveToRegionTop}\x1bD`,
+    row: 1,
+    expected: wrappedPath,
+  },
+  {
+    name: "scrolling into history",
+    output: `\x1b[1;4r${moveToRegionBottom}\x1bD`,
+    row: 1,
+    expected: wrappedPath,
+  },
+])(
+  "$name only joins a file link to its own continuation",
+  async ({
+    output,
+    row,
+    expected,
+  }: {
+    output: string;
+    row: number;
+    expected: string;
+  }): Promise<void> => {
+    const terminal: Terminal = await createTerminal(
+      `${wrappedPath}${localScrollRegion}${output}`,
+      pathAtMargin.length,
+    );
+
+    expect(await readFileLinkTexts(terminal, row)).toEqual([expected]);
+  },
+);
+
+test.each([
+  { name: "separate rows", advance: "\r\n", expected: pathAtMargin },
+  { name: "a wrapped path", advance: "", expected: `${pathAtMargin}x` },
+])(
+  "printing past the last column below the scroll region preserves $name",
+  async ({ advance, expected }: { advance: string; expected: string }): Promise<void> => {
+    const pathRow: number = terminalRows - 1;
+    const moveToPath: string = `\x1b[${pathRow};1H`;
+    const fillLastRow: string = " ".repeat(pathAtMargin.length);
+    const scrollUp: string = "\x1b[S";
+
+    const terminal: Terminal = await createTerminal(
+      `${localScrollRegion}${moveToPath}${pathAtMargin}${advance}${fillLastRow}${scrollUp}x`,
+      pathAtMargin.length,
+    );
+
+    expect(await readFileLinkTexts(terminal, pathRow)).toEqual([expected]);
+  },
+);
 
 test("desktop file links keep the existing invalid-path boundaries", async () => {
   for (const output of [

@@ -16,7 +16,7 @@ export { AppError, errorCodes, peerErrorCode, record, string, optionalString, in
 export type { ErrorCode };
 
 export const appVersion = release.version;
-export const terminalProfile = "xterm-c2-unicode11";
+export const terminalProfile = "xterm-c3-unicode15.1";
 export const defaultTerminalHistoryLines = 5_000;
 export const attachmentDirectoryName: string = ".kiteline-attachments";
 export { rpcTraits, isRpcMethod, sessionRosterMethods } from "./rpc.js";

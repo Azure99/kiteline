@@ -1,18 +1,25 @@
 import { expect, onTestFinished, test } from "vitest";
-import { startObservation } from "./support/observation.js";
+import { startObservation, type ObservationFixture } from "./support/observation.js";
 import { InputQueue } from "../src/input.js";
 import { RecorderShutdown } from "../src/shutdown.js";
 import type { TerminalFrame } from "@kiteline/shared/protocol/ipc";
 import type { InputPosition, SessionInput } from "@kiteline/shared/protocol";
 
-async function inputs() {
+async function inputs(): Promise<{
+  terminal: ObservationFixture;
+  errors: TerminalFrame[];
+  queue: InputQueue;
+  send(input: SessionInput, ifInput?: InputPosition): ReturnType<InputQueue["operation"]>;
+  position(): Promise<InputPosition>;
+  capacity: number;
+}> {
   const terminal = await startObservation();
   const errors: TerminalFrame[] = [];
   const capacity = 64;
 
   const queue = new InputQueue(
-    terminal["control"],
-    terminal,
+    terminal.control,
+    terminal.model,
     { terminalInputBytes: capacity },
     new RecorderShutdown(),
     (_id, frame) => errors.push(frame),
@@ -28,7 +35,7 @@ async function inputs() {
       deadline: Date.now() + 3000,
     });
 
-  const position = async () => (await terminal.observe({})).input;
+  const position = async () => (await terminal.model.observe({})).input;
 
   return { terminal, errors, queue, send, position, capacity };
 }
@@ -104,7 +111,7 @@ test("tmux input disabled refuses the entire paste without advancing the positio
   const { terminal, send, position } = await inputs();
   const before = await position();
 
-  await terminal.disableInput();
+  await terminal.control.command("select-pane -d");
 
   await expect(
     send({ type: "paste", text: "rejected", enter: true }, before),

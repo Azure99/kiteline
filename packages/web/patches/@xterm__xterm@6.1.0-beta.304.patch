@@ -417,7 +417,16 @@ diff --git a/src/browser/CoreBrowserTerminal.ts b/src/browser/CoreBrowserTermina
  
    /**
     * Records whether the keypress event has already been handled and triggered a data event, if so
-@@ -845,7 +845,7 @@
+@@ -722,5 +722,7 @@
+       this._viewport.scrollToLine(this.buffer.ybase, true);
+     } else {
+-      this.scrollLines(this._bufferService.buffer.ybase - this._bufferService.buffer.ydisp);
++      // A paused synchronized update can leave the scrollbar using the previous grid.
++      super.scrollLines(this._bufferService.buffer.ybase - this._bufferService.buffer.ydisp);
++      this.refresh(0, this.rows - 1);
+     }
+   }
+@@ -845,7 +847,7 @@
     */
    protected _keyDown(event: KeyboardEvent): boolean | undefined {
      this._keyDownHandled = false;
@@ -497,3 +506,155 @@ diff --git a/src/browser/services/SelectionService.ts b/src/browser/services/Sel
 -        const lineText = buffer.translateBufferLineToString(i, true);
 +        const lineText = buffer.translateBufferLineToString(i, true, 0, this._bufferService.cols);
          if (bufferLine?.isWrapped) {
+diff --git a/src/common/InputHandler.ts b/src/common/InputHandler.ts
+index 995fe7670a10f11fb9b0b42332484b038ea6c989..4f7981923529627dd6d6e06e1dcfa1dbfe0ea7c7 100644
+--- a/src/common/InputHandler.ts
++++ b/src/common/InputHandler.ts
+@@ -18,6 +18,7 @@ import { CellData } from './buffer/CellData';
+ import { AttributeData } from './buffer/AttributeData';
+ import { ICoreService, IBufferService, IOptionsService, ILogService, IMouseStateService, ICharsetService, IUnicodeService, LogLevelEnum, IOscLinkService } from './services/Services';
+ import { UnicodeService } from './services/UnicodeService';
++import { detachScrollWraps } from './services/BufferService';
+ import { OscHandler } from './parser/OscParser';
+ import { DcsHandler } from './parser/DcsParser';
+ import { ApcHandler } from './parser/ApcParser';
+@@ -586,10 +587,9 @@ export class InputHandler extends Disposable implements IInputHandler {
+           if (this._activeBuffer.y === this._activeBuffer.scrollBottom + 1) {
+             this._activeBuffer.y--;
+             this._bufferService.scroll(this._eraseAttrData(), true);
++          } else if (this._activeBuffer.y >= this._bufferService.rows) {
++            this._activeBuffer.y = this._bufferService.rows - 1;
+           } else {
+-            if (this._activeBuffer.y >= this._bufferService.rows) {
+-              this._activeBuffer.y = this._bufferService.rows - 1;
+-            }
+             // The line already exists (eg. the initial viewport), mark it as a
+             // wrapped line
+             this._activeBuffer.lines.get(this._activeBuffer.ybase + this._activeBuffer.y)!.isWrapped = true;
+@@ -1359,6 +1359,7 @@ export class InputHandler extends Disposable implements IInputHandler {
+
+     const scrollBottomRowsOffset = this._bufferService.rows - 1 - this._activeBuffer.scrollBottom;
+     const scrollBottomAbsolute = this._bufferService.rows - 1 + this._activeBuffer.ybase - scrollBottomRowsOffset + 1;
++    detachScrollWraps(this._activeBuffer, this._activeBuffer.y);
+     while (param--) {
+       // test: echo -e '\e[44m\e[1L\e[0m'
+       // blankLine(true) - xterm/linux behavior
+@@ -1393,6 +1394,7 @@ export class InputHandler extends Disposable implements IInputHandler {
+     let j: number;
+     j = this._bufferService.rows - 1 - this._activeBuffer.scrollBottom;
+     j = this._bufferService.rows - 1 + this._activeBuffer.ybase - j;
++    detachScrollWraps(this._activeBuffer, this._activeBuffer.y + param);
+     while (param--) {
+       // test: echo -e '\e[44m\e[1M\e[0m'
+       // blankLine(true) - xterm/linux behavior
+@@ -1468,6 +1470,7 @@ export class InputHandler extends Disposable implements IInputHandler {
+   public scrollUp(params: IParams): boolean {
+     let param = params.params[0] || 1;
+
++    detachScrollWraps(this._activeBuffer, this._activeBuffer.scrollTop + param);
+     while (param--) {
+       this._activeBuffer.lines.splice(this._activeBuffer.ybase + this._activeBuffer.scrollTop, 1);
+       this._activeBuffer.lines.splice(this._activeBuffer.ybase + this._activeBuffer.scrollBottom, 0, this._activeBuffer.getBlankLine(this._eraseAttrData()));
+@@ -1484,6 +1487,7 @@ export class InputHandler extends Disposable implements IInputHandler {
+   public scrollDown(params: IParams): boolean {
+     let param = params.params[0] || 1;
+
++    detachScrollWraps(this._activeBuffer, this._activeBuffer.scrollTop);
+     while (param--) {
+       this._activeBuffer.lines.splice(this._activeBuffer.ybase + this._activeBuffer.scrollBottom, 1);
+       this._activeBuffer.lines.splice(this._activeBuffer.ybase + this._activeBuffer.scrollTop, 0, this._activeBuffer.getBlankLine(DEFAULT_ATTR_DATA));
+@@ -3407,6 +3411,7 @@ export class InputHandler extends Disposable implements IInputHandler {
+       // test: echo -ne '\e[1;1H\e[44m\eM\e[0m'
+       // blankLine(true) is xterm/linux behavior
+       const scrollRegionHeight = this._activeBuffer.scrollBottom - this._activeBuffer.scrollTop;
++      detachScrollWraps(this._activeBuffer, this._activeBuffer.scrollTop);
+       this._activeBuffer.lines.shiftElements(this._activeBuffer.ybase + this._activeBuffer.y, scrollRegionHeight, 1);
+       this._activeBuffer.lines.set(this._activeBuffer.ybase + this._activeBuffer.y, this._activeBuffer.getBlankLine(this._eraseAttrData()));
+       this._dirtyRowTracker.markRangeDirty(this._activeBuffer.scrollTop, this._activeBuffer.scrollBottom);
+diff --git a/src/common/services/BufferService.ts b/src/common/services/BufferService.ts
+index 7abdac978a0f517c9af3b8c037bbc9b02eaeafa1..bf0b0dbaec493a19592f0e905b811dfe01306ac8 100644
+--- a/src/common/services/BufferService.ts
++++ b/src/common/services/BufferService.ts
+@@ -14,6 +14,19 @@ export const enum BufferServiceConstants {
+   MINIMUM_ROWS = 1
+ }
+
++// Before shifting lines, detach only those that lose their previous neighbor.
++// A row entering scrollback stays next to its continuation.
++export function detachScrollWraps(buffer: IBuffer, firstMovedRow?: number): void {
++  if (firstMovedRow !== undefined && firstMovedRow <= buffer.scrollBottom) {
++    buffer.lines.get(buffer.ybase + firstMovedRow)!.isWrapped = false;
++  }
++
++  const rowBelow: number = buffer.ybase + buffer.scrollBottom + 1;
++  if (rowBelow < buffer.lines.length) {
++    buffer.lines.get(rowBelow)!.isWrapped = false;
++  }
++}
++
+ export class BufferService extends Disposable implements IBufferService {
+   public serviceBrand: any;
+
+@@ -79,6 +92,9 @@ export class BufferService extends Disposable implements IBufferService {
+     const topRow = buffer.ybase + buffer.scrollTop;
+     const bottomRow = buffer.ybase + buffer.scrollBottom;
+
++    const entersHistory: boolean = buffer.scrollTop === 0 && buffer.hasScrollback;
++    detachScrollWraps(buffer, entersHistory ? undefined : buffer.scrollTop + 1);
++
+     if (buffer.scrollTop === 0) {
+       // Determine whether the buffer is going to be trimmed after insertion.
+       const willBufferBeTrimmed = buffer.lines.isFull;
+diff --git a/src/common/services/CoreService.ts b/src/common/services/CoreService.ts
+--- a/src/common/services/CoreService.ts
++++ b/src/common/services/CoreService.ts
+@@ -20,7 +20,7 @@ const DEFAULT_DEC_PRIVATE_MODES: IDecPrivateModes = Object.freeze({
+   cursorBlink: undefined,
+   cursorStyle: undefined,
+   origin: false,
+-  reverseWraparound: false,
++  reverseWraparound: true,
+   sendFocus: false,
+   synchronizedOutput: false,
+   win32InputMode: false,
+diff --git a/src/common/CoreTerminal.ts b/src/common/CoreTerminal.ts
+--- a/src/common/CoreTerminal.ts
++++ b/src/common/CoreTerminal.ts
+@@ -47,2 +47,3 @@
+ export interface ICoreTerminal {
++  waitBeforeParse?: () => Promise<void> | undefined;
+   mouseStateService: IMouseStateService;
+@@ -73,2 +74,3 @@
+   protected _inputHandler: InputHandler;
++  public waitBeforeParse?: () => Promise<void> | undefined;
+   private _writeBuffer: WriteBuffer;
+@@ -157,3 +159,10 @@
+     // Setup WriteBuffer
+-    this._writeBuffer = this._register(new WriteBuffer((data, promiseResult) => this._inputHandler.parse(data, promiseResult)));
++    this._writeBuffer = this._register(new WriteBuffer((data, promiseResult) => {
++      // A user can scroll after write() enqueues data but before the parser sees it.
++      const waiting: Promise<void> | undefined = this.waitBeforeParse?.();
++      if (waiting) {
++        return waiting.then(() => promiseResult ?? true);
++      }
++      return this._inputHandler.parse(data, promiseResult);
++    }));
+     this._register(EventUtils.forward(this._writeBuffer.onWriteParsed, this._onWriteParsed));
+diff --git a/src/browser/public/Terminal.ts b/src/browser/public/Terminal.ts
+--- a/src/browser/public/Terminal.ts
++++ b/src/browser/public/Terminal.ts
+@@ -68,2 +68,6 @@
+     }
++  }
++
++  public set waitBeforeParse(wait: () => Promise<void> | undefined) {
++    this._core.waitBeforeParse = wait;
+   }
+diff --git a/typings/xterm.d.ts b/typings/xterm.d.ts
+--- a/typings/xterm.d.ts
++++ b/typings/xterm.d.ts
+@@ -1099,2 +1099,4 @@
+      */
+     onWriteParsed: IEvent<void>;
++
++    set waitBeforeParse(wait: () => Promise<void> | undefined);

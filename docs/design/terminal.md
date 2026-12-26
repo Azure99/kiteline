@@ -12,7 +12,7 @@
 
 tmux 使用会话目录下的私有配置，不加载用户的 tmux 配置或插件，并收窄 prefix 键表。具体设置由 `packages/shared/src/terminal/node.ts` 的 `terminalPreset()` 定义。
 
-固定版本：tmux 版本见 [`release/inputs.json`](../../release/inputs.json)，各平台都禁用 Sixel，共用补丁由 [`native/tmux/series`](../../native/tmux/series) 定义。四个补丁的用途与保留条件见 [tmux 补丁说明](../../native/tmux/README.md)。补丁让粘贴遵循 pane 模式，为 recorder 的 `flow-control` 客户端标志提供无损在线背压，并按私有 preset 回答程序状态查询，提供带终端状态的有序取屏；普通客户端不设置流控标志。xterm.js 及插件版本见 [`packages/web/package.json`](../../packages/web/package.json)、[`packages/terminal-recorder/package.json`](../../packages/terminal-recorder/package.json) 和 [`packages/shared/package.json`](../../packages/shared/package.json)。网页的 xterm.js 带有 [`packages/web/patches/`](../../packages/web/patches/) 中的补丁；维护方法见[构建与发布](../development/release.md#xtermjs)。
+固定版本：tmux 版本见 [`release/inputs.json`](../../release/inputs.json)，各平台都禁用 Sixel，共用补丁由 [`native/tmux/series`](../../native/tmux/series) 定义。四个补丁的用途与保留条件见 [tmux 补丁说明](../../native/tmux/README.md)。只有 recorder 的控制客户端设置 `flow-control` 标志。xterm.js 及插件版本见 [`packages/web/package.json`](../../packages/web/package.json) 和 [`packages/terminal-recorder/package.json`](../../packages/terminal-recorder/package.json)。网页的 xterm.js 带有 [`packages/web/patches/`](../../packages/web/patches/) 中的补丁；维护方法见[构建与发布](../development/release.md#xtermjs)。
 
 网页和 recorder 的共同适配在 `packages/shared/src/terminal/index.ts`，两端必须同步升级。网页还依赖 `packages/web/src/terminal/` 的触控选择和画面保留适配，其中 `auxiliary-input.ts` 直接导入 xterm.js 的私有键盘编码；这些入口也要随升级复核。
 
@@ -44,12 +44,12 @@ Windows 预先启动的私有 tmux server 既可能还未创建窗格，也可�
 
 ### 创建结果不确定时
 
-- 创建期间 recorder 发生故障或退出，既未明确拒绝也不能排除启动时，agent 在私有 socket 上查证。pane 存活则设为 `running`，记录不可用，可以恢复。无法确认时保留 `starting`。确认 server 不存在且创建不会再到达时释放登记。释放后仍可能返回 [`unknown`](protocol.md#结果语义)，因为查证只能说明当前是否存在，不能排除命令已执行。
+- 创建期间 recorder 发生故障或退出，既未明确拒绝也不能排除启动时，agent 在私有 socket 上查证。发现存活的 pane 并且启动包装已确认工作目录，才设为 `running`，随后可恢复录制。等待核验时保留 `starting` 和原目录句柄。确认 server 不存在且创建不会再到达时释放登记。释放后仍可能返回 [`unknown`](protocol.md#结果语义)，因为查证只能说明当前是否存在，不能排除命令已执行。
 - 创建结果未确认时，只要还有登记或结束结果，agent 就附上 `sessionId`。查证或清理失败的诊断附在原创建错误之后。并发结束和停机仍各自接收清理错误。
 - 调用方停止等待（RPC 取消、超时或控制连接断开）：agent 只停止等待，返回带 `sessionId` 的 `cancelled`、结果未确认，创建在后台继续。
 - 超时后，若 agent 在首次确认运行前收到[启动检查](#启动检查)的拒绝，即使查到活 pane 也按拒绝清理。仍在等待的创建方收到原超时错误和拒绝原因。若已确认运行，迟到的拒绝不会撤销成功或终止程序。
 - Windows 上创建失败时，如果已提交请求且不能排除启动，agent 发送 `cancelCreate`。recorder 等创建的准备步骤结束、关闭已建立的部分后才应答。得不到应答时，agent 结束 recorder 的整个进程集合。撤销只能防止今后启动，不能证明程序没有运行过。agent 正常停止时也会撤销创建，等待尚未交付的创建确认，最后清理独立 tmux server 和 pane。
-- Linux 和 macOS 上创建结果未知且未收到明确拒绝时不会自动撤销，tmux 会话仍可能出现。agent 定期查证记录不可用的会话：查证找到 pane（包括 dead pane）时确认创建已经到达，暂时缺失的结果本身不清除迟到创建的可能性；存活的 `starting` 会话变为 `running`，确认已结束且不会迟到的转入[结束清理](#存续与结束)。
+- Linux 和 macOS 上创建结果未知且未收到明确拒绝时不会自动撤销，tmux 会话仍可能出现。agent 定期查证记录不可用的会话：查证找到 pane（包括 dead pane）时确认创建已经到达，暂时缺失的结果本身不清除迟到创建的可能性；确认已结束且不会迟到的转入[结束清理](#存续与结束)。启动包装拒绝使用已变化的目录时，不将包装的退出和报错当作用户程序的结果。
 - 网页收到带 `sessionId` 的未确认结果后，先按 ID 核查会话列表。列表未能确认该会话时，网页用 `sessions.snapshot` 按 ID 补读一次[保留的结束结果](#远程观察)。新建会话首次附着时，无论是申请通道还是启动显示收到 `not_found` 或 `busy`，也做同样的补读。只有 `reason: "ended"` 确认程序结束。
 
 ### 存续与结束
@@ -91,7 +91,7 @@ recorder 由 agent 在第一次需要时启动，通过标准输入输出交换�
 
 ### 有序取屏
 
-普通 `capture-pane` 与另一次模式查询之间可能有新的输出。私有 [tmux 补丁](../../native/tmux/capture.patch)把活动屏、隐藏普通屏、光标、模式、标题、未完成的控制序列或 UTF-8 字符及所需滚屏放在一个控制命令应答内。该应答在前一批原始输出之后、下一批之前。程序报告也按这一顺序送达，recorder 在应答结束处同时读取观察位置和程序状态，或订阅之后的实时输出。转换和压缩不得推迟这个分界点。
+tmux 3.4 的 `capture-pane -e` 可以输出已有文字的样式，但即使和模式查询写在同一条命令里，也取不到程序为后续输出设置的样式和保存的光标状态。私有 [tmux 补丁](../../native/tmux/capture.patch)把活动屏、隐藏普通屏、光标、模式、标题、未完成的控制序列或 UTF-8 字符及所需滚屏放在一个控制命令应答内。该应答在前一批原始输出之后、下一批之前。程序报告也按这一顺序送达，recorder 在应答结束处同时读取观察位置和程序状态，或订阅之后的实时输出。转换和压缩不得推迟这个分界点。
 
 `historyLines`（范围见[限额](../guide/reference.md#终端)）在创建时确定，修改设置只影响新会话。tmux 一次淘汰约一成滚屏，私有 `history-limit` 为此预留容量。网页和短命令最多读取最近的配置行数。重接取屏时，优先保留完整画面，再从近到远取整行。历史过密时先尝试 gzip，超出[恢复上限](../guide/reference.md#终端)只缩短本次恢复的历史，标记 `historyLimited`。仅画面已超限则返回 `limit_exceeded`，不修改 tmux。
 
@@ -104,11 +104,15 @@ recorder 由 agent 在第一次需要时启动，通过标准输入输出交换�
 - `retained` 从 tmux 取屏并包含可恢复的滚屏历史。
 - `screen` 省略滚屏，只恢复画面。两种方式都能延续取屏时尚未完成的常见控制序列。
 
-帧顺序为 `restore.begin`（尺寸、`historyLines`、传输字节数、`historyLimited` 和可选的 `encoding: "gzip"`）、恢复用 VT 二进制分块、`ready`、实时二进制输出与 `resize`，最后是 `ended` 或 `error`。网页流式解压时等待前一块写入 xterm 后再读下一块，按解压后字节数限制总量。字节数不符或解压失败时放弃该显示。`ready` 只有在恢复数据全部处理后生效。
+首次附着的帧顺序为 `restore.begin`（尺寸、`historyLines`、传输字节数、`historyLimited` 和可选的 `encoding: "gzip"`）、恢复用 VT 二进制分块、`ready`、实时二进制输出与 `resize`，最后是 `ended` 或 `error`。只有接收有效的快照数据或将解压后的数据写入终端才延长首次恢复的等待，空帧和控制消息不延长。网页流式解压时等待前一块写入 xterm 后再读下一块，按解压后字节数限制总量。字节数不符或解压失败时放弃该显示。`ready` 只有在恢复数据全部处理后生效。
 
-流量控制：二进制输出和有序 JSON 帧共用一份累计信用（计量见 `packages/shared/src/protocol/ipc.ts` 的 `terminalOutputCost()`）。网页将连续输出按顺序提交给 xterm 自带写队列，JSON 控制帧和连接关闭状态等待此前输出解析完成。实时输出在其 xterm 写入回调完成后、压缩块在解压流接收后、有序 JSON 帧在处理完成后，才回报 `consumed.bytes`，不能先确认尚未处理的输出来腾出窗口；未确认量达到 `terminalOutstandingBytes` 后暂停发送。带外的 `error`、`input.error` 不占信用。
+实际尺寸变化后，tmux 和 xterm.js 对滚屏和光标行的重排可能不同。recorder 在 `resize` 后按附着时的历史选择再发一轮 `restore.begin` 到 `ready`，同一选择共用取屏结果。后续尺寸可以替换尚未开始发送的重绘。网页保留键盘输入，坐标操作等到 xterm.js 画出新屏。为避免断线时把旧历史片段当成末屏，网页在收齐这一轮重绘后才替换画面。
 
-每个显示的实时待发量受 `terminalDisplayBytes` 限制，恢复期间也计入。显示停止消费不会暂停会话：待发超限时只结束该显示，重连规则见 [WebSocket 连接](protocol.md#websocket-连接)；不会跳过部分输出后继续显示。
+二进制输出和有序 JSON 帧共用一份累计信用（计量见 `packages/shared/src/protocol/ipc.ts` 的 `terminalOutputCost()`）。网页将连续输出按顺序提交给 xterm 自带写队列，JSON 控制帧和连接关闭状态等待此前输出解析完成。实时输出在其 xterm 写入回调完成后、首次恢复的压缩块在解压流接收后、重绘块存入有上限的快照缓冲后（最后一块等解析完成）、有序 JSON 帧在处理完成后，才回报 `consumed.bytes`，不能先确认尚未处理的输出来腾出窗口；未确认量达到 `terminalOutstandingBytes` 后暂停发送。带外的 `error`、`input.error` 不占信用。
+
+每个显示的实时待发量受 `terminalDisplayBytes` 限制，恢复期间也计入。超限时仅该显示合并未发送的输出，发完进行中的恢复，等已发数据全部确认后按原历史选择重新取屏。新一轮 `restore.begin` 可以不经过 `resize`。取屏边界之后的输出排在新画面之后。若程序先结束，recorder 在释放 tmux 之前就为仍有缺口的显示取屏，`ended` 按原顺序等待发送。
+
+网页翻看历史时暂停改尺寸和解析，回到底部后继续。已交给 xterm 的输出也可能挤掉正在读的行，因此 [xterm 补丁](../../packages/web/patches/)把等待点放在实际解析之前。暂停期间仍能发送输入。断线时解除等待，让已接收的输出排空。
 
 受管客户端启用 [tmux 流控](../../native/tmux/flow-control.patch)。控制管道写满会使 tmux 暂停读取真实 PTY，其他客户端不能绕过这个限制。大屏幕或密集着色的长历史会延长同一 tmux server 上的输入等待，recorder 处理应答时其他会话也可能短暂等待。
 
@@ -124,13 +128,13 @@ recorder 由 agent 在第一次需要时启动，通过标准输入输出交换�
 
 `kiteline terminal attach` 使用已有 CLI 凭据和目标，经 `terminal.attach` 的 `mode:"tty"` 变体接续运行中的会话。agent 收到配对后的 `start` 时重新读取会话登记，才启动 PTY helper 和普通 tmux client；helper 使用 `tmux attach-session -E` 保持原会话环境，仅该 client 使用本机传来的 `TERM`。记录不可用不阻止 TTY 附着，recorder 故障也不关闭 TTY 通道。
 
-helper 持续读取 PTY。agent 在发送前核对累计未消费输出，超过显示预算就结束这个 client，不把显示背压传给原 pane。helper 退出时先排空最后的输出，再发送 `ended{exitCode:0}`；启动、传输或清理失败时发送 `error`。通道结束只关闭自己的 PTY client，清理有期限。Windows 上整个桥进程集合放在一个 Job 中，确认 Job 清空和输出排空后才结束。
+helper 持续读取 PTY。agent 在发送前核对累计未消费输出，超过 [TTY 独立上限](../../packages/agent/src/terminal/tty.ts)就结束这个 client，不把背压传给原 pane。网页的待发输出上限和未确认窗口均不用于 TTY。helper 退出时先排空最后的输出，再发送 `ended{exitCode:0}`；启动、传输或清理失败时发送 `error`。通道结束只关闭自己的 PTY client，清理有期限。Windows 上整个桥进程集合放在一个 Job 中，确认 Job 清空和输出排空后才结束。
 
 CLI 在目标检查和连接成功后才进入 raw 模式，以本机终端实际写完的字节确认消费。脱离或失败后在有限期限内排空输出并恢复本机终端；只有正常脱离且排空、恢复都完成时才退出 0，退出码不代表 pane 中最后一条命令。本机终端完全不读取时复位序列无法生效，POSIX 上恢复 termios 后以非 0 退出；Windows 的处理见[平台实现](platforms.md#终端)。CLI 不自动重连或重放输入，操作见[远程 CLI](../guide/cli.md#接续已有终端)。
 
 ### 记录故障后的恢复
 
-agent 定期查证记录不可用的会话。`sessions.recover` 也能立即发起同一处理。每个会话同时只恢复一次，查证失败保留原因，留待下一次查证。
+agent 定期查证记录不可用的会话。`sessions.recover` 也能立即发起同一处理。每个会话同时只恢复一次，查证暂时失败时保留最初的失录诊断，下一轮继续查证。对已确认存活的会话，重新接入失败则报告此次失败原因。
 
 - **pane 存活。** recorder 必要时重启，再以控制模式附着原会话，删除遗留的 `kiteline-web-input` 缓冲。此过程不触发重绘。会话列表重新标为可用后，网页按[自动重连条件](protocol.md#websocket-连接)重新附着。tmux 保留的屏幕和历史仍可读取。故障期间未收到的通知与程序状态变化无法补发，观察位置从新 epoch 开始。
 - **pane 已结束。** agent 先等原 recorder 已受理的结束处理排空。没有收到结束结果时，重新接入保留的 dead pane 读取末屏。已确认自然退出但控制连接在取屏时中断，可用同一 socket 单独读取不再变化的末屏。读取失败时保留结束事实和诊断，随后才清理 tmux server。
@@ -160,13 +164,13 @@ agent 定期查证记录不可用的会话。`sessions.recover` 也能立即发�
 1. 网页只发送用户输入：键盘输入编码为 UTF-8，`onBinary` 的数据按单字节映射，以二进制帧发送。单帧超过 `dataChunkBytes` 或发送缓冲超过 `terminalPendingBytes` 时不发送，显示“终端输入过大或发送积压”。
 2. 粘贴走单独的 `paste` 消息（拦截浏览器的 paste 事件，“粘贴”按钮也走这里）。网页先检查规范化后的字节数不超过 `terminalInputBytes`、消息不超过 `controlMessageBytes`，超过时整次拒绝，显示“粘贴内容超过容量”。
 3. recorder 只接受已收到 `ready` 的显示的输入，按到达顺序排队。待处理字节（尺寸和重绘各计 32 字节）超过 `terminalInputBytes` 时拒绝（`input.error`，`failed`）。同一显示连续的普通输入合并为一批，同一显示连续的尺寸请求只保留最后一个；合并不跨越粘贴、其他显示或其他类型的请求。
-4. 每批用一次独立的 tmux 调用注入：`load-buffer -b kiteline-web-input -` 后接 `paste-buffer -r -d [-p] [-e] -b kiteline-web-input -t <pane>`。
+4. 每批用一次 tmux 调用加载待输入的内容并做[条件检查和注入](../../packages/terminal-recorder/src/input.ts)。[原生检查](../../native/tmux/input-position.patch)与写入之间不能插入另一个客户端的按键。
 
 要点：
 
 - 粘贴正文由 recorder 规范化（`normalizePaste`）：CRLF 和 LF 变为 CR，ESC 换成可见的 U+241B，避免正文提前结束括号粘贴。程序未启用括号粘贴时仍可将 CR 解释为回车。普通输入不做替换。
 - 粘贴带 `-p`：程序开启括号粘贴时加起止标记。`paste.patch` 让 tmux 按程序自己的模式（`wp->base.mode`）判断，远程 TTY 客户端处于复制模式时网页粘贴仍带标记。附加 Enter 时，`-e` 在同一命令内把回车排在结束标记后，避免大粘贴超时让第二次调用被跳过。超时仍无法确认程序收到的字节，不能自动重发。
-- 注入失败时网页收到结果未确认的 `input.error`，recorder 只删除自己的 `kiteline-web-input` 缓冲。输入不自动重试；网页在断开和恢复期间不缓存输入。
+- 程序禁用输入、输入位置变化或者要求的括号粘贴模式未启用时，tmux 返回明确拒绝标记。网页收到的 `input.error` 区分整笔拒绝和结果未确认。recorder 只删除自己的 `kiteline-web-input` 缓冲。输入不自动重试；网页在断开和恢复期间不缓存输入。
 - 网页输入不经过 tmux 键表，网页中的 Ctrl-b 直接交给程序。远程 TTY 客户端使用 tmux 键表：`Ctrl-b d` 断开，`Ctrl-b Ctrl-b` 发送 Ctrl-b。
 - 多个客户端同时输入时按到达顺序交错写入。
 
@@ -180,13 +184,15 @@ agent 定期查证记录不可用的会话。`sessions.recover` 也能立即发�
 - 不使用 `resize-window`，它会把窗口切换为手动尺寸，客户端之后无法再调整。
 - 受管 control 输出堵塞时，远程 TTY 客户端的实际尺寸调整也延后，只保留最后尚未执行的目标；恢复后执行该尺寸。已经执行的尺寸及其输出、通知不被丢弃，避免暂停期间布局通知无限积压。
 
-明确进入终端、输入或点击时，网页适配该终端的尺寸。需要适配时，第一次点击不转发给程序。
+明确进入终端时，网页适配该终端的尺寸。输入或点击也会接手尺寸。需要适配，或开启鼠标的程序停在历史中时，网页消费第一次点击的按下和抬起，待实际尺寸与实时画面可用后再转发点击。
 
 分屏区域共用一次[布局适配](../../packages/web/src/terminal/layout-fit.ts)。可见终端按容器的像素变化判断布局调整，因为别处改动行列也会影响 xterm.js 的格宽取整。为避免拖动时反复传输历史，等布局停稳再一起适配。若此时页面转入后台，离开时就发出请求，避免延迟执行时从别的设备抢回尺寸。适配只发送尺寸，不改变焦点，也不发送输入。刷新、重新连接、恢复可见只更新本地布局。
 
 手机软键盘只缩短可见高度时，宽度和字号不变就保留打开键盘前的行列，终端只在本地裁切并跟随光标，不请求会话改变尺寸；宽度、旋转和字号变化会重新计算。
 
-网页普通缓冲区在用户阅读历史时，尺寸变化以原视口首行的首个逻辑单元格为锚点，重排后显示包含该单元格的行，不按文字匹配位置。视口不能越过当前底部；锚点内容被历史淘汰时显示最早保留内容。锚点只在本次尺寸变化期间存在，由 xterm.js 补丁中的 Buffer 和 BufferReflow 传递；Viewport 同步读取重排后的视口位置。
+实际尺寸变化会触发[重绘](#附着与恢复)，可能再次传输整份历史。
+
+用户在普通缓冲区回看时，xterm.js 的 Buffer 和 BufferReflow 在重排过程中跟踪视口首行首格。网页把重排后相对底部的行距用于新的 tmux 画面。两个排版结果或可恢复历史长度不同时，原位置可能偏移，最多回到现有历史开头。
 
 ## 远程观察
 
@@ -216,7 +222,7 @@ CLI 的 state 长等待仅在分段 `timeout` 后以结果的 `snapshot.position
 
 可信结束后，recorder 在清理 pane 前沿有序 IPC 只发送一份带样式的终屏，每份结束事件使用独立 owner 的已有待写预算，仍与应答共用同一 FIFO，进行中的观察请求只回复小的结束指示。agent 为这些请求和晚到的 snapshot/wait 投影同一结果；已经匹配的状态等待仍可先返回 matched。终屏仅含活动屏幕，没有滚屏历史。完整 ended JSON 受独立预算约束，直接从顶部丢弃完整物理行并以 `screenOmitted` 计数，尺寸与光标保持原坐标；不先套用活会话观察上限。非行元数据超限或投影失败保留结束事实，以 `snapshotError` 代替快照。结果字段及预算见 [观察类型](../../packages/shared/src/protocol/terminal-observation.ts)。
 
-删除登记前，对仍有录制的会话，agent 等待现有 recorder 的 `end` 应答，确认同一 FIFO 中此前的结束事件已交付；若 recorder 已在停止，则等待其标准输出排空后的退出完成，不为清理启动新 recorder。Windows 明确结束请求到达既有时限时，先独立清理底层 tmux Job，但保留同一次请求的确认通路，直到应答或 recorder 排空；底层程序已停止不等于终屏已交付。Windows 停止 agent 时先完成创建取消和进行中的创建或恢复，再并行关闭 recorder 与等待清理任务，避免清理任务等待排空、关闭操作又等待清理任务的互等。
+删除登记前，对仍有录制的会话，agent 等待现有 recorder 的 `end` 应答，确认同一 FIFO 中此前的结束事件已交付；若 recorder 已在停止，则等待其标准输出排空后的退出完成。这个步骤只排空已有结果。若仍缺少已结束 pane 的末屏，[失录恢复](#记录故障后的恢复)可启动新 recorder 补读。Windows 明确结束请求到达既有时限时，先独立清理底层 tmux Job，但保留同一次请求的确认通路，直到应答或 recorder 排空；底层程序已停止不等于终屏已交付。Windows 停止 agent 时先完成创建取消和进行中的创建或恢复，再并行关闭 recorder 与等待清理任务，避免清理任务等待排空、关闭操作又等待清理任务的互等。
 
 Sessions 为每个会话持有唯一结束结果和唯一结算入口：首个可信结果到达即结算，不等后续资源释放；所有读取只投影这一份结果，等待只等同一个结算，加本次请求的期限或取消。已经发出的 recorder 读回执为 matched 时仍优先返回 matched；其他回执或失败先检查已结算结果。健康 wait 由 recorder 在原动作期限给出带屏 timeout；生命周期中断后 agent 才按同一期限保护在途观察。snapshot 没有自身动作期限。若取得可信结果的确认动作失败而仍没有结果，只取消这次动作关联的等待，已有读错误的观察保留原错误；目录删除等后续资源错误不唤醒等待，也不覆盖结果。
 
@@ -248,13 +254,13 @@ list 小摘要、完整 snapshot/wait 和超限规则见[程序当前记录](pro
 
 ## 资源与清理
 
-- 每个显示的待发队列、未确认窗口和 IPC 积压各有上限。显示超限只关闭该附着，共享 IPC 故障可能影响多个附着。取屏以外的控制命令结果、IPC 单行和本机请求以 `controlMessageBytes` 为上限。超出记录能力时报告记录故障并保留程序。
+- 每个显示的待发队列、未确认窗口和 IPC 积压各有上限。共享 IPC 故障可能影响多个附着。取屏以外的控制命令结果、IPC 单行和本机请求以 `controlMessageBytes` 为上限。超出记录能力时报告记录故障并保留程序。
 - `terminalSnapshotBytes` 限制恢复数据传输量，`terminalReplayBytes` 限制解压后的 VT 大小。总内存还包括 tmux 的网格、传输队列，以及取屏期间临时生成的行与观察结果。
 - 释放显示会取消它尚未注入的输入、帧路由和恢复引用。删除会话登记后再删除 `<运行目录>/<会话 ID>/`。
 
 ### 启动检查
 
-设备启动时先在私有目录用实际 tmux 和预设创建一次检查会话，验证流控、配置和取屏。失败时停止启动。运行期间控制连接仍检查自身是否取得流控，并把收到的配置错误报告给 agent。agent 清理新建会话的 server 和程序，清理成功也不改变[创建结果](protocol.md#结果语义)。恢复失败保留原程序。迟到的拒绝见[创建结果不确定时](#创建结果不确定时)。
+设备启动时在私有目录用随包的启动包装执行内置 Node 的版本查询，再用实际 tmux 和预设创建一次检查会话，验证流控、配置和取屏。失败时停止启动。运行期间控制连接仍检查自身是否取得流控，并把收到的配置错误报告给 agent。agent 清理新建会话的 server 和程序，清理成功也不改变[创建结果](protocol.md#结果语义)。恢复失败保留原程序。迟到的拒绝见[创建结果不确定时](#创建结果不确定时)。
 
 ### agent 异常退出后
 
@@ -268,12 +274,20 @@ agent 被强制结束或崩溃时不执行清理，新启动的 agent 也不导�
 
 ## 已知差异
 
-`adaptTerminalProfile()` 在 recorder 与网页中统一适配 xterm.js：`ESC k … ST` 窗口标题进入现有的流式丢弃状态，避免标题文字进入正文；OSC 2 标题仍按原语义处理。这使用 xterm 私有 parser transition table，表在同模块的终端间共享，升级两端依赖时需一起核验。
+tmux、网页和 recorder 的临时观察终端共用[格宽表](../../packages/shared/src/terminal/widths.json)。网页接收程序原始输出，还用 `adaptTerminalProfile()` 处理 xterm.js 和 tmux 的解析差异。recorder 只把 tmux 已解析的网格投影到临时终端。
 
-该 profile 也按 tmux 3.4 的上界处理计数：CSI S、T、L、M 不超过滚动区高度，REP 不超过当前行剩余列数（包含待换行状态），省略或 0 按 1，没有剩余列时直接消费序列；普通屏幕上滚动区从第 0 行开始时，CSI S 让滚出的行进入滚屏历史并保持保存的光标。以下情况远程 TTY 与网页的画面、光标或历史仍可能不同：
+网页和 tmux 都把零宽组合符附在左边的格子上，行首无格可合并时忽略。网页把 REP 的计数限制到当前行剩余列数，把 CSI S、T、L、M 的计数限制到滚动区高度，避免程序的超大参数阻塞解析。
+
+网页复制和文件链接识别依赖折行边界。程序改写已折行的内容后换行，或在屏幕内搬动整段文字时，原来相邻的行可能分开。沿用失效的折行会让文件名连上下一行，拆开一同移动的行则会截断文件名。升级时用[真实程序录制](../../packages/web/test/terminal-reconnect.test.ts)对照网页持续显示和 tmux 重接，核对文字、颜色、光标和文件链接。
+
+网页的 xterm.js 和 tmux 默认都允许退格回到自动折行前一行的末尾。否则在 `cat` 里连续退格时，网页会留下已经删掉的文字。程序显式发送 `CSI ? 45 l` 时，网页会暂时关闭这种退格，tmux 3.4 不识别这条指令，重接后会恢复默认设置。
+
+主屏滚动增加历史时，要把 xterm 保存的光标维持在原来的屏幕行。`ESC k … ST` 窗口标题由 xterm 流式丢弃，OSC 2 标题仍按原语义处理。这些差异依赖 xterm 的私有写入、滚动和解析器接口，升级时须同时核验网页续写、原生取屏和 CLI 观察。
+
+远程 TTY 与网页仍有以下已知差异。
 
 - 连续网页在备用屏缩窄再放宽后，首行可能保留已滚出内容的折行标志。重接时 tmux 无法提供这个标志。满历史重排时两端淘汰的最早几行也可能不同。
-- soft hyphen、BOM、未知 CSI 或 ESC 之后的 REP：两边记录的“上一个字符”不同。
+- 恢复只重建当前屏幕和接续常用程序所需的状态。恰好在 REP 前重接、分别在主屏和备用屏保存光标、在滚动区边缘插删行或局部擦除已折行的内容时，后续文字位置或复制出的换行可能与持续显示不同。
 - 超过 2147483647 的参数：tmux 忽略整条序列，xterm.js 截到该值后执行。
 
 其他行为：网页不显示图片（构建时禁用 Sixel，网页不加载图片插件）；`allow-passthrough off` 阻止程序绕过 tmux 控制外层终端；程序用 OSC 52 写剪贴板的请求被 tmux 拒绝，tmux 自己的复制可以写到支持 OSC 52 的外层终端。适配的回归测试在 `packages/terminal-recorder/test/model.test.ts`。

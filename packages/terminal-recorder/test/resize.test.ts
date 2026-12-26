@@ -1,3 +1,4 @@
+import { startWithControlOutput } from "./support/control-output.js";
 import { onTestFinished, expect, test } from "vitest";
 import { tmux } from "@kiteline/shared/terminal/node";
 import { RecordedSession } from "../src/session.js";
@@ -104,14 +105,18 @@ test.skipIf(process.platform === "win32")(
       (await tmux(socket, ["display-message", "-p", "#{pane_width} #{pane_height}"])).trim();
 
     onTestFinished(async () => {
-      session.control["stdout"]!.resume();
       await session.end();
       await session.close();
       await stopServer();
       await removeTerminalDirectory(directory);
     }, 30000);
 
-    await session.start();
+    const { output } = await startWithControlOutput(() => session.start());
+
+    onTestFinished(() => {
+      output.resume();
+    });
+
     await session.attach("web", "screen");
     session.input.resize("web", 110, 6);
     session.input.resize("web", 120, 7);
@@ -149,7 +154,7 @@ test.skipIf(process.platform === "win32")(
 
     expect(await size()).toBe("150 10");
 
-    session.control["stdout"]!.pause();
+    output.pause();
     session.input.resize("reader", 150, 10);
 
     const expired = expect(
@@ -170,7 +175,7 @@ test.skipIf(process.platform === "win32")(
         deadline: Date.now() + 2000,
       });
 
-    session.control["stdout"]!.resume();
+    output.resume();
 
     await session.input.operation({
       type: "session.send",

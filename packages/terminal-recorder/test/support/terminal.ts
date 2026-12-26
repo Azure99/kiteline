@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { closeSync, openSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +8,7 @@ import { setTimeout } from "node:timers/promises";
 import { TestRunner } from "vitest";
 import type { CreateTerminal } from "@kiteline/shared/protocol/ipc";
 import { powershellQuote, shellQuote } from "@kiteline/shared/template";
-import { createNodeCommand, powershellPath } from "../../../../scripts/test-support/terminal.ts";
+import { createNodeCommand, powershellPath } from "../../../../scripts/test-support/terminal.js";
 import { writePendingTerminalConfig, shellWords } from "@kiteline/shared/terminal/node";
 import { startTerminalServer } from "@kiteline/shared/terminal/windows";
 import { windowsNative } from "@kiteline/shared/windows/native";
@@ -133,16 +134,25 @@ export const finishingNodeCommand = createNodeCommand(
 );
 
 export async function prepareTerminal(options: CreateTerminal): Promise<() => Promise<void>> {
-  if (process.platform !== "win32") {
-    await writePendingTerminalConfig(options);
+  const workspace = openSync(options.workspacePath, "r");
+  let server: Awaited<ReturnType<typeof startTerminalServer>> | undefined;
 
-    return async (): Promise<void> => {};
+  try {
+    if (process.platform === "win32") {
+      server = await startTerminalServer(options, 5000, workspace);
+    } else {
+      await writePendingTerminalConfig(options, workspace);
+    }
+  } catch (error) {
+    closeSync(workspace);
+    throw error;
   }
 
-  const server = await startTerminalServer(options, 5000);
-
   return async (): Promise<void> => {
-    await server.job.stop();
-    await server.drained;
+    closeSync(workspace);
+    if (server) {
+      await server.job.stop();
+      await server.drained;
+    }
   };
 }

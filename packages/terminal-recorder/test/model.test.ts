@@ -1,6 +1,6 @@
-import { expect, test } from "vitest";
+import { assert, expect, test } from "vitest";
 import headless from "@xterm/headless";
-import { limits } from "@kiteline/shared/protocol";
+import { limits, type ScreenLine } from "@kiteline/shared/protocol";
 import type { TerminalEvent, TerminalFrame } from "@kiteline/shared/protocol/ipc";
 import { terminalOutputCost } from "@kiteline/shared/protocol/ipc";
 import {
@@ -62,45 +62,36 @@ function visibleGrid(terminal: InstanceType<typeof headless.Terminal>) {
 }
 
 test("resized observations exclude hidden old cells while retaining visible spaces and styles", async () => {
-  const model = await startObservation({ cols: 40, rows: 4 });
+  const { model, write, resizePane } = await startObservation({ cols: 40, rows: 4 });
 
-  try {
-    await model.write(
-      Buffer.from(
-        "\x1b[?1049h" +
-          Array.from(
-            { length: 4 },
-            (_, y) => `\x1b[${y + 1};1H${"original".padEnd(20, ".")}OLD_TAIL_${y}`,
-          ).join(""),
-      ),
-    );
+  await write(
+    Buffer.from(
+      "\x1b[?1049h" +
+        Array.from(
+          { length: 4 },
+          (_, y) => `\x1b[${y + 1};1H${"original".padEnd(20, ".")}OLD_TAIL_${y}`,
+        ).join(""),
+    ),
+  );
 
-    await model.resizePane(12, 4);
+  await resizePane(12, 4);
 
-    await model.write(
-      Buffer.from(
-        "\x1b[1;1H\x1b[31m中文A  \x1b[0m\x1b[K" +
-          "\x1b[2;1HROW2  \x1b[K\x1b[3;1Hthird\x1b[K\x1b[4;1Hlast\x1b[K",
-      ),
-    );
+  await write(
+    Buffer.from(
+      "\x1b[1;1H\x1b[31m中文A  \x1b[0m\x1b[K" +
+        "\x1b[2;1HROW2  \x1b[K\x1b[3;1Hthird\x1b[K\x1b[4;1Hlast\x1b[K",
+    ),
+  );
 
-    const observed = await model.observe({ attrs: true });
+  const observed = await model.observe({ attrs: true });
 
-    expect(observed.screen.map((line) => line.text)).toEqual([
-      "中文A  ",
-      "ROW2  ",
-      "third",
-      "last",
-    ]);
+  expect(observed.screen.map((line) => line.text)).toEqual(["中文A  ", "ROW2  ", "third", "last"]);
 
-    expect(observed.screen[0]!.attrs).toEqual([{ start: 0, end: 7, fg: { palette: 1 } }]);
+  expect(observed.screen[0]!.attrs).toEqual([{ start: 0, end: 7, fg: { palette: 1 } }]);
 
-    expect(observed.screen.flatMap((line) => line.attrs ?? []).every((run) => run.end <= 12)).toBe(
-      true,
-    );
-  } finally {
-    await model.dispose();
-  }
+  expect(observed.screen.flatMap((line) => line.attrs ?? []).every((run) => run.end <= 12)).toBe(
+    true,
+  );
 });
 
 test("window titles stay out of text without hiding repeated output or OSC titles", async () => {
@@ -126,16 +117,16 @@ test("window titles stay out of text without hiding repeated output or OSC title
 });
 
 test("retained recovery consumes a window title split across UTF-8 and escape boundaries", async () => {
-  const model = await startObservation({ cols: 80, rows: 24 });
+  const { model, write } = await startObservation({ output: "literal", cols: 80, rows: 24 });
 
   const restored = screen();
   let snapshot!: Snapshot;
   const live: TerminalEvent[] = [];
 
   try {
-    await model.write(Buffer.from("BEFORE\r\n"));
+    await write(Buffer.from("BEFORE\r\n"));
     for (const byte of Buffer.from("\x1bk窗口标题")) {
-      await model.write(Buffer.from([byte]));
+      await write(Buffer.from([byte]));
     }
 
     await model.attach(
@@ -146,7 +137,7 @@ test("retained recovery consumes a window title split across UTF-8 and escape bo
     );
 
     for (const byte of Buffer.from("\x1b\\AFTER\r\n")) {
-      await model.write(Buffer.from([byte]));
+      await write(Buffer.from([byte]));
     }
 
     await restored.write(snapshot.data);
@@ -154,30 +145,31 @@ test("retained recovery consumes a window title split across UTF-8 and escape bo
       await apply(restored, event);
     }
 
-    for (const terminal of [restored.terminal]) {
-      expect(terminal.buffer.active.getLine(0)?.translateToString(true)).toBe("BEFORE");
-      expect(terminal.buffer.active.getLine(1)?.translateToString(true)).toBe("AFTER");
-    }
+    const lines = restored.terminal.buffer.active;
+
+    expect(lines.getLine(0)?.translateToString(true)).toBe("BEFORE");
+    expect(lines.getLine(1)?.translateToString(true)).toBe("AFTER");
   } finally {
-    await model.dispose();
     restored.terminal.dispose();
   }
 });
 
 test("snapshots replay the latest window title to a new display", async () => {
-  const model = await startObservation({ cols: 80, rows: 24 });
+  const { model, write } = await startObservation({ cols: 80, rows: 24 });
 
   const restore = async (history: "retained" | "screen") => {
     let snapshot!: Snapshot;
 
-    const detach = await model.attach(
+    const displayLifetime = new AbortController();
+
+    await model.attach(
       history,
       (value) => (snapshot = value),
       () => {},
-      new AbortController().signal,
+      displayLifetime.signal,
     );
 
-    detach();
+    displayLifetime.abort();
     const restored = screen();
     const titles: string[] = [];
 
@@ -189,35 +181,33 @@ test("snapshots replay the latest window title to a new display", async () => {
     return titles;
   };
 
-  try {
-    await model.write(Buffer.from("\x1b]2;Codex · 等待确认\x07prompt> "));
-    expect(await restore("retained")).toEqual(["Codex · 等待确认"]);
-    expect(await restore("screen")).toEqual(["Codex · 等待确认"]);
-    // An incomplete control sequence must not delay the latest title.
-    await model.write(Buffer.from("\x1b]2;Updated title\x07\x1b["));
-    expect((await restore("retained")).at(-1)).toBe("Updated title");
-    await model.write(Buffer.from("0m"));
-    expect(await restore("retained")).toEqual(["Updated title"]);
-    await model.write(Buffer.from("\x1b]2;\x07"));
-    expect(await restore("retained")).toEqual([]);
-  } finally {
-    await model.dispose();
-  }
+  await write(Buffer.from("\x1b]2;Codex · 等待确认\x07prompt> "));
+  expect(await restore("retained")).toEqual(["Codex · 等待确认"]);
+  expect(await restore("screen")).toEqual(["Codex · 等待确认"]);
+  // An incomplete control sequence must not delay the latest title.
+  await write(Buffer.from("\x1b]2;Updated title\x07\x1b["));
+  expect((await restore("retained")).at(-1)).toBe("Updated title");
+  await write(Buffer.from("0m"));
+  expect(await restore("retained")).toEqual(["Updated title"]);
+  await write(Buffer.from("\x1b]2;\x07"));
+  expect(await restore("retained")).toEqual([]);
 });
 
 test("recovery respects the ACK window before ready, live output, resize and end", () => {
   const sent: (Buffer | TerminalFrame)[] = [];
   let closed = false;
 
-  const attachment = new Attachment(
-    "window",
-    (piece) => {
+  const attachment: Attachment = new Attachment("window", {
+    send: (piece) => {
       sent.push(piece);
 
       return true;
     },
-    () => (closed = true),
-  );
+    onClose: () => {
+      closed = true;
+    },
+    requestRedraw: () => assert.fail("Unexpected redraw"),
+  });
 
   const data = Buffer.alloc(terminalOutstandingBytes * 2 + 7, 65);
   const byteCount = () => outputCredit(sent);
@@ -269,15 +259,15 @@ test("recovery respects the ACK window before ready, live output, resize and end
 test("small output and resize frames share the consumption window without losing order", () => {
   const sent: (Buffer | TerminalFrame)[] = [];
 
-  const attachment = new Attachment(
-    "small",
-    (piece) => {
+  const attachment: Attachment = new Attachment("small", {
+    send: (piece) => {
       sent.push(piece);
 
       return true;
     },
-    () => {},
-  );
+    onClose: () => {},
+    requestRedraw: () => assert.fail("Unexpected redraw"),
+  });
 
   attachment.start(
     {
@@ -428,146 +418,342 @@ test.each(["", "0", "2147483647"])("REP preserves pending wrap: %s", async (coun
   }
 });
 
+test("an overloaded display finishes its snapshot before taking the next and keeps subsequent output", (): void => {
+  const sent: (Buffer | TerminalFrame)[] = [];
+  let requests: number = 0;
+
+  const initial: Snapshot = {
+    data: Buffer.alloc(terminalOutstandingBytes * 2, "a"),
+    cols: 80,
+    rows: 24,
+    historyLimited: false,
+    historySize: 0,
+    synchronizedOutput: false,
+    inputSeq: 0,
+  };
+
+  const attachment: Attachment = new Attachment("slow", {
+    send: (piece) => {
+      sent.push(piece);
+
+      return true;
+    },
+    onClose: () => {},
+    requestRedraw: () => {
+      requests++;
+    },
+  });
+
+  attachment.start(initial, 100);
+  const overloaded: Buffer = Buffer.alloc(limits.terminalDisplayBytes + 1, "b");
+
+  attachment.output({ type: "output", data: overloaded });
+  attachment.output({ type: "output", data: Buffer.from("before capture") });
+  expect(requests).toBe(0);
+  const initialWindows: number = Math.ceil(initial.data.length / terminalOutstandingBytes);
+
+  for (let window = 0; window < initialWindows; window++) {
+    attachment.acknowledge(outputCredit(sent));
+  }
+
+  expect(sent.at(-1)).toEqual({ type: "ready" });
+  expect(requests).toBe(0);
+  attachment.acknowledge(outputCredit(sent));
+  expect(requests).toBe(1);
+  const publish = attachment.queueRedraw(100);
+
+  attachment.output({ type: "output", data: Buffer.from(" after capture") });
+  publish({ ...initial, historyLimited: true, data: Buffer.from("snapshot") });
+  attachment.end(0);
+
+  expect(Buffer.concat(sent.filter(Buffer.isBuffer))).toEqual(
+    Buffer.concat([initial.data, Buffer.from("snapshot after capture")]),
+  );
+
+  expect(sent.filter((piece) => !Buffer.isBuffer(piece))).toMatchObject([
+    { type: "restore.begin", historyLimited: false },
+    { type: "ready" },
+    { type: "restore.begin", historyLimited: true },
+    { type: "ready" },
+    { type: "ended" },
+  ]);
+});
+
+test("reverse index preserves wraps only between rows that move together", async (): Promise<void> => {
+  const { model, write } = await startObservation({ cols: 4, rows: 5 });
+
+  await write("web/src/main.tsx:42\x1b[2;4r\x1b[2;1H\x1bM");
+
+  expect((await model.observe({})).screen).toEqual([
+    { text: "web/", wrapped: false },
+    { text: "", wrapped: false },
+    { text: "src/", wrapped: false },
+    { text: "main", wrapped: true },
+    { text: ":42", wrapped: false },
+  ]);
+});
+
+const filePathAtMargin: string = "src/app.ts";
+
 test.each([
-  { name: "ASCII", prefix: "A" },
-  { name: "DEC", prefix: "\x1b(0q" },
-  { name: "wide", prefix: "界" },
-  { name: "pending wrap", prefix: "x".repeat(20) },
-])("REP after restoring $name matches continuous output", async ({ prefix }) => {
-  const model = await startObservation({ cols: 20, rows: 6 });
-  const restored = screen(20, 6, 100);
-  const continuous = screen(20, 6, 100);
-  let snapshot!: Snapshot;
+  { name: "IND", advance: "\r\x1bD", wrapped: false },
+  { name: "NEL", advance: "\x1bE", wrapped: false },
+  { name: "SU", advance: "\x1b[S", wrapped: false },
+  { name: "an automatic wrap", advance: filePathAtMargin, wrapped: true },
+])(
+  "reconnection preserves the file path's line boundary after scrolling with $name",
+  async ({ advance, wrapped }: { advance: string; wrapped: boolean }): Promise<void> => {
+    const expected: ScreenLine[] = [
+      { text: "", wrapped: false },
+      { text: "", wrapped: false },
+      { text: filePathAtMargin, wrapped: false },
+      { text: "x", wrapped },
+      { text: "Z", wrapped: false },
+    ];
+
+    const cols: number = filePathAtMargin.length;
+    const rows: number = expected.length;
+    const bottomRow: number = rows - 1;
+    const moveToBottom: string = `\x1b[${bottomRow};1H`;
+    const region: string = `\x1b[1;${bottomRow}r`;
+    const { model, write } = await startObservation({ cols, rows });
+    const restored: ReturnType<typeof screen> = screen(cols, rows);
+    let snapshot: Snapshot | undefined;
+
+    try {
+      await write(`${moveToBottom}${filePathAtMargin}Z${region}${moveToBottom}${advance}x`);
+
+      await model.attach(
+        "retained",
+        (value: Snapshot): void => {
+          snapshot = value;
+        },
+        (): void => {},
+        new AbortController().signal,
+      );
+
+      assert.isDefined(snapshot);
+      await restored.write(snapshot.data);
+
+      const displayed: ScreenLine[] = restored.text().map(
+        (line: ScreenLine): ScreenLine => ({
+          text: line.text.trimEnd(),
+          wrapped: line.wrapped,
+        }),
+      );
+
+      expect.soft(displayed).toEqual(expected);
+      expect((await model.observe({})).screen).toEqual(expected);
+    } finally {
+      restored.terminal.dispose();
+    }
+  },
+);
+
+test("a rejected or combining glyph cannot transfer the current style to the preceding cell", async () => {
+  const { model, write } = await startObservation({ cols: 12, rows: 4 });
+
+  await write("\x1b[8mA\x1b[0m\u0301");
+  const hidden = await model.observe({ attrs: true });
+
+  expect(hidden.screen[0]).toEqual({
+    text: "A\u0301",
+    wrapped: false,
+    attrs: [{ start: 0, end: 1, invisible: true }],
+  });
+
+  await write("\r\n\x1b[?7l98765432101\x1b[8m界");
+  const visible = await model.observe({ attrs: true });
+
+  expect(visible.screen[1]).toEqual({ text: "98765432101", wrapped: false, attrs: [] });
+});
+
+test.each([
+  {
+    name: "a line feed separating a prompt from a rewritten progress message",
+    output: "downloading\r\x1b[Acompleted!\r\n> ",
+    resizedCols: 20,
+    continuation: "ls",
+    expectedLines: ["completed!", "> ls"],
+    expectedReport: "\x1b[2;5R",
+  },
+  {
+    name: "an index preserving the original continuation below a rewritten message",
+    output: "downloading\r\x1b[Acompleted!\r\x1bD> ",
+    resizedCols: 20,
+    continuation: "ls",
+    expectedLines: ["completed!> ls"],
+    expectedReport: "\x1b[1;15R",
+  },
+  {
+    name: "a wide glyph clipped by a narrower alternate screen",
+    output: "\x1b[?1049h12345界",
+    resizedCols: 6,
+    continuation: "!",
+    expectedLines: ["12345 ", "!"],
+    expectedReport: "\x1b[2;2R",
+  },
+  {
+    name: "a taller alternate screen pulling history into the saved normal screen",
+    output: "a\r\nb\r\nc\r\nd\r\ne\r\nf\r\nnano\x1b[?1049hAPP",
+    resizedCols: 20,
+    resizedRows: 7,
+    continuation: "\x1b[?1049l!",
+    expectedLines: ["a", "b", "c", "d", "e", "f", "nano!"],
+    expectedReport: "\x1b[7;6R",
+  },
+])("reconnection after $name preserves the next write", async (sample) => {
+  const rows = 5;
+  const resizedRows = sample.resizedRows ?? rows;
+  const { model, write, resizePane, received } = await startObservation({ cols: 10, rows });
+  const restored = screen(sample.resizedCols, resizedRows);
   const live: TerminalEvent[] = [];
+  let painted: Promise<void> | undefined;
 
   try {
-    await model.write(Buffer.from("\x1b[31mold\r\n".repeat(8) + "\x1b[0m" + prefix));
+    await write(sample.output);
+    await resizePane(sample.resizedCols, resizedRows);
+    const resized = await model.observe({ tail: resizedRows });
+
+    expect(resized.tail?.lines).toEqual([]);
+
+    await model.attach(
+      "retained",
+      ({ data }) => {
+        painted = restored.write(data);
+      },
+      (event) => live.push(event),
+      new AbortController().signal,
+    );
+
+    await painted;
+    await write(sample.continuation + "\x1b[6n");
+
+    for (const event of live) {
+      await apply(restored, event);
+    }
+
+    const cli = await model.observe({});
+    const active = restored.terminal.buffer.active;
+
+    expect(cli.screen.slice(0, sample.expectedLines.length).map((line) => line.text)).toEqual(
+      sample.expectedLines,
+    );
+
+    expect(
+      sample.expectedLines.map((_, row) =>
+        active.getLine(active.baseY + row)?.translateToString(true),
+      ),
+    ).toEqual(sample.expectedLines);
+
+    await expect.poll(received).toBe(sample.expectedReport);
+  } finally {
+    restored.terminal.dispose();
+  }
+});
+
+test.each([
+  {
+    name: "a prompt wrapping into history",
+    lines: ["FGHIJK123", "", "", ""],
+    row: 1,
+    column: 10,
+    temporary: { cols: 6, rows: 4 },
+  },
+  {
+    name: "a prompt on the bottom row",
+    lines: ["", "", "", "FGHIJK123"],
+    row: 4,
+    column: 10,
+    temporary: { cols: 6, rows: 4 },
+  },
+  {
+    name: "a cursor beyond the end of the prompt",
+    lines: ["", "", "", "FGHI"],
+    row: 4,
+    column: 10,
+    temporary: { cols: 6, rows: 4 },
+  },
+  {
+    name: "content below the cursor",
+    lines: ["one", "two", "three", "four", "five", "six"],
+    row: 1,
+    column: 5,
+    temporary: { cols: 12, rows: 3 },
+  },
+])(
+  "an alternate screen resize round trip preserves $name",
+  async ({ lines, row, column, temporary }): Promise<void> => {
+    const cols = 12;
+    const rows = lines.length;
+
+    // ConPTY can add a repaint between resizes, before the next sample reaches tmux.
+    const { model, control, write, resizePane, received } = await startObservation({
+      output: "literal",
+      cols,
+      rows,
+    });
+
+    await write(lines.join("\r\n") + `\x1b[${row};${column}H\x1b[6n\x1b[?1049h\x1b[HAPP`);
+    await resizePane(temporary.cols, temporary.rows);
+    await write("\x1b[H\x1b[2KAPP");
+
+    const alternate = await model.observe({ tail: rows });
+
+    expect(alternate.screen[0]?.text).toBe("APP");
+
+    await resizePane(cols, rows);
+    await write("\x1b[?1049l\x1b[6n");
+
+    expect(await control.command("capture-pane -p")).toEqual(lines);
+
+    await write("Z\x1b[6n");
+
+    const normal = await model.observe({});
+    const position = `\x1b[${row};${column}R`;
+
+    expect(normal.screen[row - 1]?.text).toBe(lines[row - 1]!.padEnd(column - 1) + "Z");
+    expect(normal.cursor).toMatchObject({ x: column, y: row - 1 });
+    await expect.poll(received).toBe(position + position + `\x1b[${row};${column + 1}R`);
+  },
+);
+
+test("alternate screen edits preserve the normal screen's continuation from history", async (): Promise<void> => {
+  const cols = 6;
+  const rows = 4;
+  const { model, control, write, resizePane } = await startObservation({ cols, rows });
+  const restored = screen(cols, rows);
+  let snapshot: Snapshot | undefined;
+
+  try {
+    await write("FGHIJK123\r\none\r\ntwo\r\nfoo");
+    await write("\x1b[?1049h\x1b[H\x1b[2K1\r\n2\r\n3\r\n4\r\n5");
+
+    const displayLifetime = new AbortController();
 
     await model.attach(
       "retained",
       (value) => (snapshot = value),
-      (event) => live.push(event),
-      new AbortController().signal,
-    );
-
-    expect(snapshot.data.toString()).toContain("old");
-    await restored.write(snapshot.data);
-    await continuous.write("\x1b[31mold\r\n".repeat(8) + "\x1b[0m" + prefix);
-    for (const suffix of ["\x1b[2147483647b", "Z\r\nAFTER"]) {
-      await continuous.write(suffix);
-      await model.write(Buffer.from(suffix));
-      for (const event of live.splice(0)) {
-        await apply(restored, event);
-      }
-
-      expect(restored.text()).toEqual(continuous.text());
-      const actual = restored.terminal.buffer.active;
-      const expected = continuous.terminal.buffer.active;
-
-      expect([actual.cursorX, actual.cursorY, actual.baseY, actual.length]).toEqual([
-        expected.cursorX,
-        expected.cursorY,
-        expected.baseY,
-        expected.length,
-      ]);
-
-      for (let row = 0; row < expected.length; row++) {
-        expect(actual.getLine(row)?.isWrapped).toBe(expected.getLine(row)?.isWrapped);
-      }
-
-      expect(restored.terminal.modes).toEqual(continuous.terminal.modes);
-    }
-  } finally {
-    await model.dispose();
-    restored.terminal.dispose();
-    continuous.terminal.dispose();
-  }
-});
-
-test("only display backlogs carry the slow display retry reason", () => {
-  for (const blockedSend of [false, true]) {
-    const frames: TerminalFrame[] = [];
-
-    const attachment = new Attachment(
-      "slow",
-      (piece) => {
-        if (!Buffer.isBuffer(piece)) {
-          frames.push(piece);
-        }
-
-        return !blockedSend;
-      },
       () => {},
+      displayLifetime.signal,
     );
 
-    attachment.start(
-      {
-        data: Buffer.alloc(0),
-        cols: 80,
-        rows: 24,
-        historyLimited: false,
-        historySize: 0,
-        synchronizedOutput: false,
-        inputSeq: 0,
-      },
-      0,
-    );
+    displayLifetime.abort();
+    assert.isDefined(snapshot);
+    await restored.write(snapshot.data);
 
-    attachment.output({
-      type: "output",
-      data: Buffer.alloc(blockedSend ? 1 : limits.terminalDisplayBytes + 1, 120),
-    });
+    const normal = restored.terminal.buffer.normal;
 
-    expect(frames.at(-1)).toMatchObject({
-      type: "error",
-      code: "limit_exceeded",
-      details: { reason: "slow_display" },
-    });
+    expect(normal.getLine(normal.baseY)?.isWrapped).toBe(true);
 
-    attachment.close();
-  }
-});
+    await write("\x1b[?1049l");
+    expect((await control.command("capture-pane -p -J -S -"))[0]).toBe("FGHIJK123");
 
-test.each([
-  { query: "", name: "without a cursor query" },
-  { query: "\x1b[6n", name: "after reporting the last column" },
-])("pending wrap survives a reconnect $name", async ({ query }) => {
-  const terminal = await startObservation({ cols: 10, rows: 4 });
-  const display = screen(10, 4);
-  const live: TerminalEvent[] = [];
-  let snapshot!: Snapshot;
+    await resizePane(12, rows);
+    const widened = await model.observe({});
 
-  try {
-    await terminal.write("\x1b[?7l\x1b[2;3H\x1b7\x1b[?7h\x1b[3;1HTEST\x1b8!0123456789" + query);
-
-    await terminal.attach(
-      "retained",
-      (value) => {
-        snapshot = value;
-      },
-      (event) => live.push(event),
-      new AbortController().signal,
-    );
-
-    await display.write(snapshot.data);
-    expect(display.terminal.buffer.active.cursorX).toBe(10);
-
-    await terminal.write("\x1b[?7hB\x1b[6n");
-    for (const event of live) {
-      await apply(display, event);
-    }
-
-    expect(display.text()[2]?.text.trim()).toBe("BEST");
-
-    expect(await terminal.observe({})).toMatchObject({
-      cursor: { x: 1, y: 2 },
-      screen: [{}, {}, { text: "BEST" }, {}],
-    });
-
-    const before = query ? "\x1b[2;10R" : "";
-
-    await expect.poll(terminal.received).toBe(before + "\x1b[3;2R");
+    expect(widened.screen.map((line) => line.text)).toEqual(["FGHIJK123", "one", "two", "foo"]);
   } finally {
-    display.terminal.dispose();
+    restored.terminal.dispose();
   }
 });

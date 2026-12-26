@@ -1,0 +1,189 @@
+[
+  {
+    "program": "zsh 5.9 widens after cat without a final newline",
+    "cols": 44,
+    "rows": 12,
+    "steps": [
+      {
+        "output": "\u001b[1m\u001b[7m#\u001b[27m\u001b[1m\u001b[0m                                           \r \r\r\u001b[0m\u001b[27m\u001b[24m\u001b[J$ \u001b[K\u001b[?2004h"
+      },
+      {
+        "input": "cat status.json\r",
+        "output": "c\bcat status.json\u001b[?2004l\r\r\n{\"build\":\"complete\"}\u001b[1m\u001b[7m#\u001b[27m\u001b[1m\u001b[0m                                           \r \r\r\u001b[0m\u001b[27m\u001b[24m\u001b[J$ \u001b[K\u001b[?2004h"
+      },
+      {
+        "cols": 100,
+        "output": "\r\r\u001b[0m\u001b[27m\u001b[24m\u001b[J$ ",
+        "contains": "{\"build\":\"complete\"}"
+      }
+    ]
+  },
+  {
+    "program": "Bash 5.2 rewrites a full command before head prints x",
+    "cols": 42,
+    "rows": 8,
+    "steps": [
+      {
+        "output": "\u001b[?2004h$ "
+      },
+      {
+        "input": "head src/workbench/components/src/app.tsx",
+        "output": "head src/workbench/components/src/app.tsx"
+      },
+      {
+        "input": "\u0001\u000b",
+        "output": "\u001bM\u001b[C\u001b[K\r\n\r\u001b[K\u001bM\u001b[C\u001b[C"
+      },
+      {
+        "input": "head src/workbench/components/src/app.ts",
+        "output": "head src/workbench/components/src/app.ts \r"
+      },
+      {
+        "input": "\r",
+        "output": "\u001bM\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[Ks\r\n\u001b[?2004l\rx\r\n\u001b[?2004h$ ",
+        "link": {
+          "row": 1,
+          "path": "src/workbench/components/src/app.ts"
+        }
+      }
+    ]
+  },
+  {
+    "program": "less 590 scrolls a long path back down the alternate screen",
+    "cols": 40,
+    "rows": 8,
+    "steps": [
+      {
+        "output": "\u001b[?1049h\u001b[?1h\u001b=\rfirst\r\nsecond\r\nthird\r\nfourth\r\nsrc/components/workspaces/workspace-swit \bcher/fixtures/localization/translations/ \bextensions/settings/preferences.ts\r\n\u001b[7mreport\u001b[27m\u001b[K"
+      },
+      {
+        "input": "4j",
+        "output": "\r\u001b[K:\u001b[K4\b4\r\u001b[Ksection\r\nsection\r\nsection\r\nsection\r\n:\u001b[K"
+      },
+      {
+        "input": "k",
+        "output": "\r\u001b[K\u001b[H\u001bMfourth\r\n\u001b[8;1H\r\u001b[K:\u001b[K",
+        "link": {
+          "row": 2,
+          "path": "src/components/workspaces/workspace-switcher/fixtures/localization/translations/extensions/settings/preferences.ts"
+        }
+      },
+      {
+        "input": "k",
+        "output": "\r\u001b[K\u001b[H\u001bMthird\r\n\u001b[8;1H\r\u001b[K:\u001b[K"
+      },
+      {
+        "input": "q",
+        "output": "\r\u001b[K\u001b[?1l\u001b>\u001b[?1049l"
+      }
+    ]
+  },
+  {
+    "program": "Bash 5.2 widens twice across a Chinese filename",
+    "cols": 40,
+    "rows": 10,
+    "steps": [
+      {
+        "output": "\u001b[?2004h$ "
+      },
+      {
+        "input": "cat report.txt\r",
+        "output": "cat report.txt\r\n\u001b[?2004l\rsrc/components/workspaces/workspace-switcher/fixtures/localization/translations/中文.ts\r\n\u001b[?2004h$ "
+      },
+      {
+        "cols": 81,
+        "output": "\r\u001b[K\r$ "
+      },
+      {
+        "cols": 110,
+        "output": "\r\u001b[K\r$ ",
+        "contains": "src/components/workspaces/workspace-switcher/fixtures/localization/translations/中文.ts"
+      }
+    ]
+  },
+  {
+    "program": "Bash 5.2 edits emoji after a colored GNU ls 9.4 listing",
+    "cols": 40,
+    "rows": 10,
+    "steps": [
+      {
+        "output": "\u001b[?2004h$ "
+      },
+      {
+        "input": "ls --color -1d src/*.md src/*.ts\r",
+        "output": "ls --color -1d src/*.md src/*.ts\r\n\u001b[?2004l\r\u001b[0m\u001b[01;34msrc/"
+      },
+      {
+        "output": "README.md\u001b[0m\r\n\u001b[01;32msrc/app.ts\u001b[0m\r\n\u001b[01;34msrc/⚙️.md\u001b[0m\r\n\u001b[01;34msrc/文档.md\u001b[0m\r\n\u001b[01;32msrc/🇨🇳.ts\u001b[0m\r\n\u001b[01;34msrc/👩‍💻.md\u001b[0m\r\n\u001b[?2004h$ "
+      },
+      {
+        "input": "echo 🇨🇳",
+        "output": "echo 🇨🇳"
+      },
+      {
+        "input": " ⚙️ 👩‍💻",
+        "output": " ⚙️ 👩‍💻"
+      },
+      {
+        "input": "\r",
+        "output": "\r\n\u001b[?2004l\r🇨🇳 ⚙️ 👩‍💻\r\n\u001b[?2004h$ "
+      }
+    ]
+  },
+  {
+    "program": "tput reset (ncurses 6.4) clears earlier output from Bash 5.2",
+    "cols": 40,
+    "rows": 6,
+    "steps": [
+      {
+        "output": "\u001b[?2004h$ "
+      },
+      {
+        "input": "seq 1 12\r",
+        "output": "seq 1 12\r\n\u001b[?2004l\r1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\n9\r\n10\r\n11\r\n12\r\n\u001b[?2004h$ "
+      },
+      {
+        "input": "tput reset\r",
+        "output": "tput reset\r\n\u001b[?2004l\r\u001bc\u001b[?1000l\u001b[?25h\u001b[?2004h$ "
+      },
+      {
+        "input": "ls --color -1d src/a*\r",
+        "output": "ls --color -1d src/a*\r\n\u001b[?2004l\r\u001b[0m\u001b[01;32msrc/app.ts\u001b[0m\r\nsrc/app.tsx\r\n\u001b[?2004h$ "
+      }
+    ]
+  },
+  {
+    "program": "cat erases input across a wrap after tput reset",
+    "cols": 40,
+    "rows": 10,
+    "steps": [
+      {
+        "output": "\u001b[?2004h$ "
+      },
+      {
+        "input": "tput reset\r",
+        "output": "tput reset\r\n\u001b[?2004l\r\u001bc\u001b[?1000l\u001b[?25h\u001b[?2004h$ "
+      },
+      {
+        "input": "cat\r",
+        "output": "cat\r\n\u001b[?2004l\r"
+      },
+      {
+        "input": "some long text on more than one line, to see how editing works",
+        "output": "some long text on more than one line, to see how editing works"
+      },
+      {
+        "input": "\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f",
+        "output": "\b \b\b \b\b \b\b \b\b \b\b \b\b \b\b \b\b \b\b \b\b \b\b \b\b \b\b \b\b \b\b \b\b \b\b \b\b \b\b \b\b \b\b \b\b \b\b \b\b \b\b \b\b \b\b \b\b \b\b \b"
+      },
+      {
+        "input": "\r",
+        "output": "\r\nsome long text on more than one \r\n"
+      },
+      {
+        "input": "\u0003",
+        "output": "^C\r\n\u001b[?2004h$ "
+      }
+    ]
+  }
+]

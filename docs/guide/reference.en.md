@@ -233,17 +233,18 @@ By default, a source is the TCP peer address, so requests through one reverse-pr
 
 ### Terminal
 
-| Item                                             | Value                                         | Configuration               |
-| ------------------------------------------------ | --------------------------------------------- | --------------------------- |
-| Terminal sessions per device                     | 32                                            | `terminalSessionsPerDevice` |
-| Web/short-command single paste and queued input  | 256 KiB                                       | `terminalInputBytes`        |
-| Web live backlog or unconsumed CLI attach output | 4 MiB per connection                          | Fixed                       |
-| New-session scrollback lines                     | Default 5,000; range 0 to 50,000              | Web "Terminal settings"     |
-| Web restore                                      | 16 MiB transferred, 32 MiB decompressed       | Fixed                       |
-| Current program records per terminal             | 256                                           | Fixed                       |
-| State-wait appearance history                    | Latest 256 appearances in each recorder epoch | Fixed                       |
-| Runtime directory path                           | 76 bytes (UTF-8)                              | Fixed                       |
-| Program notice title / body                      | 192 / 2048 UTF-8 bytes                        | Fixed                       |
+| Item                                            | Value                                         | Configuration               |
+| ----------------------------------------------- | --------------------------------------------- | --------------------------- |
+| Terminal sessions per device                    | 32                                            | `terminalSessionsPerDevice` |
+| Web/short-command single paste and queued input | 256 KiB                                       | `terminalInputBytes`        |
+| Web live backlog                                | 512 KiB per connection                        | Fixed                       |
+| Unconsumed CLI attach output                    | 4 MiB per connection                          | Fixed                       |
+| New-session scrollback lines                    | Default 5,000; range 0 to 50,000              | Web "Terminal settings"     |
+| Web restore                                     | 16 MiB transferred, 64 MiB decompressed       | Fixed                       |
+| Current program records per terminal            | 256                                           | Fixed                       |
+| State-wait appearance history                   | Latest 256 appearances in each recorder epoch | Fixed                       |
+| Runtime directory path                          | 76 bytes (UTF-8)                              | Fixed                       |
+| Program notice title / body                     | 192 / 2048 UTF-8 bytes                        | Fixed                       |
 
 ### Files
 

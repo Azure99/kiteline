@@ -1,4 +1,3 @@
-import { terminalSlowDisplayReason } from "@kiteline/shared/protocol/ipc";
 import { ApiError } from "@kiteline/shared/protocol/client";
 import { deviceDisplayState } from "../devices/device-display-state";
 import type { BrowserConnection, BrowserConnectionSnapshot } from "../lib/browser-connection";
@@ -16,39 +15,23 @@ export function isConnectionInterruption(state: DisplayState): boolean {
   return state.error instanceof ApiError && state.error.code === "offline";
 }
 
-export function automaticHistory(state: DisplayState): "retained" | "screen" | undefined {
+function isRetryableFailure(state: DisplayState): boolean {
   if (isConnectionInterruption(state)) {
-    return "retained";
+    return true;
   }
 
   if (state.status !== "error" || !(state.error instanceof ApiError)) {
-    return;
+    return false;
   }
 
-  if (state.error.code === "recording_unavailable") {
-    return "retained";
-  }
-
-  if (state.error.code !== "limit_exceeded") {
-    return;
-  }
-
-  const details = state.error.details;
-
-  if (!details || typeof details !== "object") {
-    return;
-  }
-
-  if ("reason" in details && details.reason === terminalSlowDisplayReason) {
-    return "screen";
-  }
+  return state.error.code === "recording_unavailable";
 }
 
 interface TerminalReconnectionOptions {
   deviceId: string;
   state(): DisplayState;
   visible(): boolean;
-  restore(history: "retained" | "screen"): void;
+  restore(history: "retained"): void;
   disconnect(): void;
 }
 
@@ -131,9 +114,7 @@ export class TerminalReconnection {
       return;
     }
 
-    const history = this.reopening ? "retained" : automaticHistory(state);
-
-    if (!history) {
+    if (!this.reopening && !isRetryableFailure(state)) {
       return;
     }
 
@@ -141,7 +122,7 @@ export class TerminalReconnection {
     // available even if the connection drops before the next heartbeat.
     this.eligible = this.reopening;
     this.reopening = false;
-    this.options.restore(history);
+    this.options.restore("retained");
   }
 
   dispose(): void {

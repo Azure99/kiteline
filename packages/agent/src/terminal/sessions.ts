@@ -167,6 +167,11 @@ interface SessionTarget {
   sessionId: string;
 }
 
+interface RegisteredCreation {
+  item: Managed;
+  terminal: CreateTerminal;
+}
+
 interface CreateSession {
   workspaceId: string;
   name?: string;
@@ -604,12 +609,13 @@ export class Sessions {
 
     // Pin before the first asynchronous check. An unlinked directory's number
     // can be reused as soon as its last handle closes.
-    const flags =
+    const flags: number =
       process.platform === "win32"
         ? constants.O_RDONLY
         : constants.O_RDONLY | constants.O_DIRECTORY;
-    const workspace = openSync(this.metadata.workspace(options.workspaceId).path, flags);
-    let registered;
+
+    const workspace: number = openSync(this.metadata.workspace(options.workspaceId).path, flags);
+    let registered: RegisteredCreation;
 
     try {
       await access(this.config.shell, constants.X_OK);
@@ -621,9 +627,7 @@ export class Sessions {
 
     const { item, terminal } = registered;
 
-    item.workspace = workspace;
-
-    const operation = this.track(this.startCreation(item, terminal));
+    const operation = this.track(this.startCreation(item, terminal, workspace));
 
     item.creation = operation;
 
@@ -656,7 +660,7 @@ export class Sessions {
   private registerCreation(
     { workspaceId, name, shortcutId, command }: CreateSession,
     signal: AbortSignal,
-  ): Promise<{ item: Managed; terminal: CreateTerminal }> {
+  ): Promise<RegisteredCreation> {
     return this.metadata.withSessionRegistration((metadata) => {
       signal.throwIfAborted();
       if (this.closing) {
@@ -757,13 +761,19 @@ export class Sessions {
     });
   }
 
-  private async startCreation(item: Managed, options: CreateTerminal): Promise<Session> {
+  private async startCreation(
+    item: Managed,
+    options: CreateTerminal,
+    workspace: number,
+  ): Promise<Session> {
+    item.workspace = workspace;
+
     try {
       this.events.changed(item.session);
       if (process.platform === "win32") {
-        item.server = await startTerminalServer(options, limits.interactionTimeout, item.workspace);
+        item.server = await startTerminalServer(options, limits.interactionTimeout, workspace);
       } else {
-        await writePendingTerminalConfig(options, item.workspace);
+        await writePendingTerminalConfig(options, workspace);
       }
 
       if (this.closing) {
@@ -824,12 +834,12 @@ export class Sessions {
     );
   }
 
-  private markRunning(item: Managed) {
+  private markRunning(item: Managed): void {
     this.releaseWorkspace(item);
     item.session.state = "running";
   }
 
-  private releaseWorkspace(item: Managed) {
+  private releaseWorkspace(item: Managed): void {
     if (item.workspace !== undefined) {
       closeSync(item.workspace);
       item.workspace = undefined;
@@ -1031,7 +1041,10 @@ export class Sessions {
     await this.openRecording(item, facts);
   }
 
-  private async openRecording(item: Managed, facts: Extract<TerminalFacts, { kind: "pane" }>) {
+  private async openRecording(
+    item: Managed,
+    facts: Extract<TerminalFacts, { kind: "pane" }>,
+  ): Promise<void> {
     await this.recorder.request(
       {
         type: "recover",

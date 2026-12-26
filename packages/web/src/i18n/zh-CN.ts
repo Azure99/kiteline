@@ -484,6 +484,7 @@ export const zhCN = {
     returnAttach: "返回接续 · {{name}}",
     maximized: "已放大",
     openFile: "打开文件 · 工作区根目录",
+    widthHint: "按 {{columns}} 列显示，点一下画面适配",
     openFileHint: "Ctrl/Cmd+点击打开",
     search: "搜索终端",
     searchPrevious: "上一个结果",

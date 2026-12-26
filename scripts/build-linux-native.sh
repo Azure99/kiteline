@@ -46,6 +46,7 @@ cd ..
 mkdir tmux
 tar -xf "$inputs/tmux.tar.gz" --strip-components=1 -C tmux
 cd tmux
+cp "$inputs/native/tmux/terminal-widths.csv" .
 while IFS= read -r file || [ -n "$file" ]; do
   patch --fuzz=0 -p1 -i "$inputs/native/tmux/$file"
 done < "$inputs/native/tmux/series"

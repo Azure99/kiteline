@@ -122,18 +122,20 @@ test.each([
   const viewer = new headless.Terminal({ cols, rows, allowProposedApi: true });
   let painted!: Promise<void>;
 
-  const detach = await model.attach(
+  const displayLifetime = new AbortController();
+
+  await model.attach(
     "retained",
     ({ data }) => {
       painted = new Promise<void>((resolve) => viewer.write(data, resolve));
     },
     () => {},
-    new AbortController().signal,
+    displayLifetime.signal,
   );
 
   await painted;
   expect(viewer.modes.applicationCursorKeysMode).toBe(sample.applicationCursor);
-  detach();
+  displayLifetime.abort();
   viewer.dispose();
   expect(faults).toEqual([]);
 });

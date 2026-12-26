@@ -53,6 +53,40 @@ export function tmuxPatchFiles(root) {
     .map((file) => `native/tmux/${file}`);
 }
 
+const terminalWidths = "packages/shared/src/terminal/widths.json";
+
+export function tmuxSourceFiles(root) {
+  return ["native/tmux/series", ...tmuxPatchFiles(root), terminalWidths];
+}
+
+export function writeTerminalWidths(inputs, destination) {
+  const ranges = json(join(inputs, terminalWidths));
+  const rows = [];
+  let previousEnd = -1;
+
+  // tmux uses binary search. Overlapping entries would give the browser a different result.
+  for (const { first, last, width } of ranges) {
+    if (
+      !Number.isInteger(first) ||
+      !Number.isInteger(last) ||
+      first <= previousEnd ||
+      last < first
+    ) {
+      throw new Error(`Invalid terminal width range ${first} to ${last}`);
+    }
+
+    if (last > 0x10ffff || (width !== 0 && width !== 2)) {
+      throw new Error(`Invalid terminal width ${width} for range ${first} to ${last}`);
+    }
+
+    rows.push([first, last, width].join(","));
+    previousEnd = last;
+  }
+
+  mkdirSync(destination, { recursive: true });
+  writeFileSync(join(destination, "terminal-widths.csv"), rows.join(",\n"));
+}
+
 export function nodeInput(node, target) {
   const input = node.archives[target];
 
