@@ -20,7 +20,7 @@ export function PageFooter({
   onNext: () => void;
 }) {
   return (
-    <div className="flex min-h-10 shrink-0 items-center gap-1 border-t border-border px-3 text-xs text-muted-foreground">
+    <div className="hide-on-keyboard flex min-h-10 shrink-0 items-center gap-1 border-t border-border px-3 text-xs text-muted-foreground">
       <span className="mr-auto">{summary}</span>
       <IconButton label={previousLabel} disabled={previousDisabled} onClick={onPrevious}>
         <ChevronLeft />

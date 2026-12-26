@@ -118,6 +118,13 @@ export function scrollClippedScreen(terminal: Terminal, x: number, y: number) {
   return container.scrollTop !== top || (y === 0 && container.scrollLeft !== left);
 }
 
+export function isAtClippedBottom(container: HTMLElement): boolean {
+  // scrollTop can be fractional while both heights are rounded to whole pixels.
+  const roundingTolerance = 1;
+
+  return container.scrollTop + container.clientHeight >= container.scrollHeight - roundingTolerance;
+}
+
 export function listenTerminalScroll(
   terminal: Terminal,
   scroll: (x: number, y: number) => boolean,

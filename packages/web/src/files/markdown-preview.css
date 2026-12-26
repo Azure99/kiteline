@@ -54,6 +54,10 @@
   padding: 0.35em 0.7em;
   border: 1px solid var(--border);
 }
+/* Leave room for three full-width characters and padding in tables with many columns. */
+.markdown-preview table:has(th:nth-child(4)) :is(th, td) {
+  min-width: 5em;
+}
 .markdown-preview img {
   max-width: 100%;
   height: auto;

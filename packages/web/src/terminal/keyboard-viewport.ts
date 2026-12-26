@@ -1,7 +1,7 @@
 import type { Terminal } from "@xterm/xterm";
-import { listenTerminalScroll, scrollClippedScreen } from "./clipped-screen";
+import { isAtClippedBottom, listenTerminalScroll, scrollClippedScreen } from "./clipped-screen";
 
-// The xterm grid stays intact; only the visible slice moves while the keyboard is open.
+// Keep the xterm grid intact when the pane is shorter than the terminal.
 export class KeyboardViewport {
   private container: HTMLElement;
   private frame = 0;
@@ -12,7 +12,7 @@ export class KeyboardViewport {
   private stopScroll: () => void;
   constructor(
     private terminal: Terminal,
-    private onReading: () => void,
+    private reportReading: () => void,
   ) {
     this.container = terminal.element!.parentElement!;
 
@@ -32,14 +32,10 @@ export class KeyboardViewport {
           this.startReading();
         }
       }),
-      terminal.buffer.onBufferChange(() => {
-        this.reading = false;
-        this.shortHistory = undefined;
-        this.schedule();
-      }),
+      terminal.buffer.onBufferChange(this.followCursor),
     ];
 
-    this.stopScroll = listenTerminalScroll(terminal, (x, y) => this.scroll(x, y));
+    this.stopScroll = listenTerminalScroll(terminal, this.scroll);
   }
 
   update(active: boolean) {
@@ -68,10 +64,30 @@ export class KeyboardViewport {
       return;
     }
 
+    this.followCursor();
+  }
+
+  followWheel(event: WheelEvent) {
+    if (!this.reading || !this.canScrollLocally()) {
+      return;
+    }
+
+    if (event.ctrlKey || event.deltaY <= 0) {
+      return;
+    }
+
+    const { viewportY, baseY } = this.terminal.buffer.active;
+
+    if (viewportY === baseY && isAtClippedBottom(this.container)) {
+      this.followCursor();
+    }
+  }
+
+  private followCursor = () => {
     this.reading = false;
     this.shortHistory = undefined;
     this.schedule();
-  }
+  };
 
   private startReading() {
     this.reading = true;
@@ -81,15 +97,19 @@ export class KeyboardViewport {
       this.shortHistory = buffer.viewportY;
     }
 
-    this.onReading();
+    this.reportReading();
   }
 
-  private scroll(x: number, y: number) {
-    if (
-      !this.active ||
-      this.terminal.buffer.active.type !== "normal" ||
-      this.terminal.modes.mouseTrackingMode !== "none"
-    ) {
+  private canScrollLocally() {
+    return (
+      this.active &&
+      this.terminal.buffer.active.type === "normal" &&
+      this.terminal.modes.mouseTrackingMode === "none"
+    );
+  }
+
+  private scroll = (x: number, y: number) => {
+    if (!this.canScrollLocally()) {
       return false;
     }
 
@@ -97,10 +117,13 @@ export class KeyboardViewport {
 
     if (moved) {
       this.startReading();
+    } else if (this.reading && y > 0) {
+      // A swipe can leave the pane at the bottom with output still paused.
+      this.reportReading();
     }
 
     return moved;
-  }
+  };
 
   private schedule = () => {
     cancelAnimationFrame(this.frame);

@@ -93,6 +93,7 @@ export function trackViewport() {
     width = nextWidth;
     scale = nextScale;
     fullscreen = nextFullscreen;
+    document.documentElement.toggleAttribute("data-keyboard-open", keyboardOpen);
     document.documentElement.style.setProperty("--app-height", `${height}px`);
     document.documentElement.style.setProperty("--app-top", `${top}px`);
 
@@ -136,6 +137,7 @@ export function trackViewport() {
     window.removeEventListener("resize", resize);
     document.removeEventListener("focusin", resize);
     document.removeEventListener("fullscreenchange", resize);
+    document.documentElement.removeAttribute("data-keyboard-open");
     keyboardOpen = false;
     keyboardRequested = false;
   };

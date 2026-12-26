@@ -3,6 +3,8 @@
 @import "tailwindcss";
 @import "./files/markdown-preview.css";
 
+@custom-variant can-hover (&:where([data-can-hover] *));
+
 @theme {
   --breakpoint-desk: 960px;
   --color-background: #fff;
@@ -390,6 +392,9 @@ body {
   background: var(--terminal);
   color: var(--terminal-foreground);
 }
+:root[data-keyboard-open] .hide-on-keyboard:not(:focus-within) {
+  display: none;
+}
 .terminal-toolbar > [data-slot="button"] {
   flex-shrink: 1;
   min-width: 28px;
@@ -555,7 +560,7 @@ body {
 .terminal-divider[data-separator="active"]::after {
   background: #5c7596;
 }
-@media (hover: hover) and (pointer: fine) {
+:root[data-can-hover] {
   .workspace-navigation-more {
     display: none;
   }
@@ -1063,56 +1068,62 @@ body {
   display: none;
   align-self: center;
 }
-@media (hover: hover) and (pointer: fine) {
-  .commit-message {
-    font-size: 12px;
-    line-height: 16px;
-  }
-  .commit-message > textarea,
-  .commit-message::after {
-    max-height: min(6lh + 8px, var(--app-height, 100dvh) * 0.2);
-    padding: 3px 8px;
-  }
-  .commit-strip button[data-slot="button"] {
-    min-height: 24px;
-    padding-block: 0;
-    font-size: 12px;
+[data-can-hover] .commit-message {
+  font-size: 12px;
+  line-height: 16px;
+}
+[data-can-hover] .commit-message > textarea,
+[data-can-hover] .commit-message::after {
+  max-height: min(6lh + 8px, var(--app-height, 100dvh) * 0.2);
+  padding: 3px 8px;
+}
+[data-can-hover] .commit-strip button[data-slot="button"] {
+  min-height: 24px;
+  padding-block: 0;
+  font-size: 12px;
+}
+@media (height > 480px), (width < 480px) and (min-height: 320px) {
+  :root:not([data-can-hover]) .commit-strip:focus-within {
+    .commit-message {
+      grid-column: 1 / -1;
+    }
+    textarea {
+      min-height: min(3lh + 20px, var(--app-height, 100dvh) * 0.4);
+    }
+    .commit-note {
+      display: block;
+    }
   }
 }
-@media not all and (hover: hover) and (pointer: fine) {
-  @media (height > 480px), (width < 480px) and (min-height: 320px) {
-    .commit-strip:focus-within {
-      .commit-message {
-        grid-column: 1 / -1;
-      }
-      textarea {
-        min-height: min(3lh + 20px, var(--app-height, 100dvh) * 0.4);
-      }
-      .commit-note {
-        display: block;
-      }
+/* A portrait phone with its keyboard open can also have a landscape viewport. */
+@media (min-width: 480px) and (max-height: 480px), (height < 320px) {
+  :root:not([data-can-hover]) .commit-strip {
+    padding-block: 0;
+    .commit-message > textarea,
+    .commit-message::after {
+      max-height: clamp(1lh + 6px, var(--app-height, 100dvh) * 0.4, 2lh + 6px);
+      padding: 2px 6px;
+      line-height: 20px;
     }
-  }
-  /* A portrait phone with its keyboard open can also have a landscape viewport. */
-  @media (min-width: 480px) and (max-height: 480px), (height < 320px) {
-    .commit-strip {
+    button[data-slot="button"] {
+      min-height: min(44px, var(--app-height, 100dvh) - 1px);
       padding-block: 0;
-      .commit-message > textarea,
-      .commit-message::after {
-        max-height: clamp(1lh + 6px, var(--app-height, 100dvh) * 0.4, 2lh + 6px);
-        padding: 2px 6px;
-        line-height: 20px;
-      }
-      button[data-slot="button"] {
-        min-height: min(44px, var(--app-height, 100dvh) - 1px);
-        padding-block: 0;
-      }
     }
   }
-  /* A landscape phone may have room for only one row above the keyboard. */
-  @media (max-height: 180px) {
-    .workbench-tools:has(.commit-strip:focus-within) .git-toolbar {
-      display: none;
+  :root[data-keyboard-open] .commit-strip:focus-within {
+    .commit-form {
+      grid-template-columns: minmax(0, 1fr) auto auto;
+      align-items: center;
     }
+    .commit-note {
+      display: block;
+      max-width: min(40vw, 12rem);
+    }
+  }
+}
+/* A landscape phone may have room for only one row above the keyboard. */
+@media (max-height: 180px) {
+  :root:not([data-can-hover]) .workbench-tools:has(.commit-strip:focus-within) .git-toolbar {
+    display: none;
   }
 }

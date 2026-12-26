@@ -746,7 +746,7 @@ export function TerminalArea({
           <div ref={setMainSearchHost} className="relative min-w-0 flex-1">
             <div
               hidden={searchOpen}
-              className="terminal-toolbar flex min-h-10 shrink-0 items-center gap-1 border-b border-border bg-muted px-2 max-desk:gap-0 max-desk:px-1"
+              className="terminal-toolbar hide-on-keyboard flex min-h-10 shrink-0 items-center gap-1 border-b border-border bg-muted px-2 max-desk:gap-0 max-desk:px-1"
             >
               {picker(mobile ? "current" : "icon", "closing")}
               {!mobile && !targetPending && (

@@ -17,8 +17,9 @@ import {
 } from "@kiteline/shared/terminal";
 import { ApiError, cancelChannel } from "../lib/api";
 import { i18n } from "../i18n";
-import { retainReadonlyViewport } from "./clipped-screen";
+import { isAtClippedBottom, retainReadonlyViewport } from "./clipped-screen";
 import { isMobile } from "../lib/use-mobile";
+import { canHover } from "../lib/use-can-hover";
 import type { TerminalLayoutFit } from "./layout-fit";
 import { isKeyboardOpen } from "../lib/viewport";
 import { KeyboardViewport } from "./keyboard-viewport";
@@ -701,8 +702,7 @@ export class TerminalDisplay {
       return;
     }
 
-    // xterm forwards pointer motion and wheel reports synchronously.
-    const passive = this.passivePointer && this.passivePointer.eventPhase !== Event.NONE;
+    const passive = this.activePointer;
 
     if (!passive && this.isReading()) {
       this.scrollToBottom();
@@ -889,6 +889,11 @@ export class TerminalDisplay {
     }
   };
 
+  // xterm forwards pointer reports and scrolls its history during the same event.
+  private get activePointer(): Event | undefined {
+    return this.passivePointer?.eventPhase === Event.NONE ? undefined : this.passivePointer;
+  }
+
   private onPassivePointer = (event: MouseEvent) => {
     this.passivePointer = event;
 
@@ -918,8 +923,7 @@ export class TerminalDisplay {
       ((buffer.type === "normal" && buffer.viewportY < buffer.baseY) ||
         this.keyboardViewport?.isReading() ||
         (this.options.host.classList.contains("terminal-readonly") &&
-          this.options.host.scrollTop + this.options.host.clientHeight <
-            this.options.host.scrollHeight - 1))
+          !isAtClippedBottom(this.options.host)))
     );
   }
 
@@ -936,6 +940,12 @@ export class TerminalDisplay {
   }
 
   private reportReading = (): void => {
+    const pointer = this.activePointer;
+
+    if (pointer?.type === "wheel") {
+      this.keyboardViewport?.followWheel(pointer as WheelEvent);
+    }
+
     const reading: boolean = this.isReading();
 
     if (!reading) {
@@ -995,7 +1005,7 @@ export class TerminalDisplay {
       return true;
     }
 
-    if (!isMobile() || this.layoutFit?.pending) {
+    if (canHover() || this.layoutFit?.pending) {
       return height !== before.height;
     }
 
@@ -1011,6 +1021,7 @@ export class TerminalDisplay {
     const before: MeasuredViewport | undefined = this.effective;
     const font: number = terminal.options.fontSize!;
     const keyboard: boolean = isKeyboardOpen();
+    const rowsClipped: boolean = terminal.rows > rows;
 
     if (keyboard) {
       if (!before) {
@@ -1035,7 +1046,7 @@ export class TerminalDisplay {
     };
 
     this.reportClippedColumns();
-    this.keyboardViewport?.update(keyboard);
+    this.keyboardViewport?.update(keyboard || rowsClipped);
   }
 
   syncViewportAndInput() {

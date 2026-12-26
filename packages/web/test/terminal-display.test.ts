@@ -8,6 +8,7 @@ vi.hoisted(() => {
 import { Terminal } from "@xterm/xterm";
 import { FitAddon, type ITerminalDimensions } from "@xterm/addon-fit";
 import { TerminalLayoutFit } from "../src/terminal/layout-fit";
+import * as pointer from "../src/lib/use-can-hover";
 import { record } from "@kiteline/shared/protocol";
 import { terminalOutputCost } from "@kiteline/shared/protocol/ipc";
 import {
@@ -1376,5 +1377,17 @@ describe("fitting visible terminal panes", () => {
     vi.advanceTimersByTime(settleMs);
     expect(pane.sent()).toHaveLength(1);
     expect(pane.display.state.clippedColumns).toBe(40);
+  });
+
+  test("touch height changes leave the grid alone", async (): Promise<void> => {
+    vi.spyOn(pointer, "canHover").mockReturnValue(false);
+    const pane = await openPane(new TerminalLayoutFit());
+
+    for (const rows of [5, 4, 3, 4]) {
+      pane.resize({ cols: initialGrid.cols, rows });
+      vi.advanceTimersByTime(settleMs);
+    }
+
+    expect(pane.sent()).toEqual([]);
   });
 });

@@ -4,7 +4,7 @@ import { KeyboardViewport } from "../src/terminal/keyboard-viewport";
 
 afterEach(() => vi.unstubAllGlobals());
 
-function createViewport(showCursor: boolean, reading: boolean) {
+function createViewport({ showCursor, reading }: { showCursor: boolean; reading: boolean }) {
   let frame: FrameRequestCallback | undefined;
 
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
@@ -33,7 +33,7 @@ function createViewport(showCursor: boolean, reading: boolean) {
   const terminal = {
     element: { parentElement: container },
     screenElement: screen,
-    modes: { showCursor },
+    modes: { showCursor, mouseTrackingMode: "none" },
     dimensions: { css: { cell: { height: 10 } } },
     hasSelection: () => selected,
     onWriteParsed: subscribe,
@@ -51,7 +51,13 @@ function createViewport(showCursor: boolean, reading: boolean) {
   viewport.update(true);
   selected = false;
 
-  return { viewport, container, render: () => frame?.(0) };
+  return {
+    viewport,
+    container,
+    buffer: terminal.buffer.active,
+    modes: terminal.modes,
+    render: () => frame?.(0),
+  };
 }
 
 test.each([
@@ -62,13 +68,37 @@ test.each([
 ])(
   "input preserves manual reading only for a hidden cursor (cursor=$showCursor, reading=$reading, force=$force)",
   ({ showCursor, reading, force, top, keepsReading }) => {
-    const { viewport, container, render } = createViewport(showCursor, reading);
+    const { viewport, container, render } = createViewport({ showCursor, reading });
 
     viewport.followInput(force);
     render();
 
     expect(viewport.isReading()).toBe(keepsReading);
     expect(container.scrollTop).toBe(top);
+    viewport.dispose();
+  },
+);
+
+test.each([
+  { rowsAboveBottom: 1, mouseTrackingMode: "none", keepsReading: true },
+  { rowsAboveBottom: 0, mouseTrackingMode: "vt200", keepsReading: true },
+  { rowsAboveBottom: 0, mouseTrackingMode: "none", keepsReading: false },
+])(
+  "a wheel at the pane bottom resumes only local output at the end of history ($rowsAboveBottom rows left, mouse=$mouseTrackingMode)",
+  ({ rowsAboveBottom, mouseTrackingMode, keepsReading }) => {
+    const { viewport, container, buffer, modes } = createViewport({
+      showCursor: false,
+      reading: true,
+    });
+
+    const clientHeight = container.getBoundingClientRect().height;
+
+    Object.assign(container, { clientHeight, scrollHeight: container.scrollTop + clientHeight });
+    buffer.baseY = buffer.viewportY + rowsAboveBottom;
+    modes.mouseTrackingMode = mouseTrackingMode;
+    viewport.followWheel({ ctrlKey: false, deltaY: 1 } as WheelEvent);
+
+    expect(viewport.isReading()).toBe(keepsReading);
     viewport.dispose();
   },
 );
