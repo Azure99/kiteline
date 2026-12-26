@@ -77,6 +77,8 @@ export type TerminalFrame =
   | { type: "input.error"; code: string; message: string; outcome: "failed" | "unknown" };
 export type TtyInput = Exclude<BrowserTerminalInput, { type: "paste" }>;
 export type TtyFrame = Extract<TerminalFrame, { type: "ended" | "error" }>;
+export type InputDecision = "start" | "timeout" | "cancelled";
+
 export type RecorderRequest =
   | ({ id: string; sessionId: string } & TerminalOperation)
   | {
@@ -93,8 +95,10 @@ export type RecorderRequest =
       deadline: number;
     }
   | ({ id: string } & TerminalSource)
+  | { type: "inputDecision"; sessionId: string; requestId: string; decision: InputDecision }
   | { type: "cancelCreate"; id: string; sessionId: string; createId: string }
-  | { type: "end" | "redraw"; id: string; sessionId: string }
+  | { type: "end"; id: string; sessionId: string }
+  | { type: "redraw"; id: string; sessionId: string }
   | {
       type: "attach";
       id: string;
@@ -107,6 +111,7 @@ export type RecorderRequest =
   | { type: "detach"; sessionId: string; attachmentId: string };
 export type RecorderMessage =
   | { type: "reply"; reply: Reply }
+  | { type: "inputReady"; sessionId: string; requestId: string }
   | { type: "program.status"; sessionId: string; summary: ProgramStatusSummary }
   | { type: "notice"; sessionId: string; notice: TerminalNotice }
   | { type: "frame"; sessionId: string; attachmentId: string; frame: TerminalFrame }
@@ -116,7 +121,8 @@ export type RecorderMessage =
 
 type WithoutId<T> = T extends { id: string } ? Omit<T, "id"> : never;
 
-export type RecorderCall = WithoutId<RecorderRequest>;
+export type RecorderInput = { sessionId: string } & (TerminalOperation | { type: "redraw" });
+export type RecorderCall = Exclude<WithoutId<RecorderRequest>, RecorderInput>;
 
 // Small frames also consume credit for their WebSocket and recorder IPC envelopes.
 export function terminalOutputCost(payloadBytes: number) {

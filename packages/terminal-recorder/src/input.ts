@@ -8,7 +8,7 @@ import { AppError, OperationError, asError } from "@kiteline/shared/protocol";
 import { setTimeout as delay } from "node:timers/promises";
 import { normalizePaste } from "@kiteline/shared/terminal";
 import { tmux } from "@kiteline/shared/terminal/node";
-import type { RecorderConfig, TerminalFrame } from "@kiteline/shared/protocol/ipc";
+import type { InputDecision, RecorderConfig, TerminalFrame } from "@kiteline/shared/protocol/ipc";
 import type { Control } from "./control.js";
 import type { Model } from "./model.js";
 import type { RecorderShutdown } from "./shutdown.js";
@@ -62,14 +62,19 @@ interface RpcCompletion {
   reject: (error: unknown) => void;
 }
 
-interface RpcInput {
+interface PendingInput {
+  id: string;
+  resumeDrain?: () => void;
+}
+
+interface RpcInput extends PendingInput {
   kind: "rpc";
   request: Request;
   ifInput?: InputPosition;
   completion: RpcCompletion;
 }
 
-interface RedrawInput {
+interface RedrawInput extends PendingInput {
   kind: "redraw";
   resolve: () => void;
   reject: (error: unknown) => void;
@@ -101,6 +106,7 @@ export class InputQueue {
     private config: RecorderConfig,
     private shutdown: RecorderShutdown,
     private report: (id: string, frame: TerminalFrame) => void,
+    private requestStart: (id: string) => void,
   ) {}
 
   input(attachmentId: string, data: Buffer, paste = false) {
@@ -184,7 +190,40 @@ export class InputQueue {
     });
   }
 
-  redraw() {
+  applyInputDecision(id: string, decision: InputDecision): void {
+    if (decision === "start") {
+      const head: Input | undefined = this.queue[0];
+
+      if (head && head.kind !== "web" && head.id === id) {
+        head.resumeDrain?.();
+      }
+
+      return;
+    }
+
+    const item: Input | undefined = this.queue.find(
+      (pending: Input): boolean => pending.kind !== "web" && pending.id === id,
+    );
+
+    if (!item || item.kind === "web") {
+      return;
+    }
+
+    this.removeQueued(item);
+
+    const error: AppError =
+      decision === "timeout"
+        ? new AppError("timeout", "Terminal request timed out before execution")
+        : new AppError("cancelled", "Terminal request cancelled before execution");
+
+    if (item.kind === "redraw") {
+      item.reject(error);
+    } else {
+      this.failRpc(item, error);
+    }
+  }
+
+  redraw(id: string): Promise<void> {
     if (this.closed) {
       return Promise.reject(new AppError("recording_unavailable", "Recording interrupted"));
     }
@@ -194,7 +233,7 @@ export class InputQueue {
     }
 
     return new Promise<void>((resolve, reject) => {
-      this.queue.push({ kind: "redraw", resolve, reject });
+      this.queue.push({ kind: "redraw", id, resolve, reject });
       this.bytes += inputCommandBytes;
       void this.run();
     });
@@ -300,7 +339,7 @@ export class InputQueue {
     }
   }
 
-  operation(operation: TerminalOperation) {
+  operation(operation: TerminalOperation & { id: string }): Promise<RpcResult> {
     if (this.closed) {
       return Promise.reject(new AppError("recording_unavailable", "Recording interrupted"));
     }
@@ -338,6 +377,7 @@ export class InputQueue {
     return new Promise<RpcResult>((resolve, reject) => {
       const item: RpcInput = {
         kind: "rpc",
+        id: operation.id,
         request,
         ifInput: operation.type === "session.send" ? operation.ifInput : undefined,
         completion: {
@@ -459,14 +499,18 @@ export class InputQueue {
     });
   }
 
-  private expireRpc(item: RpcInput) {
+  private removeQueued(item: RpcInput | RedrawInput): void {
     const index = this.queue.indexOf(item);
 
     if (index !== -1) {
       this.queue.splice(index, 1);
       this.bytes -= cost(item);
+      item.resumeDrain?.();
     }
+  }
 
+  private expireRpc(item: RpcInput): void {
+    this.removeQueued(item);
     // A reply can expire while drain still awaits the actual tmux client and its cleanup.
     const error = new AppError("timeout", "Terminal operation deadline expired");
 
@@ -510,7 +554,21 @@ export class InputQueue {
         break;
       }
 
-      const item = this.queue.shift()!;
+      const item: Input = this.queue[0]!;
+
+      if (item.kind !== "web") {
+        // Keep the head charged and cancellable until the agent admits it.
+        await new Promise<void>((resume: () => void): void => {
+          item.resumeDrain = resume;
+          this.requestStart(item.id);
+        });
+
+        if (this.queue[0] !== item) {
+          continue;
+        }
+      }
+
+      this.queue.shift();
 
       try {
         if (item.kind === "rpc") {
@@ -541,6 +599,10 @@ export class InputQueue {
     this.abort.abort(new AppError("cancelled", "Terminal closed"));
     for (const item of this.queue.splice(0)) {
       this.bytes -= cost(item);
+      if (item.kind !== "web") {
+        item.resumeDrain?.();
+      }
+
       if (item.kind === "rpc") {
         this.failRpc(item, new AppError("cancelled", "Terminal closed"));
       } else if (item.kind === "redraw") {

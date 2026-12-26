@@ -10,7 +10,7 @@ import {
   type SnapshotResult,
 } from "@kiteline/shared/protocol";
 import { versionedPath } from "@kiteline/shared/protocol/client";
-import { terminalOutputCost, type RecorderCall } from "@kiteline/shared/protocol/ipc";
+import { terminalOutputCost } from "@kiteline/shared/protocol/ipc";
 import { tmux } from "@kiteline/shared/terminal/node";
 import { client } from "../../cli/src/client.js";
 import { rejectedUpgrade, serverFixture } from "../../server/test/fixture.js";
@@ -496,7 +496,7 @@ test.skipIf(process.platform === "win32")(
   15000,
 );
 
-test("ending blocks live RPCs while end observations wait and Web attaches to the existing pane", async () => {
+test("ending blocks live RPCs while end observations wait and Web attaches to the existing pane", async (): Promise<void> => {
   const f = await fixture();
 
   const before = await tmux(f.tmuxSocket, [
@@ -506,18 +506,12 @@ test("ending blocks live RPCs while end observations wait and Web attaches to th
   ]);
 
   const recorder = f.agent.sessions.recorder;
-  const original = recorder.request.bind(recorder);
+  const request = vi.spyOn(recorder, "request");
+  const inputRequest = vi.spyOn(recorder, "requestInput");
   const originalEnd = recorder.endSession.bind(recorder);
   let release!: () => void;
   const gate = new Promise<void>((resolve) => (release = resolve));
   let endRequested = false;
-  const requests: RecorderCall[] = [];
-
-  recorder.request = async <T>(message: RecorderCall): Promise<T> => {
-    requests.push(message);
-
-    return original<T>(message);
-  };
 
   const endSpy = vi.spyOn(recorder, "endSession").mockImplementation(async (...args) => {
     if (args[0] === f.session.id) {
@@ -539,7 +533,6 @@ test("ending blocks live RPCs while end observations wait and Web attaches to th
 
   try {
     await expect.poll(() => endRequested, polling).toBe(true);
-    const beforeRejected = requests.length;
 
     observations = Promise.allSettled(
       [
@@ -566,20 +559,25 @@ test("ending blocks live RPCs while end observations wait and Web attaches to th
       ).rejects.toMatchObject({ code: "recording_unavailable" });
     }
 
-    expect(requests).toHaveLength(beforeRejected);
+    expect(request).not.toHaveBeenCalled();
+    expect(inputRequest).not.toHaveBeenCalled();
     expect(observationsCompleted).toBe(0);
     const web = await f.open("web");
 
     await expect.poll(() => web.frames.some((frame) => frame.type === "ready"), polling).toBe(true);
     expect(observationsCompleted).toBe(0);
-    expect(requests.filter(({ type }) => type === "snapshot" || type === "wait")).toEqual([]);
+    for (const [message] of request.mock.calls) {
+      expect(message.type).not.toBe("snapshot");
+      expect(message.type).not.toBe("wait");
+    }
 
     expect(
       await tmux(f.tmuxSocket, ["display-message", "-p", "#{pane_id} #{pane_pid} #{pane_dead}"]),
     ).toBe(before);
   } finally {
     release();
-    recorder.request = original;
+    request.mockRestore();
+    inputRequest.mockRestore();
     endSpy.mockRestore();
     await ending;
   }

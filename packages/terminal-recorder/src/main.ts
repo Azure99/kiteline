@@ -80,7 +80,7 @@ async function main(): Promise<void> {
   }
 
   function emit(message: RecorderMessage, owner?: string): boolean {
-    const accepted = writer.send(message, owner);
+    const accepted = writer.send(message, { owner });
 
     if (!accepted && message.type === "ended") {
       console.error(`Could not deliver the terminal end result for ${message.sessionId}`);
@@ -192,7 +192,7 @@ async function main(): Promise<void> {
           creation.session = session;
         }
 
-        // An accepted end waits for the entire startup, including capture and redraw on recovery.
+        // An accepted end waits for startup to finish, even when reconnecting to tmux.
         const interruptStartup = (): void => {
           session.control.forceClose(
             new AppError(
@@ -240,6 +240,10 @@ async function main(): Promise<void> {
             );
 
             break;
+          case "inputDecision":
+            session.input.applyInputDecision(message.requestId, message.decision);
+
+            return;
           case "session.send":
           case "session.resize":
             result = await session.input.operation(message);
@@ -253,7 +257,7 @@ async function main(): Promise<void> {
             result = {};
             break;
           case "redraw":
-            await session.input.redraw();
+            await session.input.redraw(message.id);
             result = {};
             break;
           case "detach":
@@ -295,7 +299,9 @@ async function main(): Promise<void> {
         };
 
         if (message.type === "wait" || message.type === "snapshot") {
-          if (!writer.send(reply, "observations", observationReplyBytes)) {
+          if (
+            !writer.send(reply, { owner: "observations", maxPendingBytes: observationReplyBytes })
+          ) {
             throw new AppError("busy", "Terminal observation backlog is full");
           }
         } else {

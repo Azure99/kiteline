@@ -1,10 +1,11 @@
+import { randomUUID } from "node:crypto";
 import { startWithControlOutput } from "./support/control-output.js";
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { onTestFinished, expect, test } from "vitest";
 import { shellWords, tmux } from "@kiteline/shared/terminal/node";
 import { terminalKeys } from "@kiteline/shared/protocol";
-import type { TerminalSource } from "@kiteline/shared/protocol/ipc";
+import type { RecorderMessage, TerminalSource } from "@kiteline/shared/protocol/ipc";
 import { RecordedSession } from "../src/session.js";
 import { prepareTerminal, terminalDirectory, removeTerminalDirectory } from "./support/terminal.js";
 
@@ -50,7 +51,13 @@ async function receiver({
   const session = new RecordedSession(
     options,
     { terminalInputBytes },
-    () => true,
+    (message: RecorderMessage): boolean => {
+      if (message.type === "inputReady") {
+        session.input.applyInputDecision(message.requestId, "start");
+      }
+
+      return true;
+    },
     () => {},
   );
 
@@ -106,6 +113,7 @@ test.skipIf(process.platform === "win32").each([false, true])(
     const before = await session.model.observe({});
 
     const first = await session.input.operation({
+      id: randomUUID(),
       type: "session.send",
       input: { type: "text", text: "Enter", enter: true },
       ifInput: before.input,
@@ -118,6 +126,7 @@ test.skipIf(process.platform === "win32").each([false, true])(
     });
 
     await session.input.operation({
+      id: randomUUID(),
       type: "session.send",
       input: { type: "paste", text: "a\nb", enter: true },
       deadline: Date.now() + 2000,
@@ -125,6 +134,7 @@ test.skipIf(process.platform === "win32").each([false, true])(
 
     for (const key of terminalKeys) {
       await session.input.operation({
+        id: randomUUID(),
         type: "session.send",
         input: { type: "key", key },
         deadline: Date.now() + 2000,
@@ -155,6 +165,7 @@ test.skipIf(process.platform === "win32")(
     await fixture.ready();
 
     await fixture.session.input.operation({
+      id: randomUUID(),
       type: "session.send",
       input: { type: "paste", text, enter: true },
       deadline: Date.now() + 5000,
@@ -187,6 +198,7 @@ test.skipIf(process.platform === "win32")(
     });
 
     const operation = session.input.operation({
+      id: randomUUID(),
       type: "session.resize",
       cols: 101,
       rows: 5,
@@ -202,6 +214,7 @@ test.skipIf(process.platform === "win32")(
     await expect.poll(() => output.readableLength).toBeGreaterThan(0);
 
     const next = session.input.operation({
+      id: randomUUID(),
       type: "session.send",
       input: { type: "text", text: "AFTER" },
       deadline: Date.now() + 2000,
@@ -243,6 +256,7 @@ test.skipIf(process.platform === "win32")(
     session.input.paste("drop", "DROP-2");
 
     const retained = session.input.operation({
+      id: randomUUID(),
       type: "session.send",
       input: { type: "text", text: "RPC" },
       deadline: Date.now() + 2000,
@@ -252,6 +266,7 @@ test.skipIf(process.platform === "win32")(
 
     const expires = expect(
       session.input.operation({
+        id: randomUUID(),
         type: "session.send",
         input: { type: "text", text: "EXPIRED" },
         deadline: Date.now() + 50,
@@ -266,6 +281,7 @@ test.skipIf(process.platform === "win32")(
     await retained;
 
     const last = await session.input.operation({
+      id: randomUUID(),
       type: "session.send",
       input: { type: "text", text: "TAIL" },
       deadline: Date.now() + 2000,
@@ -306,6 +322,7 @@ test.skipIf(process.platform === "win32")(
     const before = session.model.position();
 
     const operation = session.input.operation({
+      id: randomUUID(),
       type: "session.send",
       input: { type: "key", key: "Up" },
       deadline: Date.now() + 2000,
@@ -362,6 +379,7 @@ test.skipIf(process.platform !== "linux")(
     const deadline = Date.now() + 1500;
 
     first = session.input.operation({
+      id: randomUUID(),
       type: "session.send",
       input: { type: "text", text: firstText },
       deadline,
@@ -408,6 +426,7 @@ test.skipIf(process.platform !== "linux")(
     expect(await clientState()).toBe("T");
 
     const second = session.input.operation({
+      id: randomUUID(),
       type: "session.send",
       input: { type: "text", text: secondText },
       deadline: Date.now() + 100,
@@ -415,6 +434,7 @@ test.skipIf(process.platform !== "linux")(
 
     await expect(
       session.input.operation({
+        id: randomUUID(),
         type: "session.send",
         input: { type: "text", text: "EXCESS" },
         deadline: Date.now() + 2000,
@@ -428,6 +448,7 @@ test.skipIf(process.platform !== "linux")(
     clientStopped = false;
 
     await session.input.operation({
+      id: randomUUID(),
       type: "session.send",
       input: { type: "text", text: "AFTER" },
       deadline: Date.now() + 2000,

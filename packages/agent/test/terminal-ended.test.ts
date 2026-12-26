@@ -4,7 +4,7 @@ import * as filesystem from "node:fs/promises";
 import { delimiter, join, resolve } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { expect, onTestFinished, test, vi, type MockInstance } from "vitest";
+import { assert, expect, onTestFinished, test, TestRunner, vi, type MockInstance } from "vitest";
 import {
   AppError,
   errorReply,
@@ -12,6 +12,7 @@ import {
   record,
   string,
   type Reply,
+  type RpcResult,
   type Session,
   type SnapshotResult,
 } from "@kiteline/shared/protocol";
@@ -142,15 +143,16 @@ vi.mock("@kiteline/shared/windows/job", async (original) => {
         return actual.spawnJob(process.execPath, terminationFailure, args[2]);
       }
 
+      const pipes: RecorderPipes | undefined = transport.pipes;
       const job = await actual.spawnJob(...args);
 
       if (args[1][0]?.replaceAll("\\", "/").endsWith("/terminal-recorder/dist/main.js")) {
-        if (!job.stdin || !job.stdout || !transport.pipes) {
+        if (!job.stdin || !job.stdout || !pipes) {
           throw new Error("Expected the recorder Job pipes");
         }
 
-        Object.defineProperty(job, "stdin", { value: transport.pipes.wrapInput(job.stdin) });
-        Object.defineProperty(job, "stdout", { value: transport.pipes.wrapOutput(job.stdout) });
+        Object.defineProperty(job, "stdin", { value: pipes.wrapInput(job.stdin) });
+        Object.defineProperty(job, "stdout", { value: pipes.wrapOutput(job.stdout) });
       }
 
       return job;
@@ -191,10 +193,21 @@ function gate(): { waiting: Promise<void>; release(): void } {
 }
 
 async function fixture(): Promise<Fixture> {
+  const signal: AbortSignal | undefined = TestRunner.getCurrentTest()?.context.signal;
+
+  assert.isDefined(signal);
+
   const directory = await terminalDirectory();
   const runDir = join(directory, "run");
 
   await mkdir(runDir);
+
+  // A timed-out fixture must not claim the next test's recorder pipes.
+  if (signal.aborted) {
+    await removeTerminalDirectory(directory);
+    signal.throwIfAborted();
+  }
+
   const pipes = new RecorderPipes();
 
   transport.pipes = pipes;
@@ -206,13 +219,13 @@ async function fixture(): Promise<Fixture> {
   });
 
   onTestFinished(async () => {
+    transport.pipes = undefined;
     transport.failedSocket = undefined;
     transport.exitBeforeTermination = undefined;
     pipes.release();
     try {
       await agent.close();
     } finally {
-      transport.pipes = undefined;
       await removeTerminalDirectory(directory);
     }
   });
@@ -223,7 +236,7 @@ async function fixture(): Promise<Fixture> {
     agent,
     workspaceId: workspace.id,
     directory,
-    signal: new AbortController().signal,
+    signal,
     pipes,
   };
 }
@@ -400,6 +413,98 @@ async function fillRecorderBacklog(context: Fixture, target: Target): Promise<()
     throw error;
   }
 }
+
+const cancellationPhases = ["before delivery", "behind a full pipe", "after permission"] as const;
+
+test.each(cancellationPhases)(
+  "a terminal send cancelled %s only reaches tmux if the agent already wrote permission",
+  async (phase: (typeof cancellationPhases)[number]): Promise<void> => {
+    const context: Fixture = await fixture();
+    const { agent, pipes } = context;
+    const target: Target = await createEnding(context);
+    const controller: AbortController = new AbortController();
+    const original: ReturnType<typeof packetEvent> = packetEvent();
+    const decision: ReturnType<typeof packetEvent> = packetEvent();
+    const ready: ReturnType<typeof packetEvent> = packetEvent();
+
+    pipes.input = (packet: RecorderPacket): void => {
+      if (phase === "before delivery" && packet.type === "session.send") {
+        original.receive(packet);
+      } else if (packet.type === "inputDecision") {
+        decision.receive(packet);
+      } else {
+        packet.forward();
+      }
+    };
+
+    pipes.output = (packet: RecorderPacket): void => {
+      if (packet.type === "inputReady") {
+        ready.receive(packet);
+      } else {
+        packet.forward();
+      }
+    };
+
+    const sending: Promise<Reply> = agent.sessions
+      .send({ ...target, input: { type: "text", text: "queued", enter: true } }, controller.signal)
+      .then(
+        (result: RpcResult<"sessions.send">): Reply => ({
+          id: "send",
+          outcome: "succeeded",
+          result,
+        }),
+        (error: unknown): Reply => errorReply("send", error),
+      );
+
+    const cancelled: AppError = new AppError("cancelled", "Control connection interrupted");
+
+    if (phase === "before delivery") {
+      const request: RecorderPacket = await original.received;
+
+      controller.abort(cancelled);
+      const rejection: RecorderPacket = await decision.received;
+
+      // Deliver the two pipe writes separately, with a full recorder turn in between.
+      request.forward();
+      (await ready.received).forward();
+      rejection.forward();
+    } else if (phase === "behind a full pipe") {
+      const permissionRequest: RecorderPacket = await ready.received;
+      const resume: () => Promise<void> = await fillRecorderBacklog(context, target);
+
+      try {
+        permissionRequest.forward();
+        controller.abort(cancelled);
+      } finally {
+        await resume();
+      }
+    } else {
+      (await ready.received).forward();
+      const permission: RecorderPacket = await decision.received;
+
+      controller.abort(cancelled);
+      permission.forward();
+    }
+
+    if (phase === "after permission") {
+      expect(await sending).toMatchObject({
+        outcome: "succeeded",
+        result: { input: { inputSeq: 1 } },
+      });
+    } else {
+      expect(await sending).toMatchObject({ outcome: "failed", error: { code: "cancelled" } });
+    }
+
+    pipes.release();
+
+    const marker: RpcResult<"sessions.send"> = await agent.sessions.send({
+      ...target,
+      input: { type: "text", text: "next" },
+    });
+
+    expect(marker.input.inputSeq).toBe(phase === "after permission" ? 2 : 1);
+  },
+);
 
 test("pending and late observations share the natural result before directory cleanup and preserve attrs", async () => {
   const context = await fixture();

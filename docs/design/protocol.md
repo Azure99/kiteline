@@ -264,7 +264,7 @@ recorder 通过可靠 IPC `program.status` 发送小摘要；agent 只在摘要�
 1. 工作台通过 `POST /api/devices/:deviceId/rpc` 发送 RPC 请求。
 2. server 按 `rpcTraits.responseLoss` 识别写入，先查重再派发。新请求要求设备在线、编号未被占用、控制信封长度不超过 `controlMessageBytes`。每条连接的 `sessions.wait` 和其他请求分别使用 `pendingRequestsPerDevice` 个名额，满额返回 `busy`。两类终端等待都走 `sessions.wait`。
 3. agent 先检查停止和取消，再对未知方法返回 `unsupported`，通过准入后执行请求。
-4. 只有同一登录可用 `DELETE /api/devices/:deviceId/requests/:requestId` 显式取消。HTTP 提前关闭只取消读取。server 向 agent 发送 `rpc.cancel`，以原操作返回的 `Reply` 为准。设备控制连接断开时，agent 撤销准入，停止读取、排队和下一顶层条目。已开始的文件或 Git 写入仍受显式取消、适用的操作期限和 agent 停止约束。
+4. 只有同一登录可用 `DELETE /api/devices/:deviceId/requests/:requestId` 显式取消。HTTP 提前关闭只取消读取。server 向 agent 发送 `rpc.cancel`，以原操作返回的 `Reply` 为准。设备控制连接断开时，agent 撤销准入，停止读取、排队和下一顶层条目。已开始的文件或 Git 写入仍受显式取消、适用的操作期限和 agent 停止约束。[终端发送、改尺寸和重绘](terminal.md#远程短命令)一旦获准开始就不能撤销。
 5. 长操作通过 `request.progress` 报告排队或执行进度，只通知发起请求的登录，字段见 `FileProgress`。设备断控前，若 agent 已向 server 报告[批量文件操作](files.md#批量请求)处理了至少一项，server 会在 `unknown` 回执的 `error.details.completedItems` 中带回最后收到的已处理项数。工作台取不到该计数时保留本页已收到的进度。每项的成败只能由逐项结果确认。
 
 Agent 根据 `rpcTraits.deadline` 选择 `rpcTimeout`、`searchTimeout` 或 `gitWriteTimeout`，到期时以 `timeout` 结束；`none` 不设置 RPC 总期限。期限的数值见[限额](../guide/reference.md#限额)。方法、参数和结果类型以 `packages/shared/src/protocol/rpc.ts` 的 `RpcMethods` 为准；`files.copy`、`files.move`、`files.delete` 的非成功 `result` 可包含逐项文件结果。
@@ -338,6 +338,7 @@ agent 按需启动 recorder，并通过 `RecorderConfig` 传入配置；Windows 
 - **停止。** agent 请求 recorder 停止后继续读取 stdout，直到管道关闭。recorder 先完成已受理的 `end` 请求，再按顺序交付输出，包括各会话的结束事件。recorder 的[停机预算](../../packages/shared/src/protocol/ipc.ts)为排空输出预留时间，并短于 agent 强制终止它的期限。管道出错或限时内未能写完时，recorder 向 stderr 报告交付失败并以非零状态退出。
 - **请求结果。** 需要回复的请求带 `id`，recorder 用 `reply` 返回 `Reply`。除 `redraw` 与 Windows 明确结束会话时的 `end` 外，agent 最多等待 `interactionTimeout`，超时按 `timeout` 和结果未确认处理。Windows `end` 的等待规则见[远程观察](terminal.md#远程观察)。recorder 退出时，等待中的 `snapshot` 和 `wait` 以 `failed/recording_unavailable` 结束，其余请求仍以 `recording_unavailable` 和结果未确认结束。
 - **附着数据。** 终端帧和输出按会话、附着路由到浏览器。普通输入、粘贴、尺寸和消费确认不等待独立回复；一次粘贴始终是一条消息，不能拆成普通输入。
-- **短命令。** snapshot/wait 通过 recorder 向 tmux [有序取屏](terminal.md#有序取屏)；`sessions.send` 和 `sessions.resize` 进入该会话的输入队列并返回独立回复，不创建附着。超大快照仅该次请求返回 `limit_exceeded`，不会使 recording 进入故障。
+- **取屏。** snapshot/wait 通过 recorder 向 tmux [有序取屏](terminal.md#有序取屏)。超大快照仅该次请求返回 `limit_exceeded`，不会使 recording 进入故障。
+- **输入队列。** `sessions.send`、`sessions.resize` 和 `sessions.redraw` 不创建附着。recorder 只为队首请求发 `inputReady`。agent 用 `inputDecision` 按原请求号放行或拒绝，取消和超时可以提前拒绝。每笔请求仍以独立的 `reply` 结算。
 - **创建。** Linux 和 macOS 的 `create` 请求需要先准备[会话配置](terminal.md#创建)。各平台在启动控制客户端后仍未确认创建结果时，recorder 用 `unknown` 返回控制故障。内部回执的 `recorder_startup_check_failed` 表示[启动检查](terminal.md#启动检查)拒绝创建。其他 `failed` 回执才表示尚未启动控制客户端。agent 按原请求处理迟到的回复和 recorder 退出，见[创建结果不确定时](terminal.md#创建结果不确定时)。
 - **撤销创建。** `cancelCreate` 的成功回复表示所指向的创建不会再启动 tmux；得不到回复时，agent 停止整个 recorder。若 `end` 先于已受理的同会话创建启动，recorder 会取消并等该创建结算后才回复，避免 agent 释放 socket 后又启动程序。随后的查证规则见[会话生命周期](terminal.md#会话生命周期)。

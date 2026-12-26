@@ -1,7 +1,9 @@
 import { WebSocket } from "ws";
 import { AppError, limits } from "./index.js";
 
-export function heartbeat(socket: WebSocket) {
+type DisconnectHandler = (socket: WebSocket) => void;
+
+export function heartbeat(socket: WebSocket, onDisconnect?: DisconnectHandler): void {
   let lastPong = Date.now();
 
   socket.on("pong", () => {
@@ -10,6 +12,7 @@ export function heartbeat(socket: WebSocket) {
 
   const timer = setInterval(() => {
     if (Date.now() - lastPong >= limits.heartbeatTimeout) {
+      onDisconnect?.(socket);
       socket.terminate();
     } else if (socket.readyState === WebSocket.OPEN) {
       socket.ping();
@@ -20,12 +23,13 @@ export function heartbeat(socket: WebSocket) {
   socket.on("error", () => {});
 }
 
-export function controlWritable(socket: WebSocket) {
+export function controlWritable(socket: WebSocket, onDisconnect?: DisconnectHandler): boolean {
   if (socket.readyState !== WebSocket.OPEN) {
     return false;
   }
 
   if (socket.bufferedAmount > limits.controlMessageBytes * 2) {
+    onDisconnect?.(socket);
     socket.close(1013, "control_backpressure");
 
     return false;

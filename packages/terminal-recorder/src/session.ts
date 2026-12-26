@@ -88,6 +88,9 @@ export class RecordedSession {
       (id: string, frame: TerminalFrame): void => {
         this.frame(id, frame);
       },
+      (requestId: string): void => {
+        this.emit({ type: "inputReady", sessionId: options.sessionId, requestId });
+      },
     );
   }
 
@@ -166,7 +169,7 @@ export class RecordedSession {
   start(): Promise<TerminalIdentity> {
     return (this.starting ??= this.initialize().catch(async (error: unknown): Promise<never> => {
       this.reportControlFailure(error);
-      // A failed redraw must not overtake an exit queued behind the program's last output.
+      // Preserve a pending program exit even if the control connection fails during startup.
       await (this.naturalEnd ?? this.exitCheck);
       throw error;
     }));

@@ -255,7 +255,7 @@ test("multiple full end events retain independent budgets and FIFO ordering", as
           );
         }
 
-        const accepted = writer.send(message, owner);
+        const accepted = writer.send(message, { owner });
 
         expect(accepted).toBe(true);
 
@@ -395,6 +395,17 @@ async function startRecorderWithLargeScreens(
       const message: RecorderMessage = JSON.parse(line.toString());
 
       messages.push(message);
+      if (message.type === "inputReady") {
+        const response: RecorderRequest = {
+          type: "inputDecision",
+          sessionId: message.sessionId,
+          requestId: message.requestId,
+          decision: "start",
+        };
+
+        child.stdin.write(JSON.stringify(response) + "\n");
+      }
+
       if (message.type === "reply") {
         callbacks.get(message.reply.id)?.resolve(message);
         callbacks.delete(message.reply.id);

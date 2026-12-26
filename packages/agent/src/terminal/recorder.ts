@@ -1,4 +1,4 @@
-import { limits, type Reply } from "@kiteline/shared/protocol";
+import { limits, type Reply, type RpcResult } from "@kiteline/shared/protocol";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
@@ -8,8 +8,10 @@ import { AppError, OperationError, asError } from "@kiteline/shared/protocol";
 import {
   recorderShutdown,
   type CreateTerminal,
+  type InputDecision,
   type RecorderCall,
   type RecorderConfig,
+  type RecorderInput,
   type RecorderMessage,
   type RecorderRequest,
   type TerminalIdentity,
@@ -24,11 +26,18 @@ export const recorderEntry = resolve(
   "../../../terminal-recorder/dist/main.js",
 );
 
+interface InputResults {
+  "session.send": RpcResult<"sessions.send">;
+  "session.resize": RpcResult<"sessions.resize">;
+  redraw: void;
+}
+
 interface Pending {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
   timer?: NodeJS.Timeout;
   readOnly: boolean;
+  onInputReady?: () => void;
   onReply?: (reply: Reply) => void;
   onRecorderExit?: () => void;
 }
@@ -41,6 +50,12 @@ export interface ReplyObserver {
     until: Promise<unknown>;
     onReply: (reply: Reply) => void;
   };
+}
+
+interface CallOptions {
+  id?: string;
+  observer?: ReplyObserver & { onTimeout?: () => Promise<void> };
+  onInputReady?: () => void;
 }
 
 interface Instance {
@@ -219,7 +234,9 @@ export class Recorder {
 
         const message = JSON.parse(line.toString()) as RecorderMessage;
 
-        if (message.type === "reply") {
+        if (message.type === "inputReady") {
+          instance.pending.get(message.requestId)?.onInputReady?.();
+        } else if (message.type === "reply") {
           const pending = instance.pending.get(message.reply.id);
 
           if (pending) {
@@ -245,10 +262,7 @@ export class Recorder {
           this.events.message(message);
         }
       },
-      (error) => {
-        instance.failure = error.message;
-        void this.stop(instance, true).catch(console.error);
-      },
+      (error) => this.stopAfterIpcFailure(instance, error.message),
     );
   }
 
@@ -296,7 +310,81 @@ export class Recorder {
   }
 
   async request<T>(message: RecorderCall, observer?: ReplyObserver): Promise<T> {
-    return this.call<T>(await this.ensure(), message, undefined, observer);
+    return this.call<T>(await this.ensure(), message, { observer });
+  }
+
+  async requestInput<Message extends RecorderInput>(
+    message: Message,
+    signal?: AbortSignal,
+  ): Promise<InputResults[Message["type"]]> {
+    const instance = await this.ensure();
+
+    signal?.throwIfAborted();
+    const id = randomUUID();
+    let permissionSubmitted: boolean = false;
+
+    const sendInputDecision = (decision: InputDecision): void => {
+      const response: RecorderRequest = {
+        type: "inputDecision",
+        sessionId: message.sessionId,
+        requestId: id,
+        decision,
+      };
+
+      // Reserve one response per request even if ordinary messages fill the pipe.
+      if (!instance.writer?.send(response, { owner: `inputDecision:${id}`, requestId: id })) {
+        this.stopAfterIpcFailure(instance, "Could not deliver terminal input decision");
+      }
+    };
+
+    const onInputReady = (): void => {
+      if (permissionSubmitted || signal?.aborted || instance.stopping) {
+        return;
+      }
+
+      permissionSubmitted = true;
+      sendInputDecision("start");
+    };
+
+    const withdraw = (): void => {
+      const pending: Pending | undefined = instance.pending.get(id);
+
+      if (!pending || instance.stopping) {
+        return;
+      }
+
+      // The request and its permission cannot be in the writer at the same time.
+      const removed: boolean | undefined = instance.writer?.withdraw(id);
+
+      if (permissionSubmitted && !removed) {
+        return;
+      }
+
+      const reason: AppError =
+        signal?.reason instanceof AppError
+          ? signal.reason
+          : new AppError("cancelled", "Terminal request cancelled before execution");
+
+      if (!permissionSubmitted && removed) {
+        instance.pending.delete(id);
+        clearTimeout(pending.timer);
+        pending.reject(reason);
+
+        return;
+      }
+
+      sendInputDecision(reason.code === "timeout" ? "timeout" : "cancelled");
+    };
+
+    signal?.addEventListener("abort", withdraw, { once: true });
+    try {
+      return await this.call<InputResults[Message["type"]]>(instance, message, {
+        id,
+        onInputReady,
+      });
+    } finally {
+      signal?.removeEventListener("abort", withdraw);
+    }
   }
 
   async endSession(
@@ -331,13 +419,19 @@ export class Recorder {
     try {
       await instance.ready;
       if (!instance.stopping) {
-        await this.call(instance, { type: "end", sessionId }, undefined, {
-          // Timeout terminates the program but retains this FIFO request for its final result.
-          onTimeout: terminate,
-          onReply: (reply) => {
-            receipt = reply;
+        await this.call(
+          instance,
+          { type: "end", sessionId },
+          {
+            observer: {
+              // Timeout terminates the program but retains this FIFO request for its final result.
+              onTimeout: terminate,
+              onReply: (reply: Reply): void => {
+                receipt = reply;
+              },
+            },
           },
-        });
+        );
       }
     } catch (error) {
       failure = { error };
@@ -391,7 +485,7 @@ export class Recorder {
 
     return {
       result: instance.then((owner) =>
-        this.call<TerminalIdentity>(owner, { type: "create", ...message }, id, observer),
+        this.call<TerminalIdentity>(owner, { type: "create", ...message }, { id, observer }),
       ),
       cancel: async () => {
         const owner = await instance.catch(() => undefined);
@@ -408,7 +502,7 @@ export class Recorder {
           });
         } catch {
           // Only this recorder's empty process set can replace its failed acknowledgement.
-          await this.stop(owner, true);
+          await this.stop(owner, "force");
         }
       },
     };
@@ -416,11 +510,8 @@ export class Recorder {
 
   private call<T>(
     instance: Instance,
-    message: RecorderCall,
-    id = randomUUID(),
-    callbacks?: ReplyObserver & {
-      onTimeout?: () => Promise<void>;
-    },
+    message: RecorderCall | RecorderInput,
+    { id = randomUUID(), observer, onInputReady }: CallOptions = {},
   ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       // Redraw's control deadlines already exclude time spent under output backpressure.
@@ -428,8 +519,8 @@ export class Recorder {
         message.type === "redraw"
           ? undefined
           : setTimeout(() => {
-              if (callbacks?.onTimeout) {
-                void callbacks.onTimeout().catch((error: unknown) => {
+              if (observer?.onTimeout) {
+                void observer.onTimeout().catch((error: unknown) => {
                   instance.pending.delete(id);
                   reject(error);
                 });
@@ -438,12 +529,12 @@ export class Recorder {
               }
 
               // A timed-out create can still prove tmux started before the program ended.
-              if (callbacks?.afterTimeout) {
+              if (observer?.afterTimeout) {
                 const pending: Map<string, Pending> = instance.pending;
 
-                request.onReply = callbacks.afterTimeout.onReply;
+                request.onReply = observer.afterTimeout.onReply;
 
-                void callbacks.afterTimeout.until.then((): void => {
+                void observer.afterTimeout.until.then((): void => {
                   pending.delete(id);
                 });
               } else {
@@ -464,14 +555,15 @@ export class Recorder {
         reject,
         timer,
         readOnly: message.type === "snapshot" || message.type === "wait",
-        onReply: callbacks?.onReply,
-        onRecorderExit: callbacks?.onRecorderExit,
+        onInputReady,
+        onReply: observer?.onReply,
+        onRecorderExit: observer?.onRecorderExit,
       };
 
       instance.pending.set(id, request);
       try {
         this.write(instance, { ...message, id } as RecorderRequest);
-        callbacks?.onSubmitted?.();
+        observer?.onSubmitted?.();
       } catch (error) {
         clearTimeout(timer);
         instance.pending.delete(id);
@@ -487,7 +579,9 @@ export class Recorder {
 
     const owner = "attachmentId" in message ? message.attachmentId : undefined;
 
-    if (!instance.writer.send(message, owner)) {
+    const requestId: string | undefined = "id" in message ? message.id : undefined;
+
+    if (!instance.writer.send(message, { owner, requestId })) {
       throw new AppError("limit_exceeded", "Terminal IPC send backlog limit reached");
     }
   }
@@ -515,9 +609,14 @@ export class Recorder {
     }
   }
 
-  private stop(instance: Instance, force = false) {
+  private stopAfterIpcFailure(instance: Instance, reason: string): void {
+    instance.failure = reason;
+    void this.stop(instance, "force").catch(console.error);
+  }
+
+  private stop(instance: Instance, mode: "force" | "graceful" = "graceful"): Promise<void> {
     instance.stopping = true;
-    if (force) {
+    if (mode === "force") {
       this.terminate(instance);
     }
 
@@ -533,7 +632,7 @@ export class Recorder {
       );
 
       instance.writer?.close();
-      if (force) {
+      if (mode === "force") {
         this.terminate(instance);
       } else if (instance.job) {
         instance.job.stdin!.end();

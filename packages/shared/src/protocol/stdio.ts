@@ -44,8 +44,21 @@ export function readLines(
   };
 }
 
+interface QueuedMessage {
+  owner: string;
+  requestId?: string;
+  data: string;
+  bytes: number;
+}
+
+interface WriteOptions {
+  owner?: string;
+  maxPendingBytes?: number;
+  requestId?: string;
+}
+
 export class JsonWriter {
-  private queue: { owner: string; data: string; bytes: number }[] = [];
+  private queue: QueuedMessage[] = [];
   private bytes = new Map<string, number>();
   private blocked = false;
   private accepting: boolean = true;
@@ -55,8 +68,7 @@ export class JsonWriter {
 
   send(
     message: unknown,
-    owner = "",
-    maxPendingBytes: number = limits.terminalPendingBytes,
+    { owner = "", maxPendingBytes = limits.terminalPendingBytes, requestId }: WriteOptions = {},
   ): boolean {
     const data = JSON.stringify(message) + "\n";
     const bytes = Buffer.byteLength(data);
@@ -75,9 +87,24 @@ export class JsonWriter {
       return false;
     }
 
-    this.queue.push({ owner, data, bytes });
+    this.queue.push({ owner, requestId, data, bytes });
     this.bytes.set(owner, pending + bytes);
     this.flush();
+
+    return true;
+  }
+
+  withdraw(requestId: string): boolean {
+    const index: number = this.queue.findIndex((item) => item.requestId === requestId);
+
+    const item = this.queue[index];
+
+    if (!item) {
+      return false;
+    }
+
+    this.queue.splice(index, 1);
+    this.releaseBytes(item);
 
     return true;
   }
@@ -92,17 +119,25 @@ export class JsonWriter {
     this.flush();
   };
 
-  private flush(): void {
-    while (!this.blocked && this.queue.length) {
-      const item = this.queue.shift()!;
-      const remaining = this.bytes.get(item.owner)! - item.bytes;
+  private releaseBytes(item: QueuedMessage): void {
+    const remaining: number = this.bytes.get(item.owner)! - item.bytes;
 
-      if (remaining) {
-        this.bytes.set(item.owner, remaining);
-      } else {
-        this.bytes.delete(item.owner);
+    if (remaining) {
+      this.bytes.set(item.owner, remaining);
+    } else {
+      this.bytes.delete(item.owner);
+    }
+  }
+
+  private flush(): void {
+    while (!this.blocked) {
+      const item = this.queue.shift();
+
+      if (!item) {
+        break;
       }
 
+      this.releaseBytes(item);
       this.blocked = !this.stream.write(item.data);
     }
 

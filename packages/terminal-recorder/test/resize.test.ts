@@ -1,6 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { startWithControlOutput } from "./support/control-output.js";
 import { onTestFinished, expect, test } from "vitest";
 import { tmux } from "@kiteline/shared/terminal/node";
+import type { RecorderMessage } from "@kiteline/shared/protocol/ipc";
 import { RecordedSession } from "../src/session.js";
 import {
   terminalDirectory,
@@ -30,7 +32,13 @@ test("redraw keeps preceding Web and actual tmux sizes while the model parses ou
   const session = new RecordedSession(
     options,
     { terminalInputBytes: 65536 },
-    () => true,
+    (message: RecorderMessage): boolean => {
+      if (message.type === "inputReady") {
+        session.input.applyInputDecision(message.requestId, "start");
+      }
+
+      return true;
+    },
     () => {},
   );
 
@@ -56,11 +64,11 @@ test("redraw keeps preceding Web and actual tmux sizes while the model parses ou
   await session.start();
   backlog();
   session.input.resize("web", 130, 55);
-  await session.input.redraw();
+  await session.input.redraw(randomUUID());
   expect(await size()).toBe("130 55");
   backlog();
   await session.control.resize(140, 60);
-  await session.input.redraw();
+  await session.input.redraw(randomUUID());
   expect(await size()).toBe("140 60");
 }, 10000);
 
@@ -91,7 +99,11 @@ test.skipIf(process.platform === "win32")(
     const session = new RecordedSession(
       options,
       { terminalInputBytes: inputCapacity },
-      (message) => {
+      (message: RecorderMessage): boolean => {
+        if (message.type === "inputReady") {
+          session.input.applyInputDecision(message.requestId, "start");
+        }
+
         if (message.type === "frame" && message.frame.type === "resize") {
           sizes.push({ cols: message.frame.cols, rows: message.frame.rows });
         }
@@ -123,6 +135,7 @@ test.skipIf(process.platform === "win32")(
 
     const rpc = session.input
       .operation({
+        id: randomUUID(),
         type: "session.resize",
         cols: 130,
         rows: 8,
@@ -139,6 +152,7 @@ test.skipIf(process.platform === "win32")(
     expect(await rpc).toEqual({ cols: 130, rows: 8 });
 
     const last = await session.input.operation({
+      id: randomUUID(),
       type: "session.send",
       input: { type: "text", text: "" },
       deadline: Date.now() + 2000,
@@ -157,8 +171,26 @@ test.skipIf(process.platform === "win32")(
     output.pause();
     session.input.resize("reader", 150, 10);
 
+    const waitingId = randomUUID();
+
+    const waiting = session.input.operation({
+      id: waitingId,
+      type: "session.send",
+      input: { type: "paste", text: "queued", enter: true },
+      deadline: Date.now() + 2000,
+    });
+
+    const cancelled = expect(waiting).rejects.toMatchObject({
+      code: "cancelled",
+      outcome: "failed",
+    });
+
+    session.input.applyInputDecision(waitingId, "cancelled");
+    await cancelled;
+
     const expired = expect(
       session.input.operation({
+        id: randomUUID(),
         type: "session.resize",
         cols: 180,
         rows: 12,
@@ -170,6 +202,7 @@ test.skipIf(process.platform === "win32")(
 
     const fullInput = () =>
       session.input.operation({
+        id: randomUUID(),
         type: "session.send",
         input: { type: "text", text: "x".repeat(inputCapacity) },
         deadline: Date.now() + 2000,
@@ -177,12 +210,14 @@ test.skipIf(process.platform === "win32")(
 
     output.resume();
 
-    await session.input.operation({
+    const afterCancellation = await session.input.operation({
+      id: randomUUID(),
       type: "session.send",
       input: { type: "text", text: "" },
       deadline: Date.now() + 2000,
     });
 
+    expect(afterCancellation).toMatchObject({ input: { inputSeq: 0 } });
     await fullInput();
     expect(await size()).toBe("150 10");
     expect(sizes).toHaveLength(3);

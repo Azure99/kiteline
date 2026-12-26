@@ -60,17 +60,20 @@ export async function terminalRpc(
         sessionId: string(params.sessionId),
       }) satisfies RpcResult<typeof method>;
     case "sessions.redraw":
-      return sessions.redraw({
-        workspaceId: string(params.workspaceId),
-        sessionId: string(params.sessionId),
-      }) satisfies Promise<RpcResult<typeof method>>;
+      return sessions.redraw(
+        {
+          workspaceId: string(params.workspaceId),
+          sessionId: string(params.sessionId),
+        },
+        signal,
+      ) satisfies Promise<RpcResult<typeof method>>;
     case "sessions.snapshot":
       return sessions.snapshot(params, signal);
     case "sessions.send":
-      return sessions.send(params);
+      return sessions.send(params, signal);
     case "sessions.wait":
       return sessions.wait(params, signal);
     case "sessions.resize":
-      return sessions.resize(params);
+      return sessions.resize(params, signal);
   }
 }

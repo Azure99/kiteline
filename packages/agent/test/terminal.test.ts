@@ -13,6 +13,7 @@ import {
   type AgentEvent,
   type Reply,
   type RpcParams,
+  type RpcResult,
   type Session,
   type Workspace,
 } from "@kiteline/shared/protocol";
@@ -23,6 +24,7 @@ import {
   recorderShutdown,
   type CreateTerminal,
   type RecorderCall,
+  type RecorderInput,
   type RecorderMessage,
   type TerminalIdentity,
 } from "@kiteline/shared/protocol/ipc";
@@ -254,12 +256,13 @@ async function paneIdentity(dataDir: string, id: string) {
   return { socket, paneId };
 }
 
-test("terminal RPCs keep target guards before values and preserve wire defaults", async () => {
+test("terminal RPCs keep target guards before values and preserve wire defaults", async (): Promise<void> => {
   const { agent, workspace, signal } = await fixture();
   const session = await agent.sessions.create({ workspaceId: workspace.id }, signal);
   const target = { sessionId: session.id, workspaceId: workspace.id };
   const recorder = agent.sessions.recorder;
   const request = vi.spyOn(recorder, "request");
+  const inputRequest = vi.spyOn(recorder, "requestInput");
   const methods = ["sessions.snapshot", "sessions.send", "sessions.wait", "sessions.resize"];
   const invalid = { tail: -1, input: { type: "raw" }, timeoutMs: 0, cols: 0, rows: 0 };
 
@@ -276,6 +279,7 @@ test("terminal RPCs keep target guards before values and preserve wire defaults"
     }
 
     expect(request).not.toHaveBeenCalled();
+    expect(inputRequest).not.toHaveBeenCalled();
 
     await expect(
       agent.dispatch(
@@ -310,6 +314,7 @@ test("terminal RPCs keep target guards before values and preserve wire defaults"
       .toBe("unavailable");
 
     request.mockClear();
+    inputRequest.mockClear();
     for (const method of methods) {
       await expect(agent.dispatch(method, { ...target, ...invalid }, signal)).rejects.toMatchObject(
         { code: "recording_unavailable" },
@@ -317,8 +322,10 @@ test("terminal RPCs keep target guards before values and preserve wire defaults"
     }
 
     expect(request).not.toHaveBeenCalled();
+    expect(inputRequest).not.toHaveBeenCalled();
   } finally {
     request.mockRestore();
+    inputRequest.mockRestore();
   }
 }, 15000);
 
@@ -366,15 +373,22 @@ test("short session IDs match exactly and preserve occupied directories and acti
   expect(await readFile(join(residue, "retained.txt"), "utf8")).toBe("retain this directory");
 }, 15000);
 
-test("recording actions start their deadline after values and retain it through recorder delivery", async () => {
+test("recording actions start their deadline after values and retain it through recorder delivery", async (): Promise<void> => {
   const { agent, workspace, dataDir, signal } = await fixture();
   const session = await agent.sessions.create({ workspaceId: workspace.id }, signal);
   const target = { workspaceId: workspace.id, sessionId: session.id };
   const { socket } = await paneIdentity(dataDir, session.id);
-  const size = () => tmux(socket, ["display-message", "-p", "#{pane_width} #{pane_height}"]);
+
+  const size = (): Promise<string> =>
+    tmux(socket, ["display-message", "-p", "#{pane_width} #{pane_height}"]);
+
   const beforeSize = await size();
   const recorder = agent.sessions.recorder;
-  const original = recorder.request.bind(recorder);
+  const originalRequest: typeof recorder.request = recorder.request.bind(recorder);
+  const originalInput: typeof recorder.requestInput = recorder.requestInput.bind(recorder);
+  const actionTimeoutMs: number = 1;
+  const valueParsingMs: number = 50;
+  const deliveryAfterDeadlineMs: number = 20;
   const snapshotRequest = vi.spyOn(recorder, "request");
   const snapshot = await agent.sessions.snapshot(target);
 
@@ -384,9 +398,9 @@ test("recording actions start their deadline after values and retain it through 
 
   for (const method of ["sessions.send", "sessions.resize", "sessions.wait"] as const) {
     const beforeValues = Date.now();
-    const afterValues = beforeValues + 50;
+    const afterValues = beforeValues + valueParsingMs;
     const clock = vi.spyOn(Date, "now").mockReturnValue(beforeValues);
-    const params: Record<string, unknown> = { ...target, timeoutMs: 1 };
+    const params: Record<string, unknown> = { ...target, timeoutMs: actionTimeoutMs };
 
     if (method === "sessions.send") {
       params.input = {
@@ -425,37 +439,61 @@ test("recording actions start their deadline after values and retain it through 
       });
     }
 
+    async function checkDeadlineThenDelayDelivery(
+      message: RecorderCall | RecorderInput,
+    ): Promise<void> {
+      clock.mockRestore();
+      if (!("deadline" in message)) {
+        throw new Error("Recording action must carry a deadline");
+      }
+
+      expect(message.deadline).toBe(afterValues + actionTimeoutMs);
+
+      // Deliver the real request only after its original action budget has expired.
+      await new Promise<void>((resolve) =>
+        setTimeout(resolve, Math.max(0, message.deadline - Date.now() + deliveryAfterDeadlineMs)),
+      );
+    }
+
     const request = vi
       .spyOn(recorder, "request")
-      .mockImplementation(async <T>(message: RecorderCall) => {
-        clock.mockRestore();
-        if (!("deadline" in message)) {
-          throw new Error("Recording action must carry a deadline");
-        }
+      .mockImplementation(
+        async <T>(message: RecorderCall, observer?: ReplyObserver): Promise<T> => {
+          await checkDeadlineThenDelayDelivery(message);
 
-        expect(message.deadline).toBe(afterValues + 1);
+          return originalRequest<T>(message, observer);
+        },
+      );
 
-        // Deliver the real request only after its original action budget has expired.
-        await new Promise((resolve) =>
-          setTimeout(resolve, Math.max(0, message.deadline - Date.now() + 20)),
-        );
+    const inputRequest = vi
+      .spyOn(recorder, "requestInput")
+      .mockImplementation(
+        async (
+          message: RecorderInput,
+          inputSignal?: AbortSignal,
+        ): ReturnType<typeof recorder.requestInput> => {
+          await checkDeadlineThenDelayDelivery(message);
 
-        return original<T>(message);
-      });
+          return originalInput(message, inputSignal);
+        },
+      );
 
     try {
       const result = agent.dispatch(method, params, signal);
 
       if (method === "sessions.wait") {
         await expect(result).resolves.toMatchObject({ reason: "timeout" });
+        expect(request).toHaveBeenCalledTimes(1);
+        expect(inputRequest).not.toHaveBeenCalled();
       } else {
         await expect(result).rejects.toMatchObject({ code: "timeout" });
+        expect(inputRequest).toHaveBeenCalledTimes(1);
+        expect(request).not.toHaveBeenCalled();
       }
-
-      expect(request).toHaveBeenCalledTimes(1);
     } finally {
       clock.mockRestore();
       request.mockRestore();
+      inputRequest.mockRestore();
     }
   }
 
@@ -1072,6 +1110,63 @@ test("recorder death exits the old control client and recovery restores input an
   await agent.sessions.end({ workspaceId: workspace.id, sessionId: session.id });
   expect(agent.sessions.list().sessions).toEqual([]);
 }, 15000);
+
+test.skipIf(process.platform === "win32").each(["cancelled", "timeout"] as const)(
+  "withdrawing a queued send with %s preserves the running redraw and other input",
+  async (reason: "cancelled" | "timeout"): Promise<void> => {
+    const { agent, workspace, dataDir, signal } = await fixture();
+    const session: Session = await agent.sessions.create({ workspaceId: workspace.id }, signal);
+    const observer: Session = await agent.sessions.create({ workspaceId: workspace.id }, signal);
+    const target = { workspaceId: workspace.id, sessionId: session.id };
+    const { socket } = await paneIdentity(dataDir, session.id);
+    const controlPid: number = await controlProcessPid(socket);
+    const controller: AbortController = new AbortController();
+
+    process.kill(controlPid, "SIGSTOP");
+
+    const redraw: Promise<RpcResult<"sessions.redraw">> = agent.dispatch(
+      "sessions.redraw",
+      target,
+      signal,
+    );
+
+    const cancelled: Promise<RpcResult<"sessions.send">> = agent.dispatch(
+      "sessions.send",
+      { ...target, input: { type: "text", text: "printf cancelled > cancelled.txt", enter: true } },
+      controller.signal,
+    );
+
+    const retained: Promise<RpcResult<"sessions.send">> = agent.dispatch(
+      "sessions.send",
+      { ...target, input: { type: "text", text: "printf retained > retained.txt", enter: true } },
+      signal,
+    );
+
+    try {
+      // Another pane's reply proves the recorder has admitted the preceding queued requests.
+      await agent.dispatch(
+        "sessions.snapshot",
+        { workspaceId: workspace.id, sessionId: observer.id },
+        signal,
+      );
+
+      controller.abort(new AppError(reason, "Withdraw this queued input"));
+      await expect(cancelled).rejects.toMatchObject({ code: reason });
+    } finally {
+      process.kill(controlPid, "SIGCONT");
+    }
+
+    await expect(redraw).resolves.toMatchObject({ id: session.id });
+    await expect(retained).resolves.toHaveProperty("input");
+
+    await expect
+      .poll((): Promise<string> => readFile(join(dataDir, "retained.txt"), "utf8"), pollOptions)
+      .toBe("retained");
+
+    await expect(access(join(dataDir, "cancelled.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+  },
+  10_000,
+);
 
 test("control client death makes recording unavailable and recovery keeps the same pane", async () => {
   const { agent, workspace, dataDir, signal } = await fixture();

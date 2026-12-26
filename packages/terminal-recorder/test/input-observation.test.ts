@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { expect, onTestFinished, test } from "vitest";
 import { startObservation, type ObservationFixture } from "./support/observation.js";
 import { InputQueue } from "../src/input.js";
@@ -23,6 +24,7 @@ async function inputs(): Promise<{
     { terminalInputBytes: capacity },
     new RecorderShutdown(),
     (_id, frame) => errors.push(frame),
+    (id: string): void => queue.applyInputDecision(id, "start"),
   );
 
   onTestFinished(() => queue.close());
@@ -32,6 +34,7 @@ async function inputs(): Promise<{
     ifInput?: InputPosition,
   ): ReturnType<InputQueue["operation"]> =>
     queue.operation({
+      id: randomUUID(),
       type: "session.send",
       input,
       ifInput,

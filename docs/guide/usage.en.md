@@ -26,7 +26,9 @@ Device names, workspaces, files and folders, Git changes and work page tabs supp
 
 ### If a write loses its connection
 
-The original page checks the result without resubmitting. If the agent loses contact with the server, it tries to finish the current item. Queued requests and remaining top-level items do not start. For saves and uploads, the device continues processing the current file if it has received the entire file and started checking it. For unknown results, check the actual files, terminal or task before retrying. An input receipt only confirms queuing.
+The original page checks the result without resubmitting. Once the agent detects a lost connection to the server, it tries to finish the current item. Queued requests and remaining top-level items do not start. For saves and uploads, the device continues processing the current file if it has received the entire file and started checking it. For unknown results, check the actual files, terminal or task before retrying.
+
+Requests to [send a draft](#compose-multiline-input) or redraw the terminal can take effect once the device authorizes them to start. Keystrokes, shortcut keys, direct pastes and window size changes travel over the terminal connection. Input the device has already forwarded can still reach the program after a disconnect. Check the terminal before sending again.
 
 The server blocks duplicate submissions under the same login during the [protection period](reference.en.md#limits) for device writes, saves, uploads, credentials and binding codes. A delayed copy can run again after a server restart, a login change or expiry. Secrets are shown once. If a response is lost, check issued credentials and revoke any unused one. You can generate a new binding code.
 

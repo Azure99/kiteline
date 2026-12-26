@@ -541,14 +541,17 @@ export class Sessions {
     );
   }
 
-  send(params: Record<string, unknown>): Promise<RpcResult<"sessions.send">> {
+  send(params: Record<string, unknown>, signal?: AbortSignal): Promise<RpcResult<"sessions.send">> {
     const { id: sessionId } = this.recordingForRpc(params);
     const timeoutMs = parseTerminalTimeoutMs(params.timeoutMs ?? defaultTerminalOperationTimeoutMs);
     const input = parseSessionInput(params.input);
     const ifInput = params.ifInput === undefined ? undefined : parseInputPosition(params.ifInput);
     const deadline = Date.now() + timeoutMs;
 
-    return this.recorder.request({ type: "session.send", sessionId, input, ifInput, deadline });
+    return this.recorder.requestInput(
+      { type: "session.send", sessionId, input, ifInput, deadline },
+      signal,
+    );
   }
 
   wait(params: Record<string, unknown>, signal?: AbortSignal): Promise<RpcResult<"sessions.wait">> {
@@ -566,14 +569,20 @@ export class Sessions {
     );
   }
 
-  resize(params: Record<string, unknown>): Promise<RpcResult<"sessions.resize">> {
+  resize(
+    params: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<RpcResult<"sessions.resize">> {
     const { id: sessionId } = this.recordingForRpc(params);
     const timeoutMs = parseTerminalTimeoutMs(params.timeoutMs ?? defaultTerminalOperationTimeoutMs);
     const cols = parseTerminalCols(params.cols);
     const rows = parseTerminalRows(params.rows);
     const deadline = Date.now() + timeoutMs;
 
-    return this.recorder.request({ type: "session.resize", sessionId, cols, rows, deadline });
+    return this.recorder.requestInput(
+      { type: "session.resize", sessionId, cols, rows, deadline },
+      signal,
+    );
   }
 
   channelOpenStatus(target: SessionTarget) {
@@ -1077,10 +1086,10 @@ export class Sessions {
     }
   }
 
-  async redraw(target: SessionTarget) {
+  async redraw(target: SessionTarget, signal?: AbortSignal): Promise<RpcResult<"sessions.redraw">> {
     const session = this.recording(target);
 
-    await this.recorder.request({ type: "redraw", sessionId: session.id });
+    await this.recorder.requestInput({ type: "redraw", sessionId: session.id }, signal);
 
     return { ...session };
   }

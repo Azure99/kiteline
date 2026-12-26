@@ -5,7 +5,12 @@ import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { WebSocket, WebSocketServer } from "ws";
-import { AppError, limits, type AgentControlMessage } from "@kiteline/shared/protocol";
+import {
+  AppError,
+  limits,
+  type AgentControlMessage,
+  type FileProgress,
+} from "@kiteline/shared/protocol";
 import { Agent } from "../src/agent.js";
 import { privateDirectory } from "../src/config.js";
 import { testConfig } from "./support/config.js";
@@ -19,7 +24,7 @@ afterEach(async () => {
   }
 });
 
-async function fixture(): Promise<{
+async function fixture(duringHandshake?: (agent: Agent) => Promise<void>): Promise<{
   agent: Agent;
   peer: WebSocket;
   messages: AgentControlMessage[];
@@ -29,7 +34,15 @@ async function fixture(): Promise<{
   const root = await mkdtemp(join(tmpdir(), "kiteline-control-send-"));
 
   cleanups.push(() => rm(root, { recursive: true, force: true }));
-  const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+
+  const server = new WebSocketServer({
+    host: "127.0.0.1",
+    port: 0,
+    verifyClient: async (_info, allow) => {
+      await duringHandshake?.(agent);
+      allow(true);
+    },
+  });
 
   await once(server, "listening");
 
@@ -171,3 +184,69 @@ test("oversized progress is diagnosed before writability and backpressure still 
     release();
   }
 });
+
+test("a metadata update during the handshake keeps the first request admissible", async (): Promise<void> => {
+  const { request, replies } = await fixture(async (agent: Agent): Promise<void> => {
+    await agent.metadata.updateSettings(1234);
+  });
+
+  request("first");
+
+  await expect
+    .poll(replies)
+    .toMatchObject([{ type: "rpc.result", reply: { id: "first", outcome: "succeeded" } }]);
+});
+
+test.each(["heartbeat timeout", "control backlog", "peer closing"])(
+  "%s stops permission for waiting work before the connection closes",
+  async (failure: string): Promise<void> => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const release = new AbortController();
+
+    try {
+      const { agent, request, peer } = await fixture();
+      const socket = agent.socket!;
+
+      const waiting = new Promise<{
+        admission: AbortSignal;
+        progress: (value: FileProgress) => void;
+        started: AbortSignal;
+      }>((resolve) => {
+        vi.spyOn(agent, "dispatch").mockImplementationOnce(
+          async (_method, _params, admission, progress, started) => {
+            resolve({ admission, progress: progress!, started: started! });
+            await once(release.signal, "abort");
+          },
+        );
+      });
+
+      request("waiting");
+      const { admission, progress, started } = await waiting;
+
+      expect(admission.aborted).toBe(false);
+      if (failure === "heartbeat timeout") {
+        vi.spyOn(Date, "now").mockReturnValue(Date.now() + limits.heartbeatTimeout);
+        vi.advanceTimersByTime(limits.heartbeatInterval);
+      } else if (failure === "control backlog") {
+        vi.spyOn(socket, "bufferedAmount", "get").mockReturnValue(
+          limits.controlMessageBytes * 2 + 1,
+        );
+
+        progress({ phase: "running" });
+      } else {
+        // Do not read the agent's close response, keeping the handshake open.
+        peer.pause();
+        peer.close();
+        await expect.poll(() => socket.readyState).toBe(WebSocket.CLOSING);
+      }
+
+      expect(socket.readyState).toBe(WebSocket.CLOSING);
+      expect(admission.reason).toMatchObject({ code: "cancelled" });
+      expect(started.aborted).toBe(false);
+      peer.resume();
+    } finally {
+      release.abort();
+      vi.useRealTimers();
+    }
+  },
+);

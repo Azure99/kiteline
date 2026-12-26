@@ -136,7 +136,6 @@ export class Agent {
     {
       connection: WebSocket;
       controller: AbortController;
-      admission: AbortController;
     }
   >();
 
@@ -144,6 +143,7 @@ export class Agent {
   private readonly inflight = new Set<Promise<unknown>>();
   socket?: WebSocket;
   private connectionId?: string;
+  private admission?: AbortController;
   private sendingTasks?: WebSocket;
   private serverVersion?: string;
   private connectionError?: string;
@@ -298,7 +298,7 @@ export class Agent {
       return "too_large";
     }
 
-    if (!this.socket || !controlWritable(this.socket)) {
+    if (!this.socket || !controlWritable(this.socket, this.stopAdmission)) {
       return "unavailable";
     }
 
@@ -351,6 +351,36 @@ export class Agent {
     });
   }
 
+  private stopAdmission = (socket: WebSocket): void => {
+    if (socket === this.socket) {
+      this.admission?.abort(new AppError("cancelled", "Control connection interrupted"));
+    }
+  };
+
+  private watchAdmission(socket: WebSocket): void {
+    // Cancel before closing the socket. A recorder can ask for permission
+    // during the close handshake, even after a heartbeat timeout.
+    this.admission = new AbortController();
+    heartbeat(socket, this.stopAdmission);
+
+    socket.once("upgrade", ({ socket: transport }) => {
+      const interrupted = (): void => this.stopAdmission(socket);
+
+      transport.once("error", interrupted);
+      transport.once("end", interrupted);
+
+      // ws only emits close after the handshake. Check its public state after
+      // its data listener has processed a possible close frame from the peer.
+      socket.once("open", () => {
+        transport.on("data", () => {
+          if (socket.readyState !== WebSocket.OPEN) {
+            interrupted();
+          }
+        });
+      });
+    });
+  }
+
   private connect() {
     if (this.stopped) {
       return;
@@ -380,10 +410,11 @@ export class Agent {
     let unauthorized = false;
 
     this.socket = socket;
-    heartbeat(socket);
+    this.watchAdmission(socket);
     socket.on("open", () => this.sendEvent(this.metadata.hello()));
 
     socket.on("error", (error) => {
+      this.stopAdmission(socket);
       this.connectionError = failure ??= error.message;
       console.error("Control connection:", error.message);
     });
@@ -417,6 +448,7 @@ export class Agent {
         this.handleControlMessage(socket, message);
       } catch (error) {
         console.error(asError(error).message);
+        this.stopAdmission(socket);
         socket.close(1008, "invalid_control_message");
       }
     });
@@ -427,11 +459,7 @@ export class Agent {
         `Control connection closed (${code}${reason.length ? ": " + reason.toString() : ""})`;
 
       this.connectionId = undefined;
-      for (const request of this.requests.values()) {
-        if (request.connection === socket) {
-          request.admission.abort(new AppError("cancelled", "Control connection interrupted"));
-        }
-      }
+      this.stopAdmission(socket);
 
       if (this.stopped) {
         return;
@@ -549,10 +577,9 @@ export class Agent {
 
     const controller = new AbortController();
 
-    const admission = new AbortController();
-    const signal = AbortSignal.any([admission.signal, controller.signal]);
+    const signal = AbortSignal.any([this.admission!.signal, controller.signal]);
 
-    this.requests.set(id, { connection: socket, controller, admission });
+    this.requests.set(id, { connection: socket, controller });
     const traits = isRpcMethod(method) ? rpcTraits[method] : undefined;
     const deadline = traits?.deadline;
 
