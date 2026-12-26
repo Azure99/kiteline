@@ -46,6 +46,33 @@ test("snapshots preserve queue order, pending wrap and partially parsed control 
   });
 });
 
+test("pane activity reflects actual key writes and output, including in the final capture", async (): Promise<void> => {
+  const { model, sendKey, write, resizePane } = await startObservation({ output: "literal" });
+
+  expect(await model.activity()).toEqual({});
+  const beforeKey: number = Date.now();
+
+  await sendKey();
+
+  const { lastInputAt, lastOutputAt } = await model.activity();
+
+  expect(lastInputAt).toBeGreaterThanOrEqual(beforeKey);
+  expect(lastInputAt).toBeLessThanOrEqual(Date.now());
+  expect(lastOutputAt).toBeUndefined();
+
+  const beforeOutput: number = Date.now();
+
+  await write("result");
+  const output = await model.activity();
+
+  expect(output.lastInputAt).toBe(lastInputAt);
+  expect(output.lastOutputAt).toBeGreaterThanOrEqual(beforeOutput);
+  expect(output.lastOutputAt).toBeLessThanOrEqual(Date.now());
+
+  await resizePane(20, 6);
+  expect(await model.endResult({ exitCode: 0, explicit: false })).toMatchObject(output);
+});
+
 test("snapshots always include the screen and current input at an option-independent position", async () => {
   const { model: terminal, sendKey, write } = await startObservation({ output: "literal" });
 

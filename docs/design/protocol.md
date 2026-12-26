@@ -209,9 +209,9 @@ Web owner 在 `POST /api/credentials` 提交 `{id, name, deviceIds, expiresAt}`�
 
 recorder 接收 OSC 9 通知、`OSC 777;notify;title;body`，并将合法 OSC 7501 中新出现的 blocked、根记录 done/error 并入同一 notice 通路。`TerminalNotice.state` 只携带 blocked/done/error，普通通知不带 state；不解析文案推断状态。当前记录的替换、清除和其他状态不会撤销已经收到的历史报告。发出 notice 前统一去除 Unicode 方向控制字符，并按[通知限额](../guide/reference.md#限额)截取完整 UTF-8 前缀。网页为程序状态的标题和正文生成展示副本，复用同一字符清洗函数。相同文案的不同记录和通知保持独立。终端网格、原始程序状态记录及 CLI 数据保持协议内容。
 
-报告独立于终端显示和工作区 watch。recorder 只发送解码后的展示内容与真实 session ID；agent 从会话记录补工作区和会话名称；server 从已认证的连接补设备 ID，并生成 `noticeId` 和接收时间 `receivedAt`。接收时间为同一进程内严格递增的整数毫秒，突发时可能领先墙钟，不提供跨重启总序。server 检查补齐字段后的完整 `terminal.notice` 事件不超过 `controlMessageBytes`，再按设备权限分发。不信任程序提供的 app、id 或路径作为来源。恢复 capture 不产生新报告。报告超限时丢弃并记录原因，不中断终端记录；未到达 server 的消息不补发。
+报告独立于终端显示和工作区 watch。recorder 给每次新出现的报告分配独立身份和设备收到时的 Unix 毫秒时间。一次输出可能包含多条报告，不能用屏幕位置或时刻作为身份。程序状态引发的通知以同一身份和时间填写 `noticeId` 和 `reportedAt`。agent 从会话记录补工作区和会话名称，server 按已认证的连接补设备 ID。通知事件的 `receivedAt` 是 server 进程内严格递增的毫秒时间，只供系统通知卡排序。server 检查补齐字段后的完整 `terminal.notice` 事件不超过 `controlMessageBytes`，再按设备权限分发。不信任程序提供的 app、id 或路径作为来源。恢复 capture 不产生新报告。报告超限时丢弃并记录原因，不中断终端记录；未到达 server 的消息不补发。
 
-server 在内存中保留每个设备/工作区/session 的最新普通或 blocked 待处理报告，重启后丢失；done/error 只实时分发，不替换历史报告。会话结束或设备断线保留历史，删除设备时移除其报告。浏览器初接或请求 `notices.sync` 时先收到 `notices.reset`，再收到有权限查看的当前报告。同步不会恢复已清除的旧报告，期间实时新增和清除仍正常生效。`notice.cleared` 只移除 ID 匹配的报告。
+server 在内存中保留每个设备/工作区/session 的最新普通或 blocked 待处理报告，重启后丢失；done/error 只实时分发，不替换历史报告。会话结束或设备断线保留历史。设备淘汰结束结果、再次给出完整名单确认终端已不在或删除设备时，server 同时移除对应的报告。浏览器初接或请求 `notices.sync` 时先收到 `notices.reset`，再收到有权限查看的当前报告。同步不会恢复已清除的旧报告，期间实时新增和清除仍正常生效。`notice.cleared` 只移除 ID 匹配的报告。
 
 处理通知使用 `POST /api/devices/:deviceId/notices/activate`，正文为 `{workspaceId, sessionId, noticeId}`，网页端发送规则见[工作区程序状态](interaction.md#工作区程序状态)。server 只清除 ID 匹配的报告并分发 `notice.cleared`。没有匹配项时同样返回 `{}`，不发清除事件。显示以 server 事件或后续同步为准。
 
@@ -221,19 +221,27 @@ server 在内存中保留每个设备/工作区/session 的最新普通或 block
 
 ### 会话名单
 
-agent 按登记发送 `sessions.changed`，只含工作区和会话 ID、名称、启动与记录状态、程序状态摘要。删除登记时 `info` 为 `null`。每次连接先逐行发送当前名单，以 `sessions.ready` 收尾。server 只保留当前控制连接的投影，收齐前与离线时不提供名单。没有名单时网页保留旧观察，不能当空表清理分屏。
+agent 每次连接逐行发送 `sessions.changed`，以 `sessions.ready` 收尾。活动登记带名称、启动、记录与[程序状态](#程序当前记录)。登记删除时 `info` 为 `null`，有保留结果的同时给出 `ended`。结束摘要与登记分列，淘汰时按原工作区和会话 ID 发送不带 `ended` 的删除。结束摘要中的 `status` 是退出前按[共用规则](#程序当前记录)选出的程序报告，`lastNotice` 是设备保留的普通通知。两者都可在 server 重启后查看，不会恢复提醒。终屏仍按需向设备读取。
+
+server 只在收齐后替换上次完整名单。离线或收齐前，最后的名单标记 `stale`，没有已知名单时省略 `sessions`。两种情况都不能当作空表清理分屏。
 
 网页首次读取 `GET /api/devices?sessions=1`，随后用 `devices.changed` 中的整表和 `sessions.changed` 的单行更新。手工核查用不限工作区的 `sessions.list`。agent 在取数的同一轮事件循环把结果排入控制连接，server 严格按到达顺序以完整结果替换投影，补齐漏报和删除。限定工作区的查询不能替换整表。
 
+限定工作区的查询和本机 CLI 的 `sessions.list` 并行读取最近输入、输出时间，共用一次等待期限。某个终端取不到时只给该行标 `activityUnavailable`，以区分正常读到的空记录。底层只读请求沿用录制连接本身的期限和回复顺序，迟到的读数不更新名单。网页展开用 `sessions.activity` 单独读取。时间不触发名单更新。
+
 查询名单以及创建、改名、结束会话的网页响应附带 server 当前名单，回查写入时也取当时的名单，避免只靠事件连接等候变化。业务结果只用于这次操作。网页按 server 实例和每台设备跨重连递增的版本接纳名单，迟到的回执不能把旧名称或已删除的会话写回去。两个通道中 HTTP 先遇到重启后的 server 时，网页关闭旧事件流并重连。
+
+客户端用 `POST /api/devices/:deviceId/sessions/view` 提交 `{workspaceId, sessionId, reportIds, viewed}`。身份取自进入时已知的程序提醒和普通通知，各至多一个。server 对仍匹配的每一项记录 `seen` 或 `visited`。迟到的看过不能覆盖到访。到访不清除通知，清除通知不抹去程序报告的访问记录。设备断线保留这些标记，活动登记移除或 server 重启后失效。
+
+server 按等待、出错、未到访的完成、未到访的普通通知依次确定网页名单里的 `reminder`。只有当前各项都看过才有 `viewed`，都到过才为 `visited`。普通通知可以在等待期间到达，所以名单用 `programVisited` 单独核对这次程序报告是否已到访。通知、阅读和处理引起的名单变化也通过带版本的 `sessions.changed` 发布，设备离线期间的更新保留 `stale`。
 
 ### 程序当前记录
 
 `sessions.list` 的 `Session.programStatus` 包含按各类别最近一次出现从新到旧排列的去重 `states`、记录总数 `records` 和主程序状态 `rootState`，保留同终端同时存在的状态，不解释为 agent 数量。摘要变化会触发 `sessions.changed`；同类别记录之间的次序、正文或进度变化可能不改变摘要，不保证广播。缺少摘要或空记录表示没有可用报告，不能推断 idle、unsupported 或任务完成。`sessions.snapshot` 的完整结果及 `sessions.wait` 的完整 screen 带按状态出现顺序从早到晚排列的 `programStatus` 记录数组。出现的判定、记录字段和生命周期见[程序报告状态](terminal.md#程序报告状态)。
 
-名单不广播记录正文。工作台用 `sessions.snapshot` 按需读取，见[工作区程序状态](interaction.md#工作区程序状态)。
+设备只选一条程序报告 `status`，正文、来源、`reportId` 和 `receivedAt` 取自同一次出现。优先取最近出现的等待。没有等待时，在主程序的运行、完成和所有程序的出错中取最近出现的一条。都没有时，先取最近出现的子任务运行，再取最近出现的子任务完成。网页名单和远程 `sessions.list` 的登记另带待处理普通通知 `pendingNotice`。本机命令无须连接 server。工作台用 `sessions.snapshot` 按需读取全部当前记录，见[工作区程序状态](interaction.md#工作区程序状态)。
 
-recorder 通过可靠 IPC `program.status` 发送小摘要；agent 只在摘要变化时更新名单。recorder 故障保留已观察摘要并将 recording 标为 unavailable。当前记录不持久化。完整 JSON 仍受 `controlMessageBytes` 限制；超限读取明确返回 `failed/limit_exceeded`，不裁剪 records，之后缩小记录仍可读取。
+recorder 通过 IPC `program.status` 发送摘要和选中报告，同一终端未送出的旧摘要被新摘要替代。recorder 故障保留已观察摘要并将 recording 标为 unavailable。当前记录不持久化。完整 JSON 仍受 `controlMessageBytes` 限制；超限读取明确返回 `failed/limit_exceeded`，不裁剪 records，之后缩小记录仍可读取。
 
 `sessions.snapshot` 与 `sessions.wait` 对保留的结束结果返回同一 `reason: "ended"` 形状，包含退出码及结束操作所见状态的 `explicit`，快照与投影诊断均可选；不是 RPC 失败。有效观察参数仍须校验，`attrs` 按请求投影，晚到的 `tail` 不增加历史。recorder 到 agent 的完整结束事件只走一次可靠 IPC，不发往网页显示；显示继续使用带退出码的小 ended 帧。结束结果的所有权、裁行和清理期间读取见[远程观察](terminal.md#远程观察)。
 

@@ -57,7 +57,8 @@ flowchart LR
 | 定时任务定义、运行记录、输出                   | `tasks/`                               |                                                                                 |
 | 本机 IPC 端点                                  | 运行目录 `agent.sock`                  | Windows 用命名管道                                                              |
 | tmux socket 和配置                             | 运行目录 `<sessionId>/`                |                                                                                 |
-| 终端会话列表                                   | agent 内存                             | agent 重启后为空                                                                |
+| 终端会话列表和最近结束结果                     | agent 内存                             | agent 重启后为空                                                                |
+| 上次完整名单、看过和到过的报告、待处理通知     | server 内存                            | 按终端保留，见[会话名单](protocol.md#会话名单)                                  |
 | 终端中运行的程序                               | tmux server                            |                                                                                 |
 | 终端屏幕和滚屏历史                             | 每会话的 tmux server                   | 见[终端](terminal.md#输出记录与历史)                                            |
 | 最近工作区、终端字号、语言、外观、系统通知开关 | 浏览器 `localStorage`                  | 按 origin（含端口）分别保存                                                     |

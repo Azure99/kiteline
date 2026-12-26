@@ -1,6 +1,6 @@
 import { promisify } from "node:util";
 import { gzip } from "node:zlib";
-import { AppError, limits } from "@kiteline/shared/protocol";
+import { AppError, limits, type TerminalActivity } from "@kiteline/shared/protocol";
 
 export interface Snapshot {
   data: Buffer;
@@ -11,6 +11,7 @@ export interface Snapshot {
   historySize: number;
   synchronizedOutput: boolean;
   inputSeq: number;
+  activity: TerminalActivity;
 }
 
 const reset = "\x1b[0m\x0f";
@@ -251,6 +252,22 @@ function replayScreen(capture: Capture, currentRow: CapturedRow): string {
   return screen;
 }
 
+export function parseTerminalActivity(value: string): TerminalActivity {
+  const times = /^(?<input>\d+) (?<output>\d+)$/.exec(value)?.groups;
+
+  if (!times) {
+    throw new AppError("io_error", "Invalid tmux activity times");
+  }
+
+  const lastInputAt: number = Number(times.input);
+  const lastOutputAt: number = Number(times.output);
+
+  return {
+    lastInputAt: lastInputAt || undefined,
+    lastOutputAt: lastOutputAt || undefined,
+  };
+}
+
 export function decodeSnapshot(
   lines: string[],
   historyLines: number,
@@ -318,6 +335,7 @@ export function decodeSnapshot(
     historySize,
     synchronizedOutput: capture.synchronizedOutput,
     inputSeq,
+    activity: parseTerminalActivity(required(capture.properties, "activity")),
     historyLimited: kept.length < historySize,
     data: Buffer.concat([Buffer.from(prefix + wrap + kept.reverse().join("")), end]),
   };

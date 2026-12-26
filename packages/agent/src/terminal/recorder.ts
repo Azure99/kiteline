@@ -554,7 +554,7 @@ export class Recorder {
         resolve: (value) => resolve(value as T),
         reject,
         timer,
-        readOnly: message.type === "snapshot" || message.type === "wait",
+        readOnly: ["snapshot", "wait", "activity"].includes(message.type),
         onInputReady,
         onReply: observer?.onReply,
         onRecorderExit: observer?.onRecorderExit,

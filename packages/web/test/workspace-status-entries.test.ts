@@ -21,6 +21,7 @@ function notice(body: string, options: { title?: string; state?: "blocked" } = {
     name: "Session",
     noticeId: "notice",
     receivedAt: 1,
+    reportedAt: 1,
     notice: { title: "Earlier report", body, ...options },
   };
 }

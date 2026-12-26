@@ -84,7 +84,7 @@ test("tmux receives fragmented reports without any display attachment", async ()
   expect(reports).toEqual([
     { title: "", body: "123" },
     { title: "Build", body: "Done;next" },
-    { title: "", body: "确认", state: "blocked" },
+    { title: "", body: "确认", state: "blocked", programId: "" },
   ]);
 
   expect((await model.observe({})).screen[0]?.text).toBe("beforeafter");
@@ -124,9 +124,9 @@ test("new root done/error appearances notify while child done/error remain curre
   await write(Buffer.from(reports.map((report) => `\x1b]7501;${report}\x07`).join("")));
 
   expect(notices).toEqual([
-    { title: "Finished", body: "", state: "done" },
-    { title: "", body: "Failed", state: "error" },
-    { title: "", body: "New failure", state: "error" },
-    { title: "", body: "Approve?", state: "blocked" },
+    { title: "Finished", body: "", state: "done", programId: "" },
+    { title: "", body: "Failed", state: "error", programId: "" },
+    { title: "", body: "New failure", state: "error", programId: "" },
+    { title: "", body: "Approve?", state: "blocked", programId: "worker" },
   ]);
 });

@@ -1,7 +1,7 @@
 import { AppError, integer, record, string } from "./validation.js";
 import { limits } from "./limits.js";
 import { programStates, type ProgramState, type ProgramStatusRecord } from "./program-status.js";
-import type { KitelineError } from "./index.js";
+import type { KitelineError, TerminalActivity } from "./index.js";
 
 export const defaultTerminalOperationTimeoutMs = 5_000;
 export const defaultTerminalWaitTimeoutMs = 1_000;
@@ -54,7 +54,7 @@ export interface TerminalScreen {
   synchronizedOutput: boolean;
   programStatus: ProgramStatusRecord[];
 }
-export interface TerminalEndedResult {
+export interface TerminalEndedResult extends TerminalActivity {
   reason: "ended";
   exitCode: number | null;
   explicit: boolean;

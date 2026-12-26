@@ -22,6 +22,8 @@ import type {
   RepoDiscovery,
   SearchResult,
   Session,
+  EndedSession,
+  TerminalActivity,
   SessionRoster,
   Shortcut,
   Workspace,
@@ -134,7 +136,11 @@ interface RpcMethods extends GitWriteMethods {
   "workspaces.add": Contract<{ absolutePath: string; name?: string }, Workspace>;
   "workspaces.rename": Contract<WorkspaceParams & { name: string }, Workspace>;
   "workspaces.remove": Contract<WorkspaceParams, { removed: boolean }>;
-  "sessions.list": Contract<{ workspaceId?: string }, { sessions: Session[] }>;
+  "sessions.list": Contract<
+    { workspaceId?: string },
+    { sessions: Session[]; ended?: EndedSession[] }
+  >;
+  "sessions.activity": Contract<SessionParams, TerminalActivity>;
   "sessions.create": Contract<
     WorkspaceParams & { name?: string; shortcutId?: string; command?: string },
     Session
@@ -264,7 +270,8 @@ export const rpcTraits = {
   "workspaces.add": write,
   "workspaces.rename": write,
   "workspaces.remove": write,
-  "sessions.list": read,
+  "sessions.list": { ...read, oversizedSuccess: "failed" },
+  "sessions.activity": read,
   "sessions.create": write,
   "sessions.rename": write,
   "sessions.end": write,

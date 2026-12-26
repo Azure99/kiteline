@@ -89,6 +89,8 @@ recorder 由 agent 在第一次需要时启动，通过标准输入输出交换�
 
 尚未确认程序结束时控制客户端退出、控制命令超时、出现暂停或扩展输出、出现意外的 pane 或布局，均属记录故障。recorder 以 `recording_unavailable` 关闭受影响的显示。整个 recorder 退出时，所有尚未确认结束的会话都按此处理。agent 保留会话登记并[恢复控制连接](#记录故障后的恢复)。
 
+tmux 在按键或粘贴真正向程序排入字节时记下最近输入时刻，在读到程序输出时记下最近输出时刻。原生附着、网页和条件输入共用这两个时刻，调整尺寸和被拒的输入不会刷新它们。recorder 通过同一条控制流按需读取，无需接收画面。结束时刻以 agent 确认结果为准，能取得末屏时一并保留当时的输入输出时刻。
+
 ### 有序取屏
 
 tmux 3.4 的 `capture-pane -e` 可以输出已有文字的样式，但即使和模式查询写在同一条命令里，也取不到程序为后续输出设置的样式和保存的光标状态。私有 [tmux 补丁](../../native/tmux/capture.patch)把活动屏、隐藏普通屏、光标、模式、标题、未完成的控制序列或 UTF-8 字符及所需滚屏放在一个控制命令应答内。该应答在前一批原始输出之后、下一批之前。程序报告也按这一顺序送达，recorder 在应答结束处同时读取观察位置和程序状态，或订阅之后的实时输出。转换和压缩不得推迟这个分界点。
@@ -243,11 +245,11 @@ agent 在实际删除登记处为同一结束对象建立按工作区和会话�
 
 不改写各 agent 程序的 hook 配置来取得状态：这需要逐家维护适配，用户打断时结束回合的 hook 还可能不触发，留下过期的工作状态。
 
-recorder 持续解析程序主动发送的 OSC 7501，不依赖网页附着。shared 的 `program-status.ts` 实现 [Program Status Protocol rev 0.4](https://www.superlogical.com/rex/docs/build/program-status) 的原子报告解析与记录集合：根与 child 可并存，同 id 的新报告完整替换旧记录，clear 删除所指子树；非法 id 不回落根，未知 state 忽略，文本和尺寸超限拒绝整条报告。新记录、state 变化，或 blocked／done／error 状态下 kind／title／msg 变化视为一次新的状态出现，移到记录顺序的末尾；重复上报、working 的文本与进度和 idle 的文本更新保持原位。超过[当前记录容量](../guide/reference.md#终端)时淘汰当前顺序中最早的一条，因此持续更新进度但不改变状态的记录也可能先被淘汰。
+recorder 持续解析程序主动发送的 OSC 7501，不依赖网页附着。shared 的 `program-status.ts` 实现 [Program Status Protocol rev 0.4](https://www.superlogical.com/rex/docs/build/program-status) 的原子报告解析与记录集合：根与 child 可并存，同 id 的新报告完整替换旧记录，clear 删除所指子树；非法 id 不回落根，未知 state 忽略，文本和尺寸超限拒绝整条报告。新记录、state 变化，或 blocked／done／error 状态下 kind／title／msg 变化视为一次新的状态出现，移到记录顺序的末尾；重复上报、working 的文本与进度和 idle 的文本更新保持原位。超过[当前记录容量](../guide/reference.md#终端)时淘汰最早出现的子任务记录，保留主程序报告，避免把仍在运行的主程序误报为完成。
 
 私有 tmux preset 开启默认 off 的 `program-status` 选项。tmux 解析 `OSC 7501;?` 后在同 pane 输入流中固定回复 `OSC 7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth ST`，同时支持 ST/BEL 终止符；随后 DA1 的应答仍按原顺序到达。应答不包含报告内容，不依赖网页或 recorder 附着；headless 和网页不代答，普通报告不产生应答。
 
-OSC133 A 和顶层 pane 退出删除 working/blocked，保留 idle/done/error；RIS 清空全部，DECSTR 和备用屏切换保留。普通 shell 内子进程退出依赖 producer clear 或新的 shell prompt，不轮询子进程。自然结束的状态清理排在此前输出之后、各显示的 ended 与终屏投影之前；随后 agent 删除会话。
+主程序重新开始工作或收到 OSC 133 A 时移除此前子任务的完成记录。只有后者表示回到 Shell，还要结束此前的 working/blocked。顶层 pane 自然退出时，recorder 在此前输出之后、终屏投影之前移除 working/blocked，保留包括子任务完成在内的其余记录。这次清理只影响终屏，不向 agent 发布新状态，否则会覆盖[结束摘要](protocol.md#会话名单)需要的退出前报告。RIS 清空全部，DECSTR 和备用屏切换保留。普通 Shell 内子进程退出依赖程序 clear 或新的 Shell 提示符，不轮询子进程。
 
 list 小摘要、完整 snapshot/wait 和超限规则见[程序当前记录](protocol.md#程序当前记录)。
 

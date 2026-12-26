@@ -28,7 +28,7 @@ export async function terminalRpc(
         metadata.workspace(workspaceId);
       }
 
-      return sessions.list(workspaceId) satisfies RpcResult<typeof method>;
+      return sessions.listWithActivity(workspaceId);
     }
 
     case "sessions.create":
@@ -67,6 +67,8 @@ export async function terminalRpc(
         },
         signal,
       ) satisfies Promise<RpcResult<typeof method>>;
+    case "sessions.activity":
+      return sessions.activity(params);
     case "sessions.snapshot":
       return sessions.snapshot(params, signal);
     case "sessions.send":

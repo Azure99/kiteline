@@ -4,7 +4,7 @@ import type {
   TerminalOperation,
   TerminalEndedResult,
 } from "./terminal-observation.js";
-import type { KitelineError, Reply, TerminalNotice, Metadata } from "./index.js";
+import type { KitelineError, Reply, TerminalNotice, ProgramReport, Metadata } from "./index.js";
 import type { ProgramStatusSummary } from "./program-status.js";
 import { peerErrorCode } from "./validation.js";
 
@@ -81,6 +81,7 @@ export type InputDecision = "start" | "timeout" | "cancelled";
 
 export type RecorderRequest =
   | ({ id: string; sessionId: string } & TerminalOperation)
+  | { type: "activity"; id: string; sessionId: string }
   | {
       type: "snapshot";
       id: string;
@@ -112,8 +113,19 @@ export type RecorderRequest =
 export type RecorderMessage =
   | { type: "reply"; reply: Reply }
   | { type: "inputReady"; sessionId: string; requestId: string }
-  | { type: "program.status"; sessionId: string; summary: ProgramStatusSummary }
-  | { type: "notice"; sessionId: string; notice: TerminalNotice }
+  | {
+      type: "program.status";
+      sessionId: string;
+      summary: ProgramStatusSummary;
+      status?: ProgramReport;
+    }
+  | {
+      type: "notice";
+      sessionId: string;
+      notice: TerminalNotice;
+      noticeId: string;
+      reportedAt: number;
+    }
   | { type: "frame"; sessionId: string; attachmentId: string; frame: TerminalFrame }
   | { type: "bytes"; sessionId: string; attachmentId: string; dataBase64: string }
   | { type: "fault"; sessionId: string; error: KitelineError }

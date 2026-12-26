@@ -20,6 +20,7 @@ import {
   defaultTerminalOperationTimeoutMs,
   defaultTerminalWaitTimeoutMs,
   limits,
+  noticeReport,
   parseInputPosition,
   parseScreenWait,
   parseSessionInput,
@@ -29,6 +30,8 @@ import {
   parseTerminalTimeoutMs,
   string,
   type Session,
+  type EndedSession,
+  type TerminalActivity,
   type AgentEvent,
   type KitelineError,
   type Reply,
@@ -59,6 +62,7 @@ import { sessionIdBytes } from "./paths.js";
 
 const retainedEndedSessions = 64;
 const tmuxClientExitGraceMs: number = 250;
+const listActivityTimeoutMs: number = 1_000;
 
 interface Managed {
   session: Session;
@@ -72,6 +76,7 @@ interface Managed {
   recovery?: Promise<void>;
   ending?: boolean;
   program: ProgramState;
+  lastNotice?: Session["lastNotice"];
   recordingInterrupted: AbortController;
 }
 
@@ -120,7 +125,7 @@ type ProgramState =
       settled: Promise<TerminalEndedResult>;
       resolve: (result: TerminalEndedResult) => void;
     }
-  | { status: "ended"; result: TerminalEndedResult };
+  | { status: "ended"; result: TerminalEndedResult; endedAt: number };
 
 type EndOutcome =
   | { kind: "unconfirmed"; error: unknown }
@@ -180,7 +185,7 @@ interface CreateSession {
 }
 
 interface SessionEvents {
-  changed(session: Session | SessionTarget): void;
+  changed(session: Session | (SessionTarget & { ended?: EndedSession })): void;
   frame(message: RecorderMessage): void;
   recorderExited(reason: string): void;
   notice(message: Extract<AgentEvent, { type: "terminal.notice" }>): void;
@@ -225,7 +230,7 @@ function waitFor<T>(operation: Promise<T>, signal: AbortSignal) {
 export class Sessions {
   readonly recorder: Recorder;
   private records = new Map<string, Managed>();
-  private ended = new Map<string, { workspaceId: string; result: TerminalEndedResult }>();
+  private ended = new Map<string, { summary: EndedSession; result: TerminalEndedResult }>();
   private jobs = new Set<Promise<unknown>>();
   private readonly directoryRemovals = new Set<Promise<void>>();
   private closing = false;
@@ -266,11 +271,51 @@ export class Sessions {
     this.lifeTimer.unref();
   }
 
-  list(workspaceId?: string) {
+  list(workspaceId?: string): { sessions: Session[]; ended: EndedSession[] } {
+    const inWorkspace = (session: Session | EndedSession): boolean =>
+      workspaceId === undefined || session.workspaceId === workspaceId;
+
     return {
-      sessions: [...this.records.values()]
-        .map((item) => item.session)
-        .filter((session) => !workspaceId || session.workspaceId === workspaceId),
+      sessions: [...this.records.values()].map((item) => item.session).filter(inWorkspace),
+      ended: [...this.ended.values()].map((item) => item.summary).filter(inWorkspace),
+    };
+  }
+
+  async listWithActivity(workspaceId?: string): Promise<RpcResult<"sessions.list">> {
+    const activity: Map<string, TerminalActivity> = new Map();
+
+    const readActivity = async (session: Session): Promise<void> => {
+      if (session.state !== "running" || session.webStatus !== "available") {
+        return;
+      }
+
+      const times: TerminalActivity = await this.activity({
+        workspaceId: session.workspaceId,
+        sessionId: session.id,
+      });
+
+      activity.set(session.id, times);
+    };
+
+    // Keep the recorder's ordered replies intact even when a pane misses the list deadline.
+    const readings: Promise<void>[] = this.list(workspaceId).sessions.map(readActivity);
+
+    await Promise.race([
+      Promise.allSettled(readings),
+      delay(listActivityTimeoutMs, undefined, { ref: false }),
+    ]);
+
+    const { sessions, ended } = this.list(workspaceId);
+
+    return {
+      sessions: sessions.map(
+        (session: Session): Session => ({
+          ...session,
+          ...(activity.get(session.id) ?? { activityUnavailable: true }),
+          lastNotice: this.records.get(session.id)?.lastNotice,
+        }),
+      ),
+      ended,
     };
   }
 
@@ -312,7 +357,7 @@ export class Sessions {
     const target = { workspaceId: string(params.workspaceId), sessionId: string(params.sessionId) };
     const retained = this.ended.get(target.sessionId);
 
-    if (retained?.workspaceId === target.workspaceId) {
+    if (retained?.summary.workspaceId === target.workspaceId) {
       return retained.result;
     }
 
@@ -350,7 +395,7 @@ export class Sessions {
 
     const waiting: ProgramState = item.program;
 
-    item.program = { status: "ended", result };
+    item.program = { status: "ended", result, endedAt: Date.now() };
     waiting.resolve(result);
     item.recordingInterrupted.abort();
   }
@@ -524,6 +569,18 @@ export class Sessions {
       finished.abort();
       clearTimeout(timer);
     }
+  }
+
+  activity(params: Record<string, unknown>): Promise<RpcResult<"sessions.activity">> {
+    const target = this.observationTarget(params);
+
+    if ("reason" in target) {
+      const { lastInputAt, lastOutputAt } = target;
+
+      return Promise.resolve({ lastInputAt, lastOutputAt });
+    }
+
+    return this.recorder.request({ type: "activity", sessionId: target.session.id });
   }
 
   snapshot(
@@ -1117,21 +1174,33 @@ export class Sessions {
     if (message.type === "program.status" || message.type === "notice") {
       const item = this.records.get(message.sessionId);
 
-      if (!item) {
+      if (!item || item.program.status === "ended") {
         return;
       }
 
       advancePaneStartup(item, { kind: "possibly-started" });
       if (message.type === "notice") {
-        this.events.notice({
+        const event: Extract<AgentEvent, { type: "terminal.notice" }> = {
           type: "terminal.notice",
           workspaceId: item.session.workspaceId,
           sessionId: item.session.id,
           name: item.session.name,
+          noticeId: message.noticeId,
+          reportedAt: message.reportedAt,
           notice: message.notice,
-        });
-      } else if (JSON.stringify(item.session.programStatus) !== JSON.stringify(message.summary)) {
+        };
+
+        if (!message.notice.state) {
+          item.lastNotice = noticeReport(event);
+        }
+
+        this.events.notice(event);
+      } else if (
+        JSON.stringify(item.session.programStatus) !== JSON.stringify(message.summary) ||
+        JSON.stringify(item.session.status) !== JSON.stringify(message.status)
+      ) {
         item.session.programStatus = message.summary;
+        item.session.status = message.status;
         this.events.changed(item.session);
       }
 
@@ -1408,22 +1477,7 @@ export class Sessions {
     this.releaseWorkspace(item);
     this.records.delete(item.session.id);
 
-    if (item.program.status === "ended") {
-      this.ended.set(item.session.id, {
-        workspaceId: item.session.workspaceId,
-        result: item.program.result,
-      });
-
-      if (this.ended.size > retainedEndedSessions) {
-        const oldestSessionId: string | undefined = this.ended.keys().next().value;
-
-        if (oldestSessionId !== undefined) {
-          this.ended.delete(oldestSessionId);
-        }
-      }
-    }
-
-    this.events.changed({ workspaceId: item.session.workspaceId, sessionId: item.session.id });
+    this.publishRemoval(item);
     const removal: Promise<void> = rm(dirname(item.socket), { recursive: true, force: true });
 
     this.directoryRemovals.add(removal);
@@ -1436,6 +1490,46 @@ export class Sessions {
     }
 
     return { kind: "released" };
+  }
+
+  private publishRemoval(item: Managed): void {
+    const { id: sessionId, workspaceId, name, status } = item.session;
+
+    if (item.program.status !== "ended") {
+      this.events.changed({ workspaceId, sessionId });
+
+      return;
+    }
+
+    const { result, endedAt } = item.program;
+    const { exitCode, explicit, lastInputAt, lastOutputAt } = result;
+
+    const summary: EndedSession = {
+      id: sessionId,
+      workspaceId,
+      name,
+      endedAt,
+      exitCode,
+      explicit,
+      lastInputAt,
+      lastOutputAt,
+      status,
+      lastNotice: item.lastNotice,
+    };
+
+    this.ended.set(sessionId, { summary, result });
+    if (this.ended.size > retainedEndedSessions) {
+      const oldest = this.ended.values().next().value;
+
+      if (oldest) {
+        const removed = oldest.summary;
+
+        this.ended.delete(removed.id);
+        this.events.changed({ workspaceId: removed.workspaceId, sessionId: removed.id });
+      }
+    }
+
+    this.events.changed({ workspaceId, sessionId, ended: summary });
   }
 
   private async probeServerWithClientExitGrace(item: Managed): Promise<TerminalFacts> {

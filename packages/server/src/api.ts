@@ -413,6 +413,44 @@ export function createApiHandler(config: ServerConfig, store: Store, connections
         };
       }
 
+      if (suffix === "/sessions/view" && method === "POST") {
+        return {
+          identity: "login",
+          version: "required",
+          rawDeviceId,
+          body: "json",
+          handle: ({ input, deviceId }) => {
+            const { viewed, reportIds } = input;
+
+            if (viewed !== "seen" && viewed !== "visited") {
+              throw new AppError("invalid_argument", "Invalid viewing action");
+            }
+
+            const maxReminderIds = 2; // One program report and one independent notice.
+
+            if (
+              !Array.isArray(reportIds) ||
+              !reportIds.length ||
+              reportIds.length > maxReminderIds
+            ) {
+              throw new AppError("invalid_argument", "Expected one or two reminder IDs");
+            }
+
+            connections.viewSession({
+              deviceId,
+              workspaceId: string(input.workspaceId),
+              sessionId: string(input.sessionId),
+              reportIds: reportIds.map((id: unknown) =>
+                string(id, "report ID", serverLimits.reportIdLength),
+              ),
+              viewed,
+            });
+
+            json(response, 200, {});
+          },
+        };
+      }
+
       if (suffix === "/notices/activate" && method === "POST") {
         return {
           identity: "login",

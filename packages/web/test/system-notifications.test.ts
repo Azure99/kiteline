@@ -23,6 +23,7 @@ const notice = (
   ...target,
   noticeId,
   receivedAt,
+  reportedAt: receivedAt,
   name: "Terminal",
   notice: { title: noticeId, body: "Server notification", state },
 });

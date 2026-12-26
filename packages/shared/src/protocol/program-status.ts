@@ -1,4 +1,9 @@
-import { terminalNoticeTitleBytes, terminalNoticeBodyBytes } from "./terminal-notice.js";
+import type { ProgramReport, TerminalReport } from "./index.js";
+import {
+  terminalNoticeTitleBytes,
+  terminalNoticeBodyBytes,
+  stripBidiControls,
+} from "./terminal-notice.js";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -10,6 +15,8 @@ export type ProgramState = (typeof programStates)[number];
 export type ProgramStatusKind = "permission" | "question" | "auth";
 export interface ProgramStatusRecord {
   id: string;
+  reportId?: string;
+  receivedAt?: number;
   state: ProgramState;
   kind?: ProgramStatusKind;
   progress?: number;
@@ -177,8 +184,16 @@ export function programStatusApp(record: ProgramStatusRecord, records: ProgramSt
   }
 }
 
+export type ReportIdentity = Pick<TerminalReport, "reportId" | "receivedAt">;
+
+export function newReportIdentity(): ReportIdentity {
+  return { reportId: crypto.randomUUID(), receivedAt: Date.now() };
+}
+
+type ProgramAppearance = ProgramStatusRecord & ReportIdentity;
+
 export class ProgramStatusStore {
-  private records = new Map<string, { record: ProgramStatusRecord; appearanceSeq: number }>();
+  private records = new Map<string, { record: ProgramAppearance; appearanceSeq: number }>();
 
   snapshot() {
     return [...this.records.values()].map(({ record }) => ({ ...record }));
@@ -196,7 +211,32 @@ export class ProgramStatusStore {
     return summarizeProgramStatus([...this.records.values()].map(({ record }) => record));
   }
 
-  apply(report: ProgramStatusReport, appearanceSeq: number) {
+  currentReport(): ProgramReport | undefined {
+    const records = [...this.records.values()].map(({ record }) => record);
+
+    const lead =
+      records.findLast((record) => record.state === "blocked") ??
+      records.findLast(({ id, state }) => state === "error" || (id === "" && state !== "idle")) ??
+      records.findLast((record) => record.state === "working") ??
+      records.findLast((record) => record.state === "done");
+
+    if (!lead || lead.state === "idle") {
+      return;
+    }
+
+    return {
+      reportId: lead.reportId,
+      receivedAt: lead.receivedAt,
+      state: lead.state,
+      title: stripBidiControls(lead.title ?? ""),
+      body: stripBidiControls(lead.msg ?? ""),
+      programId: lead.id,
+      app: programStatusApp(lead, records),
+      kind: lead.kind,
+    };
+  }
+
+  apply(report: ProgramStatusReport, appearanceSeq: number): ProgramAppearance | undefined {
     if (report.state === "clear") {
       if (!report.id) {
         this.records.clear();
@@ -208,7 +248,7 @@ export class ProgramStatusStore {
         }
       }
 
-      return false;
+      return;
     }
 
     // New records, state changes and changed kind/title/msg on blocked/done/error move to the
@@ -224,21 +264,46 @@ export class ProgramStatusStore {
           previous.record.msg !== report.msg));
 
     if (appeared) {
+      const record: ProgramAppearance = { ...report, ...newReportIdentity() };
+
+      if (!report.id && report.state === "working") {
+        this.clearCompletedChildren();
+      }
+
       this.records.delete(report.id);
       if (this.records.size >= programStatusRecordLimit) {
-        this.records.delete(this.records.keys().next().value!);
+        // Evicting a running root would make child completions look like overall completion.
+        for (const id of this.records.keys()) {
+          if (id) {
+            this.records.delete(id);
+            break;
+          }
+        }
       }
+
+      this.records.set(report.id, { record, appearanceSeq });
+
+      return record;
     }
 
-    this.records.set(report.id, {
-      record: { ...report },
-      appearanceSeq: appeared ? appearanceSeq : previous!.appearanceSeq,
-    });
+    const { reportId, receivedAt } = previous.record;
 
-    return appeared;
+    previous.record = { ...report, reportId, receivedAt };
   }
 
-  promptOrExit() {
+  private clearCompletedChildren(): void {
+    for (const [id, { record }] of this.records) {
+      if (id && record.state === "done") {
+        this.records.delete(id);
+      }
+    }
+  }
+
+  finish(reason: "prompt" | "exit"): void {
+    if (reason === "prompt") {
+      this.clearCompletedChildren();
+    }
+
     for (const [id, { record }] of this.records) {
       if (record.state === "working" || record.state === "blocked") {
         this.records.delete(id);

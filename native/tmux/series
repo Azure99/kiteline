@@ -8,3 +8,4 @@ input-position.patch
 capture.patch
 sgr.patch
 unicode-width.patch
+activity.patch

@@ -59,7 +59,41 @@ export interface Workspace {
   name: string;
   path: string;
 }
-export interface Session {
+export interface TerminalActivity {
+  lastInputAt?: number;
+  lastOutputAt?: number;
+  activityUnavailable?: true;
+}
+
+export interface TerminalReport {
+  reportId: string;
+  receivedAt: number;
+  state: "blocked" | "error" | "done" | "notice" | "working";
+  title: string;
+  body: string;
+  programId?: string;
+  app?: string;
+  kind?: import("./program-status.js").ProgramStatusKind;
+}
+
+export interface ProgramReport extends TerminalReport {
+  state: Exclude<TerminalReport["state"], "notice">;
+  programId: string;
+}
+
+export interface EndedSession extends TerminalActivity {
+  id: string;
+  workspaceId: string;
+  name: string;
+  endedAt: number;
+  explicit: boolean;
+  exitCode: number | null;
+  status?: ProgramReport;
+  lastNotice?: TerminalReport;
+  pendingNotice?: TerminalReport;
+}
+
+export interface Session extends TerminalActivity {
   id: string;
   workspaceId: string;
   name: string;
@@ -69,8 +103,18 @@ export interface Session {
   webStatus: "available" | "unavailable";
   webReason?: string;
   programStatus?: import("./program-status.js").ProgramStatusSummary;
+  status?: ProgramReport;
+  pendingNotice?: TerminalReport;
+  lastNotice?: TerminalReport;
 }
-export type SessionInfo = Pick<Session, "name" | "state" | "webStatus" | "programStatus">;
+export type SessionInfo = Pick<
+  Session,
+  "name" | "state" | "webStatus" | "programStatus" | "status" | "pendingNotice"
+> & {
+  reminder?: Exclude<TerminalReport["state"], "working">;
+  viewed?: "seen" | "visited";
+  programVisited?: true;
+};
 
 export type SessionRow = SessionInfo & Pick<Session, "id" | "workspaceId">;
 
@@ -79,12 +123,15 @@ export interface SessionChange {
   workspaceId: string;
   sessionId: string;
   info: SessionInfo | null;
+  ended?: EndedSession;
 }
 
 export interface SessionRoster {
   epoch: string;
   revision: number;
   sessions?: (SessionRow & { revision: number })[];
+  ended?: EndedSession[];
+  stale?: true;
 }
 
 export interface TerminalMeta {
@@ -359,6 +406,8 @@ export function parseWatchTarget(value: unknown): WatchTarget {
 export type WorkspaceEvent = { type: "workspace.changed"; workspaceId: string };
 
 export interface TerminalNotice {
+  programId?: string;
+  app?: string;
   title: string;
   body: string;
   state?: "blocked" | "done" | "error";
@@ -367,12 +416,42 @@ export function retainsNotice(notice: TerminalNotice) {
   return notice.state !== "done" && notice.state !== "error";
 }
 
+export function noticeReport(
+  event: Extract<AgentEvent, { type: "terminal.notice" }>,
+): TerminalReport {
+  const { noticeId, reportedAt, notice } = event;
+
+  return {
+    ...notice,
+    reportId: noticeId,
+    receivedAt: reportedAt,
+    state: notice.state ?? "notice",
+  };
+}
+
+export function terminalReminderIds(session: Pick<Session, "status" | "pendingNotice">): string[] {
+  const ids: string[] = [];
+  const { status, pendingNotice } = session;
+
+  if (status && status.state !== "working") {
+    ids.push(status.reportId);
+  }
+
+  if (pendingNotice) {
+    ids.push(pendingNotice.reportId);
+  }
+
+  return ids;
+}
+
 export type AgentEvent =
   | SessionChange
   | WorkspaceEvent
   | ({ type: "request.progress"; id: string } & FileProgress)
   | {
       type: "terminal.notice";
+      noticeId: string;
+      reportedAt: number;
       workspaceId: string;
       sessionId: string;
       name: string;
@@ -435,7 +514,6 @@ export type BrowserEvent =
   | (Exclude<AgentEvent, SessionChange | { type: "terminal.notice" }> & { deviceId: string })
   | (Extract<AgentEvent, { type: "terminal.notice" }> & {
       deviceId: string;
-      noticeId: string;
       receivedAt: number;
     })
   | { type: "notices.reset" }

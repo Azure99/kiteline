@@ -4,6 +4,11 @@ import {
   checkMetadata,
   integer,
   limits,
+  optionalString,
+  terminalNoticeTitleBytes,
+  terminalNoticeBodyBytes,
+  type TerminalReport,
+  type AgentEvent,
   peerErrorCode,
   record,
   string,
@@ -12,12 +17,15 @@ import {
   type ProgramStatusSummary,
   type SessionChange,
   type SessionInfo,
-  type SessionRow,
+  type Session,
+  type TerminalActivity,
+  type EndedSession,
   parseProgramStates,
   programStatusRecordLimit,
   type TerminalNotice,
   type WorkspaceEvent,
 } from "@kiteline/shared/protocol";
+import { serverLimits } from "./limits.js";
 
 export function parseHello(message: Record<string, unknown>) {
   return {
@@ -46,31 +54,82 @@ function parseProgramSummary(value: unknown): ProgramStatusSummary | undefined {
   return { states, records, rootState };
 }
 
-export function parseSessionChange(message: Record<string, unknown>): SessionChange {
+function parseActivity(source: Record<string, unknown>): TerminalActivity {
+  if (source.activityUnavailable === true) {
+    return { activityUnavailable: true };
+  }
+
+  const timestamp = (value: unknown): number | undefined =>
+    value === undefined ? undefined : integer(value, "activity time", 0, Number.MAX_SAFE_INTEGER);
+
   return {
-    type: "sessions.changed",
-    workspaceId: string(message.workspaceId),
-    sessionId: string(message.sessionId),
-    info: message.info === null ? null : parseSessionInfo(record(message.info)),
+    lastInputAt: timestamp(source.lastInputAt),
+    lastOutputAt: timestamp(source.lastOutputAt),
   };
 }
 
-export function parseSessionList(value: unknown): SessionRow[] {
-  const { sessions } = record(value);
+function parseEndedSession(value: unknown): EndedSession {
+  const session = record(value);
 
-  if (!Array.isArray(sessions)) {
+  if (typeof session.explicit !== "boolean") {
+    throw new AppError("invalid_argument", "Invalid terminal exit type");
+  }
+
+  const lastNotice = parseTerminalReport(session.lastNotice);
+
+  if (lastNotice && lastNotice.state !== "notice") {
+    throw new AppError("invalid_argument", "Expected an ordinary notification");
+  }
+
+  return {
+    id: string(session.id),
+    workspaceId: string(session.workspaceId),
+    name: string(session.name, "session name", limits.nameLength),
+    endedAt: integer(session.endedAt, "endedAt", 0, Number.MAX_SAFE_INTEGER),
+    explicit: session.explicit,
+    exitCode:
+      session.exitCode === null ? null : integer(session.exitCode, "exitCode", 0, 0xffffffff),
+    status: parseProgramReport(session.status),
+    lastNotice,
+    ...parseActivity(session),
+  };
+}
+
+export function parseSessionChange(message: Record<string, unknown>): SessionChange {
+  const workspaceId = string(message.workspaceId);
+  const sessionId = string(message.sessionId);
+  const info = message.info === null ? null : parseSessionInfo(record(message.info));
+  const ended = message.ended === undefined ? undefined : parseEndedSession(message.ended);
+
+  if (ended && (info || ended.workspaceId !== workspaceId || ended.id !== sessionId)) {
+    throw new AppError("invalid_argument", "Conflicting terminal identities");
+  }
+
+  return { type: "sessions.changed", workspaceId, sessionId, info, ended };
+}
+
+export function parseSessionList(value: unknown): { sessions: Session[]; ended: EndedSession[] } {
+  const { sessions, ended = [] } = record(value);
+
+  if (!Array.isArray(sessions) || !Array.isArray(ended)) {
     throw new AppError("invalid_argument", "Invalid terminal list");
   }
 
-  return sessions.map((value: unknown): SessionRow => {
+  const live = sessions.map((value: unknown): Session => {
     const session = record(value);
 
     return {
       ...parseSessionInfo(session),
+      ...parseActivity(session),
       workspaceId: string(session.workspaceId),
       id: string(session.id),
+      createdAt: string(session.createdAt),
+      historyLines: integer(session.historyLines, "historyLines", 0, limits.terminalHistoryLines),
+      webReason: optionalString(session.webReason, "webReason", limits.controlMessageBytes),
     };
   });
+
+  return { sessions: live, ended: ended.map(parseEndedSession) };
 }
 
 function parseSessionInfo(info: Record<string, unknown>): SessionInfo {
@@ -89,7 +148,24 @@ function parseSessionInfo(info: Record<string, unknown>): SessionInfo {
     state,
     webStatus,
     programStatus: parseProgramSummary(info.programStatus),
+    status: parseProgramReport(info.status),
   };
+}
+
+function parseProgramReport(value: unknown): SessionInfo["status"] {
+  const report = parseTerminalReport(value);
+
+  if (!report) {
+    return;
+  }
+
+  const { state, programId } = report;
+
+  if (state === "notice" || programId === undefined) {
+    throw new AppError("invalid_argument", "Expected a program report");
+  }
+
+  return { ...report, state, programId };
 }
 
 export function parseWorkspaceEvent(
@@ -113,7 +189,55 @@ export function parseRequestProgress(message: Record<string, unknown>): FileProg
   return { phase, currentPath, completedItems };
 }
 
-export function parseTerminalNotice(message: Record<string, unknown>) {
+function parseProgramId(value: unknown): string | undefined {
+  return value === "" ? "" : optionalString(value, "programId", 128);
+}
+
+function parseTerminalReport(value: unknown): TerminalReport | undefined {
+  if (value === undefined) {
+    return;
+  }
+
+  const report = record(value);
+  const { state, title, body, kind } = report;
+
+  if (
+    state !== "blocked" &&
+    state !== "done" &&
+    state !== "error" &&
+    state !== "working" &&
+    state !== "notice"
+  ) {
+    throw new AppError("invalid_argument", "Invalid terminal report state");
+  }
+
+  if (kind !== undefined && kind !== "permission" && kind !== "question" && kind !== "auth") {
+    throw new AppError("invalid_argument", "Invalid terminal report kind");
+  }
+
+  if (typeof title !== "string" || Buffer.byteLength(title) > terminalNoticeTitleBytes) {
+    throw new AppError("invalid_argument", "Invalid terminal report title");
+  }
+
+  if (typeof body !== "string" || Buffer.byteLength(body) > terminalNoticeBodyBytes) {
+    throw new AppError("invalid_argument", "Invalid terminal report body");
+  }
+
+  return {
+    reportId: string(report.reportId, "reportId", serverLimits.reportIdLength),
+    receivedAt: integer(report.receivedAt, "receivedAt", 0, Number.MAX_SAFE_INTEGER),
+    state,
+    title,
+    body,
+    programId: parseProgramId(report.programId),
+    app: optionalString(report.app, "app", 32),
+    kind,
+  };
+}
+
+export function parseTerminalNotice(
+  message: Record<string, unknown>,
+): Extract<AgentEvent, { type: "terminal.notice" }> {
   const notice = record(message.notice);
 
   if (
@@ -128,13 +252,18 @@ export function parseTerminalNotice(message: Record<string, unknown>) {
   }
 
   return {
+    type: "terminal.notice",
     workspaceId: string(message.workspaceId),
     sessionId: string(message.sessionId),
     name: string(message.name, "session name", limits.nameLength),
+    noticeId: string(message.noticeId, "noticeId", serverLimits.reportIdLength),
+    reportedAt: integer(message.reportedAt, "reportedAt", 0, Number.MAX_SAFE_INTEGER),
     notice: {
       title: notice.title,
       body: notice.body,
       state: notice.state,
+      programId: parseProgramId(notice.programId),
+      app: optionalString(notice.app, "app", 32),
     } satisfies TerminalNotice,
   };
 }

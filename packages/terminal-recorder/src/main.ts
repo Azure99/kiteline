@@ -80,6 +80,12 @@ async function main(): Promise<void> {
   }
 
   function emit(message: RecorderMessage, owner?: string): boolean {
+    // A large burst can exceed the IPC budget. Only the newest unsent projection matters.
+    if (message.type === "program.status") {
+      owner = `program:${message.sessionId}`;
+      writer.discard(owner);
+    }
+
     const accepted = writer.send(message, { owner });
 
     if (!accepted && message.type === "ended") {
@@ -230,6 +236,9 @@ async function main(): Promise<void> {
         }
 
         switch (message.type) {
+          case "activity":
+            result = await session.model.activity();
+            break;
           case "snapshot":
             result = await session.observe(() => session.model.observe(message.options));
 

@@ -341,13 +341,13 @@ export class Agent {
   }
 
   private publishSession(session: Session): void {
-    const { id, workspaceId, name, state, webStatus, programStatus } = session;
+    const { id, workspaceId, name, state, webStatus, programStatus, status } = session;
 
     this.sendEvent({
       type: "sessions.changed",
       workspaceId,
       sessionId: id,
-      info: { name, state, webStatus, programStatus },
+      info: { name, state, webStatus, programStatus, status },
     });
   }
 
@@ -491,8 +491,20 @@ export class Agent {
       this.connectionId = string(message.connectionId);
       this.connectionError = undefined;
       this.delay = reconnectBaseDelayMs;
-      for (const session of this.sessions.list().sessions) {
+      const { sessions, ended } = this.sessions.list();
+
+      for (const session of sessions) {
         this.publishSession(session);
+      }
+
+      for (const result of ended) {
+        this.sendEvent({
+          type: "sessions.changed",
+          workspaceId: result.workspaceId,
+          sessionId: result.id,
+          info: null,
+          ended: result,
+        });
       }
 
       this.sendEvent({ type: "sessions.ready" });

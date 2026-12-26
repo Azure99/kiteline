@@ -476,7 +476,7 @@ test("control disconnect reports cleanup failures without stopping local owners"
 
     expect(sessionClose).not.toHaveBeenCalled();
     expect(taskClose).not.toHaveBeenCalled();
-    expect(await localRequest(agent.config, "sessions.list")).toEqual({ sessions: [] });
+    expect(await localRequest(agent.config, "sessions.list")).toEqual({ sessions: [], ended: [] });
 
     await localRequest(agent.config, "tasks.create", {
       taskId: "after-disconnect",

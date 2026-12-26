@@ -322,6 +322,7 @@ test.each([
       "%begin 1 5 0",
       "screen 80 24 4 0 0 0 0",
       "input 0",
+      "activity 0 0",
       "region 0 23 0",
       "saved 0 0 0 1",
       "saved-style ",

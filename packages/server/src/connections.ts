@@ -10,7 +10,11 @@ import {
   parseWatchTarget,
   record,
   reportKey,
+  noticeReport,
   retainsNotice,
+  terminalReminderIds,
+  terminalNoticeBodyBytes,
+  terminalNoticeTitleBytes,
   isWriteRpc,
   string,
   type AgentControlMessage,
@@ -24,6 +28,10 @@ import {
   type DeviceTaskSummary,
   type Reply,
   type SessionRoster,
+  type TerminalReport,
+  type SessionInfo,
+  type SessionChange,
+  type EndedSession,
   type SessionRow,
 } from "@kiteline/shared/protocol";
 import { WriteReceipts, pendingReply } from "./write-receipts.js";
@@ -51,6 +59,27 @@ import { encodeControl, type EncodedControl } from "./control-message.js";
 const helloDeadlineMs = 30_000;
 const watchTargetLimit = 128;
 
+interface ReportView {
+  reportId: string;
+  viewed: "seen" | "visited";
+}
+
+function visited(view: ReportView | undefined, report: TerminalReport): boolean {
+  return view?.reportId === report.reportId && view.viewed === "visited";
+}
+
+interface SessionObservation {
+  row: SessionRow;
+  revision: number;
+  programView?: ReportView;
+  noticeView?: ReportView;
+}
+
+interface DeviceRoster {
+  live: Map<string, SessionObservation>;
+  ended: Map<string, EndedSession>;
+}
+
 export interface AgentConnection {
   id: string;
   connectionId: string;
@@ -59,7 +88,7 @@ export interface AgentConnection {
   editorBytes?: number;
   environment?: Device["environment"];
   taskSnapshot?: TaskSnapshot;
-  sessions: Map<string, SessionRow & { revision: number }>;
+  roster: DeviceRoster;
   sessionsReady: boolean;
 }
 
@@ -68,7 +97,7 @@ type OnlineAgentConnection = AgentConnection &
 
 interface Pending {
   waiting: boolean;
-  refreshSessions: boolean;
+  sessionList?: "workspace" | "device";
   completedItems?: number;
   loginId: string;
   connection: AgentConnection;
@@ -92,6 +121,7 @@ export class Connections {
   private readonly agents = new Map<string, OnlineAgentConnection>();
   private readonly sessionEpoch = randomUUID();
   private readonly sessionRevisions = new Map<string, number>();
+  private readonly rosters = new Map<string, DeviceRoster>();
   private readonly handshakes = new Set<AgentConnection>();
   private readonly releases = new Map<string, NonNullable<Device["release"]>>();
   private readonly browsers = new Set<Browser>();
@@ -156,33 +186,286 @@ export class Connections {
     return next;
   }
 
-  private publishCompleteRoster(connection: AgentConnection, sessions?: SessionRow[]): void {
-    const revision = this.advanceSessionRevision(connection.id);
+  private pendingNotice(
+    deviceId: string,
+    session: Pick<SessionRow, "id" | "workspaceId">,
+  ): TerminalReport | undefined {
+    const { workspaceId, id: sessionId } = session;
+    const report = this.reports.get(reportKey({ deviceId, workspaceId, sessionId }));
 
-    if (sessions) {
-      connection.sessions.clear();
-      for (const session of sessions) {
-        connection.sessions.set(session.id, { ...session, revision });
+    return report && !report.notice.state ? noticeReport(report) : undefined;
+  }
+
+  private sessionInfo(deviceId: string, session: SessionObservation): SessionInfo {
+    const { row, programView, noticeView } = session;
+    const { name, state, webStatus, programStatus, status } = row;
+    const pendingNotice = this.pendingNotice(deviceId, row);
+
+    const views = terminalReminderIds({ status, pendingNotice }).map((reportId) => {
+      const view = reportId === status?.reportId ? programView : noticeView;
+
+      return view?.reportId === reportId ? view.viewed : undefined;
+    });
+
+    let viewed: SessionInfo["viewed"];
+
+    if (views.length && views.every(Boolean)) {
+      viewed = views.includes("seen") ? "seen" : "visited";
+    }
+
+    const programVisited = status && visited(programView, status);
+    let reminder: SessionInfo["reminder"];
+
+    if (status?.state === "blocked" || status?.state === "error") {
+      reminder = status.state;
+    } else if (status?.state === "done" && !programVisited) {
+      reminder = "done";
+    } else if (pendingNotice && !visited(noticeView, pendingNotice)) {
+      reminder = "notice";
+    }
+
+    return {
+      name,
+      state,
+      webStatus,
+      programStatus,
+      status,
+      pendingNotice,
+      reminder,
+      viewed,
+      programVisited: programVisited || undefined,
+    };
+  }
+
+  private endedInfo(deviceId: string, ended: EndedSession): EndedSession {
+    return { ...ended, pendingNotice: this.pendingNotice(deviceId, ended) };
+  }
+
+  private publishCompleteRoster(
+    connection: AgentConnection,
+    replacement?: ReturnType<typeof parseSessionList>,
+  ): void {
+    const { id } = connection;
+    const previous = this.rosters.get(id);
+    const revision = this.advanceSessionRevision(id);
+
+    if (replacement) {
+      connection.roster = {
+        live: new Map(replacement.sessions.map((row) => [row.id, { row, revision }])),
+        ended: new Map(replacement.ended.map((session) => [session.id, session])),
+      };
+    }
+
+    const { roster } = connection;
+
+    for (const [sessionId, session] of roster.live) {
+      const prior = previous?.live.get(sessionId);
+
+      if (prior?.row.workspaceId === session.row.workspaceId) {
+        session.programView = prior.programView;
+        session.noticeView = prior.noticeView;
+      }
+
+      session.revision = revision;
+    }
+
+    for (const report of this.reports.values()) {
+      if (report.deviceId !== id) {
+        continue;
+      }
+
+      const { sessionId, workspaceId } = report;
+      const live = roster.live.get(sessionId);
+      const ended = roster.ended.get(sessionId);
+
+      if (live?.row.workspaceId !== workspaceId && ended?.workspaceId !== workspaceId) {
+        this.clearReport(report);
       }
     }
 
+    this.rosters.set(id, roster);
     connection.sessionsReady = true;
     this.broadcastDevices();
   }
 
-  roster(deviceId: string): SessionRoster {
-    const connection = this.agents.get(deviceId);
+  private acceptList(
+    connection: AgentConnection,
+    scope: NonNullable<Pending["sessionList"]>,
+    value: unknown,
+  ): ReturnType<typeof parseSessionList> {
+    const { sessions, ended } = parseSessionList(value);
 
+    if (scope === "device") {
+      this.publishCompleteRoster(connection, { sessions, ended });
+    }
+
+    return {
+      sessions: sessions.map((session) => ({
+        ...session,
+        pendingNotice: this.pendingNotice(connection.id, session),
+      })),
+      ended,
+    };
+  }
+
+  roster(deviceId: string): SessionRoster {
     const roster: SessionRoster = {
       epoch: this.sessionEpoch,
       revision: this.sessionRevisions.get(deviceId) ?? 0,
     };
 
-    if (connection?.sessionsReady) {
-      roster.sessions = [...connection.sessions.values()];
+    const known = this.rosters.get(deviceId);
+
+    if (known) {
+      roster.sessions = [...known.live.values()].map((session) => ({
+        id: session.row.id,
+        workspaceId: session.row.workspaceId,
+        revision: session.revision,
+        ...this.sessionInfo(deviceId, session),
+      }));
+
+      roster.ended = [...known.ended.values()].map((ended) => this.endedInfo(deviceId, ended));
+      if (!this.agents.get(deviceId)?.sessionsReady) {
+        roster.stale = true;
+      }
     }
 
     return roster;
+  }
+
+  private publishSession(deviceId: string, event: SessionChange, revision: number): void {
+    for (const browser of this.browsers) {
+      if (permitsDevice(browser.login, deviceId)) {
+        this.send(browser.socket, { ...event, deviceId, revision });
+      }
+    }
+  }
+
+  private updateSession(connection: AgentConnection, event: SessionChange): void {
+    const { id, roster } = connection;
+    const { sessionId, workspaceId, info, ended } = event;
+    const revision = this.advanceSessionRevision(id);
+
+    if (info) {
+      const previous = roster.live.get(sessionId);
+      const row: SessionRow = { ...info, id: sessionId, workspaceId };
+
+      const session: SessionObservation =
+        previous?.row.workspaceId === workspaceId
+          ? { ...previous, row, revision }
+          : { row, revision };
+
+      roster.live.set(sessionId, session);
+      event.info = this.sessionInfo(id, session);
+    } else {
+      roster.live.delete(sessionId);
+    }
+
+    if (ended) {
+      roster.ended.set(sessionId, ended);
+      event.ended = this.endedInfo(id, ended);
+    } else {
+      roster.ended.delete(sessionId);
+    }
+
+    if (!connection.sessionsReady) {
+      return;
+    }
+
+    if (!info && !ended) {
+      const report = this.reports.get(reportKey({ deviceId: id, workspaceId, sessionId }));
+
+      if (report) {
+        this.clearReport(report);
+      }
+    }
+
+    this.publishSession(id, event, revision);
+  }
+
+  private broadcastStatus(deviceId: string, session: SessionObservation): void {
+    const { id: sessionId, workspaceId } = session.row;
+
+    session.revision = this.advanceSessionRevision(deviceId);
+
+    this.publishSession(
+      deviceId,
+      {
+        type: "sessions.changed",
+        workspaceId,
+        sessionId,
+        info: this.sessionInfo(deviceId, session),
+      },
+      session.revision,
+    );
+  }
+
+  private publishNoticeChange({ deviceId, workspaceId, sessionId }: Report): void {
+    const roster = this.rosters.get(deviceId);
+    const session = roster?.live.get(sessionId);
+
+    if (session?.row.workspaceId === workspaceId) {
+      this.broadcastStatus(deviceId, session);
+
+      return;
+    }
+
+    const ended = roster?.ended.get(sessionId);
+
+    if (ended?.workspaceId === workspaceId) {
+      this.publishSession(
+        deviceId,
+        {
+          type: "sessions.changed",
+          workspaceId,
+          sessionId,
+          info: null,
+          ended: this.endedInfo(deviceId, ended),
+        },
+        this.advanceSessionRevision(deviceId),
+      );
+    }
+  }
+
+  viewSession(target: {
+    deviceId: string;
+    workspaceId: string;
+    sessionId: string;
+    reportIds: string[];
+    viewed: ReportView["viewed"];
+  }): void {
+    const { deviceId, workspaceId, sessionId, reportIds, viewed } = target;
+    const session = this.rosters.get(deviceId)?.live.get(sessionId);
+
+    if (session?.row.workspaceId !== workspaceId) {
+      return;
+    }
+
+    const { status } = session.row;
+    const pendingNotice = this.pendingNotice(deviceId, session.row);
+    let changed = false;
+
+    for (const reportId of terminalReminderIds({ status, pendingNotice })) {
+      if (!reportIds.includes(reportId)) {
+        continue;
+      }
+
+      const field = reportId === status?.reportId ? "programView" : "noticeView";
+      const previous = session[field];
+
+      if (previous?.reportId === reportId) {
+        if (previous.viewed === "visited" || previous.viewed === viewed) {
+          continue;
+        }
+      }
+
+      session[field] = { reportId, viewed };
+      changed = true;
+    }
+
+    if (changed) {
+      this.broadcastStatus(deviceId, session);
+    }
   }
 
   devices(login?: Login, options?: { sessions: boolean }): Device[] {
@@ -292,7 +575,7 @@ export class Connections {
       id,
       connectionId: randomUUID(),
       socket,
-      sessions: new Map(),
+      roster: { live: new Map(), ended: new Map() },
       sessionsReady: false,
     };
 
@@ -402,8 +685,8 @@ export class Connections {
             if (pending?.connection === connection) {
               const checked = checkReply(reply);
 
-              if (pending.refreshSessions && checked.outcome === "succeeded") {
-                this.publishCompleteRoster(connection, parseSessionList(checked.result));
+              if (pending.sessionList && checked.outcome === "succeeded") {
+                checked.result = this.acceptList(connection, pending.sessionList, checked.result);
               }
 
               this.pending.delete(requestId);
@@ -414,17 +697,23 @@ export class Connections {
           }
 
           case "terminal.notice": {
-            const notice = parseTerminalNotice(message);
+            const received = parseTerminalNotice(message);
 
             this.reportTime = Math.max(Date.now(), this.reportTime + 1);
 
             const event: BrowserEvent = {
-              type: "terminal.notice",
-              noticeId: randomUUID(),
               receivedAt: this.reportTime,
               deviceId: id,
-              ...notice,
+              ...received,
             };
+
+            if (
+              Buffer.byteLength(received.notice.title) > terminalNoticeTitleBytes ||
+              Buffer.byteLength(received.notice.body) > terminalNoticeBodyBytes
+            ) {
+              console.error(`Terminal report dropped for ${id}: notice exceeds limit`);
+              break;
+            }
 
             const text = encodeControl(event);
 
@@ -435,6 +724,7 @@ export class Connections {
 
             if (retainsNotice(event.notice)) {
               this.reports.set(reportKey(event), event);
+              this.publishNoticeChange(event);
             }
 
             for (const browser of this.browsers) {
@@ -476,30 +766,7 @@ export class Connections {
           }
 
           case "sessions.changed": {
-            const event = parseSessionChange(message);
-            const revision = this.advanceSessionRevision(id);
-
-            if (event.info) {
-              connection.sessions.set(event.sessionId, {
-                ...event.info,
-                id: event.sessionId,
-                workspaceId: event.workspaceId,
-                revision,
-              });
-            } else {
-              connection.sessions.delete(event.sessionId);
-            }
-
-            if (!connection.sessionsReady) {
-              break;
-            }
-
-            for (const browser of this.browsers) {
-              if (permitsDevice(browser.login, id)) {
-                this.send(browser.socket, { ...event, deviceId: id, revision });
-              }
-            }
-
+            this.updateSession(connection, parseSessionChange(message));
             break;
           }
 
@@ -571,6 +838,7 @@ export class Connections {
 
     if (current?.noticeId === noticeId) {
       this.clearReport(current);
+      this.publishNoticeChange(current);
     }
   }
 
@@ -786,13 +1054,17 @@ export class Connections {
 
     const { promise, resolve } = write ? this.receipts.register(request) : pendingReply();
 
-    const refreshSessions = method === "sessions.list" && params.workspaceId === undefined;
+    let sessionList: Pending["sessionList"];
+
+    if (method === "sessions.list") {
+      sessionList = params.workspaceId === undefined ? "device" : "workspace";
+    }
 
     this.pending.set(requestId, {
       loginId: login.id,
       connection,
       waiting,
-      refreshSessions,
+      sessionList,
       resolve,
     });
 
@@ -887,6 +1159,7 @@ export class Connections {
     }
 
     this.sessionRevisions.delete(deviceId);
+    this.rosters.delete(deviceId);
   }
 
   close() {

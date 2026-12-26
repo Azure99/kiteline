@@ -1195,6 +1195,51 @@ test("control client death makes recording unavailable and recovery keeps the sa
 }, 15000);
 
 test.skipIf(process.platform === "win32")(
+  "a slow activity query leaves the rest of the terminal list usable within two seconds",
+  async (): Promise<void> => {
+    const { agent, workspace, dataDir, signal } = await fixture();
+    const workspaceId: string = workspace.id;
+
+    const silent: Session = await agent.sessions.create(
+      { workspaceId, command: "exec cat" },
+      signal,
+    );
+
+    const stalled: Session = await agent.sessions.create({ workspaceId }, signal);
+    const { socket } = await paneIdentity(dataDir, stalled.id);
+    const serverPid: number = Number(await tmux(socket, ["display-message", "-p", "#{pid}"]));
+    const deadlineMs: number = 2_000;
+
+    expect(serverPid).toBeGreaterThan(1);
+    process.kill(serverPid, "SIGSTOP");
+
+    const resume: NodeJS.Timeout = setTimeout((): void => {
+      process.kill(serverPid, "SIGCONT");
+    }, deadlineMs);
+
+    try {
+      const { sessions } = await agent.sessions.listWithActivity(workspaceId);
+
+      const quiet: Session | undefined = sessions.find(
+        (row: Session): boolean => row.id === silent.id,
+      );
+
+      expect(quiet).toBeDefined();
+      expect(quiet?.lastOutputAt).toBeUndefined();
+      expect(quiet?.activityUnavailable).toBeUndefined();
+
+      expect(sessions.find((row: Session): boolean => row.id === stalled.id)).toMatchObject({
+        activityUnavailable: true,
+        webStatus: "available",
+      });
+    } finally {
+      clearTimeout(resume);
+      process.kill(serverPid, "SIGCONT");
+    }
+  },
+);
+
+test.skipIf(process.platform === "win32")(
   "recorder shutdown preserves a specific recording fault and reports exit to other live sessions",
   async (): Promise<void> => {
     const { agent, workspace, dataDir, signal } = await fixture();
@@ -2029,6 +2074,8 @@ test("long OSC reports are bounded before Agent control delivery without losing 
       .toEqual([
         {
           type: "terminal.notice",
+          noticeId: expect.any(String),
+          reportedAt: expect.any(Number),
           workspaceId: workspace.id,
           sessionId: session.id,
           name: "Budget source",
@@ -2036,6 +2083,8 @@ test("long OSC reports are bounded before Agent control delivery without losing 
         },
         {
           type: "terminal.notice",
+          noticeId: expect.any(String),
+          reportedAt: expect.any(Number),
           workspaceId: workspace.id,
           sessionId: session.id,
           name: "Budget source",
@@ -2107,6 +2156,8 @@ test("unattached terminal reports retain real source identity and survive an ove
     .toEqual([
       {
         type: "terminal.notice",
+        noticeId: expect.any(String),
+        reportedAt: expect.any(Number),
         workspaceId: workspace.id,
         sessionId: session.id,
         name: "Actual source",
@@ -2114,6 +2165,8 @@ test("unattached terminal reports retain real source identity and survive an ove
       },
       {
         type: "terminal.notice",
+        noticeId: expect.any(String),
+        reportedAt: expect.any(Number),
         workspaceId: workspace.id,
         sessionId: session.id,
         name: "Actual source",
@@ -2121,10 +2174,18 @@ test("unattached terminal reports retain real source identity and survive an ove
       },
       {
         type: "terminal.notice",
+        noticeId: expect.any(String),
+        reportedAt: expect.any(Number),
         workspaceId: workspace.id,
         sessionId: session.id,
         name: "Actual source",
-        notice: { title: "", body: "Confirm?", state: "blocked" },
+        notice: {
+          title: "",
+          body: "Confirm?",
+          state: "blocked",
+          programId: "another/source",
+          app: "unrelated",
+        },
       },
     ]);
 
@@ -2135,6 +2196,19 @@ test("unattached terminal reports retain real source identity and survive an ove
   );
 
   expect(JSON.stringify(snapshot)).toContain("NOTICE_END");
+  const question = reports.find((report) => report.notice.state === "blocked");
+
+  assert(question);
+
+  expect(agent.sessions.list().sessions[0]?.status).toEqual({
+    state: "blocked",
+    reportId: question.noticeId,
+    receivedAt: question.reportedAt,
+    title: "",
+    body: "Confirm?",
+    programId: "another/source",
+    app: "unrelated",
+  });
 
   expect(agent.sessions.list().sessions.find((item) => item.id === session.id)!.webStatus).toBe(
     "available",
@@ -2277,7 +2351,7 @@ test("program records keep small summaries, recover unknown and drain output bef
     .poll(() => agent.sessions.snapshot(target), pollOptions)
     .toMatchObject({
       programStatus: expect.arrayContaining([
-        { id: "", state: "idle", app: "probe", msg: "New body" },
+        expect.objectContaining({ id: "", state: "idle", app: "probe", msg: "New body" }),
       ]),
     });
 

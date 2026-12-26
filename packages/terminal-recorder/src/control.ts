@@ -393,7 +393,7 @@ export class Control {
   }
 
   async capture<T>(
-    historyLines: number,
+    historyLines: number | "activity",
     read: (lines: string[]) => T,
     finalDeadline?: AbortSignal,
   ): Promise<T> {
@@ -404,9 +404,9 @@ export class Control {
     const command = [
       "capture-pane",
       "-K",
-      String(historyLines),
+      String(historyLines === "activity" ? 0 : historyLines),
       "-L",
-      String(limits.terminalReplayBytes),
+      String(historyLines === "activity" ? 0 : limits.terminalReplayBytes),
       "-t",
       this.identity.paneId,
     ];

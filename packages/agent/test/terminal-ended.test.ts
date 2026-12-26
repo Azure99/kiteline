@@ -986,6 +986,28 @@ test("a real matched state remains visible when its reply is delivered after nat
   expect(await context.agent.sessions.wait({ ...target })).toEqual(ended);
 });
 
+test.each([
+  { state: "working", description: "resumed work" },
+  { state: "done", description: "completion" },
+  { state: "error", description: "failure" },
+])("exit keeps $description in place of a withdrawn question", async ({ state }): Promise<void> => {
+  const context = await fixture();
+
+  const target = await createEnding(
+    context,
+    `\x1b]7501;state=blocked\x07\x1b]7501;state=${state}\x07`,
+  );
+
+  await writeFile(join(context.directory, "go"), "go");
+  const sessions = context.agent.sessions;
+
+  await expect
+    .poll(() => sessions.list().ended, polling)
+    .toMatchObject([{ id: target.sessionId, exitCode: 7, status: { state, programId: "" } }]);
+
+  expect(sessions.list().ended.at(0)?.lastNotice).toBeUndefined();
+});
+
 test("an ended indication without a complete result reports recording unavailable", async () => {
   const context = await fixture();
   const target = await createEnding(context);
@@ -1676,13 +1698,9 @@ test("only the latest 64 sessions remain observable in removal order", async () 
     return actualRemove(...args);
   });
 
-  const create = async (): Promise<Target> => {
-    const session = await context.agent.sessions.create(
-      { workspaceId: context.workspaceId },
-      context.signal,
-    );
-
-    const target = { workspaceId: context.workspaceId, sessionId: session.id };
+  const create = async (workspaceId: string): Promise<Target> => {
+    const session = await context.agent.sessions.create({ workspaceId }, context.signal);
+    const target = { workspaceId, sessionId: session.id };
 
     targetsByDirectory.set(join(context.directory, "run", session.id), target);
 
@@ -1690,10 +1708,16 @@ test("only the latest 64 sessions remain observable in removal order", async () 
   };
 
   try {
-    const createdFirst = await create();
+    const otherPath = join(context.directory, "other-project");
+
+    await mkdir(otherPath);
+    const other = await context.agent.metadata.add(otherPath);
+    const createdFirst = await create(other.id);
 
     for (let batch = 0; batch < 8; batch++) {
-      const targets = await Promise.all(Array.from({ length: 8 }, () => create()));
+      const targets = await Promise.all(
+        Array.from({ length: 8 }, () => create(context.workspaceId)),
+      );
 
       await Promise.all(
         targets.map(async (target) => {
@@ -1736,6 +1760,25 @@ test("only the latest 64 sessions remain observable in removal order", async () 
     }
 
     expect(removed.at(-1)).toEqual(createdFirst);
+    const current = context.agent.sessions.list(context.workspaceId);
+
+    expect(current.sessions).toEqual([]);
+    expect(current.ended).toHaveLength(63);
+    expect(current.ended.some((result) => result.id === oldest.sessionId)).toBe(false);
+
+    expect(context.agent.sessions.list(other.id)).toMatchObject({
+      sessions: [],
+      ended: [
+        {
+          id: createdFirst.sessionId,
+          workspaceId: other.id,
+          explicit: true,
+          endedAt: expect.any(Number),
+        },
+      ],
+    });
+
+    expect(context.agent.sessions.list().ended).toHaveLength(64);
 
     await expect(
       Promise.resolve().then(() => context.agent.sessions.wait({ ...oldest })),
@@ -3209,7 +3252,12 @@ test.skipIf(process.platform === "win32").each(["natural exit", "end without a r
   "a suspended TTY client keeps tmux cleanup pending after %s",
   async (ending: "natural exit" | "end without a recorder"): Promise<void> => {
     const context: Fixture = await fixture();
-    const target: Target = await createEnding(context);
+
+    const target: Target = await createEnding(
+      context,
+      "\x1b]7501;state=blocked:id=child\x07\x1b]7501;state=done\x07\x1b]9;Read the log\x07",
+    );
+
     const socket: string = join(context.directory, "run", target.sessionId, "tmux.sock");
     const serverPid: number = Number(await tmux(socket, ["display-message", "-p", "#{pid}"]));
     const serverAlive: () => Promise<boolean> = await observeProcess(serverPid);
@@ -3277,6 +3325,13 @@ test.skipIf(process.platform === "win32").each(["natural exit", "end without a r
 
     await expect.poll(serverAlive, polling).toBe(false);
     await expect.poll(() => sessions.list().sessions, polling).toEqual([]);
+    if (ending === "natural exit") {
+      expect(sessions.list().ended.at(0)).toMatchObject({
+        status: { state: "blocked", programId: "child" },
+        lastNotice: { state: "notice", body: "Read the log" },
+      });
+    }
+
     expect(await sessions.wait({ ...target, attrs: true })).toEqual(result);
   },
   polling.timeout * 2,

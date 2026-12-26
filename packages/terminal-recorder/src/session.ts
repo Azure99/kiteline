@@ -4,6 +4,7 @@ import {
   limits,
   type KitelineError,
   type TerminalNotice,
+  type ReportIdentity,
   type TerminalEndedResult,
 } from "@kiteline/shared/protocol";
 import type {
@@ -70,10 +71,10 @@ export class RecordedSession {
     this.model = new Model(
       options,
       {
-        notice: (notice) => this.notice(notice),
-        programStatus: (summary) => {
+        notice: (notice, identity) => this.notice(notice, identity),
+        programStatus: (summary, status) => {
           if (!this.failed) {
-            this.emit({ type: "program.status", sessionId: options.sessionId, summary });
+            this.emit({ type: "program.status", sessionId: options.sessionId, summary, status });
           }
         },
       },
@@ -175,7 +176,7 @@ export class RecordedSession {
     }));
   }
 
-  private notice(notice: TerminalNotice): void {
+  private notice(notice: TerminalNotice, identity: ReportIdentity): void {
     if (this.ended || this.failed) {
       return;
     }
@@ -185,6 +186,8 @@ export class RecordedSession {
         !this.emit(
           {
             type: "notice",
+            noticeId: identity.reportId,
+            reportedAt: identity.receivedAt,
             sessionId: this.options.sessionId,
             notice,
           },
@@ -212,11 +215,7 @@ export class RecordedSession {
         }
       });
 
-      this.emit({
-        type: "program.status",
-        sessionId: this.options.sessionId,
-        summary: this.model.programStatus.summary(),
-      });
+      this.model.publishProgramStatus();
     }
 
     await this.naturalEnd;
@@ -320,7 +319,8 @@ export class RecordedSession {
       return;
     }
 
-    this.model.finishProgramStatus();
+    // Expire active records in the final screen. The agent keeps the last live report for history.
+    this.model.programStatus.finish("exit");
     this.ended = true;
     void this.input.close();
 

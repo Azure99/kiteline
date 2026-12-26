@@ -1,0 +1,86 @@
+--- a/tmux.h
++++ b/tmux.h
+@@ -1068,6 +1068,8 @@
+ /* Child window structure. */
+ struct window_pane {
+ 	unsigned long long input_seq;
++	struct timeval	 last_input;
++	struct timeval	 last_output;
+ 	u_int		 id;
+ 	u_int		 active_point;
+ 
+--- a/input-keys.c
++++ b/input-keys.c
+@@ -420,8 +420,10 @@
+ 		result = input_key(wp->screen, wp->event, key);
+ 
+ 	/* Local commands and mouse events consumed by tmux write no bytes. */
+-	if (EVBUFFER_LENGTH(wp->event->output) != queued)
++	if (EVBUFFER_LENGTH(wp->event->output) != queued) {
+ 		wp->input_seq++;
++		gettimeofday(&wp->last_input, NULL);
++	}
+ 	return (result);
+ }
+ 
+--- a/cmd-paste-buffer.c
++++ b/cmd-paste-buffer.c
+@@ -137,6 +137,7 @@
+ 		if (args_has(args, 'e'))
+ 			bufferevent_write(wp->event, "\r", 1);
+ 		wp->input_seq++;
++		gettimeofday(&wp->last_input, NULL);
+ 		if (epoch != NULL)
+ 			cmdq_print(item, "%llu", wp->input_seq);
+ 	}
+--- a/window.c
++++ b/window.c
+@@ -1023,6 +1023,8 @@
+ 		}
+ 	}
+ 
++	if (size != 0)
++		gettimeofday(&wp->last_output, NULL);
+ 	log_debug("%%%u has %zu bytes", wp->id, size);
+ 	TAILQ_FOREACH(c, &clients, entry) {
+ 		if (c->session != NULL && (c->flags & CLIENT_CONTROL))
+--- a/cmd-capture-pane.c
++++ b/cmd-capture-pane.c
+@@ -289,6 +289,14 @@
+ 	screen_alternate_off(projection, NULL, restore_cursor);
+ }
+ 
++static void
++cmd_capture_pane_activity(struct client *c, struct window_pane *wp)
++{
++	control_write(c, "activity %llu %llu",
++	    wp->last_input.tv_sec * 1000ULL + wp->last_input.tv_usec / 1000,
++	    wp->last_output.tv_sec * 1000ULL + wp->last_output.tv_usec / 1000);
++}
++
+ static enum cmd_retval
+ cmd_capture_pane_snapshot(struct args *args, struct cmdq_item *item,
+     struct client *c, struct window_pane *wp)
+@@ -310,9 +318,13 @@
+ 	history = args_strtonum(args, 'K', 0, INT_MAX, &cause);
+ 	if (cause != NULL)
+ 		goto fail;
+-	remaining = args_strtonum(args, 'L', 1, INT_MAX, &cause);
++	remaining = args_strtonum(args, 'L', 0, INT_MAX, &cause);
+ 	if (cause != NULL)
+ 		goto fail;
++	if (remaining == 0) {
++		cmd_capture_pane_activity(c, wp);
++		return (CMD_RETURN_NORMAL);
++	}
+ 
+ 	if (normal == NULL)
+ 		normal = gd;
+@@ -326,6 +338,7 @@
+ 	    s->cx, s->cy, scrollback->hsize,
+ 	    normal != gd, !!(s->mode & MODE_SYNC_OUTPUT));
+ 	control_write(c, "input %llu", wp->input_seq);
++	cmd_capture_pane_activity(c, wp);
+ 	input_capture_state(wp->ictx, c, &projection);
+ 
+ 	for (y = 0; y < normal->sy; y++) {

@@ -143,6 +143,7 @@ test("a notice without program status does not imply a program is working or wai
     name: "Earlier notice",
     noticeId: "permission-notice",
     receivedAt: Date.parse("2026-12-15T08:00:00Z"),
+    reportedAt: Date.parse("2026-12-15T08:00:00Z"),
     notice: { state: "blocked", title: "Earlier permission request", body: "Approve the command?" },
   };
 

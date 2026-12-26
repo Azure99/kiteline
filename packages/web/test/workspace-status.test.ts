@@ -39,6 +39,7 @@ const report: ReceivedReport = {
   name: "Terminal",
   noticeId: "notice",
   receivedAt: 1,
+  reportedAt: 1,
   notice: { title: "Earlier question", body: "Approve?", state: "blocked" },
 };
 

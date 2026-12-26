@@ -10,10 +10,13 @@ import type {
   TerminalPosition,
   CellStyle,
   TerminalNotice,
+  ReportIdentity,
+  ProgramReport,
   ProgramStatusSummary,
   ProgramStatusRecord,
   ObservedProgramStatusRecord,
   TerminalEndedResult,
+  TerminalActivity,
 } from "@kiteline/shared/protocol";
 import headless from "@xterm/headless";
 import {
@@ -23,10 +26,12 @@ import {
   limits,
   ProgramStatusStore,
   parseProgramStatus,
+  newReportIdentity,
+  programStatusApp,
 } from "@kiteline/shared/protocol";
 import { terminalOptions, initializeTerminalUnicode } from "@kiteline/shared/terminal";
 import type { TerminalEvent } from "@kiteline/shared/protocol/ipc";
-import { decodeSnapshot, prepareReplay, type Snapshot } from "./capture.js";
+import { decodeSnapshot, parseTerminalActivity, prepareReplay, type Snapshot } from "./capture.js";
 import type { Control } from "./control.js";
 import { limitTerminalNotice, terminalNotice } from "./notice.js";
 
@@ -39,8 +44,8 @@ interface ModelOptions {
 }
 
 interface ModelEvents {
-  notice?: (notice: TerminalNotice) => void;
-  programStatus?: (summary: ProgramStatusSummary) => void;
+  notice?: (notice: TerminalNotice, identity: ReportIdentity) => void;
+  programStatus?: (summary: ProgramStatusSummary, status?: ProgramReport) => void;
 }
 
 interface Observation {
@@ -51,7 +56,7 @@ interface Observation {
   decision?: ScreenWaitDecision;
 }
 
-type EndMetadata = Pick<TerminalEndedResult, "reason" | "exitCode" | "explicit" | "snapshotError">;
+type EndMetadata = Omit<TerminalEndedResult, "snapshot">;
 
 export class Model {
   cols: number;
@@ -83,7 +88,7 @@ export class Model {
   report(code: number, body: string): void {
     if (code === 0) {
       this.programStatus.reset();
-      this.events.programStatus?.(this.programStatus.summary());
+      this.publishProgramStatus();
 
       return;
     }
@@ -92,10 +97,11 @@ export class Model {
       const report = terminalNotice(code, body.replaceAll("\uFEFF", ""));
 
       if (report) {
-        this.events.notice?.(report);
+        this.events.notice?.(report, newReportIdentity());
       }
     } else if (code === 133 && (body === "A" || body.startsWith("A;"))) {
-      this.finishProgramStatus();
+      this.programStatus.finish("prompt");
+      this.publishProgramStatus();
     } else if (code === 7501) {
       const report = parseProgramStatus(body);
 
@@ -105,14 +111,14 @@ export class Model {
 
       const appeared = this.programStatus.apply(report, this.seq);
 
-      if (appeared && report.state !== "clear") {
-        this.programEvents.push({ ...report, appearanceSeq: this.seq });
+      if (appeared) {
+        this.programEvents.push({ ...appeared, appearanceSeq: this.seq });
         if (this.programEvents.length > limits.terminalStateHistoryAppearances) {
           this.discardedProgramEventSeq = this.programEvents.shift()!.appearanceSeq;
         }
       }
 
-      this.events.programStatus?.(this.programStatus.summary());
+      this.publishProgramStatus();
       if (appeared) {
         for (const listener of this.statusListeners) {
           listener();
@@ -121,15 +127,18 @@ export class Model {
 
       if (
         appeared &&
-        (report.state === "blocked" ||
-          (report.id === "" && (report.state === "done" || report.state === "error")))
+        (appeared.state === "blocked" ||
+          (appeared.id === "" && (appeared.state === "done" || appeared.state === "error")))
       ) {
         this.events.notice?.(
           limitTerminalNotice({
-            title: report.title ?? "",
-            body: report.msg ?? "",
-            state: report.state,
+            title: appeared.title ?? "",
+            body: appeared.msg ?? "",
+            state: appeared.state,
+            programId: appeared.id,
+            app: programStatusApp(appeared, this.programStatus.snapshot()),
           }),
+          appeared,
         );
       }
     }
@@ -202,9 +211,8 @@ export class Model {
     }
   }
 
-  finishProgramStatus() {
-    this.programStatus.promptOrExit();
-    this.events.programStatus?.(this.programStatus.summary());
+  publishProgramStatus(): void {
+    this.events.programStatus?.(this.programStatus.summary(), this.programStatus.currentReport());
   }
 
   captureForDisplay<T>(
@@ -469,12 +477,26 @@ export class Model {
 
     try {
       const observation = await this.captureObservation({}, { finalDeadline });
+
+      Object.assign(ended, observation.captured.activity);
       const snapshot = await this.renderScreen(observation, { attrs: true }, ended);
 
       return { ...ended, snapshot };
     } catch (error) {
       return { ...ended, snapshotError: snapshotError ?? asError(error) };
     }
+  }
+
+  activity(): Promise<TerminalActivity> {
+    return this.control.capture("activity", (lines: string[]) => {
+      const [activity] = lines;
+
+      if (!activity?.startsWith("activity ")) {
+        throw new AppError("io_error", "Missing tmux activity times");
+      }
+
+      return parseTerminalActivity(activity.slice("activity ".length));
+    });
   }
 
   async observe(options: ScreenOptions): Promise<Exclude<SnapshotResult, TerminalEndedResult>> {

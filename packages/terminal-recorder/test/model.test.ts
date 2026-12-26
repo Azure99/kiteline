@@ -222,6 +222,7 @@ test("recovery respects the ACK window before ready, live output, resize and end
         historySize: 0,
         synchronizedOutput: false,
         inputSeq: 0,
+        activity: {},
       },
       100,
     );
@@ -278,6 +279,7 @@ test("small output and resize frames share the consumption window without losing
       historySize: 0,
       synchronizedOutput: false,
       inputSeq: 0,
+      activity: {},
     },
     0,
   );
@@ -430,6 +432,7 @@ test("an overloaded display finishes its snapshot before taking the next and kee
     historySize: 0,
     synchronizedOutput: false,
     inputSeq: 0,
+    activity: {},
   };
 
   const attachment: Attachment = new Attachment("slow", {

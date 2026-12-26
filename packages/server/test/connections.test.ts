@@ -978,6 +978,8 @@ test("session changes and reports reach permitted devices without subscribing to
     peer.socket.send(
       JSON.stringify({
         type: "terminal.notice",
+        noticeId: crypto.randomUUID(),
+        reportedAt: Date.now(),
         deviceId: "spoofed",
         workspaceId: "work",
         sessionId: "source",
@@ -999,6 +1001,7 @@ test("session changes and reports reach permitted devices without subscribing to
         {
           type: "terminal.notice",
           noticeId: expect.any(String),
+          reportedAt: expect.any(Number),
           receivedAt: expect.any(Number),
           deviceId: peers[i]!.deviceId,
           workspaceId: "work",
@@ -1062,6 +1065,8 @@ test("oversized browser report is dropped without disconnecting the device; malf
 
   const event = {
     type: "terminal.notice",
+    noticeId: crypto.randomUUID(),
+    reportedAt: Date.now(),
     workspaceId: "work",
     sessionId: "source",
     name: "Shell",
