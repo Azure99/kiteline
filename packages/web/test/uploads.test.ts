@@ -118,6 +118,55 @@ test("closed compose failures queue one dialog at a time; collapse retains a bat
   expect(uploads.snapshot().activeId).toBe(first);
 });
 
+test.each([
+  { purpose: "upload", outcome: "failed" },
+  { purpose: "upload", outcome: "unknown" },
+  { purpose: "attachment", outcome: "failed" },
+  { purpose: "attachment", outcome: "unknown" },
+] as const)(
+  "$purpose stops on an offline $outcome result until an explicit retry",
+  async ({ purpose, outcome }) => {
+    const pending = "second.png";
+    const first = "first.png";
+    const request = composeRequest({ visible: true, names: [first, pending] });
+    const written: string[] = [];
+
+    const uploads = new Uploads((_batch, file) => {
+      written.push(file.path);
+    });
+
+    const source =
+      purpose === "attachment" ? { purpose, compose: request } : { purpose, folder: "." };
+
+    const id = uploads.add(request, source);
+
+    vi.mocked(uploadFile)
+      .mockRejectedValueOnce(new ApiError("offline", "Device disconnected", outcome))
+      .mockImplementation(async ({ file }) => ({ path: file.name, size: file.size }));
+
+    await uploads.run(id);
+    expect(uploadFile).toHaveBeenCalledOnce();
+    expect(written).toEqual([]);
+
+    expect(uploads.snapshot().batches[0]).toMatchObject({
+      busy: false,
+      rows: [{ status: outcome }, { status: "pending" }],
+    });
+
+    expect(uploads.attachmentSummary(request).pending).toBe(0);
+    await uploads.run(id);
+
+    const retried = outcome === "unknown" ? [pending] : [first, pending];
+
+    expect(written).toEqual(retried);
+    if (purpose === "attachment") {
+      expect(request.onComplete).toHaveBeenLastCalledWith(
+        retried.map((path) => ({ path, size: path.length })),
+      );
+    }
+  },
+);
+
 test("unknown results cannot be retried", async () => {
   vi.mocked(uploadFile).mockRejectedValue(new ApiError("io_error", "unknown", "unknown"));
   const uploads = new Uploads(vi.fn());

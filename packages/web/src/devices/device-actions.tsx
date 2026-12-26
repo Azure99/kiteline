@@ -2,7 +2,7 @@ import { ErrorDetails, ErrorNotice } from "../components/error-notice";
 import { useTranslation } from "react-i18next";
 import { useEffect, useRef, useState, type FormEvent, type ReactElement } from "react";
 import { limits, type Device, type Workspace } from "@kiteline/shared/protocol";
-import { ApiError, api, rpc } from "../lib/api";
+import { ApiError, api, rpc, renameDevice } from "../lib/api";
 import { workspacePath } from "../lib/navigation";
 import { UninstallInstructions } from "./uninstall-instructions";
 import { Button } from "../components/ui/button";
@@ -71,10 +71,7 @@ export function DeviceActionDialog({
     setError(undefined);
     try {
       if (action.type === "rename") {
-        await api(`/api/devices/${action.device.id}`, {
-          method: "PATCH",
-          body: JSON.stringify({ name }),
-        });
+        await renameDevice(action.device.id, name);
       } else if (action.type === "delete") {
         await api(`/api/devices/${action.device.id}`, { method: "DELETE" });
       } else if (action.type === "workspace-rename") {

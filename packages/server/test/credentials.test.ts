@@ -588,7 +588,10 @@ test("CLI event snapshots, task changes and watch subscriptions expose only sele
       .map((peer) => ({ deviceId: peer.deviceId, snapshot: { revision: 1 } })),
   });
 
-  await f.call(`/api/devices/${peers[2]!.deviceId}`, "PATCH", { name: "Third renamed" });
+  await f.call(`/api/devices/${peers[2]!.deviceId}`, "PATCH", {
+    id: randomUUID(),
+    name: "Third renamed",
+  });
 
   await expect
     .poll(

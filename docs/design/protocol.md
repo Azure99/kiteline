@@ -46,7 +46,7 @@ RPC、文件写入和本机 IPC 返回 `Reply`，字段定义见 `packages/share
 
 **不自动重放。** server、agent、工作台和命令行都不会自动重发写请求：结果为 `failed` 或 `unknown` 时不重发，连接恢复后也不补发。正确的处理是先重新读取实际状态，再由拥有者决定是否重试。客户端用失败来源决定读取是否可以重试，写入是否已确认仍由 `outcome` 表达；判定见 [`client.ts`](../../packages/shared/src/protocol/client.ts)。
 
-工作台在写 RPC 提交前生成 `id`。完整文件的 PUT 以一次性 `channelId` 为编号。server 的[回执表](../../packages/server/src/write-receipts.ts)以登录、设备、方法和编号认领同一笔写入，重发只等原操作或取原回执，不收第二份正文。原页面在传输中断后通过 `GET /api/devices/:deviceId/requests/:id?method=…` 回查，文件用 `file.write`。查询和写入均检查当前登录、设备权限和版本，不匹配的编号不会交付原结果。登录结束或设备删除时丢弃相关回执。没有原件就返回 `unknown`。回执的保护期和容量见[限额](../guide/reference.md#限额)。
+工作台在写 RPC 或提交设备改名之前生成 `id`。设备改名的 PATCH 由 server 直接处理，使用 `devices.rename` 回查。完整文件的 PUT 以一次性 `channelId` 为编号。server 的[回执表](../../packages/server/src/write-receipts.ts)以登录、设备、方法和编号认领同一笔写入，重发只等原操作或取原回执，不收第二份正文。原页面在传输中断后通过 `GET /api/devices/:deviceId/requests/:id?method=…` 回查，文件用 `file.write`。查询和写入均检查当前登录、设备权限和版本，不匹配的编号不会交付原结果。登录结束或设备删除时丢弃相关回执。没有原件就返回 `unknown`。回执的保护期和容量见[限额](../guide/reference.md#限额)。
 
 这项保护只在同一 server 进程内有效。代理和客户端不能主动重试写请求。终端实时字节流不分配请求号，远程 CLI 不自动回查。
 

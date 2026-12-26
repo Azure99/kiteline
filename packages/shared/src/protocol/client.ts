@@ -157,6 +157,7 @@ export function versionedPath(path: string) {
 }
 
 interface ServiceWrites {
+  "devices.rename": Reply<Record<string, never>>;
   "file.write": Reply<SavedFile | UploadedFile>;
 }
 

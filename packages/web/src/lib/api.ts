@@ -4,6 +4,7 @@ import { emit } from "./events";
 import { requestOnRecovery } from "./recovery-request";
 import {
   ApiError,
+  apiError,
   createApiClient,
   isReply,
   noOperationResult,
@@ -71,6 +72,14 @@ export async function recoverWrite<M extends ReceiptMethod>(
     throw error;
   }
 
+  // A PUT checks receipts before joining its prepared channel. A missing channel can
+  // mean a reconnect. A missing path at preparation or in a file reply is unrelated.
+  if (method === "file.write" && error.code === "not_found") {
+    error.category = "connection";
+    error.outcome = "unknown";
+    throw error;
+  }
+
   if (!webCompatible() || error.code === "offline") {
     throw error;
   }
@@ -100,7 +109,20 @@ export async function recoverWrite<M extends ReceiptMethod>(
         checkSuccess?.(reply);
       }
 
-      emit("kiteline:write-result", { id, status: reply.outcome });
+      // Most failed writes may have started. Only a rejected launch or input proves otherwise.
+      let status: Reply["outcome"] | "notExecuted" = reply.outcome;
+
+      if (reply.outcome === "failed") {
+        const refusedInput =
+          method === "sessions.send" &&
+          (reply.error.code === "conflict" || reply.error.code === "unsupported");
+
+        if (method === "sessions.create" || refusedInput) {
+          status = "notExecuted";
+        }
+      }
+
+      emit("kiteline:write-result", { id, status });
 
       return reply;
     } catch (lookupError) {
@@ -122,6 +144,28 @@ export async function recoverWrite<M extends ReceiptMethod>(
   }
 
   throw new ApiError("io_error", noOperationResult, "unknown");
+}
+
+export async function renameDevice(deviceId: string, name: string): Promise<void> {
+  const id = newId();
+  let reply: Reply;
+
+  try {
+    reply = await api<Reply>(`/api/devices/${encodeURIComponent(deviceId)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ id, name }),
+    });
+
+    if (!isReply(reply) || reply.id !== id) {
+      throw new ApiError("io_error", noOperationResult, "unknown");
+    }
+  } catch (error) {
+    reply = await recoverWrite({ id, deviceId, method: "devices.rename" }, error);
+  }
+
+  if (reply.outcome !== "succeeded") {
+    throw apiError(reply.error, reply.outcome, reply.result);
+  }
 }
 
 export function errorMessage(

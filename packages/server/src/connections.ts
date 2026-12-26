@@ -475,7 +475,7 @@ export class Connections {
     this.broadcastDevices();
   }
 
-  activateReport(deviceId: string, workspaceId: string, sessionId: string, noticeId: string) {
+  activateReport(deviceId: string, workspaceId: string, sessionId: string, noticeId: string): void {
     const current = this.reports.get(reportKey({ deviceId, workspaceId, sessionId }));
 
     if (current?.noticeId === noticeId) {
@@ -648,7 +648,7 @@ export class Connections {
     requestId: string,
     method: string,
     params: Record<string, unknown>,
-  ) {
+  ): Promise<Reply> {
     const write = isRpcMethod(method) && rpcTraits[method].responseLoss === "unknown";
     const request = { id: requestId, loginId: login.id, deviceId, method };
 

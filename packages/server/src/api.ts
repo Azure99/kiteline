@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   AppError,
+  errorReply,
   limits,
   record,
   string,
@@ -357,13 +358,28 @@ export function createApiHandler(config: ServerConfig, store: Store, connections
           version: "required",
           rawDeviceId,
           body: "json",
-          handle: ({ input, deviceId }) => {
-            connections.renameDevice(
-              deviceId,
-              string(input.name, "device name", limits.nameLength),
-            );
+          handle: async ({ input, deviceId, login }) => {
+            const id = string(input.id, "request id", 128);
+            const name = string(input.name, "device name", limits.nameLength);
+            const request = { id, loginId: login.id, deviceId, method: "devices.rename" };
+            const original = connections.receipts.lookup(request);
 
-            json(response, 200, {});
+            if (original) {
+              json(response, 200, await original);
+
+              return;
+            }
+
+            const receipt = connections.receipts.register(request);
+
+            try {
+              connections.renameDevice(deviceId, name);
+              receipt.resolve({ id, outcome: "succeeded", result: {} });
+            } catch (error) {
+              receipt.resolve(errorReply(id, error));
+            }
+
+            json(response, 200, await receipt.promise);
           },
         };
       }
@@ -410,6 +426,7 @@ export function createApiHandler(config: ServerConfig, store: Store, connections
             const requestId = string(input.id, "request id", 128);
 
             const method = string(input.method, "method", 128);
+
             const pending = connections.rpc(
               deviceId,
               login,
@@ -445,12 +462,14 @@ export function createApiHandler(config: ServerConfig, store: Store, connections
           handle: async ({ login, deviceId }) => {
             const id = decodePath(operation[1]!);
             const method = string(url.searchParams.get("method"), "method", 128);
+
             const receipt = connections.receipts.lookup({
               id,
               loginId: login.id,
               deviceId,
               method,
             });
+
             const reply = await receipt;
 
             if (requireLogin(store, request, entryOrigin).id !== login.id) {

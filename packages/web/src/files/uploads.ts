@@ -1,5 +1,6 @@
 import type { UploadedFile } from "@kiteline/shared/protocol";
 import { ApiError } from "../lib/api";
+import { isConnectionFailure } from "../lib/read-failure";
 import { newId } from "../lib/id";
 import { uploadFile, type UploadDestination } from "./content";
 import { childPath } from "./paths";
@@ -62,7 +63,7 @@ export function uploadSummary(batch: UploadBatch): UploadSummary {
   return {
     pending: batch.rows.filter(
       (row: UploadRow): boolean =>
-        row.status === "sending" || (row.status === "pending" && !batch.cancelled),
+        row.status === "sending" || (row.status === "pending" && batch.busy && !batch.cancelled),
     ).length,
     failed: batch.rows.filter((row) => row.status === "failed").length,
     unknown: batch.rows.filter((row) => row.status === "unknown").length,
@@ -252,6 +253,11 @@ export class Uploads {
               status: unknownResult ? "unknown" : "failed",
               error,
             });
+          }
+
+          // Reconnection must not start another top-level file from the old batch.
+          if (isConnectionFailure(error)) {
+            break;
           }
         } finally {
           this.transfers.delete(id);

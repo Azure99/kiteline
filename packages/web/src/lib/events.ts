@@ -5,7 +5,7 @@ import type { BrowserConnectionOpened } from "./browser-connection";
 
 export interface WriteResult {
   id: string;
-  status: "checking" | Outcome;
+  status: "checking" | "notExecuted" | Outcome;
 }
 
 declare global {

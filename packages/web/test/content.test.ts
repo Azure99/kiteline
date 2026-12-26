@@ -583,7 +583,7 @@ test("an upload that succeeds after cancellation retains its success", async () 
 });
 
 test.each([false, true])(
-  "an upload 404 after cancellation=%s keeps its classification",
+  "a missing upload channel stops the old batch unless cancellation=%s was requested",
   async (cancelled) => {
     const wire = transport();
     const file = new File(["payload"], "a.txt");
@@ -602,7 +602,8 @@ test.each([false, true])(
     const rejected = expect(pending).rejects.toMatchObject({
       code: cancelled ? "cancelled" : "not_found",
       message: cancelled ? "Upload cancelled" : error.message,
-      outcome: cancelled ? "failed" : undefined,
+      outcome: cancelled ? "failed" : "unknown",
+      category: cancelled ? "response" : "connection",
     });
 
     const respond = await loaded;

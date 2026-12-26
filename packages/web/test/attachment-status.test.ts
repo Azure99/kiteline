@@ -21,14 +21,14 @@ const cases: AttachmentWording[] = [
   {
     name: "unconfirmed files",
     summary: { failed: 0, unknown: 2, pending: 0 },
-    en: "2 unconfirmed",
-    zhCN: "2\u00a0个结果未确认",
+    en: "2 unknown",
+    zhCN: "2\u00a0个结果未知",
   },
   {
     name: "failed and unconfirmed files",
     summary: { failed: 1, unknown: 2, pending: 0 },
-    en: "1 not added, 2 unconfirmed",
-    zhCN: "1\u00a0个未添加，2\u00a0个结果未确认",
+    en: "1 not added, 2 unknown",
+    zhCN: "1\u00a0个未添加，2\u00a0个结果未知",
   },
   {
     name: "failed files with active uploads",
@@ -39,14 +39,14 @@ const cases: AttachmentWording[] = [
   {
     name: "unconfirmed files with an active upload",
     summary: { failed: 0, unknown: 2, pending: 1 },
-    en: "2 unconfirmed, 1 adding",
-    zhCN: "2\u00a0个结果未确认，1\u00a0个添加中",
+    en: "2 unknown, 1 adding",
+    zhCN: "2\u00a0个结果未知，1\u00a0个添加中",
   },
   {
     name: "failed and unconfirmed files with an active upload",
     summary: { failed: 1, unknown: 2, pending: 1 },
-    en: "1 not added, 2 unconfirmed, 1 adding",
-    zhCN: "1\u00a0个未添加，2\u00a0个结果未确认，1\u00a0个添加中",
+    en: "1 not added, 2 unknown, 1 adding",
+    zhCN: "1\u00a0个未添加，2\u00a0个结果未知，1\u00a0个添加中",
   },
   {
     name: "active uploads before any failure",

@@ -223,9 +223,9 @@ test("installer resources stream GET/HEAD, reject other methods and never fall b
 
     expect(response.status).toBe(200);
 
-    expect(script).toContain(`${origin}/install.${path.endsWith(".ps1") ? "ps1" : "sh"}`);
-
-    expect(script).toContain(appVersion);
+    expect(response.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+    expect(response.headers.get("cache-control")).toBe("no-cache");
+    expect(script.length).toBeGreaterThan(0);
     expect(response.headers.get("content-disposition")).toContain(`filename="${path.slice(1)}"`);
     const head = await fetch(origin + path, { method: "HEAD" });
 

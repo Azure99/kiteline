@@ -31,7 +31,7 @@ afterEach(async () => {
 
 test.each([
   ["failed", "Not completed"],
-  ["unknown", "Result unconfirmed"],
+  ["unknown", "Result unknown"],
   ["partial", "Partially completed"],
 ] as const)(
   "Git feedback preserves the %s outcome and full diagnostics",
@@ -89,7 +89,7 @@ test("an unreadable post-commit diff still shows the confirmed commit ID", async
   const markup = feedback(actions);
 
   expect(markup).toContain(commitOid);
-  expect(markup).toContain("Result unconfirmed");
+  expect(markup).toContain("Result unknown");
   expect(markup).toContain("Diff unavailable");
 });
 

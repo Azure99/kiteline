@@ -4,8 +4,8 @@ import {
   limits,
   type AgentEnvironment,
   type AgentEvent,
-  type RpcReply,
   type RpcParams,
+  type RpcReply,
 } from "@kiteline/shared/protocol";
 import { once } from "node:events";
 import { afterEach, expect, test } from "vitest";
@@ -1004,7 +1004,14 @@ test("write lookup checks login, device and method and never dispatches an RPC",
   });
 
   const path = `/api/devices/${target.deviceId}/rpc`;
-  const input = { id, method, params: { paths: ["old", "missing"] } };
+  const params = {
+    workspaceId: "work",
+    items: [
+      { path: "old", version: "observed-old" },
+      { path: "missing", version: "observed-missing" },
+    ],
+  } satisfies RpcParams<typeof method>;
+  const input = { id, method, params };
   const submitted = server.call(path, "POST", input, cookie);
 
   await expect.poll(() => target.messages.filter((message) => message.id === id)).toHaveLength(1);
@@ -1013,8 +1020,17 @@ test("write lookup checks login, device and method and never dispatches an RPC",
     id,
     outcome: "partial",
     error: { code: "not_found", message: "Source has moved" },
-    result: { items: [{ path: "old", outcome: "succeeded" }] },
-  };
+    result: {
+      items: [
+        { path: "old", outcome: "succeeded" },
+        {
+          path: "missing",
+          outcome: "failed",
+          error: { code: "not_found", message: "Source has moved" },
+        },
+      ],
+    },
+  } satisfies RpcReply<typeof method>;
 
   target.socket.send(JSON.stringify({ type: "rpc.result", reply }));
   expect(await (await submitted).json()).toEqual(reply);
@@ -1029,6 +1045,31 @@ test("write lookup checks login, device and method and never dispatches an RPC",
   await server.call("/api/logout", "POST", {}, cookie);
   expect((await read(target.deviceId, method, cookie)).status).toBe(401);
   expect(target.messages.filter((message) => message.id === id)).toHaveLength(1);
+});
+
+test("replaying a device rename cannot undo a later name", async () => {
+  const server = await fixture();
+  const target = await server.device("Original");
+  const login = server.store.createLogin(60_000);
+  const cookie = `kiteline_session_http=${login.token}`;
+  const path = `/api/devices/${target.deviceId}`;
+  const first = { id: "first", name: "First" };
+  const second = { id: "second", name: "Second" };
+
+  const rename = async (input: typeof first): Promise<unknown> =>
+    (await server.call(path, "PATCH", input, cookie)).json();
+
+  const original = await rename(first);
+
+  expect(original).toMatchObject({ id: first.id, outcome: "succeeded" });
+  expect(await rename(second)).toMatchObject({ id: second.id, outcome: "succeeded" });
+  expect(await rename(first)).toEqual(original);
+  const query = `${path}/requests/${first.id}?method=devices.rename`;
+
+  expect(await (await server.call(query, "GET", undefined, cookie)).json()).toEqual(original);
+  const devices = await server.call("/api/devices", "GET", undefined, cookie);
+
+  expect(await devices.json()).toMatchObject({ devices: [{ name: second.name }] });
 });
 
 test("evicting the oldest completed reply preserves its write ID and a later completion", async (): Promise<void> => {

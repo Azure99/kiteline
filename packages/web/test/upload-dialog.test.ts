@@ -117,9 +117,9 @@ const feedback: AttachmentFeedback[] = [
     rejected: "Upload rejected",
     denied: "Not added · The device user lacks permission. Check write access to the workspace.",
     unconfirmed:
-      "Result unconfirmed. The file may already be in your workspace’s .kiteline-attachments folder. Retry skips this file. Check that folder first. To include the file in your draft, add it again. This will reupload it.",
+      "Result unknown. The file may already be in your workspace’s .kiteline-attachments folder. Retry skips this file. Check that folder first. To include the file in your draft, add it again. This will reupload it.",
     timedOut:
-      "The operation timed out. Result unconfirmed. The file may already be in your workspace’s .kiteline-attachments folder. This file won’t be resent automatically or on retry. Check that folder first. To include the file in your draft, add it again. This will reupload it.",
+      "The operation timed out. Result unknown. The file may already be in your workspace’s .kiteline-attachments folder. This file won’t be resent automatically or on retry. Check that folder first. To include the file in your draft, add it again. This will reupload it.",
     notAdded: "Not added",
     retry: "Retry",
   },
@@ -131,9 +131,9 @@ const feedback: AttachmentFeedback[] = [
     rejected: "上传被拒绝",
     denied: "未添加 · 设备用户权限不足，请检查工作区的写入权限。",
     unconfirmed:
-      "结果未确认，文件可能已保存在工作区的 .kiteline-attachments 目录中。“重试”会跳过此文件。如需加入草稿，请先核对该目录，再重新添加文件（会再次上传）。",
+      "结果未知，文件可能已保存在工作区的 .kiteline-attachments 目录中。“重试”会跳过此文件。如需加入草稿，请先核对该目录，再重新添加文件（会再次上传）。",
     timedOut:
-      "操作已超时。结果未确认，文件可能已保存在工作区的 .kiteline-attachments 目录中。此文件不会自动重传，重试时也会跳过。如需加入草稿，请先核对该目录，再重新添加文件（会再次上传）。",
+      "操作已超时。结果未知，文件可能已保存在工作区的 .kiteline-attachments 目录中。此文件不会自动重传，重试时也会跳过。如需加入草稿，请先核对该目录，再重新添加文件（会再次上传）。",
     notAdded: "未添加",
     retry: "重试",
   },
@@ -232,7 +232,7 @@ test("a channel timeout before upload and a lost connection after upload have di
   });
 
   expect(markup).toContain("Not added · The operation timed out.");
-  expect(markup).toContain("The device connection was unavailable. Result unconfirmed.");
+  expect(markup).toContain("The device connection was unavailable. Result unknown.");
 });
 
 test("causes without a specific explanation stay in diagnostic details", async (): Promise<void> => {

@@ -1,5 +1,5 @@
 export const serverLimits = {
-  writeIds: 4096,
+  writeIds: 32_768,
   writeReceiptBytes: 8 * 1024 * 1024,
   loginLifetime: 30 * 86400_000,
   channelsPerDevice: 128,

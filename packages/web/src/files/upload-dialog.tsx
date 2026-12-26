@@ -191,7 +191,7 @@ export function UploadDialog({
                 {row.status === "cancelled" && (
                   <p className="text-xs text-muted-foreground">{t(($) => $.common.cancelled)}</p>
                 )}
-                {cancelled && row.status === "pending" && (
+                {!busy && row.status === "pending" && (
                   <p className="text-xs text-muted-foreground">{t(($) => $.files.notUploaded)}</p>
                 )}
                 {row.status === "skipped" && (

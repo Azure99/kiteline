@@ -54,7 +54,7 @@ test("normal setup, login and binding accept JSON and retain the device across l
       await f.call(
         `/api/devices/${encoded(identity.deviceId)}`,
         "PATCH",
-        { name: "Renamed device" },
+        { id: "rename", name: "Renamed device" },
         cookie,
       )
     ).status,
