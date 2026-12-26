@@ -264,6 +264,7 @@ export function FileOperationDialog({
     edited.current = true;
     suggestions.stop();
     setConflictBusy(true);
+    setProgress(undefined);
     setError(undefined);
     try {
       const inspection = await rpc(deviceId, "files.inspect", {
@@ -283,13 +284,26 @@ export function FileOperationDialog({
     }
   }
 
-  const itemResults =
-    error instanceof ApiError &&
-    typeof error.result === "object" &&
-    error.result !== null &&
-    "items" in error.result &&
-    Array.isArray(error.result.items);
+  const batchError = error instanceof ApiError ? error : undefined;
+  const result = batchError?.result;
 
+  const itemResults =
+    result !== null &&
+    typeof result === "object" &&
+    "items" in result &&
+    Array.isArray(result.items);
+
+  const interrupted = !itemResults && batchError?.outcome === "unknown";
+  const details = interrupted ? batchError?.details : undefined;
+  let completedItems: number | undefined = progress?.completedItems;
+
+  if (details && typeof details === "object" && "completedItems" in details) {
+    if (typeof details.completedItems === "number") {
+      completedItems = details.completedItems;
+    }
+  }
+
+  const showProgress = busy || (interrupted && !!completedItems);
   let Icon: typeof Copy;
 
   if (action.kind === "copy") {
@@ -337,14 +351,14 @@ export function FileOperationDialog({
               {t(($) => $.files.saving)}
             </p>
           )}
-          {progress && busy && (
+          {showProgress && (
             <div role="status" className="space-y-1 px-4 text-xs text-muted-foreground">
               <p>
-                {progress.phase === "queued"
+                {busy && progress?.phase === "queued"
                   ? t(($) => $.common.queued)
-                  : t(($) => $.files.completedItems, { count: progress.completedItems ?? 0 })}
+                  : t(($) => $.files.completedItems, { count: completedItems ?? 0 })}
               </p>
-              <p className="truncate">{progress.currentPath}</p>
+              {busy && <p className="truncate">{progress?.currentPath}</p>}
             </div>
           )}
           <div className="scroll-area min-h-0 space-y-3 overflow-auto p-4">

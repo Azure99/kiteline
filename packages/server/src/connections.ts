@@ -69,6 +69,7 @@ type OnlineAgentConnection = AgentConnection &
 interface Pending {
   waiting: boolean;
   refreshSessions: boolean;
+  completedItems?: number;
   loginId: string;
   connection: AgentConnection;
   resolve: (reply: Reply) => void;
@@ -456,6 +457,8 @@ export class Connections {
             if (pending?.connection === connection) {
               const progress = parseRequestProgress(message);
 
+              pending.completedItems = progress.completedItems;
+
               this.notify(pending.loginId, {
                 type: "request.progress",
                 id: requestId,
@@ -551,6 +554,9 @@ export class Connections {
           error: {
             code: "offline",
             message: "Device connection lost; operation outcome is unknown",
+            details: pending.completedItems
+              ? { completedItems: pending.completedItems }
+              : undefined,
           },
         });
       }

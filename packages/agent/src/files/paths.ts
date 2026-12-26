@@ -309,18 +309,14 @@ interface EntryLocation {
 }
 
 export function versionOf({ parent, parentInfo, name }: EntryLocation, info: BigIntStats): string {
-  const identity = [
-    parent,
-    parentInfo.dev,
-    parentInfo.ino,
-    name,
-    info.dev,
-    info.ino,
-    info.mode,
-    info.size,
-    info.mtimeNs,
-    info.ctimeNs,
-  ];
+  const identity = [parent, parentInfo.dev, parentInfo.ino, name, info.dev, info.ino];
+
+  if (info.isDirectory()) {
+    // A removed directory's inode can immediately be reused at the same path.
+    identity.push(info.birthtimeNs);
+  } else {
+    identity.push(info.mode, info.size, info.mtimeNs, info.ctimeNs);
+  }
 
   // A separate --replace-version argument cannot start with the "-" used by base64url.
   return createHash("sha256").update(identity.join("\0")).digest("base64");

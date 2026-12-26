@@ -37,14 +37,14 @@ RPC、文件写入和本机 IPC 返回 `Reply`，字段定义见 `packages/share
 
 - 控制连接在 RPC 返回前断开或被替换：server 返回 `unknown` 和 `offline`。
 - 包含 agent 成功结果的完整 `rpc.result` JSON 信封超过 `controlMessageBytes`：agent 返回 `unknown` 和 `limit_exceeded`，不返回结果正文；`sessions.snapshot` 和 `sessions.wait` 是例外，超限时返回 `failed` 和 `limit_exceeded`。包含非成功结果的完整信封超限时，agent 保留该结果的 `outcome`，同样返回 `limit_exceeded`。
-- 文件写入在 server 开始发送 `end` 后、尚未收到 agent 的 `result` 时通道失败；开始发送之前失败为 `failed`。收到 `result` 时保留其中的 `Reply`。
+- 文件写入在 server 开始发送 `end` 后通道失败，且未收到有效的 `result` 或 `error` 帧。开始发送 `end` 之前失败为 `failed`。见[数据通道](#数据通道)。
 - recorder 请求超时，或 recorder 退出时仍在等待操作结果。退出时未完成的 `snapshot` 和 `wait` 以 `failed` 结束。创建请求由 agent 按[启动事实](terminal.md#创建)查证后答复。
 - [启动检查](terminal.md#启动检查)拒绝创建时，程序可能已经执行。`sessions.create` 的 `unknown`、`unsupported` 和 `result.sessionId` 三者同时出现，专指 agent 收到这类拒绝并直接答复创建方。
 - agent 或 recorder 发出的终止命令超时或被信号中断时，tmux 仍可能执行排队中的命令。如果无法确认终止结果，报告 `unknown`，并保留超时或信号诊断。
 - HTTP RPC 没有收到可解析的响应（网络中断、反向代理返回非 JSON 错误页）时，`rpcTraits.responseLoss` 为 `unknown` 的方法记为 `io_error` 和 `unknown`。其他非 GET、非 HEAD 请求也按此处理；打开数据通道的 POST 仅预约通道，不按此处理。本机命令行还要求请求已经触发 `finish`；发送前的连接失败不记为结果未确认。命令行错误分类见[终端与工作区参考](../guide/reference.md#终端与工作区)。
 - 文件写入收到 2xx 但回执不完整时，记为 `io_error` 和 `unknown`；HTTP RPC 收到的回复信封不完整时，`rpcTraits.responseLoss` 为 `unknown` 的方法记为 `io_error` 和 `unknown`，其他方法记为 `io_error` 和 `failed`。判定见 [`client.ts`](../../packages/shared/src/protocol/client.ts)。
 
-**不自动重放。** server、agent、工作台和命令行都不会自动重发写请求：结果为 `failed` 或 `unknown` 时不重发，连接恢复后也不补发。正确的处理是先重新读取实际状态，再由拥有者决定是否重试。客户端用失败来源决定读取是否可以重试，写入是否已确认仍由 `outcome` 表达；判定见 [`client.ts`](../../packages/shared/src/protocol/client.ts)。
+**不自动重放。** server、agent、工作台和命令行都不会自动重发写请求：结果为 `failed` 或 `unknown` 时不重发，连接恢复后也不补发。结果未确认时，先重新读取实际状态，再由拥有者决定是否重试。客户端用失败来源决定读取是否可以重试，写入是否已确认仍由 `outcome` 表达；判定见 [`client.ts`](../../packages/shared/src/protocol/client.ts)。
 
 工作台在写 RPC 或提交设备改名之前生成 `id`。设备改名的 PATCH 由 server 直接处理，使用 `devices.rename` 回查。完整文件的 PUT 以一次性 `channelId` 为编号。server 的[回执表](../../packages/server/src/write-receipts.ts)以登录、设备、方法和编号认领同一笔写入，重发只等原操作或取原回执，不收第二份正文。原页面在传输中断后通过 `GET /api/devices/:deviceId/requests/:id?method=…` 回查，文件用 `file.write`。查询和写入均检查当前登录、设备权限和版本，不匹配的编号不会交付原结果。登录结束或设备删除时丢弃相关回执。没有原件就返回 `unknown`。回执的保护期和容量见[限额](../guide/reference.md#限额)。
 
@@ -265,7 +265,7 @@ recorder 通过可靠 IPC `program.status` 发送小摘要；agent 只在摘要�
 2. server 按 `rpcTraits.responseLoss` 识别写入，先查重再派发。新请求要求设备在线、编号未被占用、控制信封长度不超过 `controlMessageBytes`。每条连接的 `sessions.wait` 和其他请求分别使用 `pendingRequestsPerDevice` 个名额，满额返回 `busy`。两类终端等待都走 `sessions.wait`。
 3. agent 先检查停止和取消，再对未知方法返回 `unsupported`，通过准入后执行请求。
 4. 只有同一登录可用 `DELETE /api/devices/:deviceId/requests/:requestId` 显式取消。HTTP 提前关闭只取消读取。server 向 agent 发送 `rpc.cancel`，以原操作返回的 `Reply` 为准。设备控制连接断开时，agent 撤销准入，停止读取、排队和下一顶层条目。已开始的文件或 Git 写入仍受显式取消、适用的操作期限和 agent 停止约束。
-5. 进度：长操作通过 `request.progress` 报告排队或执行进度，只通知发起请求的登录；字段见 `FileProgress`。
+5. 长操作通过 `request.progress` 报告排队或执行进度，只通知发起请求的登录，字段见 `FileProgress`。设备断控前，若 agent 已向 server 报告[批量文件操作](files.md#批量请求)处理了至少一项，server 会在 `unknown` 回执的 `error.details.completedItems` 中带回最后收到的已处理项数。工作台取不到该计数时保留本页已收到的进度。每项的成败只能由逐项结果确认。
 
 Agent 根据 `rpcTraits.deadline` 选择 `rpcTimeout`、`searchTimeout` 或 `gitWriteTimeout`，到期时以 `timeout` 结束；`none` 不设置 RPC 总期限。期限的数值见[限额](../guide/reference.md#限额)。方法、参数和结果类型以 `packages/shared/src/protocol/rpc.ts` 的 `RpcMethods` 为准；`files.copy`、`files.move`、`files.delete` 的非成功 `result` 可包含逐项文件结果。
 
@@ -297,7 +297,7 @@ Agent 根据 `rpcTraits.deadline` 选择 `rpcTimeout`、`searchTimeout` 或 `git
 文件和终端数据通道的完整 JSON 文本帧不超过 `controlMessageBytes`，二进制数据块不超过 `dataChunkBytes`。每个方向只有一个发送者，按顺序发送。
 
 - **`file.read`**：agent 发送二进制数据块，总长度等于 `meta.size`，没有表示成功的帧。agent 留住最后一块，直到读取完成且检查全部通过才发出；失败时改发 `error` 并关闭。server 收到恰好 `meta.size` 字节时结束 HTTP 响应；数据连接自然关闭时，先排空已收到的帧再判断长度是否不足，字节不足按读取失败处理。细节见[上传与下载](files.md#上传与下载)。
-- **`file.write`**：server 把 PUT 请求体分块转发，请求体长度等于声明大小后发送 `end`。agent 校验并发布文件，发送 `result`，server 把这个 `Reply` 作为 PUT 的响应返回。
+- **`file.write`**：server 把 PUT 请求体分块转发，请求体长度等于声明大小后发送 `end`。agent 只在开始保存前发送 `error`，表示目标文件未改动。server 校验该帧后按 `failed` 答复，即使已发出 `end`。agent 开始保存后只发 `result`，server 把其中的 `Reply` 作为 PUT 的响应返回。保存所需的校验和版本计算都在替换目标前完成。若无法发送结果，agent 关闭通道，server 记为 `unknown`。
 - **`terminal.attach`**：agent 校验目标后发送通道就绪帧 `ready`，收到 `start` 后开始输出。省略 `mode` 或 `mode:"web"` 使用 recorder 恢复，帧和输入类型为 `TerminalFrame`、`BrowserTerminalInput`；恢复完成前不允许输入。`mode:"tty"` 带本机 `cols/rows/term`，启动普通 tmux client 的 PTY；双向二进制帧为原始字节，JSON 仅使用 `TtyInput`、`TtyFrame`，没有 Web 恢复帧或粘贴归一化。类型位于 `packages/shared/src/protocol/ipc.ts`，行为见[附着与恢复](terminal.md#附着与恢复)。
 - **`http.proxy`**：`ready` 的 `meta` 为空对象。`start` 之后通道只传二进制帧，收到文本帧按失败处理；连接以 1000 或无关闭码关闭表示正常结束，其他关闭码表示失败。见[请求转发](http-access.md#请求转发)。
 
@@ -310,8 +310,9 @@ Agent 根据 `rpcTraits.deadline` 选择 `rpcTimeout`、`searchTimeout` 或 `git
 ### 结束与取消
 
 - 显式 `DELETE /api/channels/:channelId` 取消通道。POST、GET、终端 WebSocket 或正文尚未收齐的 PUT 提前关闭时也取消。完整 PUT 独立等待设备回执，原 HTTP 关闭不再触发取消。
-- 登录结束时，server 取消该登录的全部通道（`unauthenticated`）；控制连接断开或被替换时，取消属于它的通道（`offline`）。
-- 取消时，server 向 agent 发送 `channel.cancel` 并关闭两侧连接；终端的浏览器一侧尚未收到 `ended` 或 `error` 时，先收到一条 `error` 帧。agent 收到 `channel.cancel` 后停止仍在进行的准备，迟到的连接和文件句柄直接关闭。
+- 登录结束时，server 取消该登录的全部通道（`unauthenticated`）。控制连接断开或被替换时，server 关闭属于它的通道（`offline`）。
+- 主动取消时，server 向 agent 发送 `channel.cancel` 并关闭两侧连接。终端的浏览器一侧尚未收到 `ended` 或 `error` 时，先收到一条 `error` 帧。agent 收到 `channel.cancel` 后停止仍在进行的准备，迟到的连接和文件句柄直接关闭。
+- `file.write` 由 agent 按序处理到 `end`、确认正文收齐时受理。控制连接或数据连接中断时，agent 丢弃排队的帧，已经受理的文件继续检查和发布。server 发出 `end` 后若在等待回执时停机或丢失数据连接，结果记为 `unknown`，不再通过控制连接发送取消。显式取消、超时、撤权、连接被替换和 agent 停止仍可中止尚未发布的写入。
 - `file.read` 失败（包括设备离线、通道已满）时，server 向发起的登录发送 `channel.failed`。
 - 文件和普通 HTTP 请求正常完成时，server 在下游响应 finish 后释放通道，并以 1000 关闭 agent 一侧；收到完整内容与下游完成是不同的时点。HTTP 完整响应和升级的结束条件见[连接寿命](http-access.md#连接寿命)。
 

@@ -590,58 +590,42 @@ async function requestDeletionDuringWrite(
   return deletion;
 }
 
-test("a change before deletion leaves the selected directory intact and deletion continues with its sibling", async () => {
+test("recursive deletion includes files written after selecting the directory", async (): Promise<void> => {
   const { root, agent, id } = await setup();
   const folder = join(root, "archive");
-  const previous = new Date("2026-06-01T12:00:00Z");
 
   await mkdir(folder);
   await writeFile(join(folder, "draft"), "draft");
-  await writeFile(join(root, "sibling"), "delete");
-  await utimes(folder, previous, previous);
   const selected = await listFileSource(agent, id, "archive");
-  const sibling = await listFileSource(agent, id, "sibling");
-  const params = { workspaceId: id, items: [selected, sibling] };
-  const added = join(folder, "local.conf");
+  const params = { workspaceId: id, items: [selected] };
 
   const deletion = requestDeletionDuringWrite(agent, params, () =>
-    writeFile(added, "new settings"),
+    writeFile(join(folder, "log"), "current event"),
   );
 
-  await expect(deletion).rejects.toMatchObject({
-    outcome: "partial",
-    result: {
-      items: [
-        {
-          path: "archive",
-          outcome: "failed",
-          error: { code: "source_changed" },
-        },
-        { path: "sibling", outcome: "succeeded" },
-      ],
-    },
+  await expect(deletion).resolves.toMatchObject({
+    items: [{ path: "archive", outcome: "succeeded" }],
   });
 
-  expect(await readFile(added, "utf8")).toBe("new settings");
-  expect(await readFile(join(folder, "draft"), "utf8")).toBe("draft");
-  expect(await readdir(root)).toEqual(["archive"]);
+  expect(await readdir(root)).toEqual([]);
 });
 
-test("deleting an empty directory rechecks its metadata even without children", async () => {
+test("a selected directory cannot be deleted after another directory takes its name", async (): Promise<void> => {
   const { root, agent, id } = await setup();
   const folder = join(root, "empty");
 
   await mkdir(folder);
   const selected = await listFileSource(agent, id, "empty");
   const params = { workspaceId: id, items: [selected] };
-  const modified = new Date("2026-06-01T12:00:00Z");
 
-  const deletion = requestDeletionDuringWrite(agent, params, () =>
-    utimes(folder, modified, modified),
-  );
+  const deletion = requestDeletionDuringWrite(agent, params, async () => {
+    await rename(folder, join(root, "moved"));
+    await mkdir(folder);
+    await writeFile(join(folder, "settings"), "replacement");
+  });
 
   await expect(deletion).rejects.toMatchObject({ code: "source_changed" });
-  expect(await readdir(folder)).toEqual([]);
+  expect(await readFile(join(folder, "settings"), "utf8")).toBe("replacement");
 });
 
 test.skipIf(process.platform === "win32")(

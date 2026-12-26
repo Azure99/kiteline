@@ -41,7 +41,7 @@ import { Files } from "../src/files/index.js";
 import { MetadataStore } from "../src/metadata.js";
 import { Directories } from "../src/files/directories.js";
 import { testConfig } from "./support/config.js";
-import { BinaryFiles } from "../src/files/upload.js";
+import { BinaryFiles, type UploadWrite } from "../src/files/upload.js";
 import { TextFiles } from "../src/files/save.js";
 import { FileChannels } from "../src/files/channels.js";
 import * as renameFiles from "../src/files/rename.js";
@@ -314,6 +314,93 @@ function gate() {
 
   return { wait, resume };
 }
+
+test("a notification failure after replacement closes the channel without a rejection", async (): Promise<void> => {
+  const workspace = await setup();
+  const path = "notes.txt";
+  const target = join(workspace.root, path);
+  const body: Buffer = Buffer.from("updated notes");
+
+  await writeFile(target, "previous notes");
+  const { targetVersion } = await workspace.files.inspect(workspace.id, path);
+
+  const { connect } = await channelServer(workspace, (): never => {
+    throw new Error("Could not notify the workspace");
+  });
+
+  const channel = await connect("replace", "file.write", {
+    purpose: "upload",
+    path,
+    size: body.length,
+    createOnly: false,
+    expectedTargetVersion: targetVersion,
+  });
+
+  await expect.poll(() => channel.controls).toMatchObject([{ type: "ready" }]);
+  channel.socket.send(JSON.stringify({ type: "start" }));
+  channel.socket.send(body);
+  channel.socket.send(JSON.stringify({ type: "end" }));
+  await channel.closed;
+
+  expect(await readFile(target)).toEqual(body);
+  expect(channel.order).toEqual(["ready", "close"]);
+});
+
+test("an admitted replacement keeps its destination after disconnect until shutdown cancels it", async (): Promise<void> => {
+  const workspace = await setup();
+  const path = "notes.txt";
+  const original: Buffer = Buffer.from("previous notes");
+  const body: Buffer = Buffer.from("new notes");
+
+  await writeFile(join(workspace.root, path), original);
+  const { targetVersion } = await workspace.files.inspect(workspace.id, path);
+  const { channels, connect } = await channelServer(workspace);
+  const saving = gate();
+  const publication = gate();
+  const save = workspace.binary.save.bind(workspace.binary);
+
+  vi.spyOn(workspace.binary, "save").mockImplementationOnce(
+    async (item: UploadWrite, signal: AbortSignal): ReturnType<BinaryFiles["save"]> => {
+      saving.resume();
+      await publication.wait;
+
+      return save(item, signal);
+    },
+  );
+
+  const replacement = {
+    purpose: "upload",
+    path,
+    size: body.length,
+    createOnly: false,
+    expectedTargetVersion: targetVersion,
+  };
+
+  try {
+    const first = await connect("first", "file.write", replacement);
+
+    await expect.poll(() => first.controls).toMatchObject([{ type: "ready" }]);
+    first.socket.send(JSON.stringify({ type: "start" }));
+    first.socket.send(body);
+    first.socket.send(JSON.stringify({ type: "end" }));
+    await saving.wait;
+    const disconnected: Promise<void> = channels.close("disconnect");
+
+    await first.closed;
+    const second = await connect("second", "file.write", replacement);
+
+    await second.closed;
+    expect(second.controls).toMatchObject([{ type: "error", code: "busy" }]);
+    const stopped: Promise<void> = channels.close();
+
+    publication.resume();
+    await Promise.all([disconnected, stopped]);
+    expect(await readFile(join(workspace.root, path))).toEqual(original);
+    expect(await readdir(workspace.root)).toEqual([path]);
+  } finally {
+    publication.resume();
+  }
+});
 
 test.each(["cancel", "early start"])(
   "%s during file preparation retains capacity and cleans the late resource",
@@ -1112,6 +1199,57 @@ test("stopping a directory copy between publications reports the partial directo
   await operations.close();
   expect(await readdir(join(root, "backup"))).toEqual([]);
   expect((await readdir(root)).sort()).toEqual(["archive", "backup", "sibling"]);
+});
+
+test("copying a directory keeps its stable contents when a new log is written mid-copy", async (): Promise<void> => {
+  const { root, run, selectTransfer } = await setup();
+  const source = join(root, "archive");
+
+  await mkdir(source);
+  await writeFile(join(source, "note"), "draft");
+  await writeFile(join(source, "settings"), "published settings");
+
+  observeNextFile((file) => {
+    const write = file.write.bind(file);
+
+    vi.spyOn(file, "write").mockImplementationOnce(async (...args): Promise<void> => {
+      await write(...args);
+      await writeFile(join(source, "log"), "new event");
+    });
+  });
+
+  const result = await run("copy", await selectTransfer("archive", "backup"));
+
+  expect(result.items).toMatchObject([{ path: "archive", outcome: "succeeded" }]);
+  expect(await readFile(join(root, "backup/note"), "utf8")).toBe("draft");
+  expect(await readFile(join(root, "backup/settings"), "utf8")).toBe("published settings");
+  expect(await readFile(join(source, "log"), "utf8")).toBe("new event");
+});
+
+test("a vanished directory entry does not interrupt copying stable files", async (): Promise<void> => {
+  const { metadata, id, run, selectTransfer } = await setup();
+  const root = metadata.workspace(id).path;
+  const folder = join(root, "reports");
+  const transient = join(folder, "pending");
+
+  await mkdir(folder);
+  await writeFile(transient, "temporary");
+  await writeFile(join(folder, "summary"), "ready");
+  const readInfo = fs.lstat.bind(fs);
+
+  vi.spyOn(fs, "lstat").mockImplementation(async (path, options) => {
+    if (path === transient) {
+      await fs.unlink(transient);
+    }
+
+    return readInfo(path, options);
+  });
+
+  syncBuiltinESMExports();
+  await run("copy", await selectTransfer("reports", "backup"));
+  expect(await readdir(folder)).toEqual(["summary"]);
+  expect(await readdir(join(root, "backup"))).toEqual(["summary"]);
+  expect(await readFile(join(root, "backup/summary"), "utf8")).toBe("ready");
 });
 
 test("a replacement directory receives no temporary file while a child is being copied", async () => {

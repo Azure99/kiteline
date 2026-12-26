@@ -16,7 +16,6 @@ import { isDirty, requiresSaveConfirmation, type Draft, type DraftStore } from "
 
 interface DiskDialog {
   disk?: DiskText;
-  showDiskText: boolean;
   error?: unknown;
 }
 
@@ -46,7 +45,7 @@ export function useDraftDiskCheck({
   const inspection = useRef<AbortController | undefined>(undefined);
   const generation = useRef(0);
 
-  const viewChanges = useRef<HTMLButtonElement>(null);
+  const comparison = useRef<HTMLDivElement>(null);
 
   const close = useCallback(() => {
     generation.current++;
@@ -73,9 +72,6 @@ export function useDraftDiskCheck({
     const resolvingConflict = intent === "resolve-conflict";
     const confirmsWrite = resolvingConflict || requiresSaveConfirmation(draft);
     const requestGeneration = ++generation.current;
-    const previous = dialog;
-    const showDiskText = previous?.showDiskText ?? !resolvingConflict;
-
     const request = new AbortController();
 
     if (!confirmsWrite) {
@@ -96,14 +92,12 @@ export function useDraftDiskCheck({
 
     switch (result.kind) {
       case "ignored":
-        setDialog(previous);
-
         return;
       case "read": {
         const changed = result.disk.meta.revision !== draft.revision;
 
         if (resolvingConflict || result.unconfirmedSave || changed) {
-          setDialog({ disk: result.disk, showDiskText });
+          setDialog({ disk: result.disk });
         } else {
           close();
         }
@@ -112,7 +106,7 @@ export function useDraftDiskCheck({
       }
 
       case "failed":
-        setDialog({ showDiskText, error: result.error });
+        setDialog({ error: result.error });
     }
   }
 
@@ -131,7 +125,7 @@ export function useDraftDiskCheck({
     }
   }
 
-  async function overwrite() {
+  async function overwrite(): Promise<void> {
     if (!dialog?.disk) {
       return;
     }
@@ -152,7 +146,7 @@ export function useDraftDiskCheck({
     if (result.kind === "saved") {
       close();
     } else if (result.kind === "conflict" || result.kind === "failed") {
-      setDialog({ showDiskText: dialog.showDiskText, error: result.error });
+      setDialog({ error: result.error });
     }
   }
 
@@ -189,9 +183,9 @@ export function useDraftDiskCheck({
       >
         {dialog && (
           <DialogContent
-            initialFocus={viewChanges}
+            initialFocus={comparison}
             className={
-              dialog.showDiskText
+              dialog.disk
                 ? "h-[min(calc(var(--viewport-height)*0.85),760px)] max-w-[960px] max-desk:h-[calc(var(--viewport-height)*0.9)]"
                 : undefined
             }
@@ -199,13 +193,14 @@ export function useDraftDiskCheck({
             <DialogHeader>
               <DialogTitle>{t(($) => $.files.diskChanged)}</DialogTitle>
             </DialogHeader>
-            <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4">
+            <div
+              ref={comparison}
+              tabIndex={-1}
+              className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            >
               <p className="break-all text-xs">{dialog.disk?.target.path ?? draft.path}</p>
-              {draft.error instanceof ApiError && draft.error.code === "conflict" && (
-                <p className="text-sm">{t(($) => $.files.saveConflict)}</p>
-              )}
               {busy === "checking" && <p role="status">{t(($) => $.files.checking)}</p>}
-              {dialog.showDiskText && dialog.disk && (
+              {dialog.disk && (
                 <DiskReader disk={dialog.disk} draftText={draft.state!.doc.toString()} />
               )}
               {!!dialog.error && (
@@ -236,27 +231,19 @@ export function useDraftDiskCheck({
                     {t(($) => $.files.saveAs)}
                   </Button>
                 )}
-              {!dialog.showDiskText && dialog.disk && (
-                <Button
-                  ref={viewChanges}
-                  onClick={() => setDialog({ ...dialog, showDiskText: true })}
-                >
-                  {t(($) => $.files.viewChanges)}
-                </Button>
-              )}
-              {dialog.showDiskText && dialog.disk && (
-                <Button variant="outline" disabled={!!busy} onClick={loadDisk}>
-                  {t(($) => $.files.loadDisk)}
-                </Button>
-              )}
-              {dialog.showDiskText && dialog.disk && (
-                <Button
-                  variant="destructive"
-                  disabled={!!dialog.error || !store.canSave(draft) || !!unavailable}
-                  onClick={() => void overwrite()}
-                >
-                  {t(($) => $.files.overwriteVersion)}
-                </Button>
+              {dialog.disk && (
+                <>
+                  <Button variant="outline" disabled={!!busy} onClick={loadDisk}>
+                    {t(($) => $.files.loadDisk)}
+                  </Button>
+                  <Button
+                    variant="destructive"
+                    disabled={!!dialog.error || !store.canSave(draft) || !!unavailable}
+                    onClick={() => void overwrite()}
+                  >
+                    {t(($) => $.files.overwriteVersion)}
+                  </Button>
+                </>
               )}
             </DialogFooter>
           </DialogContent>

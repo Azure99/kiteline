@@ -408,39 +408,11 @@ async function prepareTransfer(
   return { ...item, source, target };
 }
 
-type DirectoryState = "unchanged" | "removed-children";
-
-async function verifySourceDirectory(
-  root: string,
-  source: Source,
-  state: DirectoryState,
-): Promise<void> {
-  const location = await locate(root, source.path);
-  const info = await entryInfo(location.absolute);
-
-  if (state === "unchanged") {
-    checkSourceVersion(location, info, source.version);
-
-    return;
-  }
-
-  // Removing our own children changes directory timestamps.
-  if (
-    !info.isDirectory() ||
-    !sameObject(source.info, info) ||
-    location.parent !== source.location.parent ||
-    !sameObject(location.parentInfo, source.location.parentInfo)
-  ) {
-    throw new AppError("source_changed", `Directory changed: ${source.path}`);
-  }
-}
-
 async function visitChildren(
   context: OperationContext,
   source: Source,
-  kind: "copy" | "delete",
   visit: (child: Source) => Promise<void>,
-): Promise<DirectoryState> {
+): Promise<void> {
   const { root, signal } = context;
 
   signal.throwIfAborted();
@@ -448,8 +420,6 @@ async function visitChildren(
   const directory = await opendir(source.location.absolute, {
     encoding: "buffer" as BufferEncoding,
   });
-
-  let state: DirectoryState = "unchanged";
 
   for await (const entry of directory) {
     signal.throwIfAborted();
@@ -460,9 +430,20 @@ async function visitChildren(
     }
 
     const child = await withPublicationLock(async () => {
-      await verifySourceDirectory(root, source, state);
+      await readSource(root, source.path, source.version);
       const path = posix.join(source.path, rawName.toString());
-      const child = await readSource(root, path);
+      let child: Source;
+
+      try {
+        child = await readSource(root, path);
+      } catch (error) {
+        // A name buffered by opendir may already be gone at its first lookup.
+        if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+          return;
+        }
+
+        throw error;
+      }
 
       if (!sameObject(child.location.parentInfo, source.info)) {
         throw new AppError("source_changed", `Directory changed: ${source.path}`);
@@ -471,13 +452,10 @@ async function visitChildren(
       return child;
     }, signal);
 
-    await visit(child);
-    if (kind === "delete") {
-      state = "removed-children";
+    if (child) {
+      await visit(child);
     }
   }
-
-  return state;
 }
 
 async function tryRemoveDirectory(
@@ -536,12 +514,10 @@ async function removeEntry(
     return;
   }
 
-  const state = await visitChildren(context, source, "delete", (child) =>
-    removeEntry(context, child, "partial"),
-  );
+  await visitChildren(context, source, (child) => removeEntry(context, child, "partial"));
 
   await withPublicationLock(async () => {
-    await verifySourceDirectory(root, source, state);
+    await readSource(root, source.path, source.version);
     if ((await tryRemoveDirectory(context, path, effect)) === "nonempty") {
       throw new AppError("directory_not_empty", `Directory is still not empty: ${source.path}`);
     }
@@ -599,7 +575,7 @@ async function copyDirectory(
     }, signal);
 
     try {
-      await visitChildren(context, source, "copy", async (child) => {
+      await visitChildren(context, source, async (child) => {
         const destination: CopyTarget = {
           targetPath: posix.join(targetPath, child.location.name),
           collision: "error",
@@ -614,7 +590,7 @@ async function copyDirectory(
       });
 
       await withPublicationLock(async () => {
-        await verifySourceDirectory(root, source, "unchanged");
+        await readSource(root, source.path, source.version);
         const current = await targetAgain(root, targetPath, target);
 
         checkCreatedDirectory(created, await entryInfo(current.absolute));

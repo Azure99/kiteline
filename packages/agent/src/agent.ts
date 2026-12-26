@@ -437,13 +437,17 @@ export class Agent {
         return;
       }
 
-      void this.closeConnectionChannels().catch((error: unknown) => console.error(error));
-      void this.releaseConnectionCaches().catch((error: unknown) => console.error(error));
-      if (
+      const remoteStopped: boolean =
         unauthorized ||
         code === controlCloseCodes.connectionReplaced ||
-        code === controlCloseCodes.accessRevoked
-      ) {
+        code === controlCloseCodes.accessRevoked;
+
+      void this.closeConnectionChannels(remoteStopped ? "stop" : "disconnect").catch(
+        (error: unknown) => console.error(error),
+      );
+
+      void this.releaseConnectionCaches().catch((error: unknown) => console.error(error));
+      if (remoteStopped) {
         console.error(`Remote connection stopped: ${this.connectionError}`);
 
         return;
@@ -815,12 +819,12 @@ export class Agent {
     return (this.closing = this.finishClose());
   }
 
-  private closeConnectionChannels() {
+  private closeConnectionChannels(reason: "disconnect" | "stop"): Promise<void> {
     return finishCleanup(
       [
         () => this.terminalChannels.close(),
         () => this.httpChannels.close(),
-        () => this.fileChannels.close(),
+        () => this.fileChannels.close(reason),
       ],
       "Connection channel cleanup failed",
     );
@@ -849,7 +853,7 @@ export class Agent {
     // outer deadline, so waiting for them before stopping recorders could hang shutdown.
     await Promise.all([
       finish(() => this.sessions.close()),
-      finish(() => this.closeConnectionChannels()),
+      finish(() => this.closeConnectionChannels("stop")),
       finish(() => this.local.close()),
       finish(() => this.schedules.close()),
       finish(() => this.fileOperations.close()),

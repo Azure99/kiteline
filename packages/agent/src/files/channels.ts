@@ -44,7 +44,10 @@ type WriteTransfer =
 
 type Transfer = { kind: "read"; value: FileRead } | WriteTransfer;
 
-type ChannelState = { phase: "preparing" } | { phase: "ready" | "streaming"; transfer: Transfer };
+type ChannelState =
+  | { phase: "preparing" }
+  | { phase: "ready" | "streaming"; transfer: Transfer }
+  | { phase: "saving"; transfer: WriteTransfer };
 
 interface Channel {
   socket: WebSocket;
@@ -110,8 +113,8 @@ export class FileChannels {
       });
     });
 
-    socket.on("close", () => this.cancel(id));
-    socket.on("error", () => this.cancel(id));
+    socket.on("close", () => this.disconnect(id));
+    socket.on("error", () => this.disconnect(id));
   }
 
   private async prepare(
@@ -261,6 +264,7 @@ export class FileChannels {
   }
 
   private async completeWrite(id: string, channel: Channel, write: WriteTransfer): Promise<void> {
+    channel.state = { phase: "saving", transfer: write };
     const signal = channel.controller.signal;
     let reply;
 
@@ -294,11 +298,25 @@ export class FileChannels {
       return;
     }
 
-    if (channel.socket.readyState === WebSocket.OPEN) {
+    // A write error frame promises the target is unchanged.
+    if (channel.state.phase !== "saving" && channel.socket.readyState === WebSocket.OPEN) {
       channel.socket.send(JSON.stringify({ type: "error", ...asError(error) }));
     }
 
     this.finish(id, { error, graceful: true });
+  }
+
+  private disconnect(id: string): void {
+    const channel: Channel | undefined = this.entries.get(id);
+
+    // Keep the running write reachable for explicit cancellation and agent shutdown.
+    if (channel?.state.phase === "saving") {
+      channel.socket.terminate();
+
+      return;
+    }
+
+    this.cancel(id);
   }
 
   cancel(id: string) {
@@ -364,9 +382,13 @@ export class FileChannels {
     );
   }
 
-  async close() {
+  async close(reason: "disconnect" | "stop" = "stop"): Promise<void> {
     for (const id of this.entries.keys()) {
-      this.cancel(id);
+      if (reason === "disconnect") {
+        this.disconnect(id);
+      } else {
+        this.cancel(id);
+      }
     }
 
     await Promise.all([...this.cleanup]);

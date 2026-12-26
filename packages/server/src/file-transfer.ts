@@ -4,6 +4,7 @@ import type { WebSocket } from "ws";
 import {
   AppError,
   asError,
+  errorReply,
   integer,
   limits,
   record,
@@ -70,6 +71,10 @@ export class FileTransfer {
         failInterruptedRequest(new AppError("cancelled", "File request closed"));
       }
     });
+  }
+
+  get awaitingWriteResult(): boolean {
+    return this.ended && !this.resultReceived;
   }
 
   async start() {
@@ -158,15 +163,21 @@ export class FileTransfer {
     if (!binary) {
       const message = record(JSON.parse(data.toString()));
 
-      if (message.type === "error") {
-        throw parseReplyError(message);
-      }
+      let reply: Reply;
 
-      if (kind !== "file.write" || !this.ended || message.type !== "result") {
+      if (message.type === "error") {
+        const error = parseReplyError(message);
+
+        if (!this.awaitingWriteResult) {
+          throw error;
+        }
+
+        reply = errorReply(this.options.id, error);
+      } else if (this.awaitingWriteResult && message.type === "result") {
+        reply = checkReply(record(message.reply));
+      } else {
         throw new AppError("invalid_argument", "Invalid file result frame");
       }
-
-      const reply = checkReply(record(message.reply));
 
       this.resultReceived = true;
       this.options.recordResult?.(reply);

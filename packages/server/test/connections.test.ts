@@ -301,6 +301,62 @@ test("subscribed workspace events and request progress retain their defined fiel
   await expect(closeReason).resolves.toBe("invalid_event_message");
 });
 
+test("a disconnected batch retains only its reported count in the reply and receipt", async (): Promise<void> => {
+  const server = await fixture();
+  const peer = await server.device();
+  const login = server.store.createLogin(serverLimits.loginLifetime);
+  const cookie = `kiteline_session_http=${login.token}`;
+  const path = `/api/devices/${peer.deviceId}`;
+  const id = "interrupted-delete";
+
+  const params: RpcParams<"files.delete"> = {
+    workspaceId: "work",
+    items: [
+      { path: "earlier", version: "listed" },
+      { path: "current", version: "listed" },
+    ],
+  };
+
+  const pending = server.call(
+    `${path}/rpc`,
+    "POST",
+    { id, method: "files.delete", params },
+    cookie,
+  );
+
+  await expect.poll(() => peer.messages.some((message) => message.id === id)).toBe(true);
+
+  const progress: AgentEvent = {
+    type: "request.progress",
+    id,
+    phase: "running",
+    currentPath: "current",
+    completedItems: 1,
+  };
+
+  peer.socket.send(JSON.stringify(progress));
+  peer.socket.close();
+  const response = await pending;
+  const reply: unknown = await response.json();
+
+  expect(reply).toMatchObject({
+    id,
+    outcome: "unknown",
+    error: { code: "offline", details: { completedItems: 1 } },
+  });
+
+  expect(reply).not.toHaveProperty("result");
+
+  const receipt = await server.call(
+    `${path}/requests/${id}?method=files.delete`,
+    "GET",
+    undefined,
+    cookie,
+  );
+
+  expect(await receipt.json()).toEqual(reply);
+});
+
 const malformedRequestMessages = [
   {
     name: "reply outcome",

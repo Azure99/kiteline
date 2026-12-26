@@ -84,7 +84,11 @@ export class BinaryFiles {
 
       await checkTarget(target, { targetPath: path, collision, expectedTargetVersion });
       signal.throwIfAborted();
-      const temporary = await createStagedFile(target.parent);
+
+      const temporary: StagedFile = await createStagedFile(
+        target.parent,
+        createOnly ? undefined : target.absolute,
+      );
 
       return {
         workspaceId,

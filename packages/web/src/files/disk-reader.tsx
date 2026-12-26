@@ -21,15 +21,15 @@ export function DiskReader({
           {disk.text === draftText ? t(($) => $.files.sameText) : t(($) => $.files.diffLegend)}
         </span>
         <Button variant="outline" onClick={() => reader.current?.openSearch()}>
-          {t(($) => $.files.findInReading)}
+          {t(($) => $.files.findInDraft)}
         </Button>
       </div>
       <ReadOnlyReader
         ref={reader}
-        text={disk.text}
-        originalText={draftText}
+        text={draftText}
+        originalText={disk.text}
         path={disk.target.path}
-        label={t(($) => $.files.diskText)}
+        label={t(($) => $.files.draftComparison)}
       />
     </section>
   );

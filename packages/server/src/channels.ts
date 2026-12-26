@@ -175,10 +175,11 @@ export class Channels {
     }
   }
 
-  cancelConnection(connection: AgentConnection, error: AppError) {
+  cancelConnection(connection: AgentConnection, error: AppError): void {
     for (const item of this.entries.values()) {
       if (item.connection === connection) {
-        this.cancel(item.id, error);
+        // Revocation and replacement cancel the old channels before closing control.
+        this.closeChannel(item, error, "cancel");
       }
     }
   }
@@ -577,13 +578,16 @@ export class Channels {
     item.agent?.close(1000);
   }
 
-  private cancelFile(item: FileChannel, error: unknown) {
+  private closeFile(item: FileChannel, error: unknown, reason: "disconnect" | "cancel"): void {
     if (item.kind === "file.read") {
       this.notifyFileFailure(item.id, item.loginId, item.connection.id, item.params, error);
     }
 
     item.transfer?.abort(error);
-    this.sendCancel(item);
+    if (reason === "cancel" || !item.transfer?.awaitingWriteResult) {
+      this.sendCancel(item);
+    }
+
     item.agent?.terminate();
   }
 
@@ -674,13 +678,21 @@ export class Channels {
     item.agent?.terminate();
   }
 
-  cancel(id: string, error: unknown, loginId?: string) {
+  cancel(id: string, error: unknown, loginId?: string): boolean {
     const item = this.entries.get(id);
 
     if (!item || (loginId !== undefined && item.loginId !== loginId)) {
       return false;
     }
 
+    const offline: boolean = error instanceof AppError && error.code === "offline";
+
+    this.closeChannel(item, error, offline ? "disconnect" : "cancel");
+
+    return true;
+  }
+
+  private closeChannel(item: Channel, error: unknown, reason: "disconnect" | "cancel"): void {
     this.remove(item);
     item.reject(error);
     switch (item.kind) {
@@ -689,14 +701,12 @@ export class Channels {
         break;
       case "file.read":
       case "file.write":
-        this.cancelFile(item, error);
+        this.closeFile(item, error, reason);
         break;
       case "http.proxy":
         this.cancelHttp(item, error);
         break;
     }
-
-    return true;
   }
 
   private remove(item: Channel) {

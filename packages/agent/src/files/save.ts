@@ -188,6 +188,7 @@ export class TextFiles {
 
       const mode = original ? Number(original.mode & 0o777n) : 0o666 & ~process.umask();
       const { dev } = await item.temporary.seal(mode);
+      const revision: string = revisionOf(textTargetId, dev, content);
 
       if (original && (await checkIfFileChangedDuringRead(target, original, textTargetId))) {
         throw new AppError("conflict", "File changed during verification");
@@ -200,13 +201,7 @@ export class TextFiles {
       signal.throwIfAborted();
       await item.temporary.publish(target, { replace: !item.createOnly });
 
-      const result = {
-        path: item.path,
-        size: item.size,
-        revision: revisionOf(textTargetId, dev, content),
-      };
-
-      return result;
+      return { path: item.path, size: item.size, revision };
     }, signal);
   }
 

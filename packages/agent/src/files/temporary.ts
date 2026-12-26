@@ -172,7 +172,7 @@ export async function createStagedFile(parent: string, saveTarget?: string): Pro
   if (target) {
     for (const pending of openWrites.values()) {
       if (pending === target) {
-        throw new AppError("busy", "Another save to this file is in progress");
+        throw new AppError("busy", "Another write to this file is in progress");
       }
     }
   }

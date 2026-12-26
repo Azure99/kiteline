@@ -426,7 +426,10 @@ test("mixed item outcomes move only successes and inspect original sources for p
 
 test.each([
   { outcome: "failed", error: { code: "busy", message: "Another operation is already running" } },
-  { outcome: "unknown", error: { code: "offline", message: "Device disconnected" } },
+  {
+    outcome: "unknown",
+    error: { code: "offline", message: "Device disconnected", details: { completedItems: 1 } },
+  },
 ] as const)(
   "a $outcome/$error.code batch reply without item results applies to each submitted input",
   async ({ outcome, error }) => {

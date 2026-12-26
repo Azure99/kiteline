@@ -26,7 +26,7 @@ Device names, workspaces, files and folders, Git changes and work page tabs supp
 
 ### If a write loses its connection
 
-The original page checks the result without resubmitting. If the agent loses contact with the server, it tries to finish the current item. Queued requests and remaining top-level items do not start. For unknown results, check the actual files, terminal or task before retrying. An input receipt only confirms queuing.
+The original page checks the result without resubmitting. If the agent loses contact with the server, it tries to finish the current item. Queued requests and remaining top-level items do not start. For saves and uploads, the device continues processing the current file if it has received the entire file and started checking it. For unknown results, check the actual files, terminal or task before retrying. An input receipt only confirms queuing.
 
 The server blocks duplicate submissions under the same login during the [protection period](reference.en.md#limits) for device writes, saves, uploads, credentials and binding codes. A delayed copy can run again after a server restart, a login change or expiry. Secrets are shown once. If a response is lost, check issued credentials and revoke any unused one. You can generate a new binding code.
 
@@ -238,7 +238,7 @@ During a save, upload or copy, avoid staging unfinished temporary files with `gi
 
 ### Save conflicts
 
-If another save to the same destination is pending or Kiteline detects a Git index lock in the worktree, the save is refused and your draft stays open. Even staging unrelated files can block a save. Wait for the operation to finish and check the file before trying again.
+While a save or replacement upload is in progress, another one targeting the same file is refused. If Kiteline detects a Git index lock in the worktree, it also blocks saves, even when staging unrelated files. Your draft stays open. Wait for the operation to finish and check the file before trying again.
 
 If Git is missing, its configuration is invalid or it distrusts the repository owner, you can still save text, but Kiteline may miss an index lock. Other programs can change the file after the check. Avoid changing the same file in a terminal while saving.
 
@@ -248,7 +248,7 @@ If the file changes before you save, compare the draft with the disk version. Ca
 
 Overwrite applies only to the version read in the dialog. If that version changes again, the overwrite is rejected; check again before deciding. Overwrite is unavailable if the read fails. If the conflict dialog shows that the original file no longer exists, choose “Save as” and enter a new path.
 
-If the save result is still unknown after reconnecting, check the original target. Your draft stays open even if the text matches. The next save still checks against the last confirmed version.
+If the disk fills up during a save and Kiteline reports a failure, free some space and retry. If the result is unknown, check the original target first. Your draft stays open even if the text matches. The next save still checks against the last confirmed version.
 
 ### Search
 
@@ -276,7 +276,7 @@ Results match case-sensitive name text as complete words, without resolving whic
 
 Choose files from the toolbar or a folder's context menu, or drop them onto Files to upload. Before confirming, you can change the destination paths, which are relative to the workspace root. A drop containing any directory is rejected in full. To upload to another workspace, start a new upload from that workspace. When leaving or refreshing during an upload, choose to stay in the browser's confirmation to continue; after leaving, select the files again.
 
-A reported disconnection stops the remaining uploads, including attachments. Resume them manually after reconnecting. Files with unconfirmed results are skipped. Check for copies on the device before adding them again.
+A reported disconnection stops the remaining uploads, including attachments. Resume them manually after reconnecting. If an upload failed because the disk filled up, free some space and retry. Files with unconfirmed results are skipped. Check for copies on the device before adding them again.
 
 Downloads use the browser's download manager; directories cannot be downloaded. Batch downloads start one at a time: keep the page open until all have started, and allow multiple downloads in the browser. If blocked, enable them in the browser's site settings. Error notices include the device, workspace and path, so you can retry individual files from their menus. See [Limits](reference.en.md#limits) for size limits.
 
@@ -298,7 +298,7 @@ When an upload, copy or move destination already exists, click "Resolve name con
 
 ### Results and cancellation
 
-Results are per top-level selection. An error inside a directory stops work on that directory. Other selections continue. Stopping leaves completed changes in place. If the device loses its server connection, the current selection finishes and the rest do not start. Check the disk first if a result is unknown. Retry applies only to confirmed failures with a valid selection.
+Results are per top-level selection. An error inside a directory stops work on that directory. Other selections continue. Stopping leaves completed changes in place. If the device loses its server connection, the current selection finishes and the rest do not start. The processed count reflects the last progress report received before disconnection and includes failed items. Check the disk first if a result is unknown. Retry applies only to confirmed failures with a valid selection.
 
 ### Symbolic links
 

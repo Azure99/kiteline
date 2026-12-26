@@ -1,9 +1,11 @@
 import { tmpdir } from "node:os";
+import { once } from "node:events";
+import type { BigIntStats } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { gitRepoFixture } from "./support/git.js";
 import { join } from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import {
   limits,
   type Reply,
@@ -17,6 +19,8 @@ import { fileDownloadPath, fileWriteReply } from "@kiteline/shared/protocol/clie
 import { client } from "../../cli/src/client.js";
 import { serverFixture } from "../../server/test/fixture.js";
 import { Agent } from "../src/agent.js";
+import { StagedFile } from "../src/files/temporary.js";
+import { localRequest } from "../src/local.js";
 import type { AgentConfig } from "../src/config.js";
 import { testConfig } from "./support/config.js";
 
@@ -37,6 +41,7 @@ async function fixture(): Promise<{
   target: (path: string) => { deviceId: string; workspaceId: string; path: string };
   put: (channelId: string, body: Buffer) => Promise<Reply<SavedFile | UploadedFile>>;
   online: () => "online" | "offline" | undefined;
+  stopServer: () => Promise<void>;
 }> {
   const server = await serverFixture();
 
@@ -88,7 +93,17 @@ async function fixture(): Promise<{
       (response) => response.json() as Promise<Reply<SavedFile | UploadedFile>>,
     );
 
-  return { api, agent, workspace, config, workspacePath, target, put, online };
+  return {
+    api,
+    agent,
+    workspace,
+    config,
+    workspacePath,
+    target,
+    put,
+    online,
+    stopServer: server.close,
+  };
 }
 
 test("attachment channels need no session and return their final dated relative paths", async () => {
@@ -268,6 +283,66 @@ test("real prepare errors and save result conflicts retain the file and the cont
   await expect.poll(() => readdir(f.workspacePath)).toEqual([path]);
   expect(f.online()).toBe("online");
 });
+
+test.each([
+  { purpose: "save", interruption: "disconnect" },
+  { purpose: "upload", interruption: "disconnect" },
+  { purpose: "save", interruption: "server shutdown" },
+] as const)(
+  "a complete $purpose finishes on disk after $interruption, but a lost receipt stays unknown",
+  async ({ purpose, interruption }): Promise<void> => {
+    const { agent, api, target, put, workspacePath, workspace, stopServer } = await fixture();
+    const file = target("draft.txt");
+    const body: Buffer = Buffer.from("final paragraph\n");
+
+    const { channelId } = await api.fileChannel(file, "file.write", {
+      purpose,
+      size: body.length,
+      createOnly: true,
+    });
+
+    const control = agent.socket!;
+    const seal = StagedFile.prototype.seal;
+
+    const interrupted = vi
+      .spyOn(StagedFile.prototype, "seal")
+      .mockImplementationOnce(async function (
+        this: StagedFile,
+        mode: number,
+      ): Promise<BigIntStats> {
+        const sealed: BigIntStats = await seal.call(this, mode);
+        const closed = once(control, "close");
+
+        if (interruption === "server shutdown") {
+          await stopServer();
+        } else {
+          control.terminate();
+        }
+
+        await closed;
+
+        return sealed;
+      });
+
+    try {
+      const reply = await put(channelId, body);
+
+      expect(reply).toMatchObject({ outcome: "unknown", error: { code: "offline" } });
+      await expect.poll(() => readdir(workspacePath)).toEqual([file.path]);
+      expect(await readFile(join(workspacePath, file.path))).toEqual(body);
+
+      expect(await localRequest(agent.config, "workspaces.list")).toEqual({
+        workspaces: [workspace],
+      });
+
+      if (interruption === "disconnect") {
+        await expect(put(channelId, Buffer.from("replay"))).resolves.toEqual(reply);
+      }
+    } finally {
+      interrupted.mockRestore();
+    }
+  },
+);
 
 test("cancelling a real reservation cleans disk state before another write is admitted", async () => {
   const f = await fixture();

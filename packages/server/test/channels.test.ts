@@ -731,6 +731,7 @@ test("an empty download automatically starts and releases its channel after the 
 
 test.each([
   { action: "source close", afterEnd: false, outcome: "failed", code: "offline" },
+  { action: "source close", afterEnd: true, outcome: "unknown", code: "offline" },
   { action: "DELETE", afterEnd: false, outcome: "failed", code: "cancelled" },
   { action: "DELETE", afterEnd: true, outcome: "unknown", code: "cancelled" },
 ])(
@@ -807,9 +808,57 @@ test.each([
       });
 
       expect(controls).toEqual(afterEnd ? ["start", "end"] : ["start"]);
+      const pong = once(channel.peer.socket, "pong");
+
+      channel.peer.socket.ping();
+      await pong;
+
+      const cancelled: boolean = channel.peer.messages.some(
+        (message) => message.type === "channel.cancel" && message.channelId === channel.id,
+      );
+
+      expect(cancelled).toBe(action === "DELETE" || !afterEnd);
     } finally {
       req.destroy();
     }
+  },
+);
+
+test.each([
+  {
+    frame: { type: "error", code: "io_error", message: "No space left on device" },
+    outcome: "failed",
+    code: "io_error",
+  },
+  {
+    frame: { type: "error", code: "io_error" },
+    outcome: "unknown",
+    code: "invalid_argument",
+  },
+])(
+  "an error frame after the write body yields $outcome/$code in the response and receipt",
+  async ({ frame, outcome, code }): Promise<void> => {
+    const server = await fixture();
+    const body = "updated notes";
+    const channel = await server.fileChannel("file.write", Buffer.byteLength(body));
+    const frames: string[] = [];
+
+    channel.socket.on("message", (data, binary): void => {
+      frames.push(binary ? data.toString() : JSON.parse(data.toString()).type);
+    });
+
+    const response = fetch(channel.url, { method: "PUT", headers: channel.headers, body });
+
+    await expect.poll(() => frames).toEqual(["start", body, "end"]);
+    channel.socket.send(JSON.stringify(frame));
+
+    const result = await (await response).json();
+
+    expect(result).toMatchObject({ id: channel.id, outcome, error: { code } });
+    const path = `/api/devices/${channel.peer.deviceId}/requests/${channel.id}?method=file.write`;
+    const receipt = await server.call(path, "GET", undefined, channel.headers.cookie);
+
+    expect(await receipt.json()).toEqual(result);
   },
 );
 
