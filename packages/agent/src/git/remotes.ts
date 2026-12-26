@@ -1,10 +1,13 @@
 import { agentLimits } from "../limits.js";
-import { AppError, type HeadIdentity, type Repo } from "@kiteline/shared/protocol";
+import { AppError, type HeadIdentity, type Repo, type RpcResult } from "@kiteline/shared/protocol";
 import { gitRead, gitWrite } from "./process.js";
 import { commandLine } from "./format.js";
 import { headIdentity } from "./observe.js";
 
-export async function readRemotes(repo: Repo, signal: AbortSignal) {
+export async function readRemotes(
+  repo: Repo,
+  signal: AbortSignal,
+): Promise<RpcResult<"git.remotes">> {
   const output = await gitRead(repo.rootPath, ["remote"], signal);
   const names = commandLine(output.bytes);
   const result = { remotes: names ? names.split("\n") : [] };
@@ -104,7 +107,7 @@ export async function syncRemote(
     | { kind: "fetch"; remote?: string }
     | { kind: "pull" | "push"; expectedHead: HeadIdentity },
   signal: AbortSignal,
-) {
+): Promise<RpcResult<"git.fetch" | "git.pull" | "git.push">> {
   const { kind } = request;
 
   const autoSetup: boolean =

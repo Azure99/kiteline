@@ -75,6 +75,24 @@ test.each([
   },
 );
 
+test("an unreadable post-commit diff still shows the confirmed commit ID", async () => {
+  await setLanguagePreference("en");
+  const actions = new GitActions();
+  const commitOid = "ab".repeat(20);
+
+  const error = new ApiError("io_error", "Diff unavailable", "unknown", undefined, {
+    committed: true,
+    commitOid,
+  });
+
+  actions.get(target).completion = { method: "git.commit", outcome: "unknown", error };
+  const markup = feedback(actions);
+
+  expect(markup).toContain(commitOid);
+  expect(markup).toContain("Result unconfirmed");
+  expect(markup).toContain("Diff unavailable");
+});
+
 test("Git feedback leaves an absent outcome unlabeled", async () => {
   await setLanguagePreference("en");
   const actions = new GitActions();
@@ -224,8 +242,44 @@ test("successful feedback names Fetch and shows the actual commit OID for a comm
   value.completion = { method: "git.commit", outcome: "succeeded", result: { commitOid: oid } };
   const markup = feedback(actions);
 
-  expect(markup).toContain(`title="${oid}"`);
-  expect(markup).toContain("Commit: 01234567");
+  expect(markup).toContain(`Commit: ${oid}`);
+  const patch = "-75\n+100";
+
+  value.completion = {
+    method: "git.commit",
+    outcome: "succeeded",
+    result: { commitOid: oid, unexpectedChanges: { patch, truncated: false } },
+  };
+
+  const changed = feedback(actions);
+
+  expect(changed).toContain(oid);
+  expect(changed).toContain(patch);
+  expect(changed).toContain("differs from what was staged");
+});
+
+test("a refused commit names the stale target without blaming unrelated conflicts", async (): Promise<void> => {
+  const actions: GitActions = new GitActions();
+  const activity = actions.get(target);
+
+  const error: ApiError = new ApiError("conflict", "The commit target changed", "failed", {
+    reason: "commit_changed",
+  });
+
+  activity.completion = { method: "git.commit", outcome: "failed", error };
+  await setLanguagePreference("en");
+  expect(feedback(actions)).toContain("Nothing was committed");
+  await setLanguagePreference("zh-CN");
+  expect(feedback(actions)).toContain("暂存的内容或提交目标刚变了，没有提交");
+
+  activity.completion = {
+    method: "git.commit",
+    outcome: "failed",
+    error: new ApiError("conflict", "Repository has moved", "failed"),
+  };
+
+  expect(feedback(actions)).toContain("Repository has moved");
+  expect(feedback(actions)).not.toContain("暂存的内容或提交目标刚变了");
 });
 
 test.each(["en", "zh-CN"] as const)(

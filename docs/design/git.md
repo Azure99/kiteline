@@ -45,10 +45,9 @@
 
 ### token
 
-- [索引摘要](../../packages/agent/src/git/observe.ts)包含仓库身份、HEAD、暂存内容和冲突状态。没有 HEAD 时，以本仓库对象格式的空树作为比较基准，计算不会写入对象。工作树变化或按相同内容重建 index 都不改变摘要。
+- [索引摘要](../../packages/agent/src/git/status.ts)包含仓库身份、HEAD、暂存内容和冲突各阶段的版本。它和当前列表必须取自同一次 `git status --porcelain=v2` 输出，否则外部 Git 改写索引时，列表可能与要提交的内容不符。工作树变化或按相同内容重建 index 都不改变摘要。
 - `listToken` 在索引摘要基础上包含完整 status 的摘要，ahead 或 behind 的变化也会改变它。
 - 有暂存变化时，提交用的 `indexToken` 在索引摘要基础上还核对[原生提交标记](../../packages/agent/src/git/in-progress.ts)。合并的父提交和 cherry-pick 的作者可能由 rebase 内层操作决定。reftable 仓库也可能没有对应的标记文件。因此手动提交独立于操作栏的识别结果核对来源。存在冲突或无法读取这些标记时，status 保留列表但不返回 indexToken。
-- status 在读取 porcelain 之前计算索引摘要。读取期间的外部修改可能让条目与 token 不一致，因此写操作执行前都会重新检查。
 
 ### 翻页
 
@@ -98,13 +97,13 @@
 - 设备断开控制连接时，排队中的写操作不执行。已经进入执行阶段的 Git 操作沿用自身的取消和超时条件，结束时让出队列。写超时 `gitWriteTimeout` 从 agent 收到请求开始计时，包括排队时间；读方法使用 `rpcTimeout`。
 - 浏览器对每个仓库同时只发出一个写请求（`packages/web/src/git/actions.ts`），取消时调用 `DELETE /api/devices/<deviceId>/requests/<requestId>`。
 - 队列只协调本 agent 的 Git 写操作。最后一次检查后，外部程序仍可改写工作树和索引，这些改动可能被覆盖或带进提交。遇到 Git 自己的 `index.lock` 时，agent 不删除锁，也不自动重试。
-- 队列通过[文件发布锁](files.md#发布锁)协调 Git 写操作和文件写入。暂存和丢弃核对所选路径时，发现本进程[仍在写入的临时文件](files.md#临时文件)会按文件身份返回 `busy`。读取文件正文和运行原生 Git 命令都不持有发布锁，避免其他工作区的保存等待大文件或 Git 过滤器。
+- 队列通过[文件发布锁](files.md#发布锁)协调 Git 写操作和文件写入。暂存和丢弃核对所选路径时，发现本进程[仍在写入的临时文件](files.md#临时文件)会按文件身份返回 `busy`。暂存和丢弃在读取文件正文和运行原生 Git 命令时不持有发布锁，避免其他工作区的保存等待大文件或 Git 过滤器。编辑器另有[保存前的核对](files.md#保存流程)。
 
 ### 结果
 
 - 写命令没能启动（没有进程）时结果为失败。进程启动后以非零退出码结束、被取消、超时或输出异常时，结果都是结果未确认（`unknown`），因为 Git 可能已部分生效；push 被拒绝、hook 拒绝提交、`index.lock` 已存在都属于这一类。
 - stage、unstage、discard 已完成部分步骤后失败时返回 `partial` 和 `changedPaths`。创建分支成功而随后的切换失败时也返回 `partial`。continue 或 abort 失败时，只有观察到 HEAD 或索引变化，或已没有进行中的操作，才返回 `partial`。单凭操作目录的变化不能确认 Git 已推进，拒绝提交的 hook 也可能写入诊断文件。
-- 写命令成功、但随后读取 HEAD 失败时，结果为结果未确认，并带上已知事实（如 `committed: true`）。不自动重放的通用规则见[结果语义](protocol.md#结果语义)。
+- 写命令成功、但随后读取结果失败时，结果为结果未确认，并带上已知事实（如 `committed: true`）。不自动重放的通用规则见[结果语义](protocol.md#结果语义)。
 
 ### 进程结束
 
@@ -136,9 +135,9 @@ Linux 和 macOS 上，写操作在 Git 主进程退出时结束；hook 启动的
 
 ### commit
 
-- `git.commit` 执行 `git commit -F -`，提交说明从 stdin 传入，不传路径，不加 `-a`；hooks、签名和身份照常生效。
-- 提交说明不能是空白，长度不超过 `controlMessageBytes`。agent 在队列内重新计算 indexToken，与请求中的 `indexToken` 不同时返回 `conflict`；存在未解决的冲突，或没有暂存的变化时也返回 `conflict`，所以网页不能创建空提交。
-- 成功时返回新提交的 OID；提交后读取 HEAD 失败时为结果未确认，结果带 `committed: true`。
+- 提交说明独立于 Git 状态，用户写完说明仍可调整暂存区。按下“提交”时，浏览器随说明发送 Git 面板当前的 [`indexToken`](#token)。无论暂存由谁操作，都以这次状态为准。
+- 设备在[队列](#队列)内核对令牌，用 `git write-tree` 留下项目 hook 运行前的树。再次核对令牌，并用 `git diff --cached --quiet` 确认当前索引与留下的树相同后才执行 `git commit -F -`。发现目标变化时返回 `conflict` 和 `details.reason = "commit_changed"`，网页保留说明并刷新面板。项目 hook、身份和签名照常生效。外部程序仍可能在最后一次检查后改写索引或移动 HEAD。
+- `post-commit` 可以移动 HEAD。为对照本次提交与先前留下的树，agent 只对该次命令设置 `core.abbrev` 为仓库的完整对象号长度，并从 Git 提交摘要中取出提交号。内容不同时返回差异及是否截断。无法识别提交号或读取差异时按[结果](#结果)返回已知事实。
 
 ### 分支
 

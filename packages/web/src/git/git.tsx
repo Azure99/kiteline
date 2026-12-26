@@ -485,7 +485,7 @@ function RepoView({
 
   return (
     <>
-      <div className="shrink-0">
+      <div className="git-toolbar shrink-0">
         <div className="flex min-h-10 shrink-0 items-center border-b border-border px-2 max-desk:min-h-11">
           {picker}
         </div>
@@ -673,11 +673,9 @@ function RepoView({
                   target={actionTarget}
                   actions={actions}
                   status={value}
-                  mobile={mobile}
-                  repoPath={repo.path}
-                  offline={!enabled}
-                  writing={!!activity.request}
-                  reading={state.busy || (enabled && !ready)}
+                  branch={branchLabel}
+                  disabled={disabled || state.busy}
+                  onCommit={(params) => void actions.run(actionTarget, "git.commit", params)}
                 />
               </aside>
             </div>

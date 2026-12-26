@@ -22,7 +22,7 @@ export function publicationPath(path: string): string {
 }
 
 // Reserve while checking the paths, then let Git run without holding the publication lock.
-export function reservePublicationTargets(root: string, paths: string[] | "worktree") {
+export function reservePublicationTargets(root: string, paths: string[] | "worktree"): () => void {
   const reservation: Reservation =
     paths === "worktree"
       ? { worktree: publicationPath(root) }
@@ -35,7 +35,7 @@ export function reservePublicationTargets(root: string, paths: string[] | "workt
   };
 }
 
-export function rejectReservedTarget(path: string) {
+export function rejectReservedTarget(path: string): void {
   const target = publicationPath(path);
 
   for (const reservation of reservations) {
@@ -51,7 +51,7 @@ export function rejectReservedTarget(path: string) {
   }
 }
 
-export function publishDirectory(path: string, options?: { mode: number }) {
+export function publishDirectory(path: string, options?: { mode: number }): Promise<void> {
   rejectReservedTarget(path);
 
   return mkdir(path, options);

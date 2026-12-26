@@ -10,7 +10,7 @@ import { renameEntry } from "./rename.js";
 // Cancellation after close can leave the temporary file visible until cleanup takes the lock.
 const openWrites = new Map<BigIntStats, string | undefined>();
 
-export function rejectOpenWrite(info: BigIntStats) {
+export function rejectOpenWrite(info: BigIntStats): void {
   for (const identity of openWrites.keys()) {
     if (sameObject(identity, info)) {
       throw new AppError("busy", "A file is still being written");
@@ -22,7 +22,7 @@ export class StagedEntry {
   private publication: "unpublished" | "published" | "uncertain" = "unpublished";
   constructor(protected readonly path: string) {}
 
-  get mayHaveChangedTarget() {
+  get mayHaveChangedTarget(): boolean {
     return this.publication !== "unpublished";
   }
 
@@ -30,7 +30,7 @@ export class StagedEntry {
     return unlink(this.path);
   }
 
-  async publish(target: string, options: { replace: boolean }) {
+  async publish(target: string, options: { replace: boolean }): Promise<void> {
     try {
       await renameEntry(this.path, target, options);
       this.publication = "published";
@@ -43,7 +43,7 @@ export class StagedEntry {
     }
   }
 
-  async dispose({ lock }: { lock: "acquire" | "held" } = { lock: "acquire" }) {
+  async dispose({ lock }: { lock: "acquire" | "held" } = { lock: "acquire" }): Promise<void> {
     if (this.publication === "published") {
       return;
     }
@@ -72,15 +72,15 @@ export class StagedFile extends StagedEntry {
     super(path);
   }
 
-  get directory() {
+  get directory(): string {
     return dirname(this.path);
   }
 
-  get bytesWritten() {
+  get bytesWritten(): number {
     return this.written;
   }
 
-  async write(bytes: Buffer, signal: AbortSignal) {
+  async write(bytes: Buffer, signal: AbortSignal): Promise<void> {
     signal.throwIfAborted();
     let offset = 0;
 
@@ -103,13 +103,13 @@ export class StagedFile extends StagedEntry {
     }
   }
 
-  async seal(mode: number) {
+  async seal(mode: number): Promise<BigIntStats> {
     await this.handle.chmod(mode);
 
     return this.verifyAndClose();
   }
 
-  async readIdentity() {
+  async readIdentity(): Promise<BigIntStats> {
     this.identity ??= await this.handle.stat({ bigint: true });
 
     return this.identity;
@@ -127,7 +127,7 @@ export class StagedFile extends StagedEntry {
     return identity;
   }
 
-  async verifyAndClose() {
+  async verifyAndClose(): Promise<BigIntStats> {
     const identity = await this.verifyIdentity();
 
     await this.handle.close();
@@ -141,7 +141,7 @@ export class StagedFile extends StagedEntry {
     }
   }
 
-  override async publish(target: string, options: { replace: boolean }) {
+  override async publish(target: string, options: { replace: boolean }): Promise<void> {
     await super.publish(target, options);
     this.unregisterWrite();
   }

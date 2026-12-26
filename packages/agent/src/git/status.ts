@@ -13,8 +13,8 @@ import {
   type Repo,
 } from "@kiteline/shared/protocol";
 import { gitRead } from "./process.js";
-import { gitPath, NulRecords, utf8 } from "./format.js";
-import { observeIndex } from "./observe.js";
+import { gitPath, gitPathKey, NulRecords, utf8 } from "./format.js";
+import { readHeadAndRefFormat } from "./observe.js";
 import { readGitWriteState } from "./in-progress.js";
 
 // Recheck the final envelope once change tokens, untracked types and operation are known.
@@ -131,9 +131,12 @@ export async function readStatus(
   repo: Repo,
   signal: AbortSignal,
   each: (entry: GitEntry, version: ChangeVersion) => void,
-  onHeader?: (header: string) => void,
-  onRaw?: (data: Buffer) => void,
-) {
+  options?: {
+    onHeader?(header: string): void;
+    onRaw?(data: Buffer): void;
+    untrackedFiles?: "all" | "no";
+  },
+): Promise<Pick<ChangeVersion, "branch" | "headOid">> {
   let branch: string | undefined;
   let headOid: string | undefined;
 
@@ -170,7 +173,7 @@ export async function readStatus(
         headOid = header.slice("# branch.oid ".length);
       }
 
-      onHeader?.(header);
+      options?.onHeader?.(header);
 
       return;
     }
@@ -258,13 +261,13 @@ export async function readStatus(
       "--porcelain=v2",
       "-z",
       "--branch",
-      "--untracked-files=all",
+      `--untracked-files=${options?.untrackedFiles ?? "all"}`,
       "--ignore-submodules=none",
     ],
     signal,
     {
       onData: (chunk) => {
-        onRaw?.(chunk);
+        options?.onRaw?.(chunk);
         reader.data(chunk);
       },
     },
@@ -275,7 +278,57 @@ export async function readStatus(
     throw new AppError("io_error", "Git rename record is incomplete");
   }
 
-  return branch;
+  return { branch, headOid };
+}
+
+export interface IndexObservation
+  extends Pick<GitStatus, "head" | "branch" | "hasConflicts" | "stagedCount"> {
+  reftable: boolean;
+  token: string;
+}
+
+export async function observeIndex(
+  repo: Repo,
+  signal: AbortSignal,
+  page?: {
+    each(entry: GitEntry, version: ChangeVersion): void;
+    onHeader(header: string): void;
+    onRaw(data: Buffer): void;
+  },
+): Promise<IndexObservation> {
+  const changed = createHash("sha256");
+  let hasConflicts = false;
+  let stagedCount = 0;
+
+  // Derive the staged digest from the same Git records as the visible paths.
+  const { branch, headOid } = await readStatus(
+    repo,
+    signal,
+    (entry, version) => {
+      page?.each(entry, version);
+      if (entry.conflict) {
+        hasConflicts = true;
+      } else if (isGitChangeOnSide(entry, "staged")) {
+        stagedCount++;
+      } else {
+        return;
+      }
+
+      changed.update(JSON.stringify([gitPathKey(entry), entry.indexStatus, version.index]));
+    },
+    page ?? { untrackedFiles: "no" },
+  );
+
+  const { head, reftable } = await readHeadAndRefFormat(repo.rootPath, signal);
+  const branchName = head.symbolicRef?.replace(/^refs\/heads\//, "") ?? "(detached)";
+
+  if (headOid !== (head.oid ?? "(initial)") || (branch ?? "(detached)") !== branchName) {
+    throw new AppError("conflict", "HEAD changed while reading the Git status");
+  }
+
+  const token = hash("sha256", JSON.stringify([repo.id, head, changed.digest("hex")]), "hex");
+
+  return { head, branch, reftable, hasConflicts, stagedCount, token };
 }
 
 export async function status(
@@ -284,12 +337,9 @@ export async function status(
   expectedListToken: string | undefined,
   signal: AbortSignal,
 ): Promise<GitStatus> {
-  const before = await observeIndex(repo, signal);
   const page: StatusChange[] = [];
   const hash = createHash("sha256");
   let totalCount = 0;
-  let stagedCount = 0;
-  let hasConflicts = false;
   let bytes = statusEnvelopeReserveBytes;
   let full = false;
 
@@ -297,15 +347,8 @@ export async function status(
   let ahead: number | undefined;
   let behind: number | undefined;
 
-  const branch = await readStatus(
-    repo,
-    signal,
-    (entry, version) => {
-      hasConflicts ||= entry.conflict;
-      if (isGitChangeOnSide(entry, "staged")) {
-        stagedCount++;
-      }
-
+  const observation = await observeIndex(repo, signal, {
+    each(entry, version) {
       const onPage = totalCount >= offset && !full;
       const size = Buffer.byteLength(JSON.stringify(entry)) + 1;
 
@@ -327,7 +370,7 @@ export async function status(
       bytes += size;
       page.push({ entry, version });
     },
-    (header) => {
+    onHeader(header) {
       if (header.startsWith("# branch.upstream ")) {
         upstream = header.slice(18);
       } else if (header.startsWith("# branch.ab ")) {
@@ -337,10 +380,10 @@ export async function status(
         behind = Number(values[1]!.slice(1));
       }
     },
-    (chunk) => {
+    onRaw(chunk) {
       hash.update(chunk);
     },
-  );
+  });
 
   const entries: GitEntry[] = [];
 
@@ -365,18 +408,15 @@ export async function status(
   }
 
   const listToken = createHash("sha256")
-    .update(JSON.stringify([repo.id, before.token, hash.digest("hex")]))
+    .update(JSON.stringify([repo.id, observation.token, hash.digest("hex")]))
     .digest("hex");
 
   if (expectedListToken !== undefined && expectedListToken !== listToken) {
     throw new AppError("conflict", "Git list has changed; refresh the current page");
   }
 
-  const { operation, indexToken } = await readGitWriteState(
-    repo,
-    { ...before, hasConflicts },
-    signal,
-  );
+  const { operation, indexToken } = await readGitWriteState(repo, observation, signal);
+  const { head, branch, stagedCount, hasConflicts } = observation;
 
   for (;;) {
     if (!entries.length && offset < totalCount) {
@@ -389,7 +429,7 @@ export async function status(
     const nextOffset = offset + entries.length < totalCount ? offset + entries.length : undefined;
 
     const result: GitStatus = {
-      head: before.head,
+      head,
       branch,
       upstream,
       ahead,

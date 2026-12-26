@@ -1,15 +1,64 @@
 import { watchFile, unwatchFile } from "node:fs";
 import { join } from "node:path";
-import { asError, type WatchTarget, type WorkspaceEvent } from "@kiteline/shared/protocol";
+import {
+  asError,
+  type Repo,
+  type WatchTarget,
+  type WorkspaceEvent,
+} from "@kiteline/shared/protocol";
 import { relativePath } from "./files/paths.js";
+import { readSymbolicRef } from "./git/observe.js";
 import type { Repositories } from "./git/repos.js";
 import type { MetadataStore } from "./metadata.js";
 
 export const watchIntervalMs = 800;
 
-function gitMetadataPaths(gitDir: string): string[] {
-  // A soft reset can change the staged diff without touching the index or symbolic HEAD.
-  return [join(gitDir, "index"), join(gitDir, "HEAD"), join(gitDir, "logs", "HEAD")];
+function watchPath(path: string, changed: () => void): () => void {
+  watchFile(path, { interval: watchIntervalMs }, changed);
+
+  return () => unwatchFile(path, changed);
+}
+
+function watchRepository(repo: Repo, changed: () => void): () => void {
+  let lookup: AbortController | undefined;
+  let stopBranch: (() => void) | undefined;
+
+  // With reflogs disabled, a soft reset can change just the current branch ref.
+  async function followHead(): Promise<void> {
+    lookup?.abort();
+    stopBranch?.();
+    stopBranch = undefined;
+    lookup = new AbortController();
+    const { signal } = lookup;
+
+    try {
+      const ref = await readSymbolicRef(repo.rootPath, signal);
+
+      if (!signal.aborted && ref?.startsWith("refs/heads/")) {
+        stopBranch = watchPath(join(repo.commonDir, ref), changed);
+      }
+    } catch (error) {
+      if (!signal.aborted) {
+        console.error("Workspace HEAD watch:", asError(error).message);
+      }
+    }
+  }
+
+  const stopIndex = watchPath(join(repo.gitDir, "index"), changed);
+
+  const stopHead = watchPath(join(repo.gitDir, "HEAD"), () => {
+    void followHead();
+    changed();
+  });
+
+  void followHead();
+
+  return () => {
+    lookup?.abort();
+    stopBranch?.();
+    stopHead();
+    stopIndex();
+  };
 }
 
 export class WorkspaceWatches {
@@ -27,7 +76,7 @@ export class WorkspaceWatches {
     this.syncSubscriptions();
   }
 
-  private paths({ workspaceId, repoId, path }: WatchTarget): string[] {
+  private resolveTargets({ workspaceId, repoId, path }: WatchTarget): (string | Repo)[] {
     const workspace = this.metadata.value.workspaces.find((item) => item.id === workspaceId);
 
     if (!workspace) {
@@ -44,7 +93,7 @@ export class WorkspaceWatches {
       return [];
     }
 
-    const paths = gitMetadataPaths(repo.gitDir);
+    const paths: (string | Repo)[] = [repo];
 
     if (!path) {
       return paths;
@@ -58,7 +107,7 @@ export class WorkspaceWatches {
     const submodule = this.repos.knownAtRoot(workspaceId, diffPath);
 
     if (submodule?.available) {
-      paths.push(...gitMetadataPaths(submodule.gitDir));
+      paths.push(submodule);
     }
 
     return paths;
@@ -71,8 +120,8 @@ export class WorkspaceWatches {
       const { workspaceId } = target;
 
       try {
-        for (const path of this.paths(target)) {
-          const key = JSON.stringify([workspaceId, path]);
+        for (const item of this.resolveTargets(target)) {
+          const key = JSON.stringify([workspaceId, typeof item === "string" ? item : item.id]);
 
           obsolete.delete(key);
           if (this.subscriptions.has(key)) {
@@ -81,8 +130,10 @@ export class WorkspaceWatches {
 
           const changed = () => this.send({ type: "workspace.changed", workspaceId });
 
-          watchFile(path, { interval: watchIntervalMs }, changed);
-          this.subscriptions.set(key, () => unwatchFile(path, changed));
+          const stop =
+            typeof item === "string" ? watchPath(item, changed) : watchRepository(item, changed);
+
+          this.subscriptions.set(key, stop);
         }
       } catch (error) {
         console.error("Workspace watch:", asError(error).message);

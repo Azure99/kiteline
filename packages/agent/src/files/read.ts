@@ -193,7 +193,7 @@ export async function checkIfFileChangedDuringRead(
   resolvedPath: string,
   opened: BigIntStats,
   textTargetId: string | undefined,
-) {
+): Promise<boolean> {
   const current = await lstat(resolvedPath, { bigint: true });
 
   if (!sameObject(opened, current)) {
@@ -237,7 +237,10 @@ export async function readExact(
   return result;
 }
 
-export async function readTextTargetId(resolvedPath: string, parentInfo?: BigIntStats) {
+export async function readTextTargetId(
+  resolvedPath: string,
+  parentInfo?: BigIntStats,
+): Promise<string> {
   // Atomic saves replace the file. Directory timestamps can change even on a sibling write.
   const parent = parentInfo ?? (await stat(dirname(resolvedPath), { bigint: true }));
 
@@ -246,11 +249,11 @@ export async function readTextTargetId(resolvedPath: string, parentInfo?: BigInt
     .digest("base64url");
 }
 
-export function revisionOf(textTargetId: string, dev: bigint, content: Buffer) {
+export function revisionOf(textTargetId: string, dev: bigint, content: Buffer): string {
   return revisionDigest(textTargetId, dev, createHash("sha256").update(content).digest());
 }
 
-export function revisionDigest(textTargetId: string, dev: bigint, digest: Buffer) {
+export function revisionDigest(textTargetId: string, dev: bigint, digest: Buffer): string {
   return createHash("sha256")
     .update(textTargetId)
     .update("\0")

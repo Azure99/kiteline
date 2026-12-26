@@ -76,7 +76,7 @@ interface GitWriteMethods {
   >;
   "git.commit": Contract<
     RepoParams & { message: string; indexToken: string },
-    { commitOid: string }
+    { commitOid: string; unexpectedChanges?: { patch: string; truncated: boolean } }
   >;
   "git.branch.create": Contract<
     RepoParams & { name: string; startOid?: string; switch: boolean },

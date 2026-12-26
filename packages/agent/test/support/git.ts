@@ -56,7 +56,11 @@ export function gitFilename(names: { windows: string; posix: string }): string {
   return process.platform === "win32" ? names.windows : names.posix;
 }
 
-export function selectChanges(status: GitStatus, paths: string[], action: "stage" | "unstage") {
+export function selectChanges(
+  status: GitStatus,
+  paths: string[],
+  action: "stage" | "unstage",
+): Map<string, string> {
   const selected = new Map<string, string>();
 
   for (const path of paths) {

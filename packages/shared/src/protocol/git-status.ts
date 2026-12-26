@@ -6,7 +6,7 @@ export function isUntracked(entry: GitEntry) {
 
 export type GitChangeSide = "staged" | "worktree" | "conflict";
 
-export function isGitChangeOnSide(entry: GitEntry, side: GitChangeSide) {
+export function isGitChangeOnSide(entry: GitEntry, side: GitChangeSide): boolean {
   if (side === "conflict") {
     return entry.conflict;
   }

@@ -325,7 +325,11 @@ Staging reads the current disk contents, which can differ from the version you r
 
 When staging, unstaging or discarding fails, partially completes or has an unconfirmed result, refresh to check the actual state.
 
-The commit includes everything staged, regardless of the current page or selected rows. The dialog shows the repository, branch or detached HEAD, and the repository-wide staged file count.
+The commit includes everything staged in the repository, regardless of the current page or selected rows. Check the branch and staged changes before pressing **Commit**. If someone switches branches or stages a new file or a new version of an existing file while you write, the commit uses those changes as soon as the panel shows the updated state.
+
+Before running the commit, the device checks the staged contents, branch, HEAD and merge state against the panel state when you pressed **Commit**. If it detects a difference, it refuses the commit. The panel keeps your message. Check the updated panel before trying again.
+
+Project hooks run as usual. A hook or another program can still change the contents after the final check or move HEAD after committing. If the workbench reports a difference, inspect the displayed commit before deciding whether to push.
 
 ### Discard changes
 

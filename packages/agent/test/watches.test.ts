@@ -152,6 +152,41 @@ async function discoverAll(repos: Repositories, workspaceId: string): Promise<Re
   return found;
 }
 
+test("a linked worktree follows only the current branch across a switch without reflogs", async () => {
+  const { root, workspaceId, watches, events, repos, expectChange } = await setup();
+  const project = join(root, "project");
+  const linked = join(root, "linked");
+
+  await mkdir(project);
+  const git = await gitRepoFixture(project);
+
+  await git("config", "core.logAllRefUpdates", "false");
+  await git("commit", "--allow-empty", "-m", "base");
+  await writeFile(join(project, "rate"), "increased");
+  await git("add", "rate");
+  await git("commit", "-m", "change");
+  await git("worktree", "add", "-b", "review", linked);
+
+  const found: Repo[] = await discoverAll(repos, workspaceId);
+  const repo: Repo | undefined = found.find((candidate) => candidate.path === "linked");
+
+  assert(repo?.available);
+  watches.set([{ workspaceId, repoId: repo.id }]);
+  await delay(quietPeriodMs);
+  events.length = 0;
+  await git("-C", linked, "reset", "--soft", "HEAD~");
+  await expectChange();
+  await git("-C", linked, "switch", "-c", "feature/active");
+  await expectChange();
+  await delay(quietPeriodMs);
+  events.length = 0;
+  await git("branch", "-f", "review", "main");
+  await delay(quietPeriodMs);
+  expect(events).toEqual([]);
+  await git("-C", linked, "reset", "--soft", "main");
+  await expectChange();
+}, 15_000);
+
 // A cold Git for Windows can spend most of the test budget on submodule add alone.
 const submoduleTestTimeoutMs: number = process.platform === "win32" ? 30_000 : 15_000;
 

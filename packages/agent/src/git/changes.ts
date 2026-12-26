@@ -22,8 +22,14 @@ import { reservePublicationTargets, withPublicationLock } from "../files/publish
 import { rejectOpenWrite } from "../files/temporary.js";
 import { gitRead, gitProgressError, gitWrite } from "./process.js";
 import { gitPath, leafPathspecs, literalPathspec, NulRecords } from "./format.js";
-import { headIdentity, observeIndex } from "./observe.js";
-import { modeType, readStatus, type StatusChange, withChangeTokens } from "./status.js";
+import { headIdentity } from "./observe.js";
+import {
+  modeType,
+  observeIndex,
+  readStatus,
+  type StatusChange,
+  withChangeTokens,
+} from "./status.js";
 
 interface Leaf {
   mode: string;
@@ -61,7 +67,7 @@ function validateGitPaths(paths: string[]) {
   }
 }
 
-export function gitPaths(value: unknown) {
+export function gitPaths(value: unknown): string[] {
   checkGitPathCount(value);
   const paths = [...new Set(value.map(relativePath))];
 
@@ -70,7 +76,7 @@ export function gitPaths(value: unknown) {
   return paths;
 }
 
-export function expectedChanges(value: unknown) {
+export function expectedChanges(value: unknown): Map<string, string> {
   const entries = Object.entries(record(value));
 
   checkGitPathCount(entries);
@@ -91,7 +97,11 @@ export function expectedChanges(value: unknown) {
   return changes;
 }
 
-export async function checkedGitPaths(repo: Repo, paths: string[], signal: AbortSignal) {
+export async function checkedGitPaths(
+  repo: Repo,
+  paths: string[],
+  signal: AbortSignal,
+): Promise<string[]> {
   const ordered = paths.toSorted();
 
   for (const path of ordered) {
@@ -155,7 +165,7 @@ class Blockers {
   }
 }
 
-export async function readRebaseAbortBlockers(repo: Repo, signal: AbortSignal) {
+export async function readRebaseAbortBlockers(repo: Repo, signal: AbortSignal): Promise<Blockers> {
   const blocked = new Blockers();
 
   // A rebase abort can discard tracked edits even outside the conflicting files.
@@ -808,7 +818,7 @@ export async function reviewDiscard(
   paths: string[],
   scope: DiscardScope,
   signal: AbortSignal,
-) {
+): Promise<GitReview> {
   return (await discardPlan(repo, paths, scope, signal)).review;
 }
 

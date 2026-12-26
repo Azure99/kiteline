@@ -14,39 +14,95 @@ import {
   readOperationPlan,
   type OperationPlan,
 } from "./in-progress.js";
-import { headIdentity, observeIndex } from "./observe.js";
+import { boundedPatch } from "./diff.js";
+import { diffOptions, headIdentity } from "./observe.js";
+import { observeIndex } from "./status.js";
 import { readRebaseAbortBlockers } from "./changes.js";
 
-export async function commit(repo: Repo, message: string, indexToken: string, signal: AbortSignal) {
+function commitTargetChanged(
+  message: string = "The commit target or staged contents changed. Nothing was committed.",
+): AppError {
+  return new AppError("conflict", message, { reason: "commit_changed" });
+}
+
+async function checkCommitTarget(
+  repo: Repo,
+  indexToken: string,
+  signal: AbortSignal,
+): Promise<void> {
   const observation = await observeIndex(repo, signal);
 
   if (observation.hasConflicts) {
-    throw new AppError("conflict", "Repository still has unresolved conflicts");
+    throw commitTargetChanged("Repository still has unresolved conflicts");
   }
 
-  if (!observation.hasStagedChanges) {
-    throw new AppError("conflict", "No staged changes");
+  if (!observation.stagedCount) {
+    throw commitTargetChanged("No staged changes");
   }
 
   const current = await readCommitState(repo, observation, signal);
 
   if (current.indexToken !== indexToken) {
-    throw new AppError(
-      "conflict",
-      "The commit target or index changed. Refresh before committing.",
-    );
+    throw commitTargetChanged();
+  }
+}
+
+export async function commit(
+  repo: Repo,
+  message: string,
+  indexToken: string,
+  signal: AbortSignal,
+): Promise<RpcResult<"git.commit">> {
+  await checkCommitTarget(repo, indexToken, signal);
+  const tree = (await gitWrite(repo.rootPath, ["write-tree"], signal)).stdout.trim();
+
+  await checkCommitTarget(repo, indexToken, signal);
+
+  // Another writer could have changed the index while write-tree ran.
+  const difference = await gitRead(
+    repo.rootPath,
+    ["diff", "--cached", "--quiet", ...diffOptions, tree, "--"],
+    signal,
+    { allowedCodes: [0, 1] },
+  );
+
+  if (difference.code !== 0) {
+    throw commitTargetChanged();
   }
 
-  await gitWrite(repo.rootPath, ["commit", "-F", "-"], signal, { input: message });
+  // A post-commit hook can move HEAD. Ask Git to print this commit's full ID.
+  const summary = await gitWrite(
+    repo.rootPath,
+    ["-c", `core.abbrev=${tree.length}`, "-c", "color.ui=false", "commit", "-F", "-"],
+    signal,
+    { input: message },
+  );
 
-  return readAfterWrite({ committed: true }, async () => {
-    const head = await headIdentity(repo.rootPath, signal);
+  const commitOid = await readAfterWrite({ committed: true }, async () => {
+    const oid = /^\[[^\r\n]+? ([a-f0-9]{40}|[a-f0-9]{64})\](?:\s|$)/.exec(summary.stdout)?.[1];
 
-    if (!head.oid) {
-      throw new AppError("io_error", "HEAD is unreadable; refresh to verify");
+    if (oid?.length !== tree.length) {
+      throw new AppError("io_error", "Git did not report the new commit ID");
     }
 
-    return { commitOid: head.oid };
+    return oid;
+  });
+
+  return readAfterWrite({ committed: true, commitOid }, async () => {
+    const result = await gitRead(
+      repo.rootPath,
+      ["diff", ...diffOptions, "--no-renames", "--submodule=short", tree, commitOid, "--"],
+      signal,
+      { truncate: true },
+    );
+
+    if (!result.bytes.length) {
+      return { commitOid };
+    }
+
+    const unexpectedChanges = boundedPatch(result.text, result.truncated, commitOid.length);
+
+    return { commitOid, unexpectedChanges };
   });
 }
 
@@ -64,7 +120,7 @@ export async function createBranch(
   startOid: string | undefined,
   switchTo: boolean,
   signal: AbortSignal,
-) {
+): Promise<RpcResult<"git.branch.create">> {
   const start = startOid
     ? await resolveCommitOid(repo, startOid, signal)
     : (await headIdentity(repo.rootPath, signal)).oid;
@@ -162,7 +218,7 @@ export async function finishOperation(
   token: string,
   action: "continue" | "abort",
   signal: AbortSignal,
-) {
+): Promise<RpcResult<"git.continue" | "git.abort">> {
   // Read the queue and message before checking for edits that Git might discard or commit.
   const plan = await readOperationPlan(repo, signal);
 

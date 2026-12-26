@@ -5,9 +5,7 @@ import { join } from "node:path";
 import { AppError, asError, type GitOperation, type Repo } from "@kiteline/shared/protocol";
 import { gitRead } from "./process.js";
 import { commandLine, utf8 } from "./format.js";
-import type { observeIndex } from "./observe.js";
-
-type IndexObservation = Awaited<ReturnType<typeof observeIndex>>;
+import type { IndexObservation } from "./status.js";
 
 const operationRefs = [
   "CHERRY_PICK_HEAD",
@@ -103,11 +101,18 @@ async function readReftableRoots(repo: Repo, signal: AbortSignal) {
   return roots;
 }
 
+interface CommitState {
+  indexToken: string;
+  mergeHead?: string;
+  cherryPickHead?: string;
+  readRoot(name: (typeof operationRefs)[number]): Promise<string | undefined>;
+}
+
 export async function readCommitState(
   repo: Repo,
   observation: IndexObservation,
   signal: AbortSignal,
-) {
+): Promise<CommitState> {
   const roots = observation.reftable ? await readReftableRoots(repo, signal) : undefined;
 
   async function readRoot(name: (typeof operationRefs)[number]) {
@@ -257,18 +262,20 @@ function readMergeMessage(repo: Repo, signal: AbortSignal) {
   return readMarkerDigest(repo.gitDir, "MERGE_MSG", signal);
 }
 
-export async function readOperationPlan(repo: Repo, signal: AbortSignal) {
+export type OperationPlan = Awaited<ReturnType<typeof readOperationDirectory>> & {
+  mergeMessage: string | undefined;
+};
+
+export async function readOperationPlan(repo: Repo, signal: AbortSignal): Promise<OperationPlan> {
   const plan = await readOperationDirectory(repo, signal);
   const mergeMessage = await readMergeMessage(repo, signal);
 
   return { ...plan, mergeMessage };
 }
 
-export type OperationPlan = Awaited<ReturnType<typeof readOperationPlan>>;
-
 async function readOperationState(
   repo: Repo,
-  commit: Awaited<ReturnType<typeof readCommitState>>,
+  commit: CommitState,
   signal: AbortSignal,
   scannedPlan?: OperationPlan,
 ) {
@@ -342,7 +349,7 @@ export async function readGitWriteState(
     const commit = await readCommitState(repo, observation, signal);
 
     if (!observation.hasConflicts) {
-      indexToken = observation.hasStagedChanges ? commit.indexToken : observation.token;
+      indexToken = observation.stagedCount ? commit.indexToken : observation.token;
     }
 
     const state = await readOperationState(repo, commit, signal, planBeforeWrite);

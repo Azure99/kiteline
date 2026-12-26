@@ -268,7 +268,10 @@ export async function realPath(path: string) {
   return resolved.toString("utf8");
 }
 
-export async function resolveAndStatDirectory(input: string, signal?: AbortSignal) {
+export async function resolveAndStatDirectory(
+  input: string,
+  signal?: AbortSignal,
+): Promise<{ path: string; info: BigIntStats }> {
   const path = await realPath(input);
 
   signal?.throwIfAborted();
@@ -305,7 +308,7 @@ interface EntryLocation {
   name: string;
 }
 
-export function versionOf({ parent, parentInfo, name }: EntryLocation, info: BigIntStats) {
+export function versionOf({ parent, parentInfo, name }: EntryLocation, info: BigIntStats): string {
   const identity = [
     parent,
     parentInfo.dev,
@@ -323,7 +326,11 @@ export function versionOf({ parent, parentInfo, name }: EntryLocation, info: Big
   return createHash("sha256").update(identity.join("\0")).digest("base64");
 }
 
-export function checkSourceVersion(location: EntryLocation, info: BigIntStats, version: string) {
+export function checkSourceVersion(
+  location: EntryLocation,
+  info: BigIntStats,
+  version: string,
+): void {
   if (versionOf(location, info) !== version) {
     throw new AppError("source_changed", "The selected item has changed. Select it again.");
   }

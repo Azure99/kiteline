@@ -1,142 +1,91 @@
-import { useDeviceDisplayStates } from "../devices/use-device-connection-status";
+import type { ReactElement } from "react";
 import { useTranslation } from "react-i18next";
-import { useState, type ReactElement } from "react";
-import { Check } from "lucide-react";
-import type { GitStatus } from "@kiteline/shared/protocol";
+import type { GitStatus, RpcParams } from "@kiteline/shared/protocol";
 import { Button } from "../components/ui/button";
 import { Textarea } from "../components/ui/textarea";
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from "../components/ui/dialog";
+import { useRevisionGuard } from "../lib/activation";
 import { type GitActions, type GitTarget, useGitMessage } from "./actions";
 
 export function CommitBox({
   target,
   actions,
   status,
-  mobile,
-  repoPath,
-  offline,
-  writing,
-  reading,
+  branch,
+  disabled,
+  onCommit,
 }: {
   target: GitTarget;
   actions: GitActions;
   status?: GitStatus;
-  mobile: boolean;
-  repoPath: string;
-  offline: boolean;
-  writing: boolean;
-  reading: boolean;
-}): ReactElement {
-  const displayState = useDeviceDisplayStates();
+  branch: string;
+  disabled: boolean;
+  onCommit(params: Pick<RpcParams<"git.commit">, "message" | "indexToken">): void;
+}): ReactElement | null {
   const { t } = useTranslation();
 
-  const message = useGitMessage(actions, target);
-  const [open, setOpen] = useState(false);
-  let blockedReason: string | undefined;
+  const message: string = useGitMessage(actions, target);
+  const indexToken: string | undefined = status?.indexToken;
+  const guard: ReturnType<typeof useRevisionGuard> = useRevisionGuard(indexToken);
 
-  if (offline) {
-    blockedReason = t(($) => $.common[displayState(target.deviceId).text]);
-  } else if (writing) {
-    blockedReason = t(($) => $.git.commitWriting);
-  } else if (reading) {
-    blockedReason = t(($) => $.git.commitReading);
-  } else if (!status) {
-    blockedReason = t(($) => $.git.commitNoStatus);
-  } else if (status.hasConflicts) {
-    blockedReason = t(($) => $.git.commitConflicts);
-  } else if (!status.stagedCount) {
-    blockedReason = t(($) => $.git.commitNoStaged);
+  if (!status?.totalCount && !message) {
+    return null;
   }
 
-  const reason = blockedReason ?? (!message.trim() ? t(($) => $.git.commitNoMessage) : undefined);
+  const count: number | undefined = status?.stagedCount;
+  const label: string = t(($) => $.git.commitMessage, { branch });
+  let reason: string | undefined;
 
-  const submit = () => {
-    if (!status || reason !== undefined) {
-      return;
+  if (status?.hasConflicts) {
+    reason = t(($) => $.git.commitConflicts);
+  } else if (count === 0) {
+    reason = t(($) => $.git.commitNoStaged);
+  } else if (status && !indexToken) {
+    reason = t(($) => $.git.commitUnverified);
+  }
+
+  const canCommit: boolean = !disabled && !reason && !!message.trim();
+
+  function submit(): void {
+    if (indexToken && canCommit) {
+      onCommit({ message, indexToken });
     }
-
-    void actions.run(target, "git.commit", {
-      message,
-      // Status includes an index token whenever conflicts do not block committing.
-      indexToken: status.indexToken!,
-    });
-
-    setOpen(false);
-  };
-
-  const button = (
-    <Button disabled={reason !== undefined} focusableWhenDisabled onClick={submit}>
-      <Check />
-      {t(($) => $.git.commit)}
-    </Button>
-  );
+  }
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <div className="shrink-0 border-t border-border p-1.5">
-        <div className="flex items-center gap-1">
-          <DialogTrigger
-            render={
-              <Button
-                variant="outline"
-                className="min-w-0 flex-1 justify-start"
-                aria-label={t(($) => $.git.commitMessage)}
-                title={message || t(($) => $.git.commitMessage)}
-              />
-            }
-          >
-            <span className={`truncate ${message ? "" : "text-muted-foreground"}`}>
-              {message || t(($) => $.git.commitMessage)}
-            </span>
-          </DialogTrigger>
-          {button}
-        </div>
-      </div>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>{t(($) => $.git.commit)}</DialogTitle>
-        </DialogHeader>
-        <div className="space-y-3 overflow-auto p-4">
-          <div className="space-y-1 text-xs text-muted-foreground">
-            <p className="break-all">
-              {repoPath === "." ? t(($) => $.git.workspaceRoot) : repoPath}
-            </p>
-            <p className="break-all" title={status?.head.oid ?? undefined}>
-              {status?.branch ??
-                (status?.head.oid
-                  ? t(($) => $.git.detachedAt, { oid: status.head.oid.slice(0, 8) })
-                  : t(($) => $.git.commitNoStatus))}
-            </p>
-            {status && <p>{t(($) => $.git.commitStagedCount, { count: status.stagedCount })}</p>}
-          </div>
+    <div className="commit-strip shrink-0 border-t border-border p-1">
+      <div className="commit-form">
+        <div className="commit-message" data-text={message}>
           <Textarea
-            aria-label={t(($) => $.git.commitMessage)}
-            placeholder={t(($) => $.git.commitMessage)}
-            rows={3}
-            autoFocus={!mobile}
+            aria-label={label}
+            placeholder={label}
+            rows={1}
             value={message}
             onChange={(event) => actions.message(target, event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== "Enter" || event.nativeEvent.isComposing) {
+                return;
+              }
+
+              if (event.ctrlKey || event.metaKey) {
+                event.preventDefault();
+                submit();
+              }
+            }}
           />
-          {reason && (
-            <p role="status" className="text-xs text-muted-foreground">
-              {reason}
-            </p>
-          )}
         </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={() => setOpen(false)}>
-            {t(($) => $.common.cancel)}
-          </Button>
-          {button}
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        <p className="commit-note truncate pl-1 text-xs text-muted-foreground">
+          {reason ?? branch}
+        </p>
+        <Button
+          {...guard}
+          disabled={!indexToken || !canCommit}
+          focusableWhenDisabled
+          title={reason}
+          onClick={submit}
+        >
+          {count ? t(($) => $.git.commitStaged, { count }) : t(($) => $.git.commit)}
+        </Button>
+      </div>
+    </div>
   );
 }

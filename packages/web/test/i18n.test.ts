@@ -85,16 +85,12 @@ test("interpolation preserves user text and plural selection uses the active lan
   expect(i18n.t(($) => $.status.reminders, { count: 1 })).toBe("1 terminal with reminders");
   expect(i18n.t(($) => $.status.reminders, { count: 2 })).toBe("2 terminals with reminders");
   expect(i18n.t(($) => $.devices.terminals, { count: 1234 })).toBe("1,234 terminals");
-  expect(i18n.t(($) => $.git.commitStagedCount, { count: 1 })).toBe("1 staged file");
-  expect(i18n.t(($) => $.git.commitStagedCount, { count: 2 })).toBe("2 staged files");
   const path = "项目/{{count}}/<config>.txt";
 
   expect(i18n.t(($) => $.shell.downloadFailed, { path, error: "original" })).toContain(path);
   await setLanguagePreference("zh-CN");
   expect(i18n.t(($) => $.shell.uploadStatus, { count: 2 })).toBe("上传状态 2");
   expect(i18n.t(($) => $.status.reminders, { count: 2 })).toBe("2 个终端有提醒");
-  expect(i18n.t(($) => $.git.commitStagedCount, { count: 1 })).toBe("已暂存 1 个文件");
-  expect(i18n.t(($) => $.git.commitStagedCount, { count: 2 })).toBe("已暂存 2 个文件");
 });
 
 test("error summaries distinguish unconfirmed results from failures", async () => {

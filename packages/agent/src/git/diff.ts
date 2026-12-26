@@ -140,7 +140,16 @@ function binaryPaths(bytes: Buffer) {
 }
 
 export function boundedDiff(patch: string, summary: DiffSummary, truncated: boolean): GitDiff {
-  const budget = agentLimits.resultBytes - Buffer.byteLength(JSON.stringify(summary)) - 256;
+  return { summary, ...boundedPatch(patch, truncated, Buffer.byteLength(JSON.stringify(summary))) };
+}
+
+export function boundedPatch(
+  patch: string,
+  truncated: boolean,
+  summaryBytes: number,
+): Pick<GitDiff, "patch" | "truncated"> {
+  const patchEnvelopeBytes = 256;
+  const budget = agentLimits.resultBytes - summaryBytes - patchEnvelopeBytes;
 
   if (Buffer.byteLength(JSON.stringify(patch)) > budget) {
     let low = 0;
@@ -160,7 +169,7 @@ export function boundedDiff(patch: string, summary: DiffSummary, truncated: bool
     truncated = true;
   }
 
-  return { patch, summary, truncated };
+  return { patch, truncated };
 }
 
 // The parser needs the context prefix even on blank lines to avoid silently losing them.

@@ -7,7 +7,7 @@ export function hasSourceVersion(entry: Entry): entry is SelectedEntry {
   return !!entry.path && !!entry.version;
 }
 
-export function topLevelSelection(selected: readonly SelectedEntry[]) {
+export function topLevelSelection(selected: readonly SelectedEntry[]): SelectedEntry[] {
   const directories = selected.filter((entry) => entry.kind === "directory");
 
   return selected.filter(
@@ -18,7 +18,10 @@ export function topLevelSelection(selected: readonly SelectedEntry[]) {
   );
 }
 
-export function reconcileFileSelection(selected: Map<string, SelectedEntry>, listing: FileListing) {
+export function reconcileFileSelection(
+  selected: Map<string, SelectedEntry>,
+  listing: FileListing,
+): Map<string, SelectedEntry> {
   if (!selected.size) {
     return selected;
   }

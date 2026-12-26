@@ -1,6 +1,5 @@
 import { agentLimits } from "../limits.js";
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
 import { PassThrough } from "node:stream";
 import { AppError, asError, OperationError } from "@kiteline/shared/protocol";
 import { BytePrefix } from "@kiteline/shared/node/buffers";
@@ -459,16 +458,4 @@ export function gitProgressError(error: unknown, progressed: boolean, result: ob
     ...(error instanceof OperationError && typeof error.result === "object" ? error.result : {}),
     ...result,
   });
-}
-
-export async function gitHash(root: string, args: string[], signal: AbortSignal) {
-  const hash = createHash("sha256");
-
-  await gitRead(root, args, signal, {
-    onData: (chunk) => {
-      hash.update(chunk);
-    },
-  });
-
-  return hash.digest("hex");
 }

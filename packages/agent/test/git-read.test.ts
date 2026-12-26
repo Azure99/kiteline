@@ -19,8 +19,7 @@ import {
   gitFilename,
 } from "./support/git.js";
 import { gitRead, gitWrite } from "../src/git/process.js";
-import { observeIndex } from "../src/git/observe.js";
-import { status } from "../src/git/status.js";
+import { observeIndex, status } from "../src/git/status.js";
 import { workingDiff } from "../src/git/diff.js";
 import { stagePaths, unstagePaths, reviewDiscard } from "../src/git/changes.js";
 import { branches, commitDiff, commitFiles, commitMessage, history } from "../src/git/history.js";
@@ -500,6 +499,10 @@ test.skipIf(process.platform === "win32")(
     const staged = await status(repo, 0, undefined, signals());
 
     expect(staged.stagedCount).toBe(5);
+    await cli("symbolic-ref", "HEAD", "refs/heads/another");
+    const renamed = await status(repo, 0, undefined, signals());
+
+    expect(renamed.indexToken).not.toBe(staged.indexToken);
 
     expect(
       staged.entries
@@ -644,7 +647,7 @@ test("status pages count the whole repo, reject stale pages, and use semantic in
   await cli("add", "-N", "empty");
   const intent = await observeIndex(repo, signals());
 
-  expect(intent.hasStagedChanges).toBe(false);
+  expect(intent.stagedCount).toBe(0);
   const pending = await status(repo, 0, undefined, signals());
 
   expect(pending.entries).toMatchObject([
@@ -654,7 +657,7 @@ test("status pages count the whole repo, reject stale pages, and use semantic in
   expect(pending.stagedCount).toBe(0);
   await cli("add", "empty");
   expect((await observeIndex(repo, signals())).token).not.toBe(intent.token);
-  expect((await observeIndex(repo, signals())).hasStagedChanges).toBe(true);
+  expect((await observeIndex(repo, signals())).stagedCount).toBe(1);
   await cli("commit", "-m", "base");
   const remainingEntries = 3;
   const initialCount = agentLimits.listPageEntries + remainingEntries;

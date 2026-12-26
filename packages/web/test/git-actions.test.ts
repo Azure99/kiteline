@@ -70,7 +70,12 @@ test("an unconfirmed Git write keeps its request identity, message and diagnosti
   expect(JSON.parse(fetch.mock.calls[0]![1]!.body as string)).toMatchObject({
     id,
     method: "git.commit",
-    params: { workspaceId: "work", repoId: "repo", message: "keep this message" },
+    params: {
+      workspaceId: "work",
+      repoId: "repo",
+      message: "keep this message",
+      indexToken: "index",
+    },
   });
 
   const error = { code: "io_error", message: "confirmation lost", details: { phase: "commit" } };

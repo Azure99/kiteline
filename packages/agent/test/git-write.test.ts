@@ -1,5 +1,5 @@
 import type { Repositories } from "../src/git/repos.js";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, assert, beforeEach, expect, test, vi } from "vitest";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
@@ -33,10 +33,10 @@ import { stagePaths, unstagePaths, reviewDiscard, discard } from "../src/git/cha
 import { GitWriteQueue } from "../src/git/queue.js";
 import { gitRead, gitWrite } from "../src/git/process.js";
 import { commit, createBranch, deleteBranch, switchBranch } from "../src/git/refs.js";
-import { observeIndex, headIdentity } from "../src/git/observe.js";
-import { status } from "../src/git/status.js";
+import { headIdentity } from "../src/git/observe.js";
+import { observeIndex, status } from "../src/git/status.js";
 import { workingDiff } from "../src/git/diff.js";
-import { AppError, type Repo, type Workspace } from "@kiteline/shared/protocol";
+import { AppError, type GitStatus, type Repo, type Workspace } from "@kiteline/shared/protocol";
 
 const exec = promisify(execFile);
 const roots: string[] = [];
@@ -1286,17 +1286,41 @@ exit 1
   expect(await cli("diff", "--cached", "--name-only")).toBe("one\n");
 });
 
+test("a post-commit reset cannot substitute the previous commit or its tree", async () => {
+  const { root, repo, cli, write } = await setup();
+
+  await cli("commit", "--allow-empty", "-m", "before");
+  await cli("checkout", "--detach");
+  await write("file", "reviewed");
+  await cli("add", "file");
+
+  await write(
+    ".git/hooks/post-commit",
+    `#!/bin/sh
+git rev-parse HEAD > .git/observed
+git reset -q --soft HEAD~
+`,
+  );
+
+  await chmod(join(root, ".git/hooks/post-commit"), 0o755);
+  const reviewed = await status(repo, 0, undefined, signal());
+  const result = await commit(repo, "written", reviewed.indexToken!, signal());
+  const actual = (await readFile(join(root, ".git/observed"), "utf8")).trim();
+
+  expect(result).toEqual({ commitOid: actual });
+  expect(await cli("show", `${result.commitOid}:file`)).toBe("reviewed");
+  expect(await cli("log", "-1", "--format=%s")).toBe("before\n");
+});
+
 // Windows: the direct POSIX Git wrapper and PATH fixture are not ported.
 test.skipIf(process.platform === "win32")(
-  "a completed commit retains its known fact when readback finds an unborn HEAD",
+  "a completed commit without a readable ID reports only the known fact",
   async () => {
     const { root, repo, cli, write } = await setup();
 
     await write("file", "committed content\n");
     await cli("add", "file");
     const token = (await observeIndex(repo, signal())).token;
-    const actualGit = (await exec("/bin/sh", ["-c", "command -v git"])).stdout.trim();
-    const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
     const bin = join(root, ".git/bin");
 
     await mkdir(bin);
@@ -1305,30 +1329,80 @@ test.skipIf(process.platform === "win32")(
       join(bin, "git"),
       `#!/bin/sh
 case " $* " in
-  *" commit -F - "*)
-    ${quote(actualGit)} "$@" || exit $?
-    exec ${quote(actualGit)} symbolic-ref HEAD refs/heads/readback-missing
-    ;;
-  *) exec ${quote(actualGit)} "$@" ;;
+  *" commit -F - "*) exec "$REAL_GIT" "$@" >/dev/null ;;
+  *) exec "$REAL_GIT" "$@" ;;
 esac
 `,
     );
 
     await chmod(join(bin, "git"), 0o755);
+    vi.stubEnv("REAL_GIT", (await exec("/bin/sh", ["-c", "command -v git"])).stdout.trim());
     vi.stubEnv("PATH", bin + ":" + process.env.PATH);
-    try {
-      await expect(commit(repo, "written", token, signal())).rejects.toMatchObject({
-        outcome: "unknown",
-        code: "io_error",
-        message: expect.stringContaining("HEAD is unreadable"),
-        result: { committed: true },
-      });
 
-      expect(await cli("log", "main", "-1", "--format=%s")).toBe("written\n");
-      expect(await cli("show", "main:file")).toBe("committed content\n");
-    } finally {
-      await cli("symbolic-ref", "HEAD", "refs/heads/main");
-    }
+    await expect(commit(repo, "written", token, signal())).rejects.toMatchObject({
+      outcome: "unknown",
+      code: "io_error",
+      message: expect.stringContaining("commit ID"),
+      result: { committed: true },
+    });
+
+    expect(await cli("log", "main", "-1", "--format=%s")).toBe("written\n");
+    expect(await cli("show", "main:file")).toBe("committed content\n");
+  },
+);
+
+// Windows: the direct POSIX Git wrapper and PATH fixture are not ported.
+test.skipIf(process.platform === "win32")(
+  "the commit review binds exactly the staged files Git listed",
+  async () => {
+    const { root, repo, cli, write } = await setup();
+
+    await cli("commit", "--allow-empty", "-m", "base");
+    await write("first", "initially staged");
+    await write("second", "reviewed");
+    await cli("add", "first");
+    const bin = join(root, ".git/bin");
+
+    await mkdir(bin);
+
+    await writeFile(
+      join(bin, "git"),
+      `#!/bin/sh
+set -e
+case " $* " in
+  *" status "*)
+    "$REAL_GIT" reset -q HEAD first
+    "$REAL_GIT" add second
+    ;;
+esac
+exec "$REAL_GIT" "$@"
+`,
+    );
+
+    await chmod(join(bin, "git"), 0o755);
+    vi.stubEnv("REAL_GIT", (await exec("/bin/sh", ["-c", "command -v git"])).stdout.trim());
+    const originalPath = process.env.PATH;
+
+    vi.stubEnv("PATH", bin + ":" + originalPath);
+    const reviewed = await status(repo, 0, undefined, signal());
+
+    vi.stubEnv("PATH", originalPath);
+
+    expect(reviewed.entries.filter((entry) => entry.indexStatus === "A")).toMatchObject([
+      { path: "second" },
+    ]);
+
+    await cli("reset", "-q", "HEAD", "second");
+    await cli("add", "first");
+
+    await expect(
+      commit(repo, "reviewed second", reviewed.indexToken!, signal()),
+    ).rejects.toMatchObject({
+      code: "conflict",
+    });
+
+    expect(await cli("log", "-1", "--format=%s")).toBe("base\n");
+    expect(await cli("diff", "--cached", "--name-only")).toBe("first\n");
   },
 );
 
@@ -1717,4 +1791,79 @@ test("unstage and discard restore a nested literal name without touching sibling
   expect(await readFile(join(root, path), "utf8")).toBe("base\n");
   expect(await cli("show", ":" + sibling)).toBe("unselected change\n");
   expect(await readFile(join(root, sibling), "utf8")).toBe("unselected change\n");
+});
+
+test("a commit checks both parts of HEAD and ignores later unstaged edits", async (): Promise<void> => {
+  const { repo, cli, write, stage } = await setup();
+
+  await cli("commit", "--allow-empty", "-m", "base");
+  await write("rates", "Standard shipping\n");
+  await stage(["rates"]);
+  const original: GitStatus = await status(repo, 0, undefined, signal());
+
+  assert.isDefined(original.indexToken);
+  await cli("switch", "-c", "shipping");
+  const switched: GitStatus = await status(repo, 0, undefined, signal());
+
+  assert.isDefined(switched.indexToken);
+  expect(switched.head.oid).toBe(original.head.oid);
+
+  await expect(commit(repo, "wrong branch", original.indexToken, signal())).rejects.toMatchObject({
+    code: "conflict",
+    details: { reason: "commit_changed" },
+  });
+
+  await cli("commit", "--allow-empty", "--only", "-m", "advance shipping");
+  const advanced: GitStatus = await status(repo, 0, undefined, signal());
+
+  assert.isDefined(advanced.indexToken);
+  expect(advanced.head.symbolicRef).toBe(switched.head.symbolicRef);
+
+  await expect(commit(repo, "wrong parent", switched.indexToken, signal())).rejects.toMatchObject({
+    code: "conflict",
+    details: { reason: "commit_changed" },
+  });
+
+  await write("rates", "Express shipping\n");
+  await commit(repo, "add standard rate", advanced.indexToken, signal());
+  expect((await cli("rev-parse", "HEAD^")).trim()).toBe(advanced.head.oid);
+  expect(await cli("show", "HEAD:rates")).toBe("Standard shipping\n");
+});
+
+test("commit rejects a same-name index replacement and reports changes made by a hook", async () => {
+  const { root, repo, cli, write, stage } = await setup();
+
+  await write("price", "50\n");
+  await stage(["price"]);
+  const initial = await status(repo, 0, undefined, signal());
+
+  await write("price", "75\n");
+  await cli("add", "price");
+
+  await expect(commit(repo, "stale", initial.indexToken!, signal())).rejects.toMatchObject({
+    code: "conflict",
+  });
+
+  expect((await headIdentity(root, signal())).oid).toBeNull();
+
+  const reviewed = await status(repo, 0, undefined, signal());
+
+  await write(
+    ".git/hooks/pre-commit",
+    `#!/bin/sh
+echo 100 > price
+echo updated > policy
+git add price policy
+`,
+  );
+
+  await chmod(join(root, ".git/hooks/pre-commit"), 0o755);
+  const saved = await commit(repo, "update prices", reviewed.indexToken!, signal());
+
+  expect(saved.commitOid).toBe((await cli("rev-parse", "HEAD")).trim());
+  expect(saved.unexpectedChanges?.patch).toContain("-75\n+100");
+  expect(saved.unexpectedChanges?.patch).toContain("+updated");
+  expect(saved.unexpectedChanges?.truncated).toBe(false);
+  expect(await cli("show", "HEAD:price")).toBe("100\n");
+  expect(await cli("show", "HEAD:policy")).toBe("updated\n");
 });

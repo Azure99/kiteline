@@ -13,7 +13,10 @@ export interface ChangeSelection {
   signature: string;
 }
 
-export function indexChanges(entries: (GitEntry & { path: string })[], side: GitChangeSide) {
+export function indexChanges(
+  entries: (GitEntry & { path: string })[],
+  side: GitChangeSide,
+): Record<string, string> {
   const changes = new Map<string, string>();
 
   for (const entry of entries) {

@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type { RpcResult } from "@kiteline/shared/protocol";
 import { useTranslation } from "react-i18next";
 import { X } from "lucide-react";
 import { IconButton } from "../components/icon-button";
@@ -6,12 +7,15 @@ import { Button } from "../components/ui/button";
 import { ApiError } from "../lib/api";
 import { type GitActions, type GitTarget, useGitActivity } from "./actions";
 
-function gitErrorDetails(error: unknown) {
-  return error instanceof ApiError
-    ? (error.details as
-        | { reason?: string; blockedPaths?: string[]; invalidPaths?: string[]; truncated?: boolean }
-        | undefined)
-    : undefined;
+interface GitErrorDetails {
+  reason?: string;
+  blockedPaths?: string[];
+  invalidPaths?: string[];
+  truncated?: boolean;
+}
+
+function gitErrorDetails(error: unknown): GitErrorDetails | undefined {
+  return error instanceof ApiError ? (error.details as GitErrorDetails | undefined) : undefined;
 }
 
 export function GitPathDetails({
@@ -41,6 +45,42 @@ export function GitPathDetails({
   );
 }
 
+type KnownWriteResult = Partial<
+  RpcResult<"git.fetch"> & RpcResult<"git.stage"> & Pick<RpcResult<"git.commit">, "commitOid">
+>;
+
+function knownWriteResult(error: unknown): KnownWriteResult {
+  const result = error instanceof ApiError ? error.result : undefined;
+
+  if (!result || typeof result !== "object") {
+    return {};
+  }
+
+  const known: KnownWriteResult = {};
+
+  if ("commitOid" in result && typeof result.commitOid === "string") {
+    known.commitOid = result.commitOid;
+  }
+
+  if ("changedPaths" in result && Array.isArray(result.changedPaths)) {
+    known.changedPaths = result.changedPaths.filter(
+      (path): path is string => typeof path === "string",
+    );
+  }
+
+  if ("stdout" in result && typeof result.stdout === "string") {
+    known.stdout = result.stdout;
+  }
+
+  if ("stderr" in result && typeof result.stderr === "string") {
+    known.stderr = result.stderr;
+  }
+
+  known.truncated = "truncated" in result && result.truncated === true;
+
+  return known;
+}
+
 export function GitFeedback({
   actions,
   target,
@@ -57,15 +97,13 @@ export function GitFeedback({
   const { request, completion } = useGitActivity(actions, target);
   const error = request?.cancelError ?? completion?.error;
 
-  const result = (error instanceof ApiError ? error.result : completion?.result) as
-    | {
-        changedPaths?: string[];
-        stdout?: string;
-        stderr?: string;
-        truncated?: boolean;
-        commitOid?: string;
-      }
-    | undefined;
+  const success = completion?.result;
+  const known = knownWriteResult(error);
+  const output = success && "stdout" in success ? success : known;
+  const changedPaths =
+    success && "changedPaths" in success ? success.changedPaths : known.changedPaths;
+  const commit = success && "commitOid" in success ? success : undefined;
+  const commitOid = commit?.commitOid ?? known.commitOid;
 
   const actionNames = {
     "git.stage": t(($) => $.git.stage),
@@ -97,15 +135,14 @@ export function GitFeedback({
   const method = request?.method ?? completion?.method;
   const outcome = completion?.outcome;
 
-  const operationFailed =
-    outcome === "failed" && (method === "git.continue" || method === "git.abort");
-
   let operationHint: string | undefined;
 
-  if (operationFailed && error instanceof ApiError && error.code === "conflict") {
-    const details = gitErrorDetails(error);
+  if (outcome === "failed" && error instanceof ApiError && error.code === "conflict") {
+    const details: GitErrorDetails | undefined = gitErrorDetails(error);
 
-    if (details?.reason === "operation_changed") {
+    if (details?.reason === "commit_changed") {
+      operationHint = t(($) => $.git.commitRefused);
+    } else if (details?.reason === "operation_changed") {
       operationHint = t(($) => $.git.operationChanged);
     } else if (method === "git.abort" && details?.blockedPaths !== undefined) {
       operationHint = t(($) => $.git.abortRebaseBlocked);
@@ -120,15 +157,11 @@ export function GitFeedback({
   };
 
   const parts = [
-    ...new Set([result?.stdout, result?.stderr].filter((part): part is string => !!part)),
+    ...new Set([output.stdout, output.stderr].filter((part): part is string => !!part)),
   ];
 
   // Git process errors copy stderr.trim() into message; display the original stderr once.
-  if (
-    error?.message &&
-    !parts.includes(error.message) &&
-    error.message !== result?.stderr?.trim()
-  ) {
+  if (error?.message && !parts.includes(error.message) && error.message !== output.stderr?.trim()) {
     parts.unshift(error.message);
   }
 
@@ -200,15 +233,24 @@ export function GitFeedback({
           </button>
         )}
       />
-      {result?.commitOid && (
-        <p className="mt-1 font-mono" title={result.commitOid}>
-          {t(($) => $.git.commitResult)}: {result.commitOid.slice(0, 8)}
+      {commitOid && (
+        <p className="mt-1 break-all font-mono">
+          {t(($) => $.git.commitResult)}: {commitOid}
         </p>
+      )}
+      {commit?.unexpectedChanges && (
+        <div className="mt-2 space-y-1">
+          <p role="alert" className="text-warning">
+            {t(($) => $.git.committedChanges)}
+          </p>
+          <pre className="break-words whitespace-pre-wrap">{commit.unexpectedChanges.patch}</pre>
+          {commit.unexpectedChanges.truncated && <p>{t(($) => $.git.truncatedChanges)}</p>}
+        </div>
       )}
       {diagnostic && !operationHint && (
         <pre className="mt-1 break-words whitespace-pre-wrap">{diagnostic}</pre>
       )}
-      {result?.truncated && <p>{t(($) => $.git.outputTruncated)}</p>}
+      {output.truncated && <p>{t(($) => $.git.outputTruncated)}</p>}
       {error instanceof ApiError && error.details !== undefined && (
         <details className="mt-1">
           <summary className="cursor-pointer py-1">{t(($) => $.common.details)}</summary>
@@ -226,10 +268,10 @@ export function GitFeedback({
           </pre>
         </details>
       )}
-      {!!result?.changedPaths?.length && (
+      {!!changedPaths?.length && (
         <div className="mt-1">
           <p>{t(($) => $.git.changedPaths)}</p>
-          {result.changedPaths.map((path) => (
+          {changedPaths.map((path) => (
             <button
               key={path}
               className="block min-h-9 max-w-full text-left break-all text-primary"

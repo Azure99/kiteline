@@ -1752,7 +1752,10 @@ test("linked worktrees share the write gate and queued commits validate the curr
     (value) => commitPhases.push(value.phase),
   );
 
-  const rejected = expect(pending).rejects.toMatchObject({ code: "conflict" });
+  const rejected = expect(pending).rejects.toMatchObject({
+    code: "conflict",
+    details: { reason: "commit_changed" },
+  });
 
   try {
     await expect.poll(() => commitPhases).toEqual(["queued"]);
