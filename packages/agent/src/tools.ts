@@ -66,7 +66,7 @@ export async function windowsExecutable(file: string, env = process.env) {
 export async function toolCommand(
   file: string,
   args: string[],
-  options: { env?: NodeJS.ProcessEnv; signal?: AbortSignal; timeout?: number } = {},
+  options: { cwd?: string; env?: NodeJS.ProcessEnv; signal?: AbortSignal; timeout?: number } = {},
 ) {
   const { env = process.env, timeout = 3000 } = options;
 
@@ -74,6 +74,7 @@ export async function toolCommand(
     return (
       await promisify(execFile)(file, args, {
         env,
+        cwd: options.cwd,
         signal: options.signal,
         timeout,
         encoding: "utf8",
@@ -90,7 +91,11 @@ export async function toolCommand(
   const executable = await windowsExecutable(file, env);
 
   signal.throwIfAborted();
-  const child = await spawnJob(executable, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+  const child = await spawnJob(executable, args, {
+    cwd: options.cwd,
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
   let failure: unknown;
   const stop = () => child.terminate();
 

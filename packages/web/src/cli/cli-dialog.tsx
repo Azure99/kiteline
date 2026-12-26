@@ -1,10 +1,11 @@
-import { useEffect, useState, type ReactElement } from "react";
+import { useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
-import type { Device, Session, Workspace } from "@kiteline/shared/protocol";
+import type { Device, SessionRow, Workspace } from "@kiteline/shared/protocol";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../components/ui/dialog";
 import { CliSetupDialog } from "./cli-setup-dialog";
 import { RemoteAttach, type CliSessionAvailability } from "./remote-attach";
 import type { CliTarget } from "./commands";
+import type { DeviceSessions } from "../devices/workspace-status";
 import { useDeviceDisplayStates } from "../devices/use-device-connection-status";
 import { ApiError, rpc } from "../lib/api";
 import { useRead } from "../lib/use-read";
@@ -12,14 +13,16 @@ import { useRead } from "../lib/use-read";
 export interface CliAttachTarget {
   deviceId: string;
   workspace: Workspace;
-  session: Session;
+  session: SessionRow;
 }
 export function CliDialog({
   devices,
+  deviceSessions,
   target,
   onClose,
 }: {
   devices: Device[];
+  deviceSessions?: DeviceSessions;
   target?: CliAttachTarget;
   onClose(): void;
 }): ReactElement {
@@ -29,6 +32,11 @@ export function CliDialog({
   const [availability, setAvailability] = useState<CliSessionAvailability>();
   const displayState = useDeviceDisplayStates();
   const device = devices.find((entry) => entry.id === target?.deviceId);
+
+  const current = deviceSessions?.sessions.find(
+    (session) =>
+      session.id === target?.session.id && session.workspaceId === target.session.workspaceId,
+  );
 
   const observation = useRead<CliSessionAvailability | undefined>({
     enabled:
@@ -42,6 +50,10 @@ export function CliDialog({
       target?.session.workspaceId,
       target?.session.id,
       device?.lastSeenAt,
+      current?.state,
+      current?.webStatus,
+      // An unavailable recorder can be followed by a confirmed end with cleanup still pending.
+      current?.webStatus === "unavailable" ? current.revision : undefined,
     ],
     read: async ({ signal }) => {
       if (!target) {
@@ -71,28 +83,6 @@ export function CliDialog({
       setAvailability(value);
     },
   });
-
-  useEffect(() => {
-    if (!target || step !== "attach") {
-      return;
-    }
-
-    const changed = (event: WindowEventMap["kiteline:event"]): void => {
-      const message = event.detail;
-
-      if (
-        message.type === "sessions.changed" &&
-        message.deviceId === target.deviceId &&
-        message.workspaceId === target.session.workspaceId
-      ) {
-        observation.handle.queueRefresh();
-      }
-    };
-
-    window.addEventListener("kiteline:event", changed);
-
-    return () => window.removeEventListener("kiteline:event", changed);
-  }, [target, step, observation.handle]);
 
   const attach = () => setStep("attach");
 

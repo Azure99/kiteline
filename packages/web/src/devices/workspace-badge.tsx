@@ -1,13 +1,13 @@
 import { useDeviceDisplayStates } from "./use-device-connection-status";
 import { Popover } from "@base-ui/react/popover";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import type { Device, ProgramStatusRecord } from "@kiteline/shared/protocol";
 import { ErrorNotice } from "../components/error-notice";
 import { apiError, rpc } from "../lib/api";
 import type { ReadOptions, ReadSnapshot } from "../lib/read-controller";
-import { useRead, type ReadRegistration } from "../lib/use-read";
+import { useRead } from "../lib/use-read";
 import {
   badgeBuckets,
   badgeCounts,
@@ -17,7 +17,6 @@ import {
 import { entryState, statusEntries, type StatusEntry } from "./workspace-status-entries";
 import { Button } from "../components/ui/button";
 import { noticeTime, type ReportActions, type ReceivedReport } from "../terminal/reports";
-import { SessionListErrorSlot, type SessionListErrorPresentation } from "./session-list-error";
 
 type Translate = ReturnType<typeof useTranslation>["t"];
 
@@ -26,15 +25,11 @@ export function WorkspaceBadge({
   reportActions,
   status,
   onOpen,
-  deviceId,
-  sessionListErrors,
 }: {
   name: string;
   reportActions: ReportActions;
   status: WorkspaceStatus;
   onOpen(terminal: TerminalStatus): void;
-  deviceId: string;
-  sessionListErrors: SessionListErrorPresentation;
 }): ReactElement | null {
   const { t } = useTranslation();
   const displayState = useDeviceDisplayStates();
@@ -119,18 +114,10 @@ export function WorkspaceBadge({
       <Popover.Portal>
         <Popover.Positioner side="right" align="start" sideOffset={6} className="z-50">
           <Popover.Popup className="status-popup">
-            {open && (
-              <SessionListErrorSlot
-                deviceId={deviceId}
-                location="badge"
-                presentation={sessionListErrors}
-                className="flex items-start gap-2 px-2 pb-1 text-xs text-destructive empty:hidden"
-              />
-            )}
             {selected ? (
               <TerminalDetail
                 key={selected.sessionId}
-                terminal={{ ...detail!.terminal, current: selected.current, read: selected.read }}
+                terminal={{ ...detail!.terminal, current: selected.current }}
                 replaced={detail!.terminal.report?.noticeId !== selected.report?.noticeId}
                 onHandle={reportActions.handle}
                 initialReading={detail!.reading}
@@ -370,11 +357,7 @@ function useRecords(
   const { current } = terminal;
 
   const revision = followSummary
-    ? JSON.stringify([
-        terminal.summary?.states,
-        terminal.summary?.records,
-        terminal.report?.noticeId,
-      ])
+    ? JSON.stringify([terminal.summary, terminal.report?.noticeId, terminal.revision])
     : "";
 
   const [reading, setReading] = useState<{ revision: string; value?: RecordsReading }>(() => ({
@@ -383,19 +366,6 @@ function useRecords(
   }));
 
   const [entry] = useState(() => new ProgramRecordsEntry(current ? initialReading : undefined));
-  const { workspaceId, sessionId, read: source } = terminal;
-
-  const registration = useMemo<ReadRegistration | undefined>(() => {
-    if (!source) {
-      return;
-    }
-
-    return {
-      register: (options) => source.register(workspaceId, sessionId, options),
-      update: (handle, options) => source.update(handle, workspaceId, sessionId, options),
-      dispose: (handle) => source.forget(handle),
-    };
-  }, [source, workspaceId, sessionId]);
 
   const records = useRead(
     entry.readOptions({
@@ -406,7 +376,6 @@ function useRecords(
         setReading({ revision, value });
       },
     }),
-    registration,
   );
 
   // Hide a previous summary's body in the render that schedules its replacement read.

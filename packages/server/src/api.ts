@@ -7,6 +7,8 @@ import {
   string,
   isRpcMethod,
   rpcTraits,
+  sessionRosterMethods,
+  type Reply,
 } from "@kiteline/shared/protocol";
 import type { ServerConfig } from "./config.js";
 import type { Connections } from "./connections.js";
@@ -119,6 +121,16 @@ export function createApiHandler(config: ServerConfig, store: Store, connections
       };
     }
 
+    function sendReply(login: Login, deviceId: string, method: string, reply: Reply): void {
+      if (login.kind === "owner" && sessionRosterMethods.some((name) => name === method)) {
+        json(response, 200, { ...reply, roster: connections.roster(deviceId) });
+
+        return;
+      }
+
+      json(response, 200, reply);
+    }
+
     if (path === "/api/logout" && method === "POST") {
       return {
         identity: "login",
@@ -140,7 +152,12 @@ export function createApiHandler(config: ServerConfig, store: Store, connections
         identity: "login",
         version: "recovery",
         body: "none",
-        handle: ({ login }) => json(response, 200, { devices: connections.devices(login) }),
+        handle: ({ login }) =>
+          json(response, 200, {
+            devices: connections.devices(login, {
+              sessions: login.kind === "owner" && url.searchParams.get("sessions") === "1",
+            }),
+          }),
       };
     }
 
@@ -446,7 +463,7 @@ export function createApiHandler(config: ServerConfig, store: Store, connections
             const reply = await pending;
 
             response.off("close", cancel);
-            json(response, 200, reply);
+            sendReply(login, deviceId, method, reply);
           },
         };
       }
@@ -476,7 +493,7 @@ export function createApiHandler(config: ServerConfig, store: Store, connections
               throw new AppError("unauthenticated", "Login session ended");
             }
 
-            json(response, 200, reply ?? unknownResult(id));
+            sendReply(login, deviceId, method, reply ?? unknownResult(id));
           },
         };
       }

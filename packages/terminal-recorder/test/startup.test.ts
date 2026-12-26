@@ -1,10 +1,10 @@
 import { onTestFinished, afterEach, expect, test, vi } from "vitest";
 import { writeFile } from "node:fs/promises";
-import { spawn } from "node:child_process";
+import * as subprocess from "node:child_process";
+import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import * as terminal from "@kiteline/shared/terminal/node";
 import {
-  msysPath,
   sessionFiles,
   terminalPreset,
   tmux,
@@ -20,20 +20,17 @@ import {
   prepareTerminal,
 } from "./support/terminal.js";
 
-const config = vi.hoisted(() => {
-  const options: { extra: string; binary?: string } = { extra: "" };
+const config: { extra: string } = vi.hoisted(() => ({ extra: "" }));
 
-  return options;
-});
+vi.mock("node:child_process", async (original) => ({
+  ...(await original<typeof import("node:child_process")>()),
+}));
 
 vi.mock("@kiteline/shared/terminal/node", async (original) => {
   const actual = await original<typeof import("@kiteline/shared/terminal/node")>();
 
   return {
     ...actual,
-    get tmuxBinary() {
-      return config.binary ?? actual.tmuxBinary;
-    },
     terminalPreset: (...args: Parameters<typeof actual.terminalPreset>) =>
       actual.terminalPreset(...args) + config.extra,
   };
@@ -41,18 +38,38 @@ vi.mock("@kiteline/shared/terminal/node", async (original) => {
 
 afterEach(() => {
   config.extra = "";
-  config.binary = undefined;
-  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
 });
 
 const invalidConfiguration = "set -g definitely-invalid-option on\n";
 
 // A new-session hook emits its own reply block, obscuring the startup check failure.
-function useClientWithoutFlowControl(): void {
-  const binary = process.platform === "win32" ? msysPath(tmuxBinary) : tmuxBinary;
+function withoutFlowControl(args: readonly string[]): string[] {
+  const flag: number = args.indexOf("flow-control");
 
-  vi.stubEnv("KITELINE_TEST_TMUX_BINARY", binary);
-  config.binary = fileURLToPath(new URL("./support/tmux-without-flow-control.sh", import.meta.url));
+  expect(args[flag - 1]).toBe("-f");
+
+  return args.toSpliced(flag - 1, 2);
+}
+
+function useClientWithoutFlowControl(): void {
+  if (process.platform === "win32") {
+    const launch: typeof terminal.spawnWindowsControl = terminal.spawnWindowsControl;
+
+    vi.spyOn(terminal, "spawnWindowsControl").mockImplementationOnce(
+      (socket: string, args: string[], cwd?: string): ReturnType<typeof launch> =>
+        launch(socket, withoutFlowControl(args), cwd),
+    );
+
+    return;
+  }
+
+  const spawn: typeof subprocess.spawn = subprocess.spawn;
+
+  vi.spyOn(subprocess, "spawn").mockImplementationOnce(
+    (command: string, args: readonly string[], options: SpawnOptions): ChildProcess =>
+      spawn(command, withoutFlowControl(args), options),
+  );
 }
 
 function controlFor(options: TerminalSource): Control {
@@ -91,7 +108,7 @@ async function fixture(): Promise<{
   }
 
   const controls: Control[] = [];
-  let foregroundServer: ReturnType<typeof spawn> | undefined;
+  let foregroundServer: ReturnType<typeof subprocess.spawn> | undefined;
   let serverClosed: Promise<void> | undefined;
 
   return {
@@ -106,7 +123,7 @@ async function fixture(): Promise<{
     async startForegroundServer(): Promise<void> {
       await writeFile(sessionFiles(directory).config, terminalPreset(options));
 
-      foregroundServer = spawn(
+      foregroundServer = subprocess.spawn(
         tmuxBinary,
         ["-D", "-S", socket, "-f", sessionFiles(directory).config, "-u"],
         { env: tmuxEnvironment(), stdio: "ignore" },

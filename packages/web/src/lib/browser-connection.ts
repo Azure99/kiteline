@@ -1,7 +1,16 @@
 import { parseWatchTarget, type BrowserWatchTarget } from "@kiteline/shared/protocol";
-import type { BrowserControlMessage, BrowserEvent, Device } from "@kiteline/shared/protocol";
+import type {
+  BrowserControlMessage,
+  BrowserEvent,
+  Device,
+  RpcArguments,
+  RpcResult,
+  SessionRoster,
+  SessionRosterMethod,
+} from "@kiteline/shared/protocol";
 import { versionedPath } from "@kiteline/shared/protocol/client";
-import { api } from "./api";
+import { api, apiError, rpcReply } from "./api";
+import { newId } from "./id";
 import { emit } from "./events";
 import { webCompatible } from "./release";
 
@@ -27,6 +36,7 @@ interface BrowserConnectionOptions {
 export interface BrowserConnectionSnapshot {
   status: "pending" | "connected" | "disconnected";
   devices?: Device[];
+  rosters?: Record<string, SessionRoster & { valid: boolean }>;
   // First connection keeps 0; each later disconnect and successful reconnect advances it.
   connectionGeneration?: number;
 }
@@ -57,7 +67,7 @@ export class BrowserConnection {
   private opened = false;
   private running = false;
   private socket?: ConnectionSocket;
-  private abort?: AbortController;
+  private deviceListRequest?: AbortController;
   private deadline?: ReturnType<typeof setTimeout>;
   private waiting?: ReturnType<typeof setTimeout>;
   private reconnect?: ReturnType<typeof setTimeout>;
@@ -169,19 +179,117 @@ export class BrowserConnection {
     }
   }
 
+  private receiveDevices(entries: Device[]): void {
+    const rosters: BrowserConnectionSnapshot["rosters"] = {};
+    const devices: Device[] = [];
+
+    for (const { roster, ...device } of entries) {
+      devices.push(device);
+      const { id } = device;
+      const previous = this.state.rosters?.[id];
+
+      if (!roster) {
+        if (previous) {
+          rosters[id] = { ...previous, valid: false };
+        }
+
+        continue;
+      }
+
+      if (previous?.epoch === roster.epoch && previous.revision > roster.revision) {
+        rosters[id] = previous;
+        continue;
+      }
+
+      rosters[id] = {
+        ...roster,
+        sessions: roster.sessions ?? previous?.sessions,
+        valid: roster.sessions !== undefined,
+      };
+    }
+
+    this.publish({ ...this.state, devices, rosters });
+  }
+
+  private applySessionChange(event: Extract<BrowserEvent, { type: "sessions.changed" }>): void {
+    const { deviceId, sessionId, workspaceId, info, revision } = event;
+    const current = this.state.rosters?.[deviceId];
+
+    if (!current?.valid || !current.sessions || revision <= current.revision) {
+      return;
+    }
+
+    const sessions = [...current.sessions];
+    const index = sessions.findIndex((session) => session.id === sessionId);
+
+    if (info) {
+      const row = { ...info, id: sessionId, workspaceId, revision };
+
+      if (index < 0) {
+        sessions.push(row);
+      } else {
+        sessions[index] = row;
+      }
+    } else if (index >= 0) {
+      sessions.splice(index, 1);
+    }
+
+    this.acceptRoster(deviceId, { ...current, revision, sessions });
+  }
+
+  private acceptRoster(deviceId: string, value: SessionRoster): void {
+    this.publish({
+      ...this.state,
+      rosters: { ...this.state.rosters, [deviceId]: { ...value, valid: true } },
+    });
+  }
+
+  async sessionRpc<A extends RpcArguments<SessionRosterMethod>>(
+    deviceId: string,
+    ...args: A
+  ): Promise<RpcResult<A[0]>> {
+    const attempt = this.attempt;
+    const epochAtRequest = this.state.rosters?.[deviceId]?.epoch;
+    const reply = await rpcReply(deviceId, newId(), args);
+    const current = this.state.rosters?.[deviceId];
+    const roster = reply.roster;
+
+    // Either the receipt or the event stream can be the first to reach a new server.
+    if (attempt === this.attempt && current && roster?.sessions) {
+      if (current.epoch === roster.epoch) {
+        if (
+          roster.revision > current.revision ||
+          (!current.valid && roster.revision === current.revision)
+        ) {
+          this.acceptRoster(deviceId, roster);
+        }
+      } else if (current.epoch === epochAtRequest) {
+        this.retry();
+        this.acceptRoster(deviceId, roster);
+      }
+    }
+
+    if (reply.outcome !== "succeeded") {
+      throw apiError(reply.error, reply.outcome, reply.result);
+    }
+
+    return reply.result;
+  }
+
   private async connect(): Promise<void> {
     const attempt = ++this.attempt;
 
-    this.abort = new AbortController();
+    this.deviceListRequest = new AbortController();
     this.deadline = setTimeout(() => this.retry(), establishmentTimeoutMs);
     try {
-      const result = await this.options.devices(this.abort.signal);
+      const result = await this.options.devices(this.deviceListRequest.signal);
 
       if (!this.running || attempt !== this.attempt) {
         return;
       }
 
-      this.publish({ ...this.state, devices: result.devices });
+      this.receiveDevices(result.devices);
+      this.deviceListRequest = undefined;
       clearTimeout(this.deadline);
       if (!this.options.compatible()) {
         this.retry();
@@ -230,7 +338,9 @@ export class BrowserConnection {
         const message: BrowserEvent = JSON.parse(String(event.data));
 
         if (message.type === "devices.changed") {
-          this.publish({ ...this.state, devices: message.devices });
+          this.receiveDevices(message.devices);
+        } else if (message.type === "sessions.changed") {
+          this.applySessionChange(message);
         }
 
         this.options.message(message);
@@ -261,7 +371,8 @@ export class BrowserConnection {
 
   private clearAttempt(): void {
     this.attempt++;
-    this.abort?.abort();
+    this.deviceListRequest?.abort();
+    this.deviceListRequest = undefined;
     clearTimeout(this.deadline);
     clearTimeout(this.waiting);
     this.waiting = undefined;
@@ -277,6 +388,12 @@ export class BrowserConnection {
     this.publish({
       ...this.state,
       status: "disconnected",
+      rosters: Object.fromEntries(
+        Object.entries(this.state.rosters ?? {}).map(([id, current]) => [
+          id,
+          { ...current, valid: false },
+        ]),
+      ),
       connectionGeneration:
         this.state.status === "connected"
           ? (this.state.connectionGeneration ?? 0) + 1
@@ -287,12 +404,25 @@ export class BrowserConnection {
       terminal.disconnected();
     }
 
+    this.scheduleReconnect();
+  }
+
+  private scheduleReconnect(): void {
     clearTimeout(this.reconnect);
-    this.reconnect = setTimeout(() => void this.connect(), reconnectDelayMs);
+    if (this.options.compatible()) {
+      this.reconnect = setTimeout(() => void this.connect(), reconnectDelayMs);
+    }
   }
 
   versionChanged(): void {
-    if (this.running && !this.options.compatible()) {
+    // The recovery request may have reported the new version in its headers. Keep its body.
+    if (!this.running || this.deviceListRequest) {
+      return;
+    }
+
+    if (!this.socket) {
+      this.scheduleReconnect();
+    } else if (!this.options.compatible()) {
       this.retry();
     }
   }
@@ -316,7 +446,7 @@ export class BrowserConnection {
 }
 
 export const browserConnection = new BrowserConnection({
-  devices: (signal) => api<{ devices: Device[] }>("/api/devices", { signal }),
+  devices: (signal) => api<{ devices: Device[] }>("/api/devices?sessions=1", { signal }),
   socket: () => {
     const url = new URL(versionedPath("/api/events"), location.origin);
 

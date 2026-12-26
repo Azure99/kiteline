@@ -1,18 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import type { Device, ProgramStatusSummary, Session } from "@kiteline/shared/protocol";
-import {
-  unconfirmedTerminalCreation,
-  type UnconfirmedTerminalCreation,
-} from "@kiteline/shared/protocol/client";
-import { ApiError, rpc } from "../lib/api";
-import {
-  readController,
-  type ReadController,
-  type ReadHandle,
-  type ReadOptions,
-  type ReadSnapshot,
-} from "../lib/read-controller";
-import { browserConnection, type BrowserConnection } from "../lib/browser-connection";
+import type { Device, ProgramStatusSummary, SessionRoster } from "@kiteline/shared/protocol";
+import type { BrowserConnectionSnapshot } from "../lib/browser-connection";
 import type { ReceivedReport } from "../terminal/reports";
 
 export interface TerminalStatus {
@@ -23,20 +10,7 @@ export interface TerminalStatus {
   summary?: ProgramStatusSummary;
   current: boolean;
   report?: ReceivedReport;
-  read?: SessionReadPrerequisite;
-}
-
-export interface SessionReadPrerequisite {
-  handle: ReadHandle;
-  current(workspaceId: string, sessionId: string): boolean;
-  register<T>(workspaceId: string, sessionId: string, options: ReadOptions<T>): ReadHandle;
-  update<T>(
-    handle: ReadHandle,
-    workspaceId: string,
-    sessionId: string,
-    options: ReadOptions<T>,
-  ): void;
-  forget(handle: ReadHandle): void;
+  revision?: number;
 }
 
 export interface WorkspaceStatus {
@@ -47,394 +21,30 @@ export interface WorkspaceStatus {
 }
 
 export interface DeviceSessions {
-  sessions: Session[];
+  sessions: NonNullable<SessionRoster["sessions"]>;
   loaded: boolean;
   valid: boolean;
   usableAsCurrent: boolean;
-  snapshot?: ReadSnapshot;
-  error?: unknown;
-  read?: DeviceSessionState;
 }
 
-export interface SessionCreation {
-  session?: Session;
-  error?: unknown;
-}
+export function deviceSessions(
+  connection: BrowserConnectionSnapshot,
+): Record<string, DeviceSessions> {
+  const result: Record<string, DeviceSessions> = {};
 
-const sessionRefreshIntervalMs = 15_000;
+  for (const { id, status } of connection.devices ?? []) {
+    const roster = connection.rosters?.[id];
+    const valid = roster?.valid ?? false;
 
-interface SessionDependency {
-  workspaceId: string;
-  sessionId: string;
-  updateEnabled(current: boolean): void;
-}
-
-export class DeviceSessionState implements SessionReadPrerequisite {
-  readonly handle: ReadHandle;
-  sessions: Session[] = [];
-  loaded: boolean = false;
-  private listeners = new Set<() => void>();
-  private visibleObservers = new Set<object>();
-  private refreshTimer?: ReturnType<typeof setInterval>;
-  private dependencies = new Map<ReadHandle, SessionDependency>();
-  private stopSubscription?: () => void;
-  private stopConnectionSubscription?: () => void;
-
-  constructor(
-    readonly deviceId: string,
-    private controller: ReadController = readController,
-    private connection: BrowserConnection = browserConnection,
-  ) {
-    this.handle = controller.register(this.options({ enabled: false }));
-    this.subscribeSource();
-    this.updateConnection();
-  }
-
-  private subscribeSource(): void {
-    this.stopSubscription ??= this.handle.subscribe(() => {
-      this.synchronizeDependencies();
-      this.publish();
-    });
-
-    this.stopConnectionSubscription ??= this.connection.subscribe(this.updateConnection);
-  }
-
-  private updateConnection = (): void => {
-    const connection = this.connection.snapshot();
-    const device = connection.devices?.find((entry) => entry.id === this.deviceId);
-    const enabled = device?.status === "online";
-
-    if (connection.status === "connected" && this.handle.enabled === enabled) {
-      // The opened event starts reads after every prerequisite has been invalidated.
-      this.handle.prepareConnectionUpdate(this.options({ enabled }));
-    } else {
-      this.updateEnabled({ enabled });
-    }
-
-    this.publish();
-  };
-
-  view(): DeviceSessions {
-    const snapshot = this.handle.snapshot();
-    const connection = this.connection.snapshot();
-    const device = connection.devices?.find((entry) => entry.id === this.deviceId);
-
-    return {
-      sessions: this.sessions,
-      loaded: this.loaded,
-      valid: snapshot.valid,
-      usableAsCurrent:
-        snapshot.valid && connection.status === "connected" && device?.status === "online",
-      snapshot,
-      error: snapshot.error,
-      read: this,
+    result[id] = {
+      sessions: roster?.sessions ?? [],
+      loaded: roster?.sessions !== undefined,
+      valid,
+      usableAsCurrent: valid && status === "online" && connection.status === "connected",
     };
   }
 
-  private options({ enabled }: { enabled: boolean }): ReadOptions<{ sessions: Session[] }> {
-    return {
-      enabled,
-      dependencies: [this.deviceId, this.connection.snapshot().connectionGeneration ?? 0],
-      resource: this,
-      read: ({ signal }) => rpc(this.deviceId, "sessions.list", {}, signal),
-      receive: ({ sessions }) => {
-        this.sessions = sessions;
-        this.loaded = true;
-        this.synchronizeDependencies();
-        this.publish();
-      },
-    };
-  }
-
-  subscribe(listener: () => void): () => void {
-    this.listeners.add(listener);
-
-    return () => this.listeners.delete(listener);
-  }
-
-  private publish(): void {
-    for (const listener of this.listeners) {
-      listener();
-    }
-  }
-
-  private mergeSession(session: Session): void {
-    const exists = this.sessions.some((item) => item.id === session.id);
-
-    this.sessions = exists
-      ? this.sessions.map((item) => (item.id === session.id ? session : item))
-      : [...this.sessions, session];
-
-    this.synchronizeDependencies();
-    this.publish();
-  }
-
-  private removeSession(sessionId: string): void {
-    this.sessions = this.sessions.filter((session) => session.id !== sessionId);
-    this.synchronizeDependencies();
-    this.publish();
-  }
-
-  async createSession(workspaceId: string, shortcutId?: string): Promise<SessionCreation> {
-    const finish = this.handle.beginWrite();
-    const result: SessionCreation = {};
-
-    try {
-      result.session = await rpc(this.deviceId, "sessions.create", { workspaceId, shortcutId });
-    } catch (error) {
-      result.error = error;
-      const creation: UnconfirmedTerminalCreation | undefined = unconfirmedTerminalCreation(error);
-
-      if (error instanceof ApiError && creation) {
-        try {
-          const confirmation = await rpc(this.deviceId, "sessions.list", { workspaceId });
-
-          result.session = confirmation.sessions.find(
-            (session: Session): boolean => session.id === creation.sessionId,
-          );
-        } catch (confirmationError) {
-          const reason =
-            confirmationError instanceof Error
-              ? confirmationError.message
-              : String(confirmationError);
-
-          result.error = new ApiError(
-            error.code,
-            `${error.message}; session confirmation failed: ${reason}`,
-            error.outcome,
-            error.details,
-            error.result,
-          );
-        }
-      }
-    } finally {
-      const session = result.session;
-
-      if (session) {
-        finish.commit(() => this.mergeSession(session));
-      }
-
-      void finish();
-    }
-
-    return result;
-  }
-
-  async changeSession(
-    workspaceId: string,
-    change:
-      | { kind: "rename"; sessionId: string; name: string }
-      | { kind: "end"; sessionId: string },
-  ): Promise<void> {
-    const finish = this.handle.beginWrite();
-
-    try {
-      if (change.kind === "rename") {
-        const session = await rpc(this.deviceId, "sessions.rename", {
-          workspaceId,
-          sessionId: change.sessionId,
-          name: change.name,
-        });
-
-        finish.commit(() => this.mergeSession(session));
-      } else {
-        await rpc(this.deviceId, "sessions.end", { workspaceId, sessionId: change.sessionId });
-        finish.commit(() => this.removeSession(change.sessionId));
-      }
-    } finally {
-      void finish();
-    }
-  }
-
-  observeVisible(): () => void {
-    const observer = {};
-
-    this.visibleObservers.add(observer);
-    this.refreshTimer ??= setInterval(this.handle.queueRefresh, sessionRefreshIntervalMs);
-
-    return () => {
-      this.visibleObservers.delete(observer);
-      if (this.visibleObservers.size > 0) {
-        return;
-      }
-
-      clearInterval(this.refreshTimer);
-      this.refreshTimer = undefined;
-    };
-  }
-
-  updateEnabled({ enabled }: { enabled: boolean }): void {
-    this.subscribeSource();
-    this.handle.update(this.options({ enabled }));
-  }
-
-  current(workspaceId: string, sessionId: string): boolean {
-    if (!this.handle.snapshot().valid) {
-      return false;
-    }
-
-    return this.sessions.some(
-      (session) =>
-        session.workspaceId === workspaceId &&
-        session.id === sessionId &&
-        session.webStatus === "available",
-    );
-  }
-
-  private synchronizeDependencies(): void {
-    for (const dependency of this.dependencies.values()) {
-      dependency.updateEnabled(this.current(dependency.workspaceId, dependency.sessionId));
-    }
-  }
-
-  private rememberDependency<T>(
-    handle: ReadHandle,
-    workspaceId: string,
-    sessionId: string,
-    options: ReadOptions<T>,
-  ): void {
-    this.dependencies.set(handle, {
-      workspaceId,
-      sessionId,
-      updateEnabled: (current) =>
-        handle.update({ ...options, enabled: options.enabled && current }),
-    });
-  }
-
-  register<T>(workspaceId: string, sessionId: string, options: ReadOptions<T>): ReadHandle {
-    const handle = this.controller.register({ ...options, enabled: false });
-
-    if (options.enabled) {
-      this.update(handle, workspaceId, sessionId, options);
-    }
-
-    return handle;
-  }
-
-  update<T>(
-    handle: ReadHandle,
-    workspaceId: string,
-    sessionId: string,
-    options: ReadOptions<T>,
-  ): void {
-    this.rememberDependency(handle, workspaceId, sessionId, options);
-    handle.update({ ...options, enabled: options.enabled && this.current(workspaceId, sessionId) });
-  }
-
-  forget(handle: ReadHandle): void {
-    this.dependencies.delete(handle);
-    handle.detach();
-  }
-
-  dispose(): void {
-    this.stopSubscription?.();
-    this.stopSubscription = undefined;
-    this.stopConnectionSubscription?.();
-    this.stopConnectionSubscription = undefined;
-    this.handle.detach();
-    clearInterval(this.refreshTimer);
-    this.refreshTimer = undefined;
-    this.visibleObservers.clear();
-    this.listeners.clear();
-    for (const handle of this.dependencies.keys()) {
-      handle.detach();
-    }
-  }
-}
-
-interface DeviceSessionReader {
-  state: DeviceSessionState;
-  unsubscribe(): void;
-}
-
-/** Reads session summaries without expanding workspace file or Git watches. */
-export function useDeviceSessions(devices: Device[]): Record<string, DeviceSessions> {
-  const deviceIds = devices
-    .map((device) => device.id)
-    .sort()
-    .join(",");
-
-  const readers = useRef(new Map<string, DeviceSessionReader>());
-  const [lists, setLists] = useState<Record<string, DeviceSessionState>>({});
-
-  useEffect(() => {
-    const active = readers.current;
-
-    return () => {
-      for (const reader of active.values()) {
-        reader.unsubscribe();
-        reader.state.dispose();
-      }
-
-      active.clear();
-    };
-  }, []);
-
-  useEffect(() => {
-    const active = readers.current;
-    const ids = new Set(deviceIds ? deviceIds.split(",") : []);
-
-    for (const [id, reader] of active) {
-      if (ids.has(id)) {
-        continue;
-      }
-
-      reader.unsubscribe();
-      reader.state.dispose();
-      active.delete(id);
-    }
-
-    for (const deviceId of ids) {
-      let reader = active.get(deviceId);
-
-      if (!reader) {
-        const state = new DeviceSessionState(deviceId);
-
-        reader = {
-          state,
-          unsubscribe: state.subscribe(() => {
-            setLists((previous) => ({ ...previous, [deviceId]: state }));
-          }),
-        };
-
-        active.set(deviceId, reader);
-      }
-    }
-
-    setLists((previous) =>
-      Object.fromEntries(Object.entries(previous).filter(([id]) => ids.has(id))),
-    );
-
-    const changed = (event: WindowEventMap["kiteline:event"]) => {
-      const message = event.detail;
-
-      if (message.type === "sessions.changed") {
-        active.get(message.deviceId)?.state.handle.queueRefresh();
-      }
-    };
-
-    window.addEventListener("kiteline:event", changed);
-
-    return () => window.removeEventListener("kiteline:event", changed);
-  }, [deviceIds]);
-
-  const ids = new Set([...Object.keys(lists), ...readers.current.keys()]);
-
-  return Object.fromEntries(
-    [...ids].map((id): [string, DeviceSessions] => {
-      const reader = readers.current.get(id)?.state;
-
-      return [
-        id,
-        reader?.view() ?? {
-          sessions: [],
-          loaded: false,
-          valid: false,
-          usableAsCurrent: false,
-        },
-      ];
-    }),
-  );
+  return result;
 }
 
 /** Badge buckets in display order; terminals in a list follow the same order. */
@@ -514,7 +124,7 @@ export function nextReminder(
 
 export function workspaceStatuses(
   devices: Device[],
-  lists: Record<string, Pick<DeviceSessions, "sessions" | "usableAsCurrent" | "read">>,
+  lists: Record<string, Pick<DeviceSessions, "sessions" | "usableAsCurrent">>,
   reports: ReceivedReport[],
 ): Map<string, WorkspaceStatus> {
   const result = new Map<string, WorkspaceStatus>();
@@ -550,7 +160,7 @@ export function workspaceStatuses(
           summary: session.programStatus,
           current: !stale && session.webStatus === "available",
           report,
-          read: list?.read,
+          revision: session.revision,
         });
       }
 

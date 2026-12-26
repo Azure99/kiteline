@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useState, type ReactNode, type ReactElement } from "react";
 import { Check, ChevronDown, Plus, RefreshCw, SquareTerminal } from "lucide-react";
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
-import type { Session, Shortcut } from "@kiteline/shared/protocol";
+import type { SessionRow, Shortcut } from "@kiteline/shared/protocol";
 import { Button } from "../components/ui/button";
 import { IconButton } from "../components/icon-button";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../components/ui/menu";
@@ -30,7 +30,7 @@ export function SessionPicker({
   onShowGroup,
 }: {
   variant: SessionPickerVariant;
-  sessions: Session[];
+  sessions: SessionRow[];
   selected?: string;
   groups: TerminalGroup[];
   retained: string[];

@@ -157,11 +157,14 @@ for (const name of ["C#Sharp", "literal#(printf changed)", "end;", "space ' \" $
   );
 }
 
-// These shortcut fixtures execute POSIX printf/exec through a symlink to /bin/bash.
+// These shortcut fixtures run through a symlink to /bin/bash.
 test.skipIf(process.platform === "win32").each([
   { command: "printf %s \\;", result: ";" },
   { command: "printf OK;", result: "OK" },
-])("shortcut data keeps its trailing semicolon: $command", async ({ command, result }) => {
+  // Bash reports 128 + SIGPIPE for the writer. It cannot trap a signal ignored at startup.
+  { command: 'yes ready | head -n 1; printf %s "${PIPESTATUS[0]}"', result: "ready\n141" },
+  { command: "trap 'printf handled' XFSZ; kill -XFSZ $$", result: "handled" },
+])("Bash shortcut syntax and signals: $command", async ({ command, result }) => {
   const root = await terminalDirectory();
   const workspacePath = join(root, "C#Sharp;");
   const shell = join(root, "shell;");

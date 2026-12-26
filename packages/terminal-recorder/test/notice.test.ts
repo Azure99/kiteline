@@ -65,6 +65,7 @@ test("OSC 777 notifications preserve titles and semicolons", () => {
 
 test("tmux receives fragmented reports without any display attachment", async () => {
   const reports: TerminalNotice[] = [];
+
   const model = await startObservation({
     cols: 80,
     rows: 24,

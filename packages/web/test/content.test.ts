@@ -337,11 +337,13 @@ test.each([
   const read = await wire.transfer(1);
 
   read.response.resolve(new Response("next"));
+
   expect(await checking).toMatchObject({
     kind: "read",
     disk: { raw: "next" },
     unconfirmedSave: true,
   });
+
   expect(draft.unknownSave).toEqual(target);
   expect(draft.baseText).toBe("base");
   expect(draft.revision).toBe("base");

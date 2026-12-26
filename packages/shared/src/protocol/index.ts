@@ -19,7 +19,7 @@ export const appVersion = release.version;
 export const terminalProfile = "xterm-c2-unicode11";
 export const defaultTerminalHistoryLines = 5_000;
 export const attachmentDirectoryName: string = ".kiteline-attachments";
-export { rpcTraits, isRpcMethod } from "./rpc.js";
+export { rpcTraits, isRpcMethod, sessionRosterMethods } from "./rpc.js";
 export * from "./tasks.js";
 export * from "./terminal-observation.js";
 export {
@@ -31,6 +31,7 @@ export * from "./program-status.js";
 export * from "./git-status.js";
 export type {
   RpcMethod,
+  SessionRosterMethod,
   RpcParams,
   RpcResult,
   RpcReply,
@@ -65,10 +66,27 @@ export interface Session {
   createdAt: string;
   historyLines: number;
   state: "starting" | "running";
-  webStatus: "available" | "recovering" | "unavailable";
+  webStatus: "available" | "unavailable";
   webReason?: string;
   programStatus?: import("./program-status.js").ProgramStatusSummary;
 }
+export type SessionInfo = Pick<Session, "name" | "state" | "webStatus" | "programStatus">;
+
+export type SessionRow = SessionInfo & Pick<Session, "id" | "workspaceId">;
+
+export interface SessionChange {
+  type: "sessions.changed";
+  workspaceId: string;
+  sessionId: string;
+  info: SessionInfo | null;
+}
+
+export interface SessionRoster {
+  epoch: string;
+  revision: number;
+  sessions?: (SessionRow & { revision: number })[];
+}
+
 export interface TerminalMeta {
   terminalInputBytes: number;
 }
@@ -102,6 +120,7 @@ export interface Device {
   status: "online" | "offline";
   lastSeenAt: string | null;
   snapshot?: Metadata;
+  roster?: SessionRoster;
   editorBytes?: number;
   environment?: AgentEnvironment;
   release?: { agentVersion: string | null; serverVersion: string; observedAt: string };
@@ -337,9 +356,7 @@ export function parseWatchTarget(value: unknown): WatchTarget {
   return { workspaceId, repoId, path: optionalString(target.path) };
 }
 
-export type WorkspaceEvent =
-  | { type: "workspace.changed"; workspaceId: string }
-  | { type: "sessions.changed"; workspaceId: string };
+export type WorkspaceEvent = { type: "workspace.changed"; workspaceId: string };
 
 export interface TerminalNotice {
   title: string;
@@ -351,6 +368,7 @@ export function retainsNotice(notice: TerminalNotice) {
 }
 
 export type AgentEvent =
+  | SessionChange
   | WorkspaceEvent
   | ({ type: "request.progress"; id: string } & FileProgress)
   | {
@@ -384,6 +402,7 @@ export type ChannelKind = keyof ChannelParams;
 export type FileWritePurpose = ChannelParams["file.write"]["purpose"];
 export type AgentControlMessage =
   | AgentEvent
+  | { type: "sessions.ready" }
   | { type: "hello"; snapshot: Metadata; editorBytes: number; environment: AgentEnvironment }
   | { type: "metadata.snapshot"; snapshot: Metadata }
   | ({ type: "tasks.snapshot" } & TaskSnapshot)
@@ -412,7 +431,8 @@ export type BrowserEvent =
   | { type: "pong" }
   | { type: "devices.changed"; devices: Device[] }
   | { type: "tasks.changed"; deviceId: string }
-  | (Exclude<AgentEvent, { type: "terminal.notice" }> & { deviceId: string })
+  | (SessionChange & { deviceId: string; revision: number })
+  | (Exclude<AgentEvent, SessionChange | { type: "terminal.notice" }> & { deviceId: string })
   | (Extract<AgentEvent, { type: "terminal.notice" }> & {
       deviceId: string;
       noticeId: string;

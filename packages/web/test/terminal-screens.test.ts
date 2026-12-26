@@ -15,7 +15,7 @@ import { BrowserConnection } from "../src/lib/browser-connection";
 import { deferred, FakeSocket } from "./connection-transport";
 import { ApiError } from "../src/lib/api";
 import { CreatedSessionChecks, type CheckedSessionCreation } from "../src/terminal/use-sessions";
-import type { SessionCreation } from "../src/devices/workspace-status";
+import type { SessionCreation } from "../src/terminal/use-sessions";
 import { serveRpc, succeed, type RpcRequest } from "./support/rpc-http";
 
 type DisplayOptions = ConstructorParameters<typeof TerminalDisplay>[0];

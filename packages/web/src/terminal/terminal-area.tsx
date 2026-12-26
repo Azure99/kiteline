@@ -1,10 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { DeviceOfflineNotice } from "../devices/agent-release-notice";
-import {
-  SessionListError,
-  SessionListErrorSlot,
-  type SessionListErrorPresentation,
-} from "../devices/session-list-error";
+import { SessionListError } from "../devices/session-list-error";
 import {
   useCallback,
   useEffect,
@@ -82,7 +78,6 @@ export function TerminalArea({
   onSelectTerminal,
   uploadDialogOpen,
   deviceSessions,
-  sessionListErrors,
 }: {
   memory: WorkspaceRecord;
   device: Device;
@@ -98,10 +93,9 @@ export function TerminalArea({
   onSelectTerminal(): void;
   uploadDialogOpen: boolean;
   deviceSessions?: DeviceSessions;
-  sessionListErrors?: SessionListErrorPresentation;
 }): ReactNode {
   const { t } = useTranslation();
-  const remote = useSessions(deviceSessions, workspace.id, { visible });
+  const remote = useSessions(deviceSessions, { deviceId: device.id, workspaceId: workspace.id });
 
   const mobile = useMobile();
   const route = useRoute();
@@ -199,7 +193,7 @@ export function TerminalArea({
     }
   }
 
-  const enabled = device.status === "online" && remote.available && !remote.busy;
+  const enabled = device.status === "online" && !remote.busy;
 
   function name(id: string): string {
     return find(id)?.name ?? memory.terminalScreens.get(id)?.name ?? t(($) => $.terminal.ended);
@@ -649,7 +643,7 @@ export function TerminalArea({
         onShowGroup={
           mobile ? undefined : (id, shown) => applyUserLayout(showGroup(layout, id, shown))
         }
-        refreshDisabled={device.status !== "online"}
+        refreshDisabled={device.status !== "online" || remote.refreshing}
         onRefresh={() => void remote.refresh()}
         onSelect={(id) => choose(id, { menu })}
         onSelectionComplete={() =>
@@ -685,12 +679,18 @@ export function TerminalArea({
 
   const sessionNotice = (
     <>
-      <SessionListErrorSlot
-        deviceId={device.id}
-        location="terminal"
-        presentation={sessionListErrors}
-        className="workbench-notice flex shrink-0 items-start gap-2 bg-danger-soft px-3 py-2 text-sm text-destructive empty:hidden"
-      />
+      {remote.refreshError !== undefined && (
+        <div
+          role="alert"
+          className="workbench-notice flex shrink-0 items-start gap-2 bg-danger-soft px-3 py-2 text-sm text-destructive"
+        >
+          <SessionListError
+            describeList
+            error={remote.refreshError}
+            onDismiss={remote.dismissRefreshError}
+          />
+        </div>
+      )}
       {remote.operationError !== undefined && !action && (
         <div
           className={cn(

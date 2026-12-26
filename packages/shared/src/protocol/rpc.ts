@@ -22,6 +22,7 @@ import type {
   RepoDiscovery,
   SearchResult,
   Session,
+  SessionRoster,
   Shortcut,
   Workspace,
 } from "./index.js";
@@ -209,6 +210,15 @@ interface RpcMethods extends GitWriteMethods {
 
 export type RpcMethod = keyof RpcMethods;
 
+export const sessionRosterMethods = [
+  "sessions.list",
+  "sessions.create",
+  "sessions.rename",
+  "sessions.end",
+] as const satisfies readonly RpcMethod[];
+
+export type SessionRosterMethod = (typeof sessionRosterMethods)[number];
+
 interface RpcTraits {
   responseLoss: "read-error" | "unknown";
   deadline: "rpcTimeout" | "searchTimeout" | "gitWriteTimeout" | "none";
@@ -309,7 +319,7 @@ export type RpcResult<M extends RpcMethod> = RpcMethods[M]["result"];
 export type RpcReply<M extends RpcMethod> = Reply<
   RpcMethods[M]["result"],
   RpcMethods[M]["errorResult"]
->;
+> & { roster?: SessionRoster };
 
 export type RpcArguments<M extends RpcMethod = RpcMethod> = {
   [K in M]: [method: K, params: RpcParams<K>, signal?: AbortSignal];

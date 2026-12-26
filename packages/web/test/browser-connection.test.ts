@@ -125,9 +125,11 @@ test("an explicit event close only reconnects events, retains devices, and ignor
   const f = fixture(vi.fn(async () => ({ devices })));
   const socket = await opened(f);
 
+  const loaded = f.connection.snapshot().devices;
+
   socket.closed();
   expect(f.connection.snapshot()).toMatchObject({ status: "disconnected", devices });
-  expect(f.connection.snapshot().devices).toBe(devices);
+  expect(f.connection.snapshot().devices).toBe(loaded);
   expect(devices[0]!.status).toBe("online");
   expect(f.terminal.disconnect).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(reconnectDelayMs);
@@ -161,17 +163,46 @@ test("both event establishment steps time out and late HTTP results cannot repla
   expect(f.terminal.disconnect).not.toHaveBeenCalled();
 });
 
-test("initial loading stays pending until a failed attempt, including an incompatible version", async () => {
+test("an incompatible version keeps the initial recovery list without polling it", async () => {
   const result = deferred<{ devices: Device[] }>();
   const f = fixture(vi.fn(() => result.promise));
 
   expect(f.connection.snapshot()).toEqual({ status: "pending", connectionGeneration: 0 });
   f.options.compatible.mockReturnValue(false);
+  f.connection.versionChanged();
   result.resolve({ devices: [] });
   await Promise.resolve();
   expect(f.connection.snapshot()).toMatchObject({ status: "disconnected", devices: [] });
+  await vi.advanceTimersByTimeAsync(establishmentTimeoutMs);
+  expect(f.options.devices).toHaveBeenCalledOnce();
   expect(f.sockets).toHaveLength(0);
 });
+
+test.each(["connected", "reconnecting"])(
+  "a version mismatch while %s pauses retries until a compatible response arrives",
+  async (state) => {
+    const browser = fixture();
+    const socket = await opened(browser);
+
+    if (state === "reconnecting") {
+      socket.closed();
+    }
+
+    browser.options.compatible.mockReturnValue(false);
+    browser.connection.versionChanged();
+    expect(socket.close).toHaveBeenCalledOnce();
+    expect(browser.connection.snapshot().status).toBe("disconnected");
+    await vi.advanceTimersByTimeAsync(establishmentTimeoutMs);
+    expect(browser.options.devices).toHaveBeenCalledOnce();
+
+    browser.options.compatible.mockReturnValue(true);
+    browser.connection.versionChanged();
+    await vi.advanceTimersByTimeAsync(reconnectDelayMs);
+    expect(browser.sockets).toHaveLength(2);
+    browser.sockets.at(-1)!.open();
+    expect(browser.connection.snapshot().status).toBe("connected");
+  },
+);
 
 test("dispose forgets devices from the previous login", async () => {
   const f = fixture();

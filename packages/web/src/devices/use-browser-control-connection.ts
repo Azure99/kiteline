@@ -1,3 +1,4 @@
+import { deviceSessions } from "./workspace-status";
 import type { Device } from "@kiteline/shared/protocol";
 import { useEffect } from "react";
 import { useServerVersion } from "../lib/release";
@@ -5,12 +6,14 @@ import { useBrowserConnection } from "./use-device-connection-status";
 import { browserConnection, type BrowserConnectionSnapshot } from "../lib/browser-connection";
 
 export function useBrowserControlConnection(authenticated: boolean): {
+  sessions: ReturnType<typeof deviceSessions>;
   devices: Device[];
   loaded: boolean;
   status: BrowserConnectionSnapshot["status"];
 } {
   const serverVersion = useServerVersion();
-  const { devices, status } = useBrowserConnection();
+  const connection = useBrowserConnection();
+  const { devices, status } = connection;
 
   useEffect(() => {
     if (!authenticated) {
@@ -37,6 +40,7 @@ export function useBrowserControlConnection(authenticated: boolean): {
   }, [serverVersion]);
 
   return {
+    sessions: deviceSessions(connection),
     devices: devices ?? [],
     loaded: devices !== undefined,
     status,

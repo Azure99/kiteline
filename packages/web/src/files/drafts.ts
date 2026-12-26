@@ -509,6 +509,7 @@ export class DraftStore {
         workspaceId: draft.workspaceId,
         path,
       };
+
       const replacesSource = path === draft.path && target.kind === "overwrite";
 
       draft.operation = { kind: "saving", request, target: pending };

@@ -91,7 +91,7 @@ Linux 和 macOS 的命令入口是 `/usr/local/bin/kiteline-agent`；用 `sudo` 
 - `terminal end --workspace W --session S` 不经确认直接结束指定会话及其中的程序。两个入口的 send/end 均要求显式 `--session`。返回 `partial` 和 `ended: true` 表示程序已经退出，tmux 清理失败。
 - `guide` 打印与二进制同版本的英文 agent 工作流指南，远程 CLI 也可使用。
 
-agent 已确认程序未启动时，创建返回 `failed`（退出 1），不附核查命令。
+如果创建期间工作目录被移走或替换，启动包装会拒绝执行。agent 已确认程序未启动时，创建返回 `failed`（退出 1），不附核查命令。
 
 创建结果未确认（`unknown`，退出 3）时，即使启动检查失败（`unsupported`），程序也可能已经执行。重试前先用 `terminal list` 查看会话列表。如果返回了会话 ID，即使列表里已经没有该会话，也请执行第二条命令，按 ID 查询保留的结束结果。创建时用了 `--wait`，第二条命令就用 `terminal wait` 等待程序退出，沿用原来的 `--timeout-ms`、`--tail` 和 `--attrs` 选项。否则用 `terminal snapshot` 取快照。查不到会话或结束结果也不能证明命令从未执行。
 
@@ -364,15 +364,16 @@ Linux 和 macOS 上，新建的数据目录权限为 `0700`，已有目录保留
 
 ### 运行目录
 
-| 文件                           | 内容                                              |
-| ------------------------------ | ------------------------------------------------- |
-| `agent.sock`                   | 本机命令连接 agent 的 socket（Linux、macOS）      |
-| `agent.sock.lock`              | 同一运行目录只允许一个 agent 的锁（Linux、macOS） |
-| `agent.lock`                   | 同一运行目录只允许一个 agent 的锁（Windows）      |
-| `SESSION_ID/tmux.sock`         | 该终端会话的 tmux socket                          |
-| `SESSION_ID/tmux.conf.pending` | 交给 recorder 前的 tmux 配置（Linux、macOS）      |
-| `SESSION_ID/tmux.conf`         | 该终端会话的 tmux 配置                            |
-| `SESSION_ID/pane.json`         | 该终端会话的启动参数和环境变量（Windows）         |
+| 文件                                         | 内容                                                                   |
+| -------------------------------------------- | ---------------------------------------------------------------------- |
+| `agent.sock`                                 | 本机命令连接 agent 的 socket（Linux、macOS）                           |
+| `agent.sock.lock`                            | 同一运行目录只允许一个 agent 的锁（Linux、macOS）                      |
+| `agent.lock`                                 | 同一运行目录只允许一个 agent 的锁（Windows）                           |
+| `SESSION_ID/tmux.sock`                       | 该终端会话的 tmux socket                                               |
+| `SESSION_ID/tmux.conf.pending`               | 交给 recorder 前的 tmux 配置（Linux、macOS）                           |
+| `SESSION_ID/tmux.conf`                       | 该终端会话的 tmux 配置                                                 |
+| `SESSION_ID/pane.allowed` 或 `pane.rejected` | 启动前工作目录核验的结果                                               |
+| `SESSION_ID/pane.json`                       | 工作目录及标识、Shell 和完整启动参数（含命令），Windows 还保存环境变量 |
 
 agent 在释放会话登记后删除对应的 `SESSION_ID/` 目录。
 
@@ -433,7 +434,9 @@ agent 正在运行时，`kiteline-agent doctor` 会显示 server 连接状态和
 agent 被强制结束或崩溃时（Windows 上包括直接关闭前台 agent 的 PowerShell 窗口），不会清理它的终端会话：
 
 - Linux 和 macOS：会话中的程序继续运行，新启动的 agent 不接管它们。使用示例 systemd 单元或以 agent 为主进程的容器（如[在容器中运行](devices-advanced.md#在容器中运行)中的示例）时，它们随 agent 一起结束；前台运行或使用 launchd 时会留下来。
-- Windows：会话中的程序随 agent 一起结束，但会话目录留在运行目录中。其中的 `pane.json` 保存了 agent 的完整环境变量，可能含有令牌等敏感信息。
+- Windows：会话中的程序随 agent 一起结束，但会话目录留在运行目录中。
+
+所有系统上，遗留会话目录中的 `pane.json` 都可能含有启动命令。Windows 还会保存 agent 的环境变量。两者都可能包含令牌等敏感内容，分享诊断资料前请检查这些文件。
 
 以运行 agent 的项目用户操作，先核对实际使用的[数据和运行目录](#agent-环境变量)。清理前按[后台运行](devices.md#后台运行)中的相应运行方式停止 agent 及对应服务，并确认该 agent 进程已经退出。本机命令的 `offline` 只说明连接不可用，不能作为进程退出的证明。
 

@@ -6,7 +6,6 @@ import type { Device } from "@kiteline/shared/protocol";
 import { IconButton } from "../components/icon-button";
 import { Input } from "../components/ui/input";
 import { WorkspaceBadge } from "./workspace-badge";
-import type { SessionListErrorPresentation } from "./session-list-error";
 import type { TerminalStatus, WorkspaceStatus } from "./workspace-status";
 import { devicePath, workspaceDestination, type WorkspaceTool } from "../lib/navigation";
 import { isDirty, useDrafts, type DraftStore } from "../files/drafts";
@@ -26,7 +25,6 @@ export function DeviceNavigation({
   reportActions,
   actions,
   onBind,
-  sessionListErrors,
 }: {
   devices: Device[];
   deviceId?: string;
@@ -38,7 +36,6 @@ export function DeviceNavigation({
   reportActions: ReportActions;
   actions: DeviceActions;
   onBind: () => void;
-  sessionListErrors: SessionListErrorPresentation;
 }): ReactElement {
   const { t } = useTranslation();
   const displayState = useDeviceDisplayStates();
@@ -236,8 +233,6 @@ export function DeviceNavigation({
                           status={status}
                           onOpen={onOpenTerminal}
                           reportActions={reportActions}
-                          deviceId={d.id}
-                          sessionListErrors={sessionListErrors}
                         />
                       )
                     }

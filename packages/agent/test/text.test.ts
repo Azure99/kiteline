@@ -654,6 +654,7 @@ test("saving stops for an external edit made while the draft is closed for publi
   const opened = await readWorkspaceFile(root, path, "text", config.limits, signal);
 
   await opened.finish();
+
   const write = await files.prepare(
     id,
     path,

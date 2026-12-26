@@ -2,7 +2,15 @@ import { agentLimits } from "../limits.js";
 import { recorderStartupCheckFailed } from "@kiteline/shared/protocol/ipc";
 import { randomBytes } from "node:crypto";
 import { access, rm } from "node:fs/promises";
-import { constants, lstatSync, mkdirSync, type Stats } from "node:fs";
+import {
+  constants,
+  closeSync,
+  openSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  type Stats,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -55,6 +63,7 @@ const tmuxClientExitGraceMs: number = 250;
 interface Managed {
   session: Session;
   socket: string;
+  workspace?: number;
   creation?: Promise<Session>;
   paneStartup: PaneStartup;
   createRequest?: Creation;
@@ -166,7 +175,7 @@ interface CreateSession {
 }
 
 interface SessionEvents {
-  changed(workspaceId: string): void;
+  changed(session: Session | SessionTarget): void;
   frame(message: RecorderMessage): void;
   recorderExited(reason: string): void;
   notice(message: Extract<AgentEvent, { type: "terminal.notice" }>): void;
@@ -593,10 +602,27 @@ export class Sessions {
       throw new AppError("cancelled", "Agent is stopping");
     }
 
-    await access(this.config.shell, constants.X_OK);
-    const { item, terminal } = await this.registerCreation(options, signal);
+    // Pin before the first asynchronous check. An unlinked directory's number
+    // can be reused as soon as its last handle closes.
+    const flags =
+      process.platform === "win32"
+        ? constants.O_RDONLY
+        : constants.O_RDONLY | constants.O_DIRECTORY;
+    const workspace = openSync(this.metadata.workspace(options.workspaceId).path, flags);
+    let registered;
 
-    this.events.changed(item.session.workspaceId);
+    try {
+      await access(this.config.shell, constants.X_OK);
+      registered = await this.registerCreation(options, signal);
+    } catch (error) {
+      closeSync(workspace);
+      throw error;
+    }
+
+    const { item, terminal } = registered;
+
+    item.workspace = workspace;
+
     const operation = this.track(this.startCreation(item, terminal));
 
     item.creation = operation;
@@ -732,13 +758,12 @@ export class Sessions {
   }
 
   private async startCreation(item: Managed, options: CreateTerminal): Promise<Session> {
-    const { workspaceId } = item.session;
-
     try {
+      this.events.changed(item.session);
       if (process.platform === "win32") {
-        item.server = await startTerminalServer(options, limits.interactionTimeout);
+        item.server = await startTerminalServer(options, limits.interactionTimeout, item.workspace);
       } else {
-        await writePendingTerminalConfig(options);
+        await writePendingTerminalConfig(options, item.workspace);
       }
 
       if (this.closing) {
@@ -783,12 +808,31 @@ export class Sessions {
         return { ...item.session, state: "running" };
       }
 
-      item.session.state = "running";
-      this.events.changed(workspaceId);
+      this.markRunning(item);
+      this.events.changed(item.session);
 
       return { ...item.session };
     } catch (error) {
-      return this.settleCreationFailure(item, error);
+      return await this.settleCreationFailure(item, error);
+    }
+  }
+
+  private launchConfirmed(item: Managed): boolean {
+    return (
+      item.session.state === "running" ||
+      existsSync(sessionFiles(dirname(item.socket)).launchAllowed)
+    );
+  }
+
+  private markRunning(item: Managed) {
+    this.releaseWorkspace(item);
+    item.session.state = "running";
+  }
+
+  private releaseWorkspace(item: Managed) {
+    if (item.workspace !== undefined) {
+      closeSync(item.workspace);
+      item.workspace = undefined;
     }
   }
 
@@ -852,6 +896,16 @@ export class Sessions {
     const failure: KitelineError = asError(error);
     const evidence: RemovalEvidence = {};
 
+    if (existsSync(sessionFiles(dirname(item.socket)).launchRejected)) {
+      advancePaneStartup(item, { kind: "rejected" });
+      await this.cleanupOrThrow(item, { reason: "startup-failed" });
+      throw new OperationError(
+        "conflict",
+        "Terminal workspace directory changed before launch",
+        "failed",
+      );
+    }
+
     if (item.paneStartup.kind !== "rejected" && !item.cleanup) {
       evidence.pane = await this.refreshPaneFacts(item).catch((cause: unknown): undefined => {
         failure.message += `; terminal inspection failed: ${asError(cause).message}`;
@@ -871,12 +925,16 @@ export class Sessions {
       item.program.status === "awaiting-end"
     ) {
       if (evidence.pane?.kind === "pane" && evidence.pane.alive) {
-        item.session.state = "running";
+        if (!this.launchConfirmed(item)) {
+          throw OperationError.from(failure, "unknown", { sessionId: id });
+        }
+
+        this.markRunning(item);
         if (item.session.webReason === undefined) {
           this.recordingFailed(item, failure.message);
         } else {
           // The fault was already published while the session was still starting.
-          this.events.changed(item.session.workspaceId);
+          this.events.changed(item.session);
         }
 
         return { ...item.session };
@@ -896,7 +954,7 @@ export class Sessions {
     const item: Managed = this.get(target);
 
     item.session.name = name;
-    this.events.changed(item.session.workspaceId);
+    this.events.changed(item.session);
 
     return item.session;
   }
@@ -922,9 +980,9 @@ export class Sessions {
       return { ended: true };
     } finally {
       item.ending = false;
-      // After awaiting recovery, only a deferred success can still need publication.
-      if (item.session.webStatus === "recovering") {
-        this.finishRecovery(item);
+      // A concurrent reconnect may have completed while end held the input barrier.
+      if (item.program.status === "awaiting-end" && item.session.webStatus === "available") {
+        this.events.changed(item.session);
       }
     }
   }
@@ -950,11 +1008,6 @@ export class Sessions {
   }
 
   private beginRecovery(item: Managed, observed?: TerminalFacts): void {
-    item.session.webStatus = "recovering";
-    delete item.session.webReason;
-    item.recordingInterrupted.abort();
-    this.events.changed(item.session.workspaceId);
-
     item.recovery = this.track(
       this.reconnectRecorder(item, observed)
         .catch((error: unknown): void => {
@@ -1005,14 +1058,10 @@ export class Sessions {
 
     // The previous recorder can finish exiting while its replacement starts.
     delete item.session.webReason;
-    if (item.ending) {
-      item.session.webStatus = "recovering";
-
-      return;
-    }
-
     item.session.webStatus = "available";
-    this.events.changed(item.session.workspaceId);
+    if (!item.ending) {
+      this.events.changed(item.session);
+    }
   }
 
   async redraw(target: SessionTarget) {
@@ -1039,7 +1088,7 @@ export class Sessions {
     item.session.webStatus = "unavailable";
     item.session.webReason = reason;
     item.recordingInterrupted.abort();
-    this.events.changed(item.session.workspaceId);
+    this.events.changed(item.session);
   }
 
   private message(message: RecorderMessage): void {
@@ -1061,7 +1110,7 @@ export class Sessions {
         });
       } else if (JSON.stringify(item.session.programStatus) !== JSON.stringify(message.summary)) {
         item.session.programStatus = message.summary;
-        this.events.changed(item.session.workspaceId);
+        this.events.changed(item.session);
       }
 
       return;
@@ -1181,10 +1230,20 @@ export class Sessions {
           continue;
         }
 
-        if (item.paneStartup.kind !== "rejected") {
-          item.session.state = "running";
-          this.beginRecovery(item, facts);
+        if (item.paneStartup.kind === "rejected") {
+          continue;
         }
+
+        if (item.session.state === "starting") {
+          if (!this.launchConfirmed(item)) {
+            continue;
+          }
+
+          this.markRunning(item);
+          this.events.changed(item.session);
+        }
+
+        this.beginRecovery(item, facts);
       }
     } finally {
       this.checking = false;
@@ -1266,7 +1325,12 @@ export class Sessions {
 
       // endSession drains any prior result first. If no recorder saw this
       // natural exit, read the retained pane before destroying its server.
-      if (pane?.kind === "pane" && !pane.alive && item.program.status === "awaiting-end") {
+      if (
+        pane?.kind === "pane" &&
+        !pane.alive &&
+        item.program.status === "awaiting-end" &&
+        this.launchConfirmed(item)
+      ) {
         try {
           await this.openRecording(item, pane);
         } catch (error) {
@@ -1294,7 +1358,7 @@ export class Sessions {
         const stopping: TerminalTermination = stopProgram();
         const stopped: TerminationEvidence = await stopping.confirmed;
 
-        if (item.program.status === "awaiting-end") {
+        if (item.program.status === "awaiting-end" && this.launchConfirmed(item)) {
           this.settleEnd(item, {
             reason: "ended",
             exitCode: stopped.exitCode,
@@ -1319,6 +1383,7 @@ export class Sessions {
       return { kind: "retained", error: new AppError(failure.code, message, failure.details) };
     }
 
+    this.releaseWorkspace(item);
     this.records.delete(item.session.id);
 
     if (item.program.status === "ended") {
@@ -1336,7 +1401,7 @@ export class Sessions {
       }
     }
 
-    this.events.changed(item.session.workspaceId);
+    this.events.changed({ workspaceId: item.session.workspaceId, sessionId: item.session.id });
     const removal: Promise<void> = rm(dirname(item.socket), { recursive: true, force: true });
 
     this.directoryRemovals.add(removal);

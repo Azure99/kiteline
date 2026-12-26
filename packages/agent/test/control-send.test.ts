@@ -67,7 +67,7 @@ async function fixture(): Promise<{
   await expect.poll(() => messages.some((message) => message.type === "hello")).toBe(true);
 
   const request = (id: string) =>
-    peer.send(JSON.stringify({ type: "rpc.request", id, method: "sessions.list", params: {} }));
+    peer.send(JSON.stringify({ type: "rpc.request", id, method: "tasks.list", params: {} }));
 
   const replies = () => messages.filter((message) => message.type === "rpc.result");
 

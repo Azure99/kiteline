@@ -1,11 +1,64 @@
 import { useEffect, useRef, useState } from "react";
-import type { Session, SnapshotResult, TerminalEndedResult } from "@kiteline/shared/protocol";
+import type {
+  Session,
+  SessionRow,
+  SnapshotResult,
+  TerminalEndedResult,
+} from "@kiteline/shared/protocol";
 import { unconfirmedTerminalCreation } from "@kiteline/shared/protocol/client";
-import type { DeviceSessions, SessionCreation } from "../devices/workspace-status";
+import type { DeviceSessions } from "../devices/workspace-status";
+import { browserConnection, type BrowserConnection } from "../lib/browser-connection";
 import { ApiError, rpc } from "../lib/api";
 import type { WorkspaceTarget } from "../lib/navigation";
-import type { DisplayState, TerminalTarget } from "./display";
+import { requestOnRecovery } from "../lib/recovery-request";
 import { isConnectionInterruption } from "./reconnection";
+import type { DisplayState, TerminalTarget } from "./display";
+
+export interface SessionCreation {
+  session?: Session;
+  error?: unknown;
+}
+
+export async function createSession(
+  connection: BrowserConnection,
+  { deviceId, workspaceId }: WorkspaceTarget,
+  shortcutId?: string,
+): Promise<SessionCreation> {
+  const result: SessionCreation = {};
+
+  try {
+    result.session = await connection.sessionRpc(deviceId, "sessions.create", {
+      workspaceId,
+      shortcutId,
+    });
+  } catch (error) {
+    result.error = error;
+    const creation = unconfirmedTerminalCreation(error);
+
+    if (error instanceof ApiError && creation) {
+      try {
+        const confirmation = await connection.sessionRpc(deviceId, "sessions.list", {});
+
+        result.session = confirmation.sessions.find((session) => session.id === creation.sessionId);
+      } catch (confirmationError) {
+        const reason =
+          confirmationError instanceof Error
+            ? confirmationError.message
+            : String(confirmationError);
+
+        result.error = new ApiError(
+          error.code,
+          `${error.message}; session confirmation failed: ${reason}`,
+          error.outcome,
+          error.details,
+          error.result,
+        );
+      }
+    }
+  }
+
+  return result;
+}
 
 export type EndResultCheck =
   | { reason: "checking" }
@@ -113,11 +166,12 @@ interface OperationFailure {
 }
 
 export interface WorkspaceSessions {
-  sessions: Session[];
+  sessions: SessionRow[];
   valid: boolean;
   refreshing: boolean;
   busy: boolean;
-  available: boolean;
+  refreshError?: unknown;
+  dismissRefreshError(): void;
   operationError?: unknown;
   endResult?: EndResultCheck;
   creationChecks: CreatedSessionChecks;
@@ -130,14 +184,14 @@ export interface WorkspaceSessions {
 
 export function useSessions(
   deviceSessions: DeviceSessions | undefined,
-  workspaceId: string,
-  { visible }: { visible: boolean },
+  { deviceId, workspaceId }: WorkspaceTarget,
 ): WorkspaceSessions {
   const [failure, setFailure] = useState<OperationFailure>();
   const [creationChecks] = useState((): CreatedSessionChecks => new CreatedSessionChecks());
   const [busy, setBusy] = useState(false);
   const alive = useRef(true);
-  const source = deviceSessions?.read;
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState<unknown>();
 
   useEffect(() => {
     alive.current = true;
@@ -147,23 +201,13 @@ export function useSessions(
     };
   }, []);
 
-  useEffect(() => {
-    if (visible) {
-      return source?.observeVisible();
-    }
-  }, [source, visible]);
-
   async function create(shortcutId?: string): Promise<Session | undefined> {
-    if (!source) {
-      return;
-    }
-
     setBusy(true);
     setFailure(undefined);
 
     const result: CheckedSessionCreation = await creationChecks.trackCreation(
-      { deviceId: source.deviceId, workspaceId },
-      source.createSession(workspaceId, shortcutId),
+      { deviceId, workspaceId },
+      createSession(browserConnection, { deviceId, workspaceId }, shortcutId),
     );
 
     if (!alive.current) {
@@ -190,16 +234,18 @@ export function useSessions(
   }
 
   async function change(kind: "rename" | "end", sessionId: string, name: string): Promise<boolean> {
-    if (!source) {
-      return false;
-    }
-
     setBusy(true);
     setFailure(undefined);
     try {
-      const mutation = kind === "rename" ? { kind, sessionId, name } : { kind, sessionId };
-
-      await source.changeSession(workspaceId, mutation);
+      if (kind === "rename") {
+        await browserConnection.sessionRpc(deviceId, "sessions.rename", {
+          workspaceId,
+          sessionId,
+          name,
+        });
+      } else {
+        await browserConnection.sessionRpc(deviceId, "sessions.end", { workspaceId, sessionId });
+      }
 
       return alive.current;
     } catch (error) {
@@ -219,16 +265,35 @@ export function useSessions(
     sessions:
       deviceSessions?.sessions.filter((session) => session.workspaceId === workspaceId) ?? [],
     valid: deviceSessions?.valid ?? false,
-    refreshing: deviceSessions?.snapshot?.busy ?? false,
+    refreshing,
     busy,
-    available: source !== undefined,
+
     operationError: failure?.error,
     endResult: failure?.endResult,
     creationChecks,
     clearOperationError: () => setFailure(undefined),
+    refreshError,
+    dismissRefreshError: () => setRefreshError(undefined),
     refresh: async (): Promise<void> => {
-      setFailure(undefined);
-      await source?.handle.refresh();
+      setRefreshError(undefined);
+      setRefreshing(true);
+      let requestSignal: AbortSignal | undefined;
+
+      try {
+        await requestOnRecovery({
+          request: (signal) => {
+            requestSignal = signal;
+
+            return browserConnection.sessionRpc(deviceId, "sessions.list", {}, signal);
+          },
+        });
+      } catch (error) {
+        if (!requestSignal?.aborted) {
+          setRefreshError(error);
+        }
+      } finally {
+        setRefreshing(false);
+      }
     },
     create,
     change,

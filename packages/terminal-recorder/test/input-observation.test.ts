@@ -49,6 +49,7 @@ test("only bytes delivered to tmux advance input, including keys sent outside th
   await expect(send({ type: "text", text: overflow })).rejects.toMatchObject({
     code: "limit_exceeded",
   });
+
   expect(await position()).toEqual(initial);
 
   queue.input("web", Buffer.from("w"));
@@ -60,14 +61,17 @@ test("only bytes delivered to tmux advance input, including keys sent outside th
   expect(afterWeb.inputSeq).toBe(1);
 
   await terminal.sendKey();
+
   await expect(send({ type: "paste", text: "wrong", enter: true }, afterWeb)).rejects.toMatchObject(
     rejected,
   );
+
   expect((await position()).inputSeq).toBe(2);
 
   await expect(
     send({ type: "text", text: "wrong" }, { epoch: "previous", inputSeq: 2 }),
   ).rejects.toMatchObject(rejected);
+
   await expect.poll(terminal.received).toBe("wz");
 });
 
@@ -89,6 +93,7 @@ test("competing senders receive their own sequence or a definitive refusal witho
     code: "unsupported",
     outcome: "failed",
   });
+
   expect(await position()).toEqual(current);
   await terminal.write("\x1b[?2004h");
   await expect(send(draft, current)).resolves.toMatchObject({ input: { inputSeq: 3 } });

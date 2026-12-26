@@ -1,4 +1,3 @@
-import { useSessionListErrorPresentation } from "./devices/session-list-error";
 import { signOutBrowser } from "./sign-out";
 import { useDeviceDisplayStates } from "./devices/use-device-connection-status";
 import {
@@ -79,12 +78,7 @@ import { Workspace } from "./workspace/workspace";
 import { WorkspaceMemories, workspaceKey } from "./workspace/memory";
 import { reportKey, type ReceivedReport } from "./terminal/reports";
 import type { useTerminalView } from "./terminal/use-terminal-view";
-import {
-  nextReminder,
-  reminderTerminals,
-  useDeviceSessions,
-  workspaceStatuses,
-} from "./devices/workspace-status";
+import { nextReminder, reminderTerminals, workspaceStatuses } from "./devices/workspace-status";
 import { GitActions } from "./git/actions";
 import { DraftStore, isDirty } from "./files/drafts";
 import { DraftView } from "./files/draft-view";
@@ -589,7 +583,7 @@ function SignedInWorkbench({
     }
   }
 
-  const deviceSessions = useDeviceSessions(devices);
+  const deviceSessions = control.sessions;
   const statuses = workspaceStatuses(devices, deviceSessions, navigationReports);
   const reminders = reminderTerminals(statuses);
   const reminderCount = reminders.length;
@@ -706,11 +700,7 @@ function SignedInWorkbench({
     openPort: setPortDevice,
   };
 
-  const sessionListErrors = useSessionListErrorPresentation(deviceSessions);
-  const mainContentCovered = mobile && navigationVisible;
-
   const navigationProps = {
-    sessionListErrors,
     statuses,
     onOpenTerminal: openTerminal,
     reportActions: { expand: expandReport, handle: handleReport },
@@ -851,7 +841,6 @@ function SignedInWorkbench({
             reports={navigationReports}
             programStatuses={statuses}
             deviceSessions={deviceSessions[device.id]}
-            sessionListErrors={sessionListErrors}
             onCliAttach={(target) => setCliDialog({ target })}
             store={drafts}
             actions={gitActions}
@@ -897,8 +886,6 @@ function SignedInWorkbench({
         device={device}
         actions={deviceActions}
         sessions={deviceSessions[device.id]}
-        sessionListErrors={sessionListErrors}
-        covered={mainContentCovered}
       />
     );
   }
@@ -1266,6 +1253,7 @@ function SignedInWorkbench({
       {cliDialog && (
         <CliDialog
           devices={devices}
+          deviceSessions={cliDialog.target && deviceSessions[cliDialog.target.deviceId]}
           target={cliDialog.target}
           onClose={() => setCliDialog(undefined)}
         />

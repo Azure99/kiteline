@@ -53,6 +53,7 @@ export class Model {
   private get epoch() {
     return this.control.epoch;
   }
+
   private seq = 0;
   private programEvents: ObservedProgramStatusRecord[] = [];
   private discardedProgramEventSeq = 0;

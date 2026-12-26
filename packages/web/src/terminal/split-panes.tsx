@@ -1,4 +1,4 @@
-import type { Session } from "@kiteline/shared/protocol";
+import type { SessionRow } from "@kiteline/shared/protocol";
 import type { RetainedTerminalScreen } from "./screens";
 import { useTranslation } from "react-i18next";
 import {
@@ -55,7 +55,7 @@ export function SplitPanes({
   workspaceId: string;
   workspacePath: string;
   name(id: string): string;
-  session(id: string): Session | undefined;
+  session(id: string): SessionRow | undefined;
   groups: TerminalGroup[];
   current?: string;
   opened: ReadonlySet<string>;
@@ -337,7 +337,7 @@ function TerminalPane({
   retained: Map<string, RetainedTerminalScreen>;
   id: string;
   sessionName: string;
-  session?: Session;
+  session?: SessionRow;
   deviceId: string;
   deviceName: string;
   workspaceId: string;

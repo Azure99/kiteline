@@ -185,7 +185,7 @@ All three commands select the same workspace and session. `kiteline-agent termin
 
 ### When recording is unavailable
 
-The default exit wait keeps waiting while recording is unavailable. See the [reference](reference.en.md#terminals-and-workspaces). When another observation command returns `recording_unavailable`, the terminal program is usually still running and attach remains available. The device automatically restores recording and retains device scrollback. To start recovery immediately, run the remote `kiteline terminal recover` command. A `recovering` reply means the request was accepted. Use `kiteline terminal snapshot` to check availability afterward. There is no local `recover` command.
+The default exit wait keeps waiting while recording is unavailable. See the [reference](reference.en.md#terminals-and-workspaces). When another observation command returns `recording_unavailable`, the terminal program is usually still running and attach remains available. The device automatically restores recording and retains device scrollback. To start recovery immediately, run the remote `kiteline terminal recover` command. Use `kiteline terminal snapshot` to check availability afterward. There is no local `recover` command.
 
 Live-session observations over 1 MiB return `limit_exceeded` while the terminal keeps running. Retry with less `--tail`, without `--attrs`, or with a smaller terminal size. For retained results of ended sessions, see the [reference](reference.en.md#terminals-and-workspaces).
 

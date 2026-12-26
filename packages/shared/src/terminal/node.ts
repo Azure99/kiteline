@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync, fstatSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { finished } from "node:stream/promises";
@@ -32,6 +32,8 @@ export function sessionFiles(directory: string) {
     config: join(directory, "tmux.conf"),
     paneLaunch: join(directory, "pane.json"),
     paneExit: join(directory, "pane.exit"),
+    launchAllowed: join(directory, "pane.allowed"),
+    launchRejected: join(directory, "pane.rejected"),
   };
 }
 
@@ -137,7 +139,7 @@ export function tmuxEnvironment() {
   return environment;
 }
 
-export function terminalPreset(options: CreateTerminal) {
+export function terminalPreset(options: Pick<CreateTerminal, "cols" | "rows" | "historyLines">) {
   // tmux 3.4 evicts one tenth of a full history at once.
   const historyLimit = Math.ceil(options.historyLines / 0.9);
 
@@ -167,9 +169,64 @@ export function terminalPreset(options: CreateTerminal) {
   ].join("\n");
 }
 
-export async function writePendingTerminalConfig(options: CreateTerminal): Promise<void> {
+export interface PaneLaunch {
+  workspacePath: string;
+  workspaceIdentity: string;
+  shell: string;
+  args: string[];
+  environment?: NodeJS.ProcessEnv;
+}
+
+export function workspaceIdentity(path: string | number): string {
+  const stat =
+    typeof path === "number" ? fstatSync(path, { bigint: true }) : statSync(path, { bigint: true });
+
+  if (!stat.isDirectory()) {
+    throw new AppError("invalid_argument", "Terminal workspace is not a directory");
+  }
+
+  return `${stat.dev}:${stat.ino}`;
+}
+
+export async function writePaneLaunch(options: CreateTerminal, workspace?: number): Promise<void> {
+  const windows = process.platform === "win32";
+  const { paneLaunch } = sessionFiles(dirname(options.socket));
+  const args = windows ? ["-NoLogo"] : [options.command === undefined ? "-l" : "-lc"];
+
+  if (options.command !== undefined) {
+    if (windows) {
+      args.push("-Command", options.command);
+    } else {
+      args.push(options.command);
+    }
+  }
+
+  const launch: PaneLaunch = {
+    shell: options.shell,
+    args,
+    workspacePath: options.workspacePath,
+    workspaceIdentity: workspaceIdentity(workspace ?? options.workspacePath),
+    environment: windows ? { ...process.env, ...terminalIdentityEnvironment(options) } : undefined,
+  };
+
+  await writeFile(paneLaunch, JSON.stringify(launch), { mode: 0o600, flag: "wx" });
+}
+
+export const paneLauncher = resolve(import.meta.dirname, "pane.js");
+
+export function paneCommand(socket: string) {
+  const command = [process.execPath, paneLauncher, sessionFiles(dirname(socket)).paneLaunch];
+
+  return process.platform === "win32" ? command.map(msysPath) : command;
+}
+
+export async function writePendingTerminalConfig(
+  options: CreateTerminal,
+  workspace?: number,
+): Promise<void> {
   const { pendingConfig } = sessionFiles(dirname(options.socket));
 
+  await writePaneLaunch(options, workspace);
   await writeFile(pendingConfig, terminalPreset(options), { mode: 0o600, flag: "wx" });
 }
 
@@ -196,7 +253,7 @@ class TmuxClientInterrupted extends AppError {
 }
 
 type TmuxCommand =
-  | { deadline?: AbortSignal; input?: undefined; outputLimit?: number }
+  | { deadline?: AbortSignal; input?: undefined; outputLimit?: number; mode?: "control" }
   | { deadline: AbortSignal; input: Uint8Array; cancelInput: AbortSignal };
 
 function waitForTmuxClient(
@@ -245,6 +302,24 @@ function waitForTmuxClient(
   });
 }
 
+// MSYS control clients block on a plain pipe, including one-shot captures.
+export function spawnWindowsControl(socket: string, args: string[], cwd?: string) {
+  const command = [msysPath(tmuxBinary), "-N", "-S", msysPath(socket), "-C", ...args];
+
+  return spawnJob(
+    join(msysDirectory, "usr/bin/script.exe"),
+    [
+      "-qef",
+      "-E",
+      "never",
+      "-c",
+      "/usr/bin/stty raw -echo && exec " + shellWords(command),
+      "/dev/null",
+    ],
+    { cwd, env: tmuxEnvironment() },
+  );
+}
+
 export async function tmux(
   socket: string,
   args: string[],
@@ -257,12 +332,18 @@ export async function tmux(
     : options.deadline;
 
   signal?.throwIfAborted();
+  const control = !options.input && options.mode === "control";
+
   if (process.platform === "win32") {
-    child = await spawnJob(tmuxBinary, ["-N", "-S", msysPath(socket), ...args], {
-      env: tmuxEnvironment(),
-    });
+    if (control) {
+      child = await spawnWindowsControl(socket, args);
+    } else {
+      child = await spawnJob(tmuxBinary, ["-N", "-S", msysPath(socket), ...args], {
+        env: tmuxEnvironment(),
+      });
+    }
   } else {
-    child = spawn(tmuxBinary, ["-S", socket, ...args], {
+    child = spawn(tmuxBinary, ["-S", socket, ...(control ? ["-C"] : []), ...args], {
       env: { ...tmuxEnvironment(), LC_ALL: "C.UTF-8" },
       stdio: "pipe",
       signal,
@@ -273,6 +354,7 @@ export async function tmux(
   const outputLimit = options.input
     ? limits.controlMessageBytes
     : (options.outputLimit ?? limits.controlMessageBytes);
+
   const stdout: Buffer[] = [];
   const stderr = new BytePrefix(8192);
   let outputBytes = 0;

@@ -900,12 +900,12 @@ test("control selects the ordinary and search deadlines independently", async ()
     });
 
     peer.send(JSON.stringify({ type: "welcome", connectionId: "test", serverVersion: appVersion }));
-    for (const method of ["sessions.list", "files.search"]) {
+    for (const method of ["tasks.list", "files.search"]) {
       peer.send(JSON.stringify({ type: "rpc.request", id: method, method, params: {} }));
     }
 
     await expect
-      .poll(() => replies.get("sessions.list"))
+      .poll(() => replies.get("tasks.list"))
       .toMatchObject({
         outcome: "failed",
         error: { code: "timeout" },
@@ -921,7 +921,7 @@ test("control selects the ordinary and search deadlines independently", async ()
         error: { code: "timeout" },
       });
 
-    expect(signals.get("sessions.list")?.aborted).toBe(true);
+    expect(signals.get("tasks.list")?.aborted).toBe(true);
     expect(signals.get("files.search")?.aborted).toBe(true);
   } finally {
     dispatch.mockRestore();
@@ -979,7 +979,7 @@ test("control bounds replies without losing outcomes and ignores buffered reques
       JSON.stringify({
         type: "rpc.request",
         id: "small-result",
-        method: "sessions.list",
+        method: "tasks.list",
         params: {},
       }),
     );
@@ -1002,7 +1002,7 @@ test("control bounds replies without losing outcomes and ignores buffered reques
       }
 
       peer.send(
-        JSON.stringify({ type: "rpc.request", id: outcome, method: "sessions.list", params: {} }),
+        JSON.stringify({ type: "rpc.request", id: outcome, method: "tasks.list", params: {} }),
       );
 
       await expect

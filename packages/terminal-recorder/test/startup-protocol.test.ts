@@ -1,6 +1,6 @@
 import * as terminalNode from "@kiteline/shared/terminal/node";
 import { EventEmitter } from "node:events";
-import { writeFile } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import { PassThrough, Writable } from "node:stream";
 import { dirname, join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -168,6 +168,8 @@ async function prepareReplay(chunks: Transcript): Promise<Replay> {
     await writePendingTerminalConfig(options);
   }
 
+  await writeFile(sessionFiles(directory).launchAllowed, "");
+
   return { options, stdout };
 }
 
@@ -225,6 +227,31 @@ async function prepareSession(chunks: Transcript): Promise<SessionReplay> {
 
   return { session, stdout, outcomes };
 }
+
+test("losing control while the launcher checks the directory reports a recording fault", async () => {
+  const { session, outcomes } = await prepareSession([
+    ...startupChecks,
+    ({ stdout }: ReplayConnection) => {
+      stdout.write(runningReply);
+
+      setImmediate(() => {
+        stdout.write("%exit\n");
+        void writeFile(allowed, "");
+      });
+    },
+  ]);
+
+  const allowed = sessionFiles(dirname(session.options.socket)).launchAllowed;
+
+  await rm(allowed);
+
+  try {
+    await expect(session.start()).resolves.toMatchObject({ paneId: "%0" });
+    expect(outcomes).toMatchObject([{ type: "fault", error: { code: "recording_unavailable" } }]);
+  } finally {
+    await session.close();
+  }
+});
 
 test.each([
   {
@@ -294,6 +321,7 @@ test.each([
     const lastScreen = [
       "%begin 1 5 0",
       "screen 80 24 4 0 1 0 0 0",
+      "input 0",
       "region 0 23 0",
       "saved 0 0 0 1",
       "saved-style ",
@@ -313,8 +341,8 @@ test.each([
 
       expect(retained).toHaveBeenCalledExactlyOnceWith(
         session.options.socket,
-        expect.arrayContaining(["-C", "capture-pane", "-t", "%0"]),
-        expect.any(Object),
+        expect.arrayContaining(["capture-pane", "-t", "%0"]),
+        expect.objectContaining({ mode: "control" }),
       );
     } finally {
       retained.mockRestore();

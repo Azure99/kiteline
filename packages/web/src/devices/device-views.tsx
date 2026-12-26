@@ -11,11 +11,10 @@ import {
   CalendarClock,
 } from "lucide-react";
 import type { Device } from "@kiteline/shared/protocol";
-import { SessionListErrorSlot, type SessionListErrorPresentation } from "./session-list-error";
 import { Button } from "../components/ui/button";
 import { devicePath, workspacePath, tasksPath } from "../lib/navigation";
 import type { DeviceActions } from "./device-actions";
-import { useEffect, type ReactNode, type ReactElement } from "react";
+import { type ReactNode, type ReactElement } from "react";
 import type { DeviceSessions } from "./workspace-status";
 import type { RecentWorkspace } from "./recent-workspaces";
 import { DeviceMenu } from "./device-menu";
@@ -147,14 +146,10 @@ export function DeviceDetail({
   device,
   actions,
   sessions,
-  sessionListErrors,
-  covered = false,
 }: {
   device: Device;
   actions: DeviceActions;
   sessions?: DeviceSessions;
-  sessionListErrors: SessionListErrorPresentation;
-  covered?: boolean;
 }): ReactNode {
   const { t, i18n } = useTranslation();
   const displayState = useDeviceDisplayStates();
@@ -166,10 +161,7 @@ export function DeviceDetail({
     counts[session.workspaceId] = (counts[session.workspaceId] ?? 0) + 1;
   }
 
-  const observationStale = !displayState(device).operable || !sessions?.valid;
-  const source = sessions?.read;
-
-  useEffect(() => source?.observeVisible(), [source]);
+  const observationStale = !sessions?.usableAsCurrent;
 
   return (
     <section className="scroll-area overflow-auto p-5">
@@ -199,12 +191,6 @@ export function DeviceDetail({
           </span>
         )}
       </div>
-      <SessionListErrorSlot
-        deviceId={device.id}
-        location="detail"
-        presentation={covered ? undefined : sessionListErrors}
-        className="mb-4 flex items-start gap-2 text-sm text-destructive empty:hidden"
-      />
       <Button
         variant="outline"
         className="mb-4"

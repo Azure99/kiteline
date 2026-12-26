@@ -96,6 +96,7 @@ export function diffCommentRows(
           cellSide: "unified",
           oldPath: paths.oldPath,
         });
+
         continue;
       }
 

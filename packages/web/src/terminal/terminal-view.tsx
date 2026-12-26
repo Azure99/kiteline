@@ -1,4 +1,4 @@
-import type { Session } from "@kiteline/shared/protocol";
+import type { SessionRow } from "@kiteline/shared/protocol";
 import { createPortal, flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
@@ -88,7 +88,7 @@ export function TerminalView({
   workspacePath: string;
   sessionId: string;
   sessionName: string;
-  session?: Session;
+  session?: SessionRow;
   /** A successful session list no longer contains this session. */
   sessionMissing: boolean;
   ref?: Ref<TerminalActions>;

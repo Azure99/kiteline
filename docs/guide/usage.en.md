@@ -139,6 +139,8 @@ If the keyboard covers a program control, close the keyboard, or long-press text
 
 A device status of "Status unknown" means the page cannot currently reach the server, rather than confirming that the agent is offline. A known agent version mismatch still appears as "Version mismatch". Background reads resume when the connection recovers.
 
+If the terminal list looks stale, use “Refresh sessions” to check it against the device. A missing session does not prove that its command never ran.
+
 Leaving a workspace releases its terminal connections and keeps only the last screen in the current page. Returning reconnects and restores the history; the old screen stays read-only until restoration finishes. Reloading the page clears these retained screens.
 
 Input is available after the session's display and history are restored. If a problem occurs:

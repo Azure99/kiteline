@@ -764,7 +764,7 @@ test("recover sends the selected session and preserves the returned recorder sta
     createdAt: "2026-10-28T00:00:00.000Z",
     historyLines: 100,
     state: "running",
-    webStatus: "recovering",
+    webStatus: "unavailable",
   };
 
   const server = await fixture((_request, response) =>

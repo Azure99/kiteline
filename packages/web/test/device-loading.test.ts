@@ -2,10 +2,7 @@ import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, test, vi } from "vitest";
 import { DeviceNavigation } from "../src/devices/device-navigation";
-import {
-  SessionListError,
-  useSessionListErrorPresentation,
-} from "../src/devices/session-list-error";
+import { SessionListError } from "../src/devices/session-list-error";
 import { EndResultStatus } from "../src/terminal/end-result";
 import { ApiError } from "../src/lib/api";
 import { TooltipProvider } from "../src/components/ui/tooltip";
@@ -148,8 +145,6 @@ test.each([
   connection.status = example.connection;
 
   function Navigation(): ReactNode {
-    const sessionListErrors = useSessionListErrorPresentation({});
-
     return createElement(DeviceNavigation, {
       devices: [{ id: "d", name: "Device", status: example.status, lastSeenAt: null }],
       drafts: new DraftStore(),
@@ -157,7 +152,6 @@ test.each([
       onOpenTerminal() {},
       reportActions: { expand() {}, handle() {} },
       onBind() {},
-      sessionListErrors,
       actions: { navigate() {}, addWorkspace() {}, openAction() {}, openPort() {} },
     });
   }

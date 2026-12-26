@@ -93,6 +93,7 @@ export function Files({
     active: observing,
     handle: diskReader.handle,
   });
+
   const search = useRef<FileSearchHandle>(null);
   const draftView = useRef<DraftViewHandle>(null);
   const [navigationHost, setNavigationHost] = useState<HTMLDivElement | null>(null);

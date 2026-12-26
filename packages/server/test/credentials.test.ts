@@ -472,6 +472,8 @@ test("CLI event snapshots, task changes and watch subscriptions expose only sele
   const peers = [await f.device("First"), await f.device("Second"), await f.device("Third")];
 
   for (const peer of peers) {
+    peer.socket.send(JSON.stringify({ type: "sessions.ready" }));
+
     peer.socket.send(
       JSON.stringify({
         type: "metadata.snapshot",
@@ -539,7 +541,15 @@ test("CLI event snapshots, task changes and watch subscriptions expose only sele
 
   for (const peer of peers) {
     peer.socket.send(JSON.stringify({ type: "tasks.snapshot", revision: 1, items: [] }));
-    peer.socket.send(JSON.stringify({ type: "sessions.changed", workspaceId: "work" }));
+
+    peer.socket.send(
+      JSON.stringify({
+        type: "sessions.changed",
+        workspaceId: "work",
+        sessionId: "source",
+        info: null,
+      }),
+    );
   }
 
   await expect
@@ -561,6 +571,9 @@ test("CLI event snapshots, task changes and watch subscriptions expose only sele
         peers.slice(0, 2).map((peer) => ({
           type: "sessions.changed",
           deviceId: peer.deviceId,
+          sessionId: "source",
+          info: null,
+          revision: expect.any(Number),
           workspaceId: "work",
         })),
       ),
@@ -570,7 +583,16 @@ test("CLI event snapshots, task changes and watch subscriptions expose only sele
 
   await expect
     .poll(() => other.received.filter((event) => event.type === "sessions.changed"))
-    .toEqual([{ type: "sessions.changed", deviceId: peers[2]!.deviceId, workspaceId: "work" }]);
+    .toEqual([
+      {
+        type: "sessions.changed",
+        deviceId: peers[2]!.deviceId,
+        workspaceId: "work",
+        sessionId: "source",
+        info: null,
+        revision: expect.any(Number),
+      },
+    ]);
 
   expect(
     first.received.filter((event) => event.type === "tasks.changed").map((event) => event.deviceId),

@@ -1,6 +1,6 @@
 import type { ReactElement } from "react";
 import { useTranslation } from "react-i18next";
-import type { Device, Session, Workspace } from "@kiteline/shared/protocol";
+import type { Device, SessionRow, Workspace } from "@kiteline/shared/protocol";
 import { Button } from "../components/ui/button";
 import { attachCommand, type CliShell } from "./commands";
 import { CliCommand } from "./cli-command";
@@ -26,7 +26,7 @@ export function RemoteAttach({
   deviceId: string;
   device: Device | undefined;
   workspace: Workspace;
-  session: Session;
+  session: SessionRow;
   onSetup(): void;
   shell: CliShell;
   onShell(shell: CliShell): void;

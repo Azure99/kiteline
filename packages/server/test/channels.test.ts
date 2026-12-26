@@ -1126,6 +1126,7 @@ test("a second PUT and a read-only lookup share the original publication result"
 
   const put = (): Promise<Response> =>
     fetch(channel.url, { method: "PUT", body, headers: channel.headers });
+
   const original = put();
 
   await expect.poll(() => frames).toEqual(["start", body, "end"]);

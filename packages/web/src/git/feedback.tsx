@@ -100,8 +100,10 @@ export function GitFeedback({
   const success = completion?.result;
   const known = knownWriteResult(error);
   const output = success && "stdout" in success ? success : known;
+
   const changedPaths =
     success && "changedPaths" in success ? success.changedPaths : known.changedPaths;
+
   const commit = success && "commitOid" in success ? success : undefined;
   const commitOid = commit?.commitOid ?? known.commitOid;
 

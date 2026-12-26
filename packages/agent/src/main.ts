@@ -11,7 +11,7 @@ import {
 import { AppError, appVersion } from "@kiteline/shared/protocol";
 import { agentConfig, privateDirectory, readIdentity, type AgentConfig } from "./config.js";
 import type { Agent } from "./agent.js";
-import { checkPrerequisites, checkWindowsShell } from "./prerequisites.js";
+import { checkPrerequisites, checkWindowsShell, checkTerminalRuntime } from "./prerequisites.js";
 import { lockAgentRuntime, lockAgentState } from "./state-lock.js";
 
 async function cliConfig(): Promise<AgentConfig> {
@@ -102,6 +102,11 @@ async function runAgent(): Promise<void> {
 
     const identity = await readIdentity(config);
 
+    if (stopping) {
+      return;
+    }
+
+    await checkTerminalRuntime(config.runDir);
     if (stopping) {
       return;
     }

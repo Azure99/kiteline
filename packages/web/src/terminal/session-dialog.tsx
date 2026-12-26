@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { useRef, useState } from "react";
-import { limits, type Session, type Workspace } from "@kiteline/shared/protocol";
+import { limits, type SessionRow, type Workspace } from "@kiteline/shared/protocol";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { ErrorNotice } from "../components/error-notice";
@@ -14,7 +14,7 @@ import {
 
 export interface SessionAction {
   kind: "rename" | "end";
-  session: Session;
+  session: SessionRow;
 }
 export function SessionDialog({
   action,

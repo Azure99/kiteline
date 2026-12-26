@@ -1350,7 +1350,7 @@ test.skipIf(process.platform === "win32")(
     const failure: Error = new Error("Directory cleanup during recovery failed");
 
     rejectDirectoryRemovals(new Map([[directory, failure]]));
-    expect(sessions.recover(target)).toMatchObject({ webStatus: "recovering" });
+    expect(sessions.recover(target)).toMatchObject({ webStatus: "unavailable" });
     await expect(sessions.end(target)).rejects.toBe(failure);
     await expect(sessions.end(target)).rejects.toMatchObject({ code: "not_found" });
 
@@ -1968,7 +1968,7 @@ test.skipIf(process.platform === "win32").each(["inspection", "end"] as const)(
     await mkdir(workspacePath);
     const workspaceId: string = (await context.agent.metadata.add(workspacePath)).id;
 
-    await filesystem.rename(workspacePath, join(context.directory, "moved"));
+    const requested = holdCreateRequest(context.pipes);
     const confirmation: Promise<RecorderPacket> = holdReply(context.pipes, "create");
     let reply: RecorderPacket;
 
@@ -1976,6 +1976,10 @@ test.skipIf(process.platform === "win32").each(["inspection", "end"] as const)(
     try {
       const creating: Promise<Session> = sessions.create({ workspaceId }, context.signal);
 
+      const launch = await requested;
+
+      await filesystem.rename(workspacePath, join(context.directory, "moved"));
+      launch.forward();
       reply = await confirmation;
       expect(reply.value.reply).toMatchObject({ outcome: "failed", error: { code: "not_found" } });
 
@@ -2100,7 +2104,7 @@ test.runIf(process.platform === "win32")(
     await rename(sessionFiles(directory).socket, moved);
     process.kill(recorderPid(context.agent), "SIGKILL");
     await unavailable(context, target);
-    expect(sessions.recover(target).webStatus).toBe("recovering");
+    expect(sessions.recover(target).webStatus).toBe("unavailable");
     await unavailable(context, target);
 
     const dead: string = await tmux(moved, ["list-panes", "-a", "-F", "#{pane_dead}"]);
@@ -2735,7 +2739,7 @@ test("an end rejected by the IPC backlog leaves a concurrent recovery usable", a
   await unavailable(context, target);
   const confirmation: Promise<RecorderPacket> = holdReply(context.pipes, "recover");
 
-  expect(sessions.recover(target)).toMatchObject({ webStatus: "recovering" });
+  expect(sessions.recover(target)).toMatchObject({ webStatus: "unavailable" });
   const reply: RecorderPacket = await confirmation;
 
   expect(reply.value.reply).toMatchObject({ outcome: "succeeded" });
@@ -2766,11 +2770,9 @@ test.each(["with a prior fault", "without a prior fault"] as const)(
     let diagnostic: string | undefined;
 
     const sessions: Sessions = new Sessions(agent.config, agent.metadata, {
-      changed(changedWorkspace: string): void {
-        for (const session of sessions.list(changedWorkspace).sessions) {
-          if (session.state === "running") {
-            published.push({ ...session });
-          }
+      changed(session): void {
+        if ("state" in session && session.state === "running") {
+          published.push({ ...session });
         }
       },
       frame(message: RecorderMessage): void {
@@ -2936,7 +2938,7 @@ test.each(["create", "recover"] as const)(
     }
 
     expect(sessions.list().sessions).toMatchObject([unavailableRecording]);
-    expect(sessions.recover(target).webStatus).toBe("recovering");
+    expect(sessions.recover(target).webStatus).toBe("unavailable");
 
     await expect
       .poll((): Session[] => sessions.list().sessions, polling)

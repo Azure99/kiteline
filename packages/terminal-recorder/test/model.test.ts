@@ -539,6 +539,7 @@ test.each([
 
   try {
     await terminal.write("\x1b[?7l\x1b[2;3H\x1b7\x1b[?7h\x1b[3;1HTEST\x1b8!0123456789" + query);
+
     await terminal.attach(
       "retained",
       (value) => {
@@ -547,6 +548,7 @@ test.each([
       (event) => live.push(event),
       new AbortController().signal,
     );
+
     await display.write(snapshot.data);
     expect(display.terminal.buffer.active.cursorX).toBe(10);
 

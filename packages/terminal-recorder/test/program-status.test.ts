@@ -204,6 +204,7 @@ test("changed blocked fields move the record; working updates and repeats do not
 
 async function model() {
   const notices: unknown[] = [];
+
   const target = await startObservation({
     cols: 80,
     rows: 5,

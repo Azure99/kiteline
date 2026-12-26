@@ -1,4 +1,5 @@
 import { afterEach, assert, expect, test, vi, type MockInstance } from "vitest";
+import { mkdirSync, renameSync } from "node:fs";
 import { access, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { once } from "node:events";
@@ -59,9 +60,9 @@ vi.mock("../src/terminal/sessions.js", async (original) => {
 
         super(config, metadata, {
           ...events,
-          changed: (workspaceId) => {
-            events.changed(workspaceId);
-            observers?.changed?.(workspaceId);
+          changed: (session) => {
+            events.changed(session);
+            observers?.changed?.(session);
           },
           frame: (message) => {
             events.frame(message);
@@ -218,6 +219,33 @@ async function fixture({
 
   return { agent, workspace, dataDir, signal: new AbortController().signal };
 }
+
+test.each(["moved", "replaced"])(
+  "creation refuses a workspace %s during the first asynchronous check",
+  async (scenario) => {
+    const { agent, dataDir, signal } = await fixture();
+    const path = join(dataDir, "project");
+
+    await mkdir(path);
+    const workspace = await agent.metadata.add(path);
+    const marker = join(dataDir, "ran");
+
+    const command = nodeCommand("require('node:fs').writeFileSync(process.argv[1], 'ran')", [
+      marker,
+    ]);
+
+    const creating = agent.sessions.create({ workspaceId: workspace.id, command }, signal);
+
+    renameSync(path, join(dataDir, "moved"));
+    if (scenario === "replaced") {
+      mkdirSync(path);
+    }
+
+    await expect(creating).rejects.toMatchObject({ outcome: "failed" });
+    expect(agent.sessions.list().sessions).toEqual([]);
+    await expect(access(marker)).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);
 
 async function paneIdentity(dataDir: string, id: string) {
   const socket = join(dataDir, "run", id, "tmux.sock");
@@ -969,17 +997,17 @@ test("recorder death exits the old control client and recovery restores input an
 
   expect(
     agent.sessions.recover({ workspaceId: workspace.id, sessionId: session.id }).webStatus,
-  ).toBe("recovering");
+  ).toBe("unavailable");
 
   expect(
     agent.sessions.recover({ workspaceId: workspace.id, sessionId: session.id }).webStatus,
-  ).toBe("recovering");
+  ).toBe("unavailable");
 
   await expect
     .poll(
       () =>
         agent.sessions.list().sessions.find((item) => item.id === session.id)!.webStatus !==
-        "recovering",
+        "unavailable",
       pollOptions,
     )
     .toBe(true);
@@ -1288,13 +1316,13 @@ test.skipIf(process.platform === "win32")(
 
     expect(
       agent.sessions.recover({ workspaceId: workspace.id, sessionId: session.id }).webStatus,
-    ).toBe("recovering");
+    ).toBe("unavailable");
 
     await expect
       .poll(
         () =>
           agent.sessions.list().sessions.find((item) => item.id === session.id)!.webStatus !==
-          "recovering",
+          "unavailable",
         pollOptions,
       )
       .toBe(true);
@@ -1778,13 +1806,13 @@ test.skipIf(process.platform === "win32")(
 
     expect(
       agent.sessions.recover({ workspaceId: workspace.id, sessionId: session.id }).webStatus,
-    ).toBe("recovering");
+    ).toBe("unavailable");
 
     await expect
       .poll(
         () =>
           agent.sessions.list().sessions.find((item) => item.id === session.id)!.webStatus !==
-          "recovering",
+          "unavailable",
         pollOptions,
       )
       .toBe(true);
@@ -1898,6 +1926,7 @@ test("long OSC reports are bounded before Agent control delivery without losing 
     await expect
       .poll(() => observedSizes, pollOptions)
       .toEqual([terminalNoticeBodyBytes, "after budget".length]);
+
     expect(logged).not.toHaveBeenCalled();
 
     await expect
@@ -2049,7 +2078,7 @@ test("program records keep small summaries, recover unknown and drain output bef
 
   const { agent, workspace, dataDir, signal } = await fixture({
     observers: {
-      changed: (workspaceId) => changed.push(workspaceId),
+      changed: ({ workspaceId }) => changed.push(workspaceId),
       frame: (message) => {
         if (message.type !== "bytes" && message.type !== "frame") {
           return;

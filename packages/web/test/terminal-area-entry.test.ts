@@ -43,7 +43,8 @@ afterEach((): void => {
 
 afterAll(() => vi.unstubAllGlobals());
 
-const known: Session = {
+const known: Session & { revision: number } = {
+  revision: 1,
   id: "known",
   workspaceId: "workspace",
   name: "Known terminal",
@@ -105,15 +106,13 @@ test("a new page without a requested session keeps the terminal picker", () => {
 });
 
 test.each([
-  { loaded: false, busy: true, valid: false, expected: "Checking the requested session" },
   {
     loaded: false,
-    busy: false,
     valid: false,
     expected: "The requested session could not be confirmed",
   },
-  { loaded: true, busy: false, valid: true, expected: "Terminal not found or already ended" },
-])("an unknown route keeps the existing $expected state", ({ loaded, busy, valid, expected }) => {
+  { loaded: true, valid: true, expected: "Terminal not found or already ended" },
+])("an unknown route keeps the existing $expected state", ({ loaded, valid, expected }) => {
   browser.location.search = "?session=unknown";
 
   const markup = renderToStaticMarkup(
@@ -124,7 +123,6 @@ test.each([
         loaded,
         valid,
         usableAsCurrent: valid,
-        snapshot: { valid, busy },
       }),
     ),
   );

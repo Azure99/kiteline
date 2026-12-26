@@ -60,8 +60,6 @@ const target: CliAttachTarget = {
     id: "target-session",
     workspaceId: "target-workspace",
     name: "Terminal",
-    createdAt: "2026-12-09T00:00:00Z",
-    historyLines: 100,
     state: "running",
     webStatus: "available",
   },

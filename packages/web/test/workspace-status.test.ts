@@ -42,7 +42,10 @@ const report: ReceivedReport = {
   notice: { title: "Earlier question", body: "Approve?", state: "blocked" },
 };
 
-function session(programStatus: ProgramStatusSummary, overrides: Partial<Session> = {}): Session {
+function session(
+  programStatus: ProgramStatusSummary,
+  overrides: Partial<Session> = {},
+): Session & { revision: number } {
   return {
     id: "terminal",
     workspaceId: "workspace",
@@ -51,6 +54,7 @@ function session(programStatus: ProgramStatusSummary, overrides: Partial<Session
     historyLines: 5000,
     state: "running",
     webStatus: "available",
+    revision: 1,
     programStatus,
     ...overrides,
   };

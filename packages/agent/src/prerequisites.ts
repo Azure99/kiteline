@@ -1,11 +1,25 @@
-import { access, readFile, stat } from "node:fs/promises";
+import { access, readFile, stat, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import { join } from "node:path";
-import { terminfoDirectory, tmuxBinary, tmuxEnvironment } from "@kiteline/shared/terminal/node";
+import {
+  terminfoDirectory,
+  tmuxBinary,
+  tmuxEnvironment,
+  sessionFiles,
+  tmux,
+  terminalPreset,
+  msysPath,
+  paneLauncher,
+  internalNodeEnvironment,
+  workspaceIdentity,
+  type PaneLaunch,
+} from "@kiteline/shared/terminal/node";
+import { startConfiguredServer } from "@kiteline/shared/terminal/windows";
 import { windowsNative } from "@kiteline/shared/windows/native";
-import { asError } from "@kiteline/shared/protocol";
+import { asError, limits } from "@kiteline/shared/protocol";
 import { privateDirectory, type AgentConfig } from "./config.js";
 import { nativeDirectory } from "@kiteline/shared/node/paths";
+import { agentLimits } from "./limits.js";
 import { checkRunDir } from "./terminal/paths.js";
 import { ripgrepBinary, toolCommand } from "./tools.js";
 
@@ -222,4 +236,96 @@ Provide ${gitRequirement.file} >= ${gitRequirement.major}.${gitRequirement.minor
   }
 
   return { passed: true };
+}
+
+async function checkPaneLauncher(directory: string): Promise<void> {
+  const { paneLaunch } = sessionFiles(directory);
+  const env = { ...internalNodeEnvironment(), TMUX_PANE: "%0" };
+
+  const launch: PaneLaunch = {
+    workspacePath: directory,
+    workspaceIdentity: workspaceIdentity(directory),
+    shell: process.execPath,
+    args: ["--version"],
+    environment: { SystemRoot: process.env.SystemRoot },
+  };
+
+  await writeFile(paneLaunch, JSON.stringify(launch), { mode: 0o600 });
+
+  const version = await toolCommand(process.execPath, [paneLauncher, paneLaunch], {
+    cwd: directory,
+    env,
+    timeout: limits.interactionTimeout,
+  });
+
+  if (version !== process.version) {
+    throw new Error("The bundled pane launcher did not run the expected Node executable");
+  }
+}
+
+// Run only the bundled executable in a private test session. A damaged preset
+// must fail before the agent accepts commands in user workspaces.
+export async function checkTerminalRuntime(runDir: string): Promise<void> {
+  const directory = await mkdtemp(join(runDir, "check-"));
+  const { socket, config } = sessionFiles(directory);
+
+  let server;
+
+  try {
+    await checkPaneLauncher(directory);
+
+    const preset = terminalPreset({
+      cols: agentLimits.terminalInitialCols,
+      rows: agentLimits.terminalInitialRows,
+      historyLines: 0,
+    });
+
+    await writeFile(config, preset, { mode: 0o600 });
+
+    if (process.platform === "win32") {
+      server = await startConfiguredServer(
+        { socket, workspacePath: directory },
+        limits.interactionTimeout,
+      );
+    }
+
+    const output = await tmux(
+      socket,
+      [
+        "-f",
+        process.platform === "win32" ? msysPath(config) : config,
+        "-u",
+        "new-session",
+        "-f",
+        "flow-control",
+        process.platform === "win32" ? msysPath(process.execPath) : process.execPath,
+        "--version",
+        ";",
+        "display-message",
+        "-p",
+        "#{client_flags}",
+        ";",
+        "capture-pane",
+        "-K",
+        "0",
+        "-L",
+        String(limits.controlMessageBytes),
+        ";",
+        "kill-server",
+      ],
+      { deadline: AbortSignal.timeout(limits.interactionTimeout), mode: "control" },
+    );
+
+    const failure = output
+      .split("\n")
+      .find((line) => line.startsWith("%config-error") || line.startsWith("%error"));
+
+    if (failure || !output.includes("flow-control") || !output.includes("\ninput 0\n")) {
+      throw new Error(failure ?? "Bundled tmux lacks terminal capture or flow control");
+    }
+  } finally {
+    await server?.job.stop();
+    await server?.drained;
+    await rm(directory, { recursive: true, force: true });
+  }
 }

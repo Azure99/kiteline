@@ -31,7 +31,6 @@ import { EdgePanel } from "../components/edge-panel";
 import { deferredView } from "../components/deferred-view";
 import { currentPath, navigateWorkspace, useRoute, type WorkspaceTarget } from "../lib/navigation";
 import { useMobile } from "../lib/use-mobile";
-import type { SessionListErrorPresentation } from "../devices/session-list-error";
 import { TerminalArea } from "../terminal/terminal-area";
 import { ReviewDraft } from "./review-draft";
 import { useComposeDrafts } from "../terminal/compose";
@@ -85,7 +84,6 @@ export function Workspace({
   reports,
   programStatuses,
   deviceSessions,
-  sessionListErrors,
   onCliAttach,
   store,
   actions,
@@ -105,7 +103,6 @@ export function Workspace({
   reports: readonly ReceivedReport[];
   programStatuses: ReadonlyMap<string, WorkspaceStatus>;
   deviceSessions?: DeviceSessions;
-  sessionListErrors: SessionListErrorPresentation;
   onCliAttach(target: CliAttachTarget): void;
   store: DraftStore;
   actions: GitActions;
@@ -358,7 +355,6 @@ export function Workspace({
   const terminalVisible = visibleMode !== "work";
 
   const workPagesVisible = visibleMode !== "terminal";
-  const contentCovered = mobile && !focusMode.active && (navigationOpen || mobileTools);
 
   const rightToolsVisible =
     !focusMode.active && !navigationOpen && (mobile ? mobileTools : presentation.rightToolsOpen);
@@ -660,7 +656,6 @@ export function Workspace({
           setPresentation((previous) => ({ ...previous, mobileMode: "terminal" }));
         }}
         visible={terminalVisible}
-        sessionListErrors={terminalVisible && !contentCovered ? sessionListErrors : undefined}
         uploadDialogOpen={uploadDialogOpen}
       />
     </Panel>

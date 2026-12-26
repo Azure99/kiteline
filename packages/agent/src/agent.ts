@@ -25,6 +25,7 @@ import {
   type RpcResult,
   type RpcMethod,
   type TaskSnapshot,
+  type Session,
 } from "@kiteline/shared/protocol";
 import type { AgentConfig, Identity } from "./config.js";
 import { MetadataStore } from "./metadata.js";
@@ -189,8 +190,17 @@ export class Agent {
           );
         }
       },
-      changed: (workspaceId) =>
-        this.sendEvent({ type: "sessions.changed", workspaceId } satisfies AgentEvent),
+      changed: (session): void => {
+        if (!this.connectionId) {
+          return;
+        }
+
+        if ("id" in session) {
+          this.publishSession(session);
+        } else {
+          this.sendEvent({ type: "sessions.changed", ...session, info: null });
+        }
+      },
     });
 
     this.fileOperations = new FileOperations(this.metadata, this.notifyWritten);
@@ -330,6 +340,17 @@ export class Agent {
     }
   }
 
+  private publishSession(session: Session): void {
+    const { id, workspaceId, name, state, webStatus, programStatus } = session;
+
+    this.sendEvent({
+      type: "sessions.changed",
+      workspaceId,
+      sessionId: id,
+      info: { name, state, webStatus, programStatus },
+    });
+  }
+
   private connect() {
     if (this.stopped) {
       return;
@@ -438,6 +459,11 @@ export class Agent {
       this.connectionId = string(message.connectionId);
       this.connectionError = undefined;
       this.delay = reconnectBaseDelayMs;
+      for (const session of this.sessions.list().sessions) {
+        this.publishSession(session);
+      }
+
+      this.sendEvent({ type: "sessions.ready" });
       this.sendTaskSnapshot(this.schedules.snapshot());
     } else if (message.type === "channel.open") {
       if (message.connectionId !== this.connectionId) {
@@ -499,9 +525,25 @@ export class Agent {
       return;
     }
 
-    const controller = new AbortController();
     const method = string(message.method);
     const params = record(message.params);
+
+    // Enqueue a full list in the same turn as its snapshot, in order with row updates.
+    if (method === "sessions.list" && params.workspaceId === undefined && !this.stopped) {
+      void this.sendReply(
+        socket,
+        {
+          id,
+          outcome: "succeeded",
+          result: this.sessions.list() satisfies RpcResult<typeof method>,
+        },
+        rpcTraits[method].oversizedSuccess,
+      );
+
+      return;
+    }
+
+    const controller = new AbortController();
 
     const admission = new AbortController();
     const signal = AbortSignal.any([admission.signal, controller.signal]);

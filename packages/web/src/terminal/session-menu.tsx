@@ -12,7 +12,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type { Session } from "@kiteline/shared/protocol";
+import type { SessionRow } from "@kiteline/shared/protocol";
 import { MenuItem, MenuPopup } from "../components/ui/menu";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "../components/ui/context-menu";
 import { Button } from "../components/ui/button";
@@ -29,7 +29,7 @@ export type TerminalCommand =
 
 export interface SessionMenuProps {
   id: string;
-  session?: Session;
+  session?: SessionRow;
   targetName: string;
   targetTitle?: string;
   layout: TerminalLayout;

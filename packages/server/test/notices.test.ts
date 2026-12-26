@@ -240,7 +240,17 @@ test("session updates and disconnect retain history, while deleting a device rem
   await expect.poll(() => reports(live.events)).toHaveLength(1);
   const historical = reports(live.events)[0]!;
 
-  peer.socket.send(JSON.stringify({ type: "sessions.changed", workspaceId: "work" }));
+  peer.socket.send(JSON.stringify({ type: "sessions.ready" }));
+
+  peer.socket.send(
+    JSON.stringify({
+      type: "sessions.changed",
+      workspaceId: "work",
+      sessionId: "source",
+      info: null,
+    }),
+  );
+
   peer.socket.close();
   await expect.poll(() => f.app.connections.devices()[0]!.status).toBe("offline");
   const restored = await browser(f.origin, { cookie: f.cookie });

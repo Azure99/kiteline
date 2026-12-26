@@ -24,6 +24,8 @@ import {
   type Device,
   type DeviceTaskSummary,
   type Reply,
+  type SessionRoster,
+  type SessionRow,
 } from "@kiteline/shared/protocol";
 import { WriteReceipts, pendingReply } from "./write-receipts.js";
 import type { Login, Store } from "./store.js";
@@ -40,6 +42,8 @@ import {
   parseRequestProgress,
   parseTerminalNotice,
   parseWorkspaceEvent,
+  parseSessionChange,
+  parseSessionList,
 } from "./agent-messages.js";
 import { projectTaskSnapshot } from "./task-summary.js";
 import { Channels, type ChannelPolicy } from "./channels.js";
@@ -56,6 +60,8 @@ export interface AgentConnection {
   editorBytes?: number;
   environment?: Device["environment"];
   taskSnapshot?: TaskSnapshot;
+  sessions: Map<string, SessionRow & { revision: number }>;
+  sessionsReady: boolean;
 }
 
 type OnlineAgentConnection = AgentConnection &
@@ -63,6 +69,7 @@ type OnlineAgentConnection = AgentConnection &
 
 interface Pending {
   waiting: boolean;
+  refreshSessions: boolean;
   loginId: string;
   connection: AgentConnection;
   resolve: (reply: Reply) => void;
@@ -83,6 +90,8 @@ export class Connections {
   private readonly reports = new Map<string, Report>();
   private reportTime = 0;
   private readonly agents = new Map<string, OnlineAgentConnection>();
+  private readonly sessionEpoch = randomUUID();
+  private readonly sessionRevisions = new Map<string, number>();
   private readonly handshakes = new Set<AgentConnection>();
   private readonly releases = new Map<string, NonNullable<Device["release"]>>();
   private readonly browsers = new Set<Browser>();
@@ -138,35 +147,86 @@ export class Connections {
     return this.agents.get(deviceId);
   }
 
-  devices(login?: Login) {
+  // HTTP receipts can overtake a disconnect and a new control connection on the event stream.
+  private advanceSessionRevision(deviceId: string): number {
+    const next = (this.sessionRevisions.get(deviceId) ?? 0) + 1;
+
+    this.sessionRevisions.set(deviceId, next);
+
+    return next;
+  }
+
+  private publishCompleteRoster(connection: AgentConnection, sessions?: SessionRow[]): void {
+    const revision = this.advanceSessionRevision(connection.id);
+
+    if (sessions) {
+      connection.sessions.clear();
+      for (const session of sessions) {
+        connection.sessions.set(session.id, { ...session, revision });
+      }
+    }
+
+    connection.sessionsReady = true;
+    this.broadcastDevices();
+  }
+
+  roster(deviceId: string): SessionRoster {
+    const connection = this.agents.get(deviceId);
+
+    const roster: SessionRoster = {
+      epoch: this.sessionEpoch,
+      revision: this.sessionRevisions.get(deviceId) ?? 0,
+    };
+
+    if (connection?.sessionsReady) {
+      roster.sessions = [...connection.sessions.values()];
+    }
+
+    return roster;
+  }
+
+  devices(login?: Login, options?: { sessions: boolean }): Device[] {
     return this.store
       .devices()
       .filter((device) => !login || permitsDevice(login, device.id))
       .map((device) => {
         const connection = this.agents.get(device.id);
-        const known = { ...device, release: this.releases.get(device.id) };
+        const known: Device = { ...device, release: this.releases.get(device.id) };
 
-        return connection
-          ? {
-              ...known,
-              status: "online" as const,
-              snapshot: connection.snapshot,
-              editorBytes: connection.editorBytes,
-              environment: connection.environment,
-            }
-          : known;
+        if (options?.sessions) {
+          known.roster = this.roster(device.id);
+        }
+
+        if (!connection) {
+          return known;
+        }
+
+        return {
+          ...known,
+          status: "online" as const,
+          snapshot: connection.snapshot,
+          editorBytes: connection.editorBytes,
+          environment: connection.environment,
+        };
       });
   }
 
-  observeAndRequireAgentVersion(id: string, version: string | null) {
-    if (!this.agents.has(id)) {
-      this.releases.set(id, {
-        agentVersion: version,
-        serverVersion: appVersion,
-        observedAt: new Date().toISOString(),
-      });
+  private recordAgentVersion(id: string, version: string | null): void {
+    this.releases.set(id, {
+      agentVersion: version,
+      serverVersion: appVersion,
+      observedAt: new Date().toISOString(),
+    });
+  }
 
-      this.broadcastDevices();
+  observeAndRequireAgentVersion(id: string, version: string | null): void {
+    if (!this.agents.has(id)) {
+      const previous = this.releases.get(id);
+
+      this.recordAgentVersion(id, version);
+      if (previous?.agentVersion !== version) {
+        this.broadcastDevices();
+      }
     }
 
     requireVersion(version, "agent");
@@ -182,12 +242,12 @@ export class Connections {
     return new AppError("offline", "Device offline");
   }
 
-  private broadcastDevices() {
+  private broadcastDevices(): void {
     if (this.browsers.size === 0) {
       return;
     }
 
-    const devices = this.devices();
+    const devices = this.devices(undefined, { sessions: true });
 
     for (const browser of this.browsers) {
       this.send(browser.socket, {
@@ -228,7 +288,13 @@ export class Connections {
   }
 
   acceptAgent(id: string, socket: WebSocket): void {
-    const connection: AgentConnection = { id, connectionId: randomUUID(), socket };
+    const connection: AgentConnection = {
+      id,
+      connectionId: randomUUID(),
+      socket,
+      sessions: new Map(),
+      sessionsReady: false,
+    };
 
     this.handshakes.add(connection);
     heartbeat(socket);
@@ -274,14 +340,8 @@ export class Connections {
 
           this.agents.set(id, online);
 
-          this.releases.set(id, {
-            agentVersion: appVersion,
-            serverVersion: appVersion,
-            observedAt: new Date().toISOString(),
-          });
-
-          this.store.saveSnapshot(id, online.snapshot);
-          this.store.recordConnectedAt(id);
+          this.recordAgentVersion(id, appVersion);
+          this.store.recordConnectedDevice(id, online.snapshot);
 
           this.send(socket, {
             type: "welcome",
@@ -341,6 +401,10 @@ export class Connections {
 
             if (pending?.connection === connection) {
               const checked = checkReply(reply);
+
+              if (pending.refreshSessions && checked.outcome === "succeeded") {
+                this.publishCompleteRoster(connection, parseSessionList(checked.result));
+              }
 
               this.pending.delete(requestId);
               pending.resolve(checked);
@@ -404,12 +468,33 @@ export class Connections {
             break;
           }
 
+          case "sessions.ready": {
+            this.publishCompleteRoster(connection);
+            break;
+          }
+
           case "sessions.changed": {
-            const event = parseWorkspaceEvent(type, message);
+            const event = parseSessionChange(message);
+            const revision = this.advanceSessionRevision(id);
+
+            if (event.info) {
+              connection.sessions.set(event.sessionId, {
+                ...event.info,
+                id: event.sessionId,
+                workspaceId: event.workspaceId,
+                revision,
+              });
+            } else {
+              connection.sessions.delete(event.sessionId);
+            }
+
+            if (!connection.sessionsReady) {
+              break;
+            }
 
             for (const browser of this.browsers) {
               if (permitsDevice(browser.login, id)) {
-                this.send(browser.socket, { ...event, deviceId: id });
+                this.send(browser.socket, { ...event, deviceId: id, revision });
               }
             }
 
@@ -456,6 +541,7 @@ export class Connections {
     }
 
     this.agents.delete(connection.id);
+    this.advanceSessionRevision(connection.id);
     for (const [id, pending] of this.pending) {
       if (pending.connection === connection) {
         this.pending.delete(id);
@@ -552,7 +638,7 @@ export class Connections {
 
     this.send(socket, {
       type: "devices.changed",
-      devices: this.devices(login),
+      devices: this.devices(login, { sessions: true }),
     } satisfies BrowserEvent);
 
     this.syncReports(browser);
@@ -695,7 +781,16 @@ export class Connections {
 
     const { promise, resolve } = write ? this.receipts.register(request) : pendingReply();
 
-    this.pending.set(requestId, { loginId: login.id, connection, waiting, resolve });
+    const refreshSessions = method === "sessions.list" && params.workspaceId === undefined;
+
+    this.pending.set(requestId, {
+      loginId: login.id,
+      connection,
+      waiting,
+      refreshSessions,
+      resolve,
+    });
+
     this.sendEncoded(connection.socket, text);
 
     return promise;
@@ -785,6 +880,8 @@ export class Connections {
     } else {
       this.broadcastDevices();
     }
+
+    this.sessionRevisions.delete(deviceId);
   }
 
   close() {

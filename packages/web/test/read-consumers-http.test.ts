@@ -10,11 +10,11 @@ import {
   type TerminalScreen,
 } from "@kiteline/shared/protocol";
 import { ApiError } from "../src/lib/api";
-import { type ReadHandle, type ReadOptions } from "../src/lib/read-controller";
+import { type ReadHandle } from "../src/lib/read-controller";
 import { discardReviewOptions } from "../src/git/change-actions";
 import { WorkspaceGitState } from "../src/git/use-repos";
 import { ProgramRecordsEntry, type RecordsReading } from "../src/devices/workspace-badge";
-import { DeviceSessionState, type TerminalStatus } from "../src/devices/workspace-status";
+import type { TerminalStatus } from "../src/devices/workspace-status";
 import { deferred } from "./connection-transport";
 
 const handles: ReadHandle[] = [];
@@ -93,42 +93,13 @@ function snapshot(programStatus: ProgramStatusRecord[]): SnapshotResult {
   return { ...screen(programStatus), reason: "full" };
 }
 
-function sessionSource(host: ReturnType<typeof readerHost>): {
-  handle: ReadHandle;
-  state: DeviceSessionState;
-  configure(options?: { enabled?: boolean }): void;
-  register(options: ReadOptions<RecordsReading>): ReadHandle;
-  terminal(): TerminalStatus;
-} {
-  const state = new DeviceSessionState(target.deviceId, host.controller);
-
-  handles.push(state.handle);
-
-  return {
-    handle: state.handle,
-    state,
-    configure({ enabled = true }: { enabled?: boolean } = {}) {
-      state.updateEnabled({ enabled });
-    },
-    register(options: ReadOptions<RecordsReading>): ReadHandle {
-      const handle = state.register(target.workspaceId, session.id, options);
-
-      handles.push(handle);
-
-      return handle;
-    },
-    terminal(): TerminalStatus {
-      return {
-        deviceId: target.deviceId,
-        workspaceId: target.workspaceId,
-        sessionId: session.id,
-        name: session.name,
-        current: true,
-        read: state,
-      };
-    },
-  };
-}
+const terminal: TerminalStatus = {
+  deviceId: target.deviceId,
+  workspaceId: target.workspaceId,
+  sessionId: session.id,
+  name: session.name,
+  current: true,
+};
 
 test("discard preview retains old data but loses confirmation permission after a quiet recovery failure", async () => {
   const host = readerHost();
@@ -253,7 +224,6 @@ test("discard preview retains old data but loses confirmation permission after a
 
 test("fixed program records survive ordinary visible reads and replace only after recovery, preserving snapshotError", async () => {
   const host = readerHost();
-  const source = sessionSource(host);
   let details: ReadHandle;
   const entryReading = new ProgramRecordsEntry();
   let reading: RecordsReading | undefined;
@@ -262,12 +232,6 @@ test("fixed program records survive ordinary visible reads and replace only afte
 
   await serveRpc(
     (request, response) => {
-      if (request.method === "sessions.list") {
-        succeed(response, request, { sessions: [session] });
-
-        return;
-      }
-
       expect(request.method).toBe("sessions.snapshot");
       snapshots++;
       if (mode === "connection") {
@@ -290,11 +254,9 @@ test("fixed program records survive ordinary visible reads and replace only afte
       }
     },
     async () => {
-      source.configure();
-
-      details = source.register(
+      details = host.register(
         entryReading.readOptions({
-          terminal: source.terminal(),
+          terminal,
           revision: "",
           receive(value) {
             reading = value;
@@ -302,7 +264,6 @@ test("fixed program records survive ordinary visible reads and replace only afte
         }),
       );
 
-      await source.handle.idle();
       await details.idle();
       expect(details.snapshot().error).toMatchObject({ category: "connection" });
       mode = "success";
@@ -312,12 +273,9 @@ test("fixed program records survive ordinary visible reads and replace only afte
       expect(accepted?.records?.[0]?.msg).toBe("Body A");
       expect(snapshots).toBe(2);
 
-      source.state.update(
-        details,
-        target.workspaceId,
-        session.id,
+      details.update(
         entryReading.readOptions({
-          terminal: source.terminal(),
+          terminal,
           revision: "",
           receive(value) {
             reading = value;
@@ -327,7 +285,6 @@ test("fixed program records survive ordinary visible reads and replace only afte
 
       host.visible(false);
       host.visible(true);
-      await source.handle.idle();
       await details.idle();
       expect(snapshots).toBe(2);
       expect(reading).toBe(accepted);
@@ -335,7 +292,6 @@ test("fixed program records survive ordinary visible reads and replace only afte
       mode = "connection";
       host.healthy(false);
       host.recover();
-      await source.handle.idle();
       await details.idle();
       expect(snapshots).toBe(3);
       expect(reading).toBe(accepted);
@@ -343,7 +299,6 @@ test("fixed program records survive ordinary visible reads and replace only afte
       expect(entryReading.current).toBeUndefined();
       mode = "ended";
       host.recover();
-      await source.handle.idle();
       await details.idle();
       expect(reading?.records?.[0]?.msg).toBe("Body B");
       expect(reading?.error).toMatchObject({ code: "recording_unavailable" });
@@ -354,58 +309,8 @@ test("fixed program records survive ordinary visible reads and replace only afte
   );
 });
 
-test("recovery before a seeded detail can execute reads the server instead of accepting its old seed", async () => {
-  const host = readerHost();
-  const source = sessionSource(host);
-  let details: ReadHandle;
-  const seed: RecordsReading = { records: [{ id: "root", state: "working", msg: "Seed A" }] };
-  const entryReading = new ProgramRecordsEntry(seed);
-  let reading: RecordsReading | undefined;
-  let snapshots = 0;
-
-  await serveRpc(
-    (request, response) => {
-      if (request.method === "sessions.list") {
-        succeed(response, request, { sessions: [session] });
-      } else {
-        snapshots++;
-
-        succeed(
-          response,
-          request,
-          snapshot([{ id: "root", state: "working", msg: "Recovered B" }]),
-        );
-      }
-    },
-    async () => {
-      source.configure({ enabled: false });
-
-      details = source.register(
-        entryReading.readOptions({
-          terminal: source.terminal(),
-          revision: "",
-          receive(value) {
-            reading = value;
-          },
-        }),
-      );
-
-      expect(reading).toBeUndefined();
-      expect(snapshots).toBe(0);
-      host.recover();
-      source.configure();
-      await source.handle.idle();
-      await details.idle();
-      expect(snapshots).toBe(1);
-      expect(reading).not.toBe(seed);
-      expect(reading?.records?.[0]?.msg).toBe("Recovered B");
-    },
-  );
-});
-
 test("opening a fixed detail adopts its accepted row payload and business diagnostic without another snapshot", async () => {
   const host = readerHost();
-  const source = sessionSource(host);
   let details: ReadHandle;
 
   const seed: RecordsReading = {
@@ -423,12 +328,9 @@ test("opening a fixed detail adopts its accepted row payload and business diagno
       succeed(response, request, { sessions: [session] });
     },
     async () => {
-      source.configure();
-      await source.handle.idle();
-
-      details = source.register(
+      details = host.register(
         entryReading.readOptions({
-          terminal: source.terminal(),
+          terminal,
           revision: "",
           receive(value) {
             reading = value;
@@ -436,137 +338,12 @@ test("opening a fixed detail adopts its accepted row payload and business diagno
         }),
       );
 
-      await source.handle.idle();
       await details.idle();
-      expect(methods).toEqual(["sessions.list"]);
+      expect(methods).toEqual([]);
       expect(reading).toBe(seed);
       expect(reading?.error).toBe(seed.error);
       expect(details.snapshot().valid).toBe(true);
       expect(details.snapshot().error).toBeUndefined();
-    },
-  );
-});
-
-test("a changed session list blocks an old row before its React configuration can commit", async () => {
-  const host = readerHost();
-  const source = sessionSource(host);
-  let row: ReadHandle;
-  const entryReading = new ProgramRecordsEntry();
-  let sessions = [session];
-  let snapshots = 0;
-  const readings: RecordsReading[] = [];
-
-  await serveRpc(
-    (request, response) => {
-      if (request.method === "sessions.list") {
-        succeed(response, request, { sessions });
-      } else {
-        snapshots++;
-        succeed(response, request, snapshot([]));
-      }
-    },
-    async () => {
-      source.configure();
-
-      row = source.register(
-        entryReading.readOptions({
-          terminal: source.terminal(),
-          revision: "first",
-          followSummary: true,
-          receive(value) {
-            readings.push(value);
-          },
-        }),
-      );
-
-      await source.handle.idle();
-      await row.idle();
-      expect(snapshots).toBe(1);
-      sessions = [];
-      host.recover();
-      await source.handle.idle();
-      await row.idle();
-      expect(snapshots).toBe(1);
-      expect(row.snapshot().valid).toBe(false);
-      sessions = [{ ...session, webStatus: "unavailable" }];
-      await source.handle.refresh();
-      await row.idle();
-      expect(snapshots).toBe(1);
-      sessions = [{ ...session, workspaceId: "other-workspace" }];
-      await source.handle.refresh();
-      await row.idle();
-      expect(snapshots).toBe(1);
-      sessions = [session];
-      await source.handle.refresh();
-      await row.idle();
-      expect(snapshots).toBe(2);
-      expect(readings).toHaveLength(2);
-    },
-  );
-});
-
-test("device list recovery closes record reads synchronously until a fresh list is accepted", async () => {
-  const host = readerHost();
-  const source = sessionSource(host);
-  const entryReading = new ProgramRecordsEntry();
-  const listReceived = deferred<void>();
-  const releaseList = deferred<void>();
-  const methods: string[] = [];
-  let recovering = false;
-
-  await serveRpc(
-    (request, response) => {
-      methods.push(request.method);
-      if (request.method === "sessions.list") {
-        if (recovering) {
-          listReceived.resolve();
-          void releaseList.promise.then(() => succeed(response, request, { sessions: [session] }));
-        } else {
-          succeed(response, request, { sessions: [session] });
-        }
-
-        return;
-      }
-
-      expect(request.method).toBe("sessions.snapshot");
-      succeed(response, request, snapshot([{ id: "root", state: "working", msg: "Record" }]));
-    },
-    async () => {
-      source.configure();
-
-      const row = source.register(
-        entryReading.readOptions({
-          terminal: source.terminal(),
-          revision: "same",
-          followSummary: true,
-          receive: () => undefined,
-        }),
-      );
-
-      await source.handle.idle();
-      await row.idle();
-      expect(row.snapshot().valid).toBe(true);
-
-      recovering = true;
-      host.recover();
-      expect(row.snapshot().valid).toBe(false);
-      expect(source.state.current(target.workspaceId, session.id)).toBe(false);
-      await listReceived.promise;
-      await row.refresh();
-      expect(methods).toEqual(["sessions.list", "sessions.snapshot", "sessions.list"]);
-
-      releaseList.resolve();
-      await source.handle.idle();
-      await row.idle();
-
-      expect(methods).toEqual([
-        "sessions.list",
-        "sessions.snapshot",
-        "sessions.list",
-        "sessions.snapshot",
-      ]);
-
-      expect(row.snapshot().valid).toBe(true);
     },
   );
 });

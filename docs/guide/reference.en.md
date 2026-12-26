@@ -91,7 +91,7 @@ For procedures, prerequisites and data effects, see [Manual installation](device
 - `terminal end --workspace W --session S` ends the selected session and its programs without confirmation. Both entries require explicit `--session` for send/end. A `partial` result with `ended: true` means the program exited but tmux cleanup failed.
 - `guide` prints the version's agent workflow guide in English; it is also available in the remote CLI.
 
-If the agent confirms that the program never started, creation returns `failed` (exit 1) without a verification command.
+The launcher refuses to run a command if the working directory was moved or replaced during creation. If the agent confirms that the program never started, creation returns `failed` (exit 1) without a verification command.
 
 If creation is unconfirmed (`unknown`, exit 3), the program may have run even if a startup check failed (`unsupported`). Before retrying, run `terminal list`. If you received a session ID, run the second command to look up the retained exit result by ID even if the session is no longer listed. If you used `--wait` at creation, the second command waits for exit using `terminal wait` with your original `--timeout-ms`, `--tail` and `--attrs` options. Otherwise, it uses `terminal snapshot`. Finding neither the session nor an exit result does not prove that the command never ran.
 
@@ -364,15 +364,16 @@ An interrupted save, upload or copy can leave `.kiteline-<UUID>.tmp` in the proj
 
 ### Runtime directory
 
-| File                           | Content                                                          |
-| ------------------------------ | ---------------------------------------------------------------- |
-| `agent.sock`                   | Socket used by local commands to reach the agent (Linux/macOS)   |
-| `agent.sock.lock`              | Lock allowing only one agent per runtime directory (Linux/macOS) |
-| `agent.lock`                   | Lock allowing only one agent per runtime directory (Windows)     |
-| `SESSION_ID/tmux.sock`         | Session's tmux socket                                            |
-| `SESSION_ID/tmux.conf.pending` | tmux configuration awaiting recorder startup (Linux and macOS)   |
-| `SESSION_ID/tmux.conf`         | Session's tmux configuration                                     |
-| `SESSION_ID/pane.json`         | Session startup arguments and environment variables (Windows)    |
+| File                                         | Content                                                                                                                    |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `agent.sock`                                 | Socket used by local commands to reach the agent (Linux/macOS)                                                             |
+| `agent.sock.lock`                            | Lock allowing only one agent per runtime directory (Linux/macOS)                                                           |
+| `agent.lock`                                 | Lock allowing only one agent per runtime directory (Windows)                                                               |
+| `SESSION_ID/tmux.sock`                       | Session's tmux socket                                                                                                      |
+| `SESSION_ID/tmux.conf.pending`               | tmux configuration awaiting recorder startup (Linux and macOS)                                                             |
+| `SESSION_ID/tmux.conf`                       | Session's tmux configuration                                                                                               |
+| `SESSION_ID/pane.allowed` or `pane.rejected` | Result of the working directory check before launch                                                                        |
+| `SESSION_ID/pane.json`                       | Working directory, its identity, shell and full arguments including the command. Windows also saves environment variables. |
 
 The agent deletes the `SESSION_ID/` directory after releasing the registration.
 
@@ -433,7 +434,9 @@ Original errors are in English; this table quotes their key parts.
 Forced termination or an agent crash, including directly closing a foreground agent's PowerShell window on Windows, does not clean up terminal sessions:
 
 - Linux/macOS: session programs keep running, and a new agent does not take them over. With the example systemd unit or a container whose main process is the agent, such as the example in [Run in a container](devices-advanced.en.md#run-in-a-container), they end with the agent. They remain with foreground execution or launchd.
-- Windows: session programs end with the agent, but session directories remain in the runtime directory. Their `pane.json` contains the agent's complete environment, potentially including sensitive information such as tokens.
+- Windows: session programs end with the agent, but session directories remain in the runtime directory.
+
+On every platform, a leftover session's `pane.json` may include its startup command. On Windows, it also stores the agent's environment. Check these files before sharing diagnostic material because both can contain sensitive values such as tokens.
 
 Work as the project user running the agent, and check the actual [data and runtime directories](#agent-environment-variables). Before cleanup, stop the agent and its service, if any, using the appropriate instructions in [Run in the background](devices.en.md#run-in-the-background), and confirm that the corresponding agent process has exited. `offline` from a local command only means that the connection is unavailable; it does not prove process exit.
 

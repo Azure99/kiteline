@@ -6,6 +6,8 @@ import {
   type AgentEvent,
   type RpcParams,
   type RpcReply,
+  type Session,
+  type SessionChange,
 } from "@kiteline/shared/protocol";
 import { once } from "node:events";
 import { afterEach, expect, test } from "vitest";
@@ -73,6 +75,74 @@ test("RPC preserves UTF-8 parameters at the envelope limit and rejects an extra 
 
   peer.socket.send(JSON.stringify({ type: "rpc.result", reply }));
   expect(await pending).toEqual(reply);
+});
+
+test("only a complete device list repairs a missed rename and removal before its HTTP response", async (): Promise<void> => {
+  const server = await fixture();
+  const peer = await server.device();
+  const login = server.store.createLogin(60_000);
+  const cookie = `kiteline_session_http=${login.token}`;
+  const workspaceId = "project";
+
+  const session: Session = {
+    id: "shell",
+    workspaceId,
+    name: "After rename",
+    createdAt: new Date().toISOString(),
+    historyLines: 1000,
+    state: "running",
+    webStatus: "available",
+  };
+
+  const change: SessionChange = {
+    type: "sessions.changed",
+    workspaceId,
+    sessionId: session.id,
+    info: { name: "Before rename", state: "running", webStatus: "available" },
+  };
+
+  peer.socket.send(JSON.stringify(change));
+  peer.socket.send(JSON.stringify({ ...change, workspaceId: "elsewhere", sessionId: "removed" }));
+
+  const roster = () => server.app.connections.roster(peer.deviceId);
+
+  await expect.poll(() => roster().revision).toBeGreaterThan(0);
+  expect(roster().sessions).toBeUndefined();
+  peer.socket.send(JSON.stringify({ type: "sessions.ready" }));
+  await expect.poll(() => roster().sessions).toHaveLength(2);
+
+  async function check(
+    id: string,
+    params: RpcParams<"sessions.list">,
+  ): Promise<RpcReply<"sessions.list">> {
+    const pending = server.call(
+      `/api/devices/${peer.deviceId}/rpc`,
+      "POST",
+      { id, method: "sessions.list", params },
+      cookie,
+    );
+
+    await expect.poll(() => peer.messages.some((message) => message.id === id)).toBe(true);
+
+    const reply: RpcReply<"sessions.list"> = {
+      id,
+      outcome: "succeeded",
+      result: { sessions: [session] },
+    };
+
+    peer.socket.send(JSON.stringify({ type: "rpc.result", reply }));
+
+    return (await (await pending).json()) as RpcReply<"sessions.list">;
+  }
+
+  const scoped = await check("only-project", { workspaceId });
+
+  expect(scoped.roster?.sessions).toHaveLength(2);
+  const full = await check("all-workspaces", {});
+
+  expect(full.roster).toEqual(roster());
+  expect(full.roster?.sessions).toMatchObject([{ id: session.id, name: session.name }]);
+  expect(full.roster?.sessions?.[0]).not.toHaveProperty("createdAt");
 });
 
 test("last connected records successful hello, not metadata updates or disconnect", async () => {
@@ -174,6 +244,8 @@ test("subscribed workspace events and request progress retain their defined fiel
     workspaceId: "work",
   });
 
+  peer.socket.send(JSON.stringify({ type: "sessions.ready" }));
+
   const events: AgentEvent[] = [
     { type: "request.progress", id: "progress", phase: "queued" },
     {
@@ -184,7 +256,7 @@ test("subscribed workspace events and request progress retain their defined fiel
       completedItems: 0,
     },
     { type: "workspace.changed", workspaceId: "work" },
-    { type: "sessions.changed", workspaceId: "work" },
+    { type: "sessions.changed", workspaceId: "work", sessionId: "source", info: null },
   ];
 
   for (const event of events) {
@@ -197,7 +269,13 @@ test("subscribed workspace events and request progress retain their defined fiel
         (message) => !["devices.changed", "notices.reset"].includes(String(message.type)),
       ),
     )
-    .toEqual(events.map((event) => ({ ...event, deviceId: peer.deviceId })));
+    .toEqual(
+      events.map((event) => ({
+        ...event,
+        deviceId: peer.deviceId,
+        ...(event.type === "sessions.changed" ? { revision: expect.any(Number) } : {}),
+      })),
+    );
 
   peer.socket.send(
     JSON.stringify({ type: "rpc.result", reply: { id: "progress", outcome: "succeeded" } }),
@@ -441,7 +519,12 @@ test("version refusal is visible, blocks all device tools, and does not replace 
 
   await expect
     .poll(() => events.filter((event) => event.type === "devices.changed"))
-    .toEqual([{ type: "devices.changed", devices: [device] }]);
+    .toMatchObject([{ type: "devices.changed", devices: [device] }]);
+
+  await rejectVersion(identity.deviceToken);
+  browser.send(JSON.stringify({ type: "ping" }));
+  await expect.poll(() => events.some((event) => event.type === "pong")).toBe(true);
+  expect(events.filter((event) => event.type === "devices.changed")).toHaveLength(1);
 
   for (const [path, method, input] of [
     [
@@ -828,7 +911,8 @@ test("session changes and reports reach permitted devices without subscribing to
 
   for (const peer of peers) {
     for (const event of [
-      { type: "sessions.changed", workspaceId: "work" },
+      { type: "sessions.ready" },
+      { type: "sessions.changed", workspaceId: "work", sessionId: "source", info: null },
       { type: "workspace.changed", workspaceId: "work" },
     ]) {
       peer.socket.send(JSON.stringify({ ...event, deviceId: "spoofed", diagnostic: "local" }));
@@ -868,7 +952,14 @@ test("session changes and reports reach permitted devices without subscribing to
       ]);
 
     expect(received[i]!.filter((event) => event.type === "sessions.changed")).toEqual([
-      { type: "sessions.changed", deviceId: peers[i]!.deviceId, workspaceId: "work" },
+      {
+        type: "sessions.changed",
+        deviceId: peers[i]!.deviceId,
+        workspaceId: "work",
+        sessionId: "source",
+        info: null,
+        revision: expect.any(Number),
+      },
     ]);
 
     expect(received[i]!.filter((event) => event.type === "workspace.changed")).toEqual([]);
@@ -889,6 +980,9 @@ test("session changes and reports reach permitted devices without subscribing to
       peers.map((peer) => ({
         type: "sessions.changed",
         deviceId: peer.deviceId,
+        sessionId: "source",
+        info: null,
+        revision: expect.any(Number),
         workspaceId: "work",
       })),
     ),
@@ -1004,6 +1098,7 @@ test("write lookup checks login, device and method and never dispatches an RPC",
   });
 
   const path = `/api/devices/${target.deviceId}/rpc`;
+
   const params = {
     workspaceId: "work",
     items: [
@@ -1011,6 +1106,7 @@ test("write lookup checks login, device and method and never dispatches an RPC",
       { path: "missing", version: "observed-missing" },
     ],
   } satisfies RpcParams<typeof method>;
+
   const input = { id, method, params };
   const submitted = server.call(path, "POST", input, cookie);
 

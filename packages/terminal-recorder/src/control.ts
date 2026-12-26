@@ -1,18 +1,20 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 import { rename } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { finished } from "node:stream/promises";
 import type { Readable, Writable } from "node:stream";
 import { AppError, asError, limits, type KitelineError } from "@kiteline/shared/protocol";
 import { readLines } from "@kiteline/shared/protocol/stdio";
 import { BytePrefix } from "@kiteline/shared/node/buffers";
 import {
-  msysDirectory,
+  spawnWindowsControl,
+  paneCommand,
   msysPath,
   readPaneLife,
   sessionFiles,
-  shellWords,
   terminalIdentityEnvironment,
   tmux,
   tmuxBinary,
@@ -20,15 +22,14 @@ import {
   tmuxSession,
   type PaneLife,
 } from "@kiteline/shared/terminal/node";
-import { paneCommand } from "@kiteline/shared/terminal/windows";
-import { spawnJob, type JobChild } from "@kiteline/shared/windows/job";
+import type { JobChild } from "@kiteline/shared/windows/job";
 import {
   recorderStartupCheckFailed,
   type TerminalSource,
   type TerminalIdentity,
 } from "@kiteline/shared/protocol/ipc";
 
-const linuxPaneOomScoreAdjustment = 500;
+const launchCheckIntervalMs = 10;
 
 class ControlDisconnected extends Error {}
 
@@ -142,7 +143,13 @@ export class Control {
       this.dispose(error instanceof Error ? error : new Error(String(error)));
     }
 
-    // A later line in the same read can close Control before the last command resumes.
+    if (this.options.type === "create" && this.identity) {
+      if (this.startup === "query-replied" || this.initialDeath !== undefined) {
+        await this.waitForLaunch();
+      }
+    }
+
+    // The connection can close after the last query, including while the launcher checks cwd.
     const failure: unknown = this.signal.reason;
 
     if (failure !== undefined && !(failure instanceof ControlDisconnected)) {
@@ -181,6 +188,33 @@ export class Control {
     return this.identity;
   }
 
+  private async waitForLaunch(): Promise<void> {
+    const files = sessionFiles(dirname(this.options.socket));
+    const deadline = AbortSignal.timeout(this.timeout);
+
+    while (!existsSync(files.launchAllowed)) {
+      if (this.disposed && !(this.signal.reason instanceof ControlDisconnected)) {
+        throw this.signal.reason;
+      }
+
+      if (existsSync(files.launchRejected)) {
+        throw new AppError(
+          recorderStartupCheckFailed,
+          "Terminal workspace directory changed before launch",
+        );
+      }
+
+      if (this.initialDeath !== undefined || deadline.aborted) {
+        throw new AppError(
+          recorderStartupCheckFailed,
+          "The terminal launcher did not confirm the workspace directory",
+        );
+      }
+
+      await delay(launchCheckIntervalMs);
+    }
+  }
+
   private async startClientAndCheckPane(): Promise<void> {
     const o = this.options;
     const creating = o.type === "create";
@@ -211,31 +245,6 @@ export class Control {
     );
 
     void started.catch(() => {});
-    let shell: string[] = [];
-
-    if (o.type === "create") {
-      if (o.command === undefined) {
-        shell = [o.shell, "-l"];
-      } else {
-        shell = [o.shell, "-lc", o.command];
-      }
-    }
-
-    let pane: string[];
-
-    if (process.platform === "win32") {
-      pane = paneCommand(o.socket);
-    } else if (process.platform === "linux") {
-      pane = [
-        "/bin/sh",
-        "-c",
-        `{ echo ${linuxPaneOomScoreAdjustment} > /proc/self/oom_score_adj; } 2>/dev/null; exec "$@"`,
-        "kiteline-pane",
-        ...shell,
-      ];
-    } else {
-      pane = shell;
-    }
 
     const command = creating
       ? [
@@ -252,7 +261,7 @@ export class Control {
           "-y",
           String(o.rows),
           // tmux removes one escape before a trailing argv semicolon.
-          ...pane.map((value) => value.replace(/;$/, "\\;")),
+          ...paneCommand(o.socket).map((value) => value.replace(/;$/, "\\;")),
         ]
       : ["attach-session", "-f", "flow-control", "-E", "-t", tmuxSession];
 
@@ -264,19 +273,10 @@ export class Control {
     let stderr;
 
     if (process.platform === "win32") {
-      const args = ["-N", "-S", msysPath(o.socket), "-f", msysPath(config), "-u", "-C", ...command];
-
-      this.job = await spawnJob(
-        join(msysDirectory, "usr/bin/script.exe"),
-        [
-          "-qef",
-          "-E",
-          "never",
-          "-c",
-          "/usr/bin/stty raw -echo && exec " + shellWords([msysPath(tmuxBinary), ...args]),
-          "/dev/null",
-        ],
-        { cwd: creating ? o.workspacePath : undefined, env: tmuxEnvironment() },
+      this.job = await spawnWindowsControl(
+        o.socket,
+        ["-f", msysPath(config), "-u", ...command],
+        creating ? o.workspacePath : undefined,
       );
 
       const job = this.job;
@@ -438,7 +438,8 @@ export class Control {
 
       // A confirmed dead pane is immutable. Its control connection can fail
       // just after the exit message, while tmux still owns the final screen.
-      const output = await tmux(this.identity.socket, ["-C", ...command], {
+      const output = await tmux(this.identity.socket, command, {
+        mode: "control",
         deadline: finalDeadline,
         outputLimit: limits.terminalReplayBytes,
       });

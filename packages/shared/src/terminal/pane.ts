@@ -2,8 +2,9 @@ import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import { sessionFiles } from "./node.js";
-import type { PaneLaunch } from "./windows.js";
+import { sessionFiles, workspaceIdentity, type PaneLaunch } from "./node.js";
+
+const linuxPaneOomScoreAdjustment = 500;
 
 async function main() {
   const launch = JSON.parse(await readFile(process.argv[2]!, "utf8")) as PaneLaunch;
@@ -11,6 +12,38 @@ async function main() {
 
   if (!pane) {
     throw new Error("Terminal pane identity is missing");
+  }
+
+  const files = sessionFiles(dirname(process.argv[2]!));
+
+  // The agent keeps the original directory open. Verify both paths after
+  // tmux chdir so a renamed working directory cannot pass the check.
+  try {
+    if (
+      workspaceIdentity(".") !== launch.workspaceIdentity ||
+      workspaceIdentity(launch.workspacePath) !== launch.workspaceIdentity
+    ) {
+      throw new Error("Terminal workspace directory changed before launch");
+    }
+  } catch (error) {
+    writeFileSync(files.launchRejected, "", { flag: "wx" });
+    throw error;
+  }
+
+  writeFileSync(files.launchAllowed, "", { flag: "wx" });
+  if (process.platform !== "win32") {
+    if (process.platform === "linux") {
+      try {
+        writeFileSync("/proc/self/oom_score_adj", String(linuxPaneOomScoreAdjustment));
+      } catch {
+        // An unprivileged process can be forbidden from setting the OOM score.
+      }
+    }
+
+    // exec resets caught signals to their defaults but preserves Node's ignored signals.
+    process.on("SIGPIPE", () => {});
+    process.on("SIGXFSZ", () => {});
+    process.execve!(launch.shell, [launch.shell, ...launch.args], process.env);
   }
 
   process.on("SIGINT", () => {});
@@ -49,7 +82,7 @@ async function main() {
       const status = Buffer.allocUnsafe(4);
 
       status.writeUInt32LE(code);
-      writeFileSync(sessionFiles(dirname(process.argv[2]!)).paneExit, status, { mode: 0o600 });
+      writeFileSync(files.paneExit, status, { mode: 0o600 });
     } catch (error) {
       console.error("Could not publish the terminal exit code:", error);
       process.exitCode = 1;

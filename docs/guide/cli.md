@@ -185,7 +185,7 @@ kiteline-agent terminal wait --workspace WORKSPACE_ID --session SESSION_ID --con
 
 ### 记录不可用时
 
-默认的退出等待遇到记录不可用会继续等，规则见[参考](reference.md#终端与工作区)。其他观察命令返回 `recording_unavailable` 时，终端程序通常仍在运行，attach 照常可用。设备会自动恢复记录，保留设备上的滚屏历史。也可用远程 `kiteline terminal recover` 立即发起恢复。返回 `recovering` 只表示已受理，用 `kiteline terminal snapshot` 确认记录可用。本机 CLI 没有 `recover` 子命令。
+默认的退出等待遇到记录不可用会继续等，规则见[参考](reference.md#终端与工作区)。其他观察命令返回 `recording_unavailable` 时，终端程序通常仍在运行，attach 照常可用。设备会自动恢复记录，保留设备上的滚屏历史。也可用远程 `kiteline terminal recover` 立即发起恢复。受理后用 `kiteline terminal snapshot` 确认记录可用。本机 CLI 没有 `recover` 子命令。
 
 活会话超过 1 MiB 的观察返回 `limit_exceeded`，终端继续运行；减少 `--tail`、去掉 `--attrs` 或缩小终端后再试。已结束会话的保留结果规则见[参考](reference.md#终端与工作区)。
 

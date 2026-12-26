@@ -10,14 +10,14 @@ import {
   type TerminalMeta,
   type TerminalScreen,
 } from "@kiteline/shared/protocol";
-import { DeviceSessionState, type SessionCreation } from "../src/devices/workspace-status";
-import { ReadController } from "../src/lib/read-controller";
 import { ApiError } from "../src/lib/api";
 import { BrowserConnection } from "../src/lib/browser-connection";
 import type { DisplayState, TerminalTarget } from "../src/terminal/display";
 import { TerminalScreens, type TerminalScreenSnapshot } from "../src/terminal/screens";
 import {
   CreatedSessionChecks,
+  createSession,
+  type SessionCreation,
   type CheckedSessionCreation,
   type EndResultCheck,
 } from "../src/terminal/use-sessions";
@@ -453,54 +453,58 @@ test.each([busyReply, missingReply])(
     const release = deferred<void>();
     const starting: Session = { ...session, state: "starting", webStatus: "unavailable" };
     const snapshots: RpcRequest[] = [];
-    let listed: Session[] = [];
 
     await serveAttachment(
       reply,
       (request: RpcRequest, response: ServerResponse): void => {
         if (request.method === "sessions.create") {
-          listed = [starting];
           registered.resolve();
           void release.promise.then(() => succeed(response, request, session));
-        } else if (request.method === "sessions.list") {
-          succeed(response, request, { sessions: listed });
         } else {
           snapshots.push(request);
           succeed(response, request, ended);
         }
       },
-      async ({ connection, channels }): Promise<void> => {
-        const state = new DeviceSessionState(
-          target.deviceId,
-          new ReadController({ visible: () => true, subscribe: () => () => {} }),
-          connection,
-        );
-
-        state.updateEnabled({ enabled: true });
-        await state.handle.idle();
-
+      async ({ connection, channels, eventSocket }): Promise<void> => {
         const creation: Promise<CheckedSessionCreation> = checks.trackCreation(
           target,
-          state.createSession(target.workspaceId, "shortcut"),
+          createSession(connection, target, "shortcut"),
         );
 
         await registered.promise;
-        state.handle.queueRefresh();
-        await state.handle.idle();
-        expect(state.sessions).toEqual([starting]);
+        const device = { id: target.deviceId, name: "Device", status: "online", lastSeenAt: null };
+        const roster = { epoch: "server", revision: 1, sessions: [{ ...starting, revision: 1 }] };
+
+        eventSocket.receive(
+          JSON.stringify({ type: "devices.changed", devices: [{ ...device, roster }] }),
+        );
+
+        expect(connection.snapshot().rosters?.[target.deviceId]?.sessions).toMatchObject([
+          starting,
+        ]);
 
         const { screens, snapshot, reattach } = openDisplay(checks, connection);
 
         try {
           await vi.waitFor(() => expect(snapshot()?.state).toMatchObject({ status: "error" }));
           expect(snapshots).toHaveLength(0);
-          listed = [];
+
+          eventSocket.receive(
+            JSON.stringify({
+              type: "sessions.changed",
+              deviceId: target.deviceId,
+              workspaceId: target.workspaceId,
+              sessionId: starting.id,
+              info: null,
+              revision: 2,
+            }),
+          );
+
           screens.display?.sessionMissing();
           screens.detach();
           release.resolve();
           await creation;
-          await state.handle.idle();
-          expect(state.sessions).toHaveLength(0);
+          expect(connection.snapshot().rosters?.[target.deviceId]?.sessions).toEqual([]);
           reattach();
           await vi.waitFor(() => expect(snapshot()?.endResult).toEqual(ended));
           expect(channels).toHaveLength(1);
@@ -514,7 +518,6 @@ test.each([busyReply, missingReply])(
         } finally {
           release.resolve();
           screens.dispose();
-          state.dispose();
         }
       },
     );

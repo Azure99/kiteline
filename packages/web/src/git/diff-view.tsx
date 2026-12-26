@@ -222,6 +222,7 @@ export function DiffView({
     active: active && target.side !== "commit",
     handle,
   });
+
   const unavailable = comparisonUnavailable(error);
   const historyFeedback = target.side === "commit";
 

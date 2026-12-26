@@ -13,7 +13,7 @@ JSON 字段使用 camelCase。ID 是不透明字符串。时间是 UTC 的 ISO 8
 
 server、agent、工作台和远程 CLI 使用同一个产品版本 `appVersion`，版本必须完全相同。未采用新旧版本共存，因为每次协议变更都会增加需要长期维护的兼容分支。
 
-- agent 连接控制 WebSocket 时带 `?appVersion=`。版本不同时，server 返回 HTTP 426 和 `version_mismatch`，`details` 为 `{component: "agent", clientVersion, serverVersion}`。agent 记录原因并按退避间隔继续重连；server 记下观察到的 agent 版本（`Device.release`），工作台据此提示[升级 agent](../guide/devices.md#升级-agent)。最近一次观察的版本不同时，发往该设备的 RPC 和数据通道返回 `version_mismatch`，不返回 `offline`。
+- agent 连接控制 WebSocket 时带 `?appVersion=`。版本不同时，server 返回 HTTP 426 和 `version_mismatch`，`details` 为 `{component: "agent", clientVersion, serverVersion}`。agent 记录原因并按退避间隔继续重连。设备离线时 server 记下尝试连接的 agent 版本（`Device.release`），仅在版本变化时再次广播。一次失败的握手不影响已在线的设备。工作台据此提示[升级 agent](../guide/devices.md#升级-agent)。最近一次观察的版本不同时，发往该设备的 RPC 和数据通道返回 `version_mismatch`，不返回 `offline`。
 - 工作台的每个 `/api/` 请求、事件连接和终端连接都带 `?appVersion=`。版本检查之后的接口在版本不同时返回 426（`component: "web"`）；登录和升级引导用到的接口不检查版本，见 [HTTP 接口](#http-接口)。
 - 入口地址解析成功后的普通 `/api/` HTTP 响应（包括错误响应）带 `X-Kiteline-Version: <server 版本>`。工作台发现它与自身版本不同时，停止事件连接并显示版本提示。
 - agent 的数据通道连接不检查版本，它属于已经通过检查的控制连接。
@@ -150,13 +150,13 @@ Web owner 在 `POST /api/credentials` 提交 `{id, name, deviceIds, expiresAt}`�
 
 读取的业务前提失效会撤销结果有效性；仅隐藏视图时保留已接纳结果和未完成需求。仓库发现因此在文件树隐藏重开时保留确认，不重新扫描。前台生命周期只安排新增需求，不吞掉恢复时已经等待的补读。
 
-连接中断后的恢复先同步取消旧读取并撤销其结果有效性，再补读当前启用、可见的读取。事件连接拥有者区分首次成功连通和重连；首次连通时，依靠事件保持新鲜的读取补读，以覆盖 HTTP 初值取得至事件订阅建立之间的变化；完整独立读取可以沿用初值。HTTP 初值不等待事件连接建立。Git 内容读取必须先有当前有效的对应仓库确认，设备程序记录必须先有当前有效的设备会话列表；这两种依赖分别由当前工作区 Git 状态对象和设备会话表同步启闭，读取控制器不安排先后。一次同输入的读取失败不撤销已接纳的结果；完整发现结果确认仓库不再存在时，Git 状态对象撤销该仓库的确认。
+连接中断后的恢复先同步取消旧读取并撤销其结果有效性，再补读当前启用、可见的读取。事件连接拥有者区分首次成功连通和重连；首次连通时，依靠事件保持新鲜的读取补读，以覆盖 HTTP 初值取得至事件订阅建立之间的变化；完整独立读取可以沿用初值。HTTP 初值不等待事件连接建立。Git 内容读取必须先有当前有效的对应仓库确认，由当前工作区 Git 状态对象启闭。程序记录从[当前会话名单](#会话名单)按需读取。一次同输入的读取失败不撤销已接纳的结果；完整发现结果确认仓库不再存在时，Git 状态对象撤销该仓库的确认。
 
 常驻读取收到 `offline` 或 `version_mismatch` 不提示；网络错误及非 JSON 的 502–504 等事件连接健康确认后才显示，实际断连时不先闪错误。其他 server 错误照常显示。一次性用户核查和通道建立不进入常驻读取控制器，共用连接恢复时中止的普通请求逻辑，失败照常交给原来的错误位置。写操作的前置检查和完成确认跟随原操作，不因恢复取消或重放。代码和语言资源的加载重试独立于服务器数据读取。
 
 未完成的分页目标供恢复继续，已显示页与访问记录只随有效结果同步提交；成功后从已显示页推导位置。目录游标的归还责任见[分页与游标](files.md#分页与游标)。
 
-写操作开始时取消同资源的在途常驻请求，保留此前已接纳结果的有效性；写完给当时仍启用的读取补读一次，不阻止写期间新发起的请求。文件资源按设备覆盖列表、正文和磁盘观察等受影响读取；设备会话表的资源与局部写回规则见[终端](terminal.md#网页附着)。
+写操作开始时取消同资源的在途常驻请求，保留此前已接纳结果的有效性；写完给当时仍启用的读取补读一次，不阻止写期间新发起的请求。文件资源按设备覆盖列表、正文和磁盘观察等受影响读取。
 
 终端只对传输断开、`offline` 和显示积压自动重连；显示积压使用 `limit_exceeded` 的 `details.reason: "slow_display"` 区别于其他容量限制。自动重连需要该终端正在显示、设备在线，并且出错后收到过事件帧；事件连接中途断开会作废此前收到过帧的事实，必须在重新连上后再收到帧。一次失败后由用户重试。终端恢复使用新显示，完成后才替换保留的旧屏。
 
@@ -180,7 +180,7 @@ Web owner 在 `POST /api/credentials` 提交 `{id, name, deviceIds, expiresAt}`�
 1. agent 带 Bearer 和 `appVersion` 连接 `/api/agent/control`，握手期限为 `interactionTimeout`。
 2. 连接打开后，agent 发送 `hello`。
 3. server 在 30 秒内没有收到 hello 时，以 1008 `hello_timeout` 关闭连接；hello 不合法时以 1008 `invalid_control_message` 关闭，同一设备已有的连接不受影响。hello 全部校验通过后，如同一设备已有连接，server 先将旧连接的 RPC 返回为 `unknown`/`offline`、取消旧通道并广播设备离线，再以 4001 `connection_replaced` 关闭旧连接。随后登记新连接、保存快照和 `lastSeenAt`，发送 `welcome`、广播设备在线，再发送 `watch.set`。RPC 和数据通道都关联新的 `connectionId`。
-4. agent 收到 welcome 后发送 `tasks.snapshot`。
+4. agent 收到 welcome 后发送[会话名单](#会话名单)和 `tasks.snapshot`。
 
 控制消息的类型和字段见 `packages/shared/src/protocol/index.ts` 的 `AgentControlMessage` 与 `ServerControlMessage`。
 
@@ -219,13 +219,21 @@ server 在内存中保留每个设备/工作区/session 的最新普通或 block
 
 浏览器系统通知复用该 notice 通路。系统通知开关的保存位置见[状态归属](architecture.md#状态归属)，实际开启值结合实时权限派生；worker 负责可见工作台抑制、当前卡片的接收时间比较和按终端与通知 ID 清卡。工作台加载且系统通知开启时检查 worker 更新；页面与 worker 的消息须容忍相差一个版本，更新期间新页面可能仍与旧 worker 通信。
 
+### 会话名单
+
+agent 按登记发送 `sessions.changed`，只含工作区和会话 ID、名称、启动与记录状态、程序状态摘要。删除登记时 `info` 为 `null`。每次连接先逐行发送当前名单，以 `sessions.ready` 收尾。server 只保留当前控制连接的投影，收齐前与离线时不提供名单。没有名单时网页保留旧观察，不能当空表清理分屏。
+
+网页首次读取 `GET /api/devices?sessions=1`，随后用 `devices.changed` 中的整表和 `sessions.changed` 的单行更新。手工核查用不限工作区的 `sessions.list`。agent 在取数的同一轮事件循环把结果排入控制连接，server 严格按到达顺序以完整结果替换投影，补齐漏报和删除。限定工作区的查询不能替换整表。
+
+查询名单以及创建、改名、结束会话的网页响应附带 server 当前名单，回查写入时也取当时的名单，避免只靠事件连接等候变化。业务结果只用于这次操作。网页按 server 实例和每台设备跨重连递增的版本接纳名单，迟到的回执不能把旧名称或已删除的会话写回去。两个通道中 HTTP 先遇到重启后的 server 时，网页关闭旧事件流并重连。
+
 ### 程序当前记录
 
 `sessions.list` 的 `Session.programStatus` 包含按各类别最近一次出现从新到旧排列的去重 `states`、记录总数 `records` 和主程序状态 `rootState`，保留同终端同时存在的状态，不解释为 agent 数量。摘要变化会触发 `sessions.changed`；同类别记录之间的次序、正文或进度变化可能不改变摘要，不保证广播。缺少摘要或空记录表示没有可用报告，不能推断 idle、unsupported 或任务完成。`sessions.snapshot` 的完整结果及 `sessions.wait` 的完整 screen 带按状态出现顺序从早到晚排列的 `programStatus` 记录数组。出现的判定、记录字段和生命周期见[程序报告状态](terminal.md#程序报告状态)。
 
-`sessions.changed` 只携带工作区身份，不广播记录正文。工作台通过既有 list 和 snapshot 按需读取，跨工作区观察不扩大文件与 Git 的 watch 并集；呈现和读取生命周期见[工作区程序状态](interaction.md#工作区程序状态)。
+名单不广播记录正文。工作台用 `sessions.snapshot` 按需读取，见[工作区程序状态](interaction.md#工作区程序状态)。
 
-recorder 通过可靠 IPC `program.status` 发送小摘要；agent 只在摘要变化时失效列表，正文变化仍由完整读取取得。recorder 故障保留已观察摘要并将 recording 标为 unavailable。当前记录不持久化。完整 JSON 仍受 `controlMessageBytes` 限制；超限读取明确返回 `failed/limit_exceeded`，不裁剪 records，之后缩小记录仍可读取。
+recorder 通过可靠 IPC `program.status` 发送小摘要；agent 只在摘要变化时更新名单。recorder 故障保留已观察摘要并将 recording 标为 unavailable。当前记录不持久化。完整 JSON 仍受 `controlMessageBytes` 限制；超限读取明确返回 `failed/limit_exceeded`，不裁剪 records，之后缩小记录仍可读取。
 
 `sessions.snapshot` 与 `sessions.wait` 对保留的结束结果返回同一 `reason: "ended"` 形状，包含退出码及结束操作所见状态的 `explicit`，快照与投影诊断均可选；不是 RPC 失败。有效观察参数仍须校验，`attrs` 按请求投影，晚到的 `tail` 不增加历史。recorder 到 agent 的完整结束事件只走一次可靠 IPC，不发往网页显示；显示继续使用带退出码的小 ended 帧。结束结果的所有权、裁行和清理期间读取见[远程观察](terminal.md#远程观察)。
 

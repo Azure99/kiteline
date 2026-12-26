@@ -351,8 +351,10 @@ export class Store {
     this.db.prepare("UPDATE devices SET snapshot=? WHERE id=?").run(JSON.stringify(snapshot), id);
   }
 
-  recordConnectedAt(id: string) {
-    this.db.prepare("UPDATE devices SET lastSeenAt=? WHERE id=?").run(new Date().toISOString(), id);
+  recordConnectedDevice(id: string, snapshot: Metadata): void {
+    this.db
+      .prepare("UPDATE devices SET snapshot=?, lastSeenAt=? WHERE id=?")
+      .run(JSON.stringify(snapshot), new Date().toISOString(), id);
   }
 
   close() {
