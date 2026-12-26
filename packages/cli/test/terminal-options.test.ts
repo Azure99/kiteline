@@ -33,7 +33,7 @@ test("contains is a client observation with a long total budget", () => {
   });
 });
 
-test.each(["snapshot", "send", "wait"])(
+test.each(["snapshot", "wait"])(
   "local %s help replaces remote targets with local identity rules",
   (command) => {
     const text = help(`terminal ${command}`, "local");
@@ -43,9 +43,6 @@ test.each(["snapshot", "send", "wait"])(
     expect(text).not.toContain("Use --device D");
     expect(text).not.toContain(".kiteline.json");
     expect(text).toContain("recording_unavailable");
-    if (command === "send") {
-      expect(text).toContain("Requires explicit --session");
-    }
   },
 );
 
@@ -150,6 +147,18 @@ test("both entries share explicit session validation before target defaults", ()
 
       expect(() => parse(args, entry)).toThrow("requires an explicit --session");
 
+      if (entry === "local") {
+        expect(() => parse([...args, "--session", "chosen"], entry)).toThrow(
+          "requires an explicit --workspace",
+        );
+
+        expect(help(`terminal ${command}`, entry)).toContain(
+          "Requires explicit --workspace W --session S.",
+        );
+
+        args.push("--workspace", "project");
+      }
+
       expect(parse([...args, "--session", "chosen"], entry)).toMatchObject({
         target: { kind: "session", session: "chosen" },
       });
@@ -178,4 +187,12 @@ test("the workflow guide and both user guides keep the same terminal recovery co
       );
     }
   }
+});
+
+test("local creation requires only an explicit workspace", () => {
+  expect(() => parse(["terminal", "create"], "local")).toThrow("requires an explicit --workspace");
+
+  expect(parse(["terminal", "create", "--workspace", "project"], "local")).toMatchObject({
+    target: { kind: "workspace", workspace: "project" },
+  });
 });

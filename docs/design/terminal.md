@@ -164,7 +164,7 @@ agent 定期查证记录不可用的会话。`sessions.recover` 也能立即发�
 
 要点：
 
-- 粘贴正文由 recorder 规范化（`normalizePaste`）：CRLF 和 LF 变为 CR，ESC 换成可见的 U+241B，正文因此不会被程序当作按键，也不会提前结束括号粘贴。普通输入不做替换。
+- 粘贴正文由 recorder 规范化（`normalizePaste`）：CRLF 和 LF 变为 CR，ESC 换成可见的 U+241B，避免正文提前结束括号粘贴。程序未启用括号粘贴时仍可将 CR 解释为回车。普通输入不做替换。
 - 粘贴带 `-p`：程序开启括号粘贴时加起止标记。`paste.patch` 让 tmux 按程序自己的模式（`wp->base.mode`）判断，远程 TTY 客户端处于复制模式时网页粘贴仍带标记。附加 Enter 时，`-e` 在同一命令内把回车排在结束标记后，避免大粘贴超时让第二次调用被跳过。超时仍无法确认程序收到的字节，不能自动重发。
 - 注入失败时网页收到结果未确认的 `input.error`，recorder 只删除自己的 `kiteline-web-input` 缓冲。输入不自动重试；网页在断开和恢复期间不缓存输入。
 - 网页输入不经过 tmux 键表，网页中的 Ctrl-b 直接交给程序。远程 TTY 客户端使用 tmux 键表：`Ctrl-b d` 断开，`Ctrl-b Ctrl-b` 发送 Ctrl-b。

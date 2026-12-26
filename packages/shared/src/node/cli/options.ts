@@ -123,13 +123,23 @@ const deviceTarget: TargetDefinition<DeviceSelection> = {
   select: (raw) => ({ kind: "device", device: raw.device }),
 };
 
+function requireLocalWorkspace(raw: RawOptions, transport: Transport, command: string) {
+  if (transport === "local" && raw.workspace === undefined) {
+    throw new CliInputError("invalid_argument", `${command} requires an explicit --workspace.`);
+  }
+}
+
 const workspaceTarget: DescribedTarget<WorkspaceSelection> = {
   options: { local: ["workspace"], remote: ["device", "workspace"] },
   help: {
-    local: "Use --workspace W. Workspace defaults to KITELINE_WORKSPACE_ID.\n",
+    local: "Requires explicit --workspace W.\n",
     remote: "Use --device D --workspace W, or defaults in cwd .kiteline.json.\n",
   },
-  select: (raw) => ({ kind: "workspace", device: raw.device, workspace: raw.workspace }),
+  select: (raw, transport, command) => {
+    requireLocalWorkspace(raw, transport, command);
+
+    return { kind: "workspace", device: raw.device, workspace: raw.workspace };
+  },
 };
 
 const listTarget: TargetDefinition<WorkspaceSelection | { kind: "allLocal" }> = {
@@ -172,13 +182,15 @@ const explicitSessionHelp =
 const explicitSessionTarget: TargetDefinition<SessionSelection> = {
   ...sessionTarget,
   help: {
-    local: sessionTarget.help.local + explicitSessionHelp,
+    local: "Requires explicit --workspace W --session S.\n",
     remote: sessionTarget.help.remote + explicitSessionHelp,
   },
   select: (raw, transport, command) => {
     if (raw.session === undefined) {
       throw new CliInputError("invalid_argument", `${command} requires an explicit --session.`);
     }
+
+    requireLocalWorkspace(raw, transport, command);
 
     return sessionTarget.select(raw, transport, command);
   },
@@ -223,8 +235,8 @@ export const cliEntries = {
     rootHelpAlias: "-h",
     help: `No command starts the agent except run.
 Terminal list includes all local terminals unless --workspace is given.
-Workspace defaults to KITELINE_WORKSPACE_ID for create and session operations.
-Session reads default to KITELINE_SESSION_ID.
+Create and workspace removal require --workspace. Send and end require --workspace and --session.
+Snapshot and wait default to KITELINE_WORKSPACE_ID and KITELINE_SESSION_ID.
 Local IPC authenticates the OS user; environment IDs are not credentials.`,
     footer: "\n" + localMaintenanceHelp + "\n",
   },

@@ -21,8 +21,9 @@ Local workspace add/remove and schedule operate only on the local device. Remote
 resize/recover/attach/files require kiteline. Run targets to find IDs and workspace
 list, terminal list and shortcuts list to inspect available targets and programs.
 The remote entry requires a device; use full IDs from targets. Local session reads
-can default to KITELINE_WORKSPACE_ID and KITELINE_SESSION_ID. Send/end always need
-an explicit --session. Use --json and inspect outcome and result.reason.
+can default to KITELINE_WORKSPACE_ID and KITELINE_SESSION_ID. Local create, send
+and end require --workspace. Both entries require --session for send and end.
+Use --json and inspect outcome and result.reason.
 
 CLI exit 0 means accepted or observed. Read the child exitCode for command success.
 On exit 3, the operation may have happened. Even if terminal create reports
@@ -62,10 +63,11 @@ full output to a workspace file when you need every line. End any still-running 
 created solely for your command when you have finished, without ending other sessions.
 
 For an interactive worker, create the shortcut session, then snapshot the same target.
-Send only the task-file path using that worker's normal prompt syntax. Preserve the
-send reply's result.before; it is the baseline for the next state wait. For example:
+Check for unfinished input and use snapshot.input for --if-input. If the position
+changes, read the screen again and confirm who is typing before sending anything.
+Use the worker's normal prompt syntax and refer to the task file by its path.
 
-    kiteline-agent terminal send --workspace WORKSPACE_ID --session WORKER_ID --text 'Read /absolute/task.md and write the receipt it specifies.' --enter --json
+    kiteline-agent terminal send --workspace WORKSPACE_ID --session WORKER_ID --text 'Read /absolute/task.md and write the receipt it specifies.' --enter --if-input EPOCH:INPUTSEQ --json
     kiteline-agent terminal wait --workspace WORKSPACE_ID --session WORKER_ID --state blocked,done,error,idle --after EPOCH:SEQ --timeout-ms 60000 --json
 
 Build EPOCH:SEQ from the send reply's result.before. On timeout, execute the printed

@@ -25,8 +25,9 @@ Local workspace add/remove and schedule operate only on the local device. Remote
 resize/recover/attach/files require kiteline. Run targets to find IDs and workspace
 list, terminal list and shortcuts list to inspect available targets and programs.
 The remote entry requires a device; use full IDs from targets. Local session reads
-can default to KITELINE_WORKSPACE_ID and KITELINE_SESSION_ID. Send/end always need
-an explicit --session. Use --json and inspect outcome and result.reason.
+can default to KITELINE_WORKSPACE_ID and KITELINE_SESSION_ID. Local create, send
+and end require --workspace. Both entries require --session for send and end.
+Use --json and inspect outcome and result.reason.
 
 CLI exit 0 means accepted or observed. Read the child exitCode for command success.
 On exit 3, the operation may have happened. Even if terminal create reports
@@ -66,10 +67,11 @@ full output to a workspace file when you need every line. End any still-running 
 created solely for your command when you have finished, without ending other sessions.
 
 For an interactive worker, create the shortcut session, then snapshot the same target.
-Send only the task-file path using that worker's normal prompt syntax. Preserve the
-send reply's result.before; it is the baseline for the next state wait. For example:
+Check for unfinished input and use snapshot.input for --if-input. If the position
+changes, read the screen again and confirm who is typing before sending anything.
+Use the worker's normal prompt syntax and refer to the task file by its path.
 
-    kiteline-agent terminal send --workspace WORKSPACE_ID --session WORKER_ID --text 'Read /absolute/task.md and write the receipt it specifies.' --enter --json
+    kiteline-agent terminal send --workspace WORKSPACE_ID --session WORKER_ID --text 'Read /absolute/task.md and write the receipt it specifies.' --enter --if-input EPOCH:INPUTSEQ --json
     kiteline-agent terminal wait --workspace WORKSPACE_ID --session WORKER_ID --state blocked,done,error,idle --after EPOCH:SEQ --timeout-ms 60000 --json
 
 Build EPOCH:SEQ from the send reply's result.before. On timeout, execute the printed
@@ -175,8 +177,8 @@ Commands:
 Use COMMAND --help for parameters. Management calls support --json.
 Help and --version work offline. No command starts the agent except run.
 Terminal list includes all local terminals unless --workspace is given.
-Workspace defaults to KITELINE_WORKSPACE_ID for create and session operations.
-Session reads default to KITELINE_SESSION_ID.
+Create and workspace removal require --workspace. Send and end require --workspace and --session.
+Snapshot and wait default to KITELINE_WORKSPACE_ID and KITELINE_SESSION_ID.
 Local IPC authenticates the OS user; environment IDs are not credentials.
 Exit: 0 management call success; 1 failed/partial; 2 usage/configuration error; 3 unknown.
 Results use stdout; prompts and diagnostics use stderr. No automatic retries.
@@ -213,7 +215,7 @@ List this local device ID and its workspace metadata.
 Use --json for structured results. Help works offline.
 ",
     "terminal create": "terminal create [--name NAME] [--shortcut ID | --command STRING] [--wait] [--timeout-ms N] [--tail N] [--attrs]
-Use --workspace W. Workspace defaults to KITELINE_WORKSPACE_ID.
+Requires explicit --workspace W.
 Create a terminal. --command is passed unchanged to the configured target login
 shell (POSIX SHELL -lc), unlike schedule's non-login -c. The target agent environment
 is used; caller shell variables are not transferred. Login startup output shares
@@ -236,10 +238,7 @@ Ended results contain only the retained final screen; --tail does not add histor
 Use --json for structured results. Help works offline.
 ",
     "terminal end": "terminal end --session S
-Use --workspace W --session S. Workspace defaults to KITELINE_WORKSPACE_ID.
-Session reads default to KITELINE_SESSION_ID.
-Environment IDs identify a pane; they are not credentials. No --device is accepted.
-Requires explicit --session; saved and environment session IDs cannot select this action.
+Requires explicit --workspace W --session S.
 End this terminal and its programs immediately, without confirmation.
 
 Use --json for structured results. Help works offline.
@@ -252,10 +251,7 @@ Use --json for structured results. Help works offline.
 ",
     "terminal send": "terminal send (--text TEXT | --paste TEXT) [--enter] [--if-input EPOCH:INPUTSEQ] [--timeout-ms N]
 terminal send --key KEY [--if-input EPOCH:INPUTSEQ] [--timeout-ms N]
-Use --workspace W --session S. Workspace defaults to KITELINE_WORKSPACE_ID.
-Session reads default to KITELINE_SESSION_ID.
-Environment IDs identify a pane; they are not credentials. No --device is accepted.
-Requires explicit --session; saved and environment session IDs cannot select this action.
+Requires explicit --workspace W --session S.
 Keys: Enter, Escape, CtrlC, Tab, Up, Down, PageUp, PageDown. --key cannot use --enter.
 --text sends literal text; the word Enter is not a key. --paste uses terminal paste
 mode. --enter appends Enter after the text or paste. No stdin is read.
@@ -348,7 +344,7 @@ List workspace metadata. Remote results come from the device snapshot, including
 Use --json for structured results. Help works offline.
 ",
     "workspace remove": "workspace remove --workspace W
-Use --workspace W. Workspace defaults to KITELINE_WORKSPACE_ID.
+Requires explicit --workspace W.
 Remove only the registration and keep the files. Returns busy while the workspace lists any sessions.
 
 Use --json for structured results. Help works offline.
