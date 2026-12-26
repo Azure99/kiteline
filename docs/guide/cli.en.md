@@ -149,6 +149,8 @@ For a finite command, use `kiteline terminal create --command './ci-check.sh' --
 - The CLI has no Git or scheduled-task commands; use native tools in the terminal.
 - `kiteline web url` returns the same terminal's workbench link. `web url --path PATH` returns a file link without checking existence.
 
+Before sending to a shared terminal, inspect the screen and leave any unfinished draft for its author. Pass `--if-input EPOCH:INPUTSEQ` from the latest snapshot’s `input` field for that session. The entire request is rejected if a web, CLI or attached client has written since then, or if recording has restarted. On conflict, inspect the new screen and check with the other operator before sending. An unconditional send does not check for drafts.
+
 For conditional input (`--if-input`), style intervals (`--attrs`) and deadlines, see `kiteline terminal <command> --help`. The mechanisms are described in [Remote observation (Chinese)](../design/terminal.md#远程观察).
 
 To wait for a reported completion, waiting for input, or error after an observed position:

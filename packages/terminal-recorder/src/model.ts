@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import type { IBufferLine } from "@xterm/headless";
 import type {
   ScreenOptions,
@@ -51,11 +50,12 @@ export class Model {
   cols: number;
   rows: number;
   readonly programStatus = new ProgramStatusStore();
-  private epoch = randomUUID();
+  private get epoch() {
+    return this.control.epoch;
+  }
   private seq = 0;
   private programEvents: ObservedProgramStatusRecord[] = [];
   private discardedProgramEventSeq = 0;
-  private inputSeq = 0;
   private observers = new AbortController();
   private statusListeners = new Set<() => void>();
   private listeners = new Set<(event: TerminalEvent) => void>();
@@ -253,7 +253,7 @@ export class Model {
         atBoundary?.();
         captured = decodeSnapshot(lines, this.options.historyLines, { scrollback: history });
         position = this.position();
-        input = this.inputState();
+        input = { epoch: this.epoch, inputSeq: captured.inputSeq };
         status = this.programStatus.snapshot();
       },
       finalDeadline,
@@ -284,21 +284,6 @@ export class Model {
     }
 
     return { epoch: this.epoch, seq: this.seq };
-  }
-
-  admitInput(condition?: InputPosition) {
-    if (condition && (condition.epoch !== this.epoch || condition.inputSeq !== this.inputSeq)) {
-      throw new AppError("conflict", "Terminal input position has changed");
-    }
-
-    this.inputSeq++;
-  }
-
-  inputState(): InputPosition {
-    return {
-      epoch: this.epoch,
-      inputSeq: this.inputSeq,
-    };
   }
 
   private screen(

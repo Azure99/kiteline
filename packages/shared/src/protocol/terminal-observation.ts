@@ -73,7 +73,7 @@ export const terminalKeys = [
   "PageDown",
 ] as const;
 export type SessionInput =
-  | { type: "paste"; text: string; enter?: boolean }
+  | { type: "paste"; text: string; enter?: boolean; requireBracketed?: boolean }
   | { type: "text"; text: string; enter?: boolean }
   | {
       type: "key";
@@ -162,11 +162,18 @@ export function parseSessionInput(value: unknown): SessionInput {
       throw new AppError("invalid_argument", "Input text must be a string");
     }
 
-    return {
-      type: input.type,
-      text: input.text,
-      enter: optionalBoolean(input.enter, "enter"),
-    };
+    const enter = optionalBoolean(input.enter, "enter");
+
+    if (input.type === "paste") {
+      return {
+        type: input.type,
+        text: input.text,
+        enter,
+        requireBracketed: optionalBoolean(input.requireBracketed, "requireBracketed"),
+      };
+    }
+
+    return { type: input.type, text: input.text, enter };
   }
 
   if (input.type === "key") {

@@ -27,6 +27,7 @@ interface BytesRequest {
   data: Buffer;
   paste: boolean;
   enter: boolean;
+  requireBracketed?: boolean;
 }
 
 interface KeyRequest {
@@ -64,6 +65,7 @@ interface RpcCompletion {
 interface RpcInput {
   kind: "rpc";
   request: Request;
+  ifInput?: InputPosition;
   completion: RpcCompletion;
 }
 
@@ -135,7 +137,6 @@ export class InputQueue {
     }
 
     this.bytes += data.length;
-    this.model.admitInput();
     void this.run();
   }
 
@@ -215,36 +216,75 @@ export class InputQueue {
   private async inject(
     data: Buffer,
     signal: AbortSignal,
-    options?: Pick<BytesRequest, "paste" | "enter">,
-  ) {
+    options: {
+      paste?: boolean;
+      enter?: boolean;
+      requireBracketed?: boolean;
+      ifInput?: InputPosition;
+    },
+  ): Promise<InputPosition> {
     const identity = this.control.identity;
 
     if (!identity) {
       throw new AppError("busy", "Terminal creation is not complete");
     }
 
+    const epoch = this.control.epoch;
+    const condition = options.ifInput;
+
+    if (condition && condition.epoch !== epoch) {
+      throw new OperationError("conflict", "Terminal input position has changed", "failed");
+    }
+
     try {
       // load-buffer needs its own stdin; the persistent control client cannot supply it.
-      await tmux(
-        identity.socket,
-        [
-          "load-buffer",
-          "-b",
-          webInputBuffer,
-          "-",
-          ";",
-          "paste-buffer",
-          "-r",
-          "-d",
-          ...(options?.paste ? ["-p"] : []),
-          ...(options?.enter ? ["-e"] : []),
-          "-b",
-          webInputBuffer,
-          "-t",
-          identity.paneId,
-        ],
-        { input: data, cancelInput: signal, deadline: this.shutdown.commandDeadline() },
-      );
+      const args: string[] = [];
+
+      if (data.length) {
+        args.push("load-buffer", "-b", webInputBuffer, "-", ";");
+      }
+
+      args.push("paste-buffer", "-r", "-d", "-G", epoch, "-t", identity.paneId);
+      if (data.length) {
+        args.push("-b", webInputBuffer);
+      }
+
+      if (condition) {
+        args.push("-I", String(condition.inputSeq));
+      }
+
+      if (options.requireBracketed) {
+        args.push("-B");
+      }
+
+      if (options.paste) {
+        args.push("-p");
+      }
+
+      if (options.enter) {
+        args.push("-e");
+      }
+
+      const reply = await tmux(identity.socket, args, {
+        input: data,
+        cancelInput: signal,
+        deadline: this.shutdown.commandDeadline(),
+      });
+
+      switch (reply.trim()) {
+        case "refused conflict":
+          throw new OperationError("conflict", "Terminal input position has changed", "failed");
+        case "refused bracketed-paste-required":
+          throw new OperationError("unsupported", "Bracketed paste is disabled", "failed");
+        case "refused input-disabled":
+          throw new OperationError("unsupported", "Terminal input is disabled", "failed");
+      }
+
+      if (!/^\d+$/.test(reply.trim()) || !Number.isSafeInteger(Number(reply))) {
+        throw new AppError("io_error", "tmux did not return the input position");
+      }
+
+      return { epoch, inputSeq: Number(reply) };
     } catch (error) {
       await tmux(identity.socket, ["delete-buffer", "-b", webInputBuffer], {
         deadline: this.shutdown.commandDeadline(),
@@ -282,6 +322,7 @@ export class InputQueue {
           data: Buffer.from(paste ? normalizePaste(input.text) : input.text),
           paste,
           enter: input.enter === true,
+          requireBracketed: input.type === "paste" && input.requireBracketed,
         };
       }
     }
@@ -295,13 +336,10 @@ export class InputQueue {
     }
 
     return new Promise<RpcResult>((resolve, reject) => {
-      if (operation.type === "session.send") {
-        this.model.admitInput(operation.ifInput);
-      }
-
       const item: RpcInput = {
         kind: "rpc",
         request,
+        ifInput: operation.type === "session.send" ? operation.ifInput : undefined,
         completion: {
           deadline: operation.deadline,
           started: false,
@@ -330,7 +368,7 @@ export class InputQueue {
   }
 
   private async executeRpc(item: RpcInput) {
-    const { completion, request } = item;
+    const { completion } = item;
     const signal = AbortSignal.any([completion.abort.signal, this.abort.signal]);
 
     try {
@@ -338,13 +376,13 @@ export class InputQueue {
       const before = this.model.position();
 
       completion.started = true;
-      await this.executeRequest(item, signal);
+      const result = await this.executeRequest(item, signal);
 
-      completion.resolve(
-        request.type === "resize"
-          ? { cols: request.cols, rows: request.rows }
-          : { before, input: this.model.inputState() },
-      );
+      if ("inputSeq" in result) {
+        completion.resolve({ before, input: result });
+      } else {
+        completion.resolve(result);
+      }
     } finally {
       clearTimeout(completion.timer);
     }
@@ -352,6 +390,7 @@ export class InputQueue {
 
   private async executeRequest(item: WebInput | RpcInput, signal: AbortSignal) {
     const { request } = item;
+    const ifInput = item.kind === "rpc" ? item.ifInput : undefined;
 
     if (request.type === "resize") {
       // Web commands and size observation retain the Control lifetime; RPC adds its deadline.
@@ -371,7 +410,11 @@ export class InputQueue {
         this.control.schedule,
         item.kind === "rpc" ? signal : this.control.signal,
       );
-    } else if (request.type === "key") {
+
+      return { cols: request.cols, rows: request.rows };
+    }
+
+    if (request.type === "key") {
       const key = request.key;
 
       const keys = {
@@ -398,12 +441,22 @@ export class InputQueue {
         text = keys[key];
       }
 
-      await this.inject(Buffer.from(text), signal);
-    } else if (request.data.length) {
-      await this.inject(request.data, signal, request);
-    } else if (request.enter) {
-      await this.inject(Buffer.from("\r"), signal);
+      return this.inject(Buffer.from(text), signal, { ifInput });
     }
+
+    if (!request.data.length && request.enter) {
+      return this.inject(Buffer.from("\r"), signal, {
+        ifInput,
+        requireBracketed: request.requireBracketed,
+      });
+    }
+
+    return this.inject(request.data, signal, {
+      ifInput,
+      paste: request.paste,
+      enter: request.enter,
+      requireBracketed: request.requireBracketed,
+    });
   }
 
   private expireRpc(item: RpcInput) {
@@ -427,9 +480,10 @@ export class InputQueue {
     clearTimeout(completion.timer);
     const error = asError(cause);
 
-    completion.reject(
-      new OperationError(error.code, error.message, completion.started ? "unknown" : "failed"),
-    );
+    const refused = cause instanceof OperationError && cause.outcome === "failed";
+    const outcome = completion.started && !refused ? "unknown" : "failed";
+
+    completion.reject(new OperationError(error.code, error.message, outcome));
   }
 
   private reject(id: string, error: unknown, outcome: "failed" | "unknown") {
@@ -473,7 +527,9 @@ export class InputQueue {
         } else if (item.kind === "redraw") {
           item.reject(error);
         } else {
-          this.reject(item.attachmentId, error, "unknown");
+          const refused = error instanceof OperationError && error.outcome === "failed";
+
+          this.reject(item.attachmentId, error, refused ? "failed" : "unknown");
         }
       } finally {
         this.bytes -= cost(item);

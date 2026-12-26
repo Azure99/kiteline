@@ -1,4 +1,4 @@
-import { access, writeFile } from "node:fs/promises";
+import { access, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, onTestFinished } from "vitest";
@@ -106,19 +106,22 @@ export async function startObservation({
     async write(bytes: Buffer | string) {
       const data = Buffer.from(bytes);
 
-      await writeFile(join(directory, "output.bin"), data);
+      await writeFile(join(directory, "next.bin"), data);
       expected = observed + data.length;
 
       const delivered = new Promise<void>((resolve) => {
         drained = resolve;
       });
 
-      await control.command("send-keys -l x");
+      await rename(join(directory, "next.bin"), join(directory, "output.bin"));
       await delivered;
       drained = undefined;
       // Reports from the same PTY read follow the raw control output.
       await control.command("display-message -p '#{pane_id}'");
     },
+    received: () => readFile(join(directory, "received"), "utf8"),
+    sendKey: () => control.command("send-keys -l z"),
+    disableInput: () => control.command("select-pane -d"),
     async resizePane(width: number, height: number) {
       await control.resize(width, height);
       await model.waitForSize(width, height, control.schedule, control.signal);

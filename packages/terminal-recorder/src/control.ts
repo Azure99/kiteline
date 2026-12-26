@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { rename } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { finished } from "node:stream/promises";
@@ -88,6 +89,7 @@ export function decodeOutput(value: Buffer) {
 }
 
 export class Control {
+  readonly epoch = randomUUID();
   private child?: ChildProcessWithoutNullStreams;
   private job?: JobChild;
   private stdin?: Writable;
@@ -378,6 +380,8 @@ export class Control {
       }
     });
 
+    await this.command(`set-option -p -t ${this.identity.paneId} @kiteline-epoch ${this.epoch}`);
+
     await this.command(`refresh-client -B 'life:%*:${this.lifeFormat}'`, (): void => {
       this.startup = "subscribed";
     });
@@ -406,6 +410,7 @@ export class Control {
       "-t",
       this.identity.paneId,
     ];
+
     let failure: unknown;
 
     try {

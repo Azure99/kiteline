@@ -10,6 +10,7 @@ export interface Snapshot {
   historyLimited: boolean;
   historySize: number;
   synchronizedOutput: boolean;
+  inputSeq: number;
 }
 
 const reset = "\x1b[0m\x0f";
@@ -128,6 +129,7 @@ export function decodeSnapshot(
   }
 
   saveCursor += cursor(savedX!, savedY! - (savedOrigin ? top! : 0));
+
   saveCursor +=
     properties.get("saved-style") + "\x1b7" + reset + "\x1b(B" + drawingSet + "\x1b[?7h\x1b[?6l";
 
@@ -213,6 +215,7 @@ export function decodeSnapshot(
     rows,
     historySize,
     synchronizedOutput: header.synchronized === "1",
+    inputSeq: Number(properties.get("input")),
     historyLimited: kept.length < historySize,
     data: Buffer.concat([Buffer.from(prefix + wrap + kept.reverse().join("")), end]),
   };

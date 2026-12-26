@@ -134,8 +134,6 @@ test.skipIf(process.platform === "win32").each([false, true])(
       .poll(() => readFile(fixture.directory + "/received"), { timeout: 2000 })
       .toEqual(expected);
 
-    expect(session.model.inputState().inputSeq).toBe(10);
-
     expect(await session.model.observe({})).toMatchObject({
       reason: "full",
       input: { inputSeq: 10 },
@@ -230,7 +228,6 @@ test.skipIf(process.platform === "win32")(
 
     await Promise.resolve();
     expect(sent).toBe(false);
-    expect(session.model.inputState().inputSeq).toBe(1);
     session.control["stdout"]!.resume();
     await next;
 
@@ -281,7 +278,6 @@ test.skipIf(process.platform === "win32")(
     session.input.input("keep", Buffer.from("d"));
     session.input.input("drop", Buffer.from("DROP-3"));
     session.input.detach("drop");
-    expect(session.model.inputState().inputSeq).toBe(10);
     await expires;
     session.control["stdout"]!.resume();
     await retained;
@@ -292,7 +288,7 @@ test.skipIf(process.platform === "win32")(
       deadline: Date.now() + 2000,
     });
 
-    expect(last).toMatchObject({ input: { inputSeq: 11 } });
+    expect(last).toMatchObject({ input: { inputSeq: 6 } });
 
     await expect
       .poll(() => readFile(fixture.directory + "/received"), { timeout: 2000 })
@@ -461,7 +457,6 @@ test.skipIf(process.platform !== "linux")(
       .toEqual(Buffer.from("AFTER"));
 
     expect((await readFile(fixture.directory + "/received")).includes(secondText)).toBe(false);
-    expect(session.model.inputState().inputSeq).toBe(3);
   },
   10000,
 );

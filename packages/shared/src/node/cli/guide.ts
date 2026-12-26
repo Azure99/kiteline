@@ -96,7 +96,11 @@ Use result.before to form EPOCH:SEQ for the next state wait:
 
     kiteline-agent terminal wait --workspace WORKSPACE_ID --session DEPLOY_ID --state blocked,done,error,idle --after EPOCH:SEQ --timeout-ms 60000 --json
 
-Verify the deployment receipt or actual outcome after waking. Input acceptance is not completion, and a conflict requires a fresh snapshot.
+Verify the actual outcome after waking. A send receipt only confirms that tmux
+queued the input. A person may be editing a draft in the same terminal, including
+through an attached client. Read the screen before sending. If there is a draft,
+leave it untouched. On conflict, take a fresh snapshot and check with the operator
+before sending. A timeout leaves delivery uncertain. Never resend automatically.
 
 ## Register a worktree and share files
 

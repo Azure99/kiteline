@@ -49,7 +49,7 @@ test("snapshots always include the screen and current input at an option-indepen
     });
 
     expect(initial.position).toEqual({ epoch: initial.position.epoch, seq: 0 });
-    terminal.admitInput();
+    await terminal.sendKey();
 
     expect(await terminal.observe({})).toMatchObject({
       reason: "full",
@@ -192,7 +192,7 @@ test("change sees earlier output and epoch resets; input alone times out with th
     const current = terminal.position();
     const waiting = terminal.wait({ mode: "change", after: current }, Date.now() + 30);
 
-    terminal.admitInput();
+    await terminal.sendKey();
 
     expect(await waiting).toMatchObject({
       reason: "timeout",
@@ -299,7 +299,7 @@ test("an oversized styled history rejects the snapshot and leaves recording usab
 
     const before = terminal.position();
 
-    terminal.admitInput();
+    await terminal.sendKey();
     await terminal.write(Buffer.from("STILL_ALIVE"));
 
     expect(await terminal.observe({})).toMatchObject({

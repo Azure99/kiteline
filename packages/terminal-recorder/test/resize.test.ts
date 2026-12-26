@@ -139,7 +139,7 @@ test.skipIf(process.platform === "win32")(
       deadline: Date.now() + 2000,
     });
 
-    expect(last).toMatchObject({ input: { inputSeq: 1 } });
+    expect(last).toMatchObject({ input: { inputSeq: 0 } });
 
     expect(sizes).toEqual([
       { cols: 120, rows: 7 },

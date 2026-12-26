@@ -145,9 +145,9 @@ Insert 与 Send 都使用既有 `sessions.send` 粘贴操作，分别不附和�
 
 `sessions.send` 与网页输入使用同一个 recorder 队列和 tmux 注入函数。一次请求是字面文本、粘贴（可附加 Enter）或一个具名按键，不能组合任意动作。粘贴使用与网页相同的规范化和 tmux bracketed paste，方向键按当前应用光标键模式编码。短命令不创建附着，退出不会触发 detach 删除。
 
-可选 `ifInput: {epoch,inputSeq}` 在队列接纳处同步比较；条件不符返回 `failed/conflict`，不接纳输入。短 CLI 和网页每次接纳输入都会递增 `inputSeq`，包括后来因期限或 detach 丢弃的输入；计数不回退。远程 `terminal attach` 的原生输入不经过这个计数。计数不意味着回显、独占或干净提示符：已经接纳但尚未回显的输入仍可与下一次输入混合。
+控制连接建立时设置本次记录的 `epoch`。tmux 负责 `inputSeq`，在同一命令内检查当前世代、可选的 `ifInput` 和粘贴的 `requireBracketed`，再把本笔全部字节放入 pane 输入队列。世代或位置不符返回 `failed/conflict`，需要括号粘贴但程序未启用时返回 `failed/unsupported`。两者均不写任何字节，包括 Enter。网页、两套短命令和原生附着的实际输入都推进位置。队列中被撤下的请求、空写和 tmux 本地消费的按键不推进位置。网页相邻按键可以合并，不按字符计数。
 
-成功回执只表示 tmux 输入操作已处理，包含操作前的输出位置 `before` 和回复时当前输入位置 `input`，不表示前台命令返回。排队到期是明确失败；开始注入后不能确定结果时为 `unknown`。调用方先观察，再决定后续输入；没有请求去重或自动重发。期限与可用按键见 [RPC 类型](../../packages/shared/src/protocol/terminal-observation.ts)。
+成功回执包含操作前的输出位置 `before` 和本笔入队后 tmux 当场返回的 `input`，不等待前台程序回显或执行。排队到期是明确失败，开始注入后不能确定结果时为 `unknown`。发送方不自动重试。共用终端的操作约定见 [CLI 指南](../guide/cli.md)。
 
 ### 网页输入
 
@@ -165,7 +165,6 @@ Insert 与 Send 都使用既有 `sessions.send` 粘贴操作，分别不附和�
 - 注入失败时网页收到结果未确认的 `input.error`，recorder 只删除自己的 `kiteline-web-input` 缓冲。输入不自动重试；网页在断开和恢复期间不缓存输入。
 - 网页输入不经过 tmux 键表，网页中的 Ctrl-b 直接交给程序。远程 TTY 客户端使用 tmux 键表：`Ctrl-b d` 断开，`Ctrl-b Ctrl-b` 发送 Ctrl-b。
 - 多个客户端同时输入时按到达顺序交错写入。
-- 输出背压期间，输入队列在取出下一项之前等待 control 恢复读取；既有容量内的输入保持 FIFO，不清空或重发。
 
 ## 尺寸
 
@@ -185,7 +184,7 @@ Insert 与 Send 都使用既有 `sessions.send` 粘贴操作，分别不附和�
 
 `sessions.snapshot` 按[有序取屏](#有序取屏)读取活动屏幕，返回物理行、尺寸、0-based 光标与可见性、normal/alternate 和 synchronizedOutput。可选 `tail` 只读 normal buffer 的当前保留历史；`omitted` 是本次未带出的保留行数，不含已淘汰的行。可选 `attrs` 返回以 cell 列计的具名非默认样式区间，`end` 不含；颜色为 palette 索引或 RGB，文本与样式分离。宽字符和折行不通过删除控制码推断。recorder 仅在观察时用临时 `@xterm/headless` 从取出的行解码格宽、样式和折行，读取后释放。
 
-每次建立记录时新建 `epoch`，每批原始输出或尺寸变化递增 `seq`；相同文字重绘也可能推进 seq。快照始终返回当前完整画面，`position` 只含 epoch 和 seq，与 tail、attrs 选项无关。输入回执 `{epoch,inputSeq}` 单独返回，输入被接受而输出未变时，只有 inputSeq 推进。
+每次建立记录时新建 `epoch`，每批原始输出或尺寸变化递增 `seq`；相同文字重绘也可能推进 seq。快照始终返回当前完整画面，`position` 只含 epoch 和 seq，与 tail、attrs 选项无关。输入回执 `{epoch,inputSeq}` 单独返回，tmux 排入输入而输出未变时，只有 inputSeq 推进。
 
 终端值规则见 `packages/shared/src/protocol/terminal-observation.ts`。
 

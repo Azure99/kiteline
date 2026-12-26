@@ -484,7 +484,7 @@ Ended results contain only the retained final screen; --tail does not add histor
     json: false,
 
     syntax: `terminal attach`,
-    details: `Interact with an existing running terminal. Requires stdin and stdout TTYs.\nCtrl+B d detaches; Ctrl+B [ opens tmux history; Ctrl+B Ctrl+B sends the prefix.\nInput and size are shared with Web. --if-input does not count attach input.\nSlow output can end this connection; run attach again to reconnect.\nExit 0 means detached and local output drained, not the last remote command status.\n`,
+    details: `Interact with an existing running terminal. Requires stdin and stdout TTYs.\nCtrl+B d detaches; Ctrl+B [ opens tmux history; Ctrl+B Ctrl+B sends the prefix.\nInput and size are shared with Web. Attached input advances --if-input.\nSlow output can end this connection; run attach again to reconnect.\nExit 0 means detached and local output drained, not the last remote command status.\n`,
     parameters: emptyParameters,
   }),
   defineCommand("terminal snapshot", {
@@ -495,7 +495,7 @@ Ended results contain only the retained final screen; --tail does not add histor
     description: "Read the screen and reported program status",
 
     syntax: `terminal snapshot [--tail N] [--attrs]`,
-    details: `${observationHelp}${observationBoundaries}If snapshot reports recording_unavailable, use remote kiteline terminal recover to restore screen recording.
+    details: `${observationHelp}${observationBoundaries}On recording_unavailable, the device restores recording automatically.
 `,
     parameters: (raw) => ({ params: parseScreen(raw) }),
   }),
@@ -507,7 +507,7 @@ Ended results contain only the retained final screen; --tail does not add histor
     description: "Send explicitly targeted input",
 
     syntax: `terminal send (--text TEXT | --paste TEXT) [--enter] [--if-input EPOCH:INPUTSEQ] [--timeout-ms N]\nterminal send --key KEY [--if-input EPOCH:INPUTSEQ] [--timeout-ms N]`,
-    details: `Keys: ${terminalKeys.join(", ")}. --key cannot use --enter.\n--text sends literal text; the word Enter is not a key. --paste uses terminal paste\nmode. --enter appends Enter after the text or paste. No stdin is read.\n--if-input comes from snapshot.input for the same session (EPOCH:INPUTSEQ).\nIt compares input accepted by this recorder, including Web input; conflict\nmeans no input accepted. Reobserve before choosing a new condition. Acceptance\ndoes not mean echo, exclusivity or command completion. Local tmux and remote attach input is uncounted.\nTimeout: 1..${maxTerminalTimeoutMs}ms, default ${defaultTerminalOperationTimeoutMs}ms. unknown may have sent input; observe before\ndeciding to repeat. No automatic resend or waiting. before is EPOCH:SEQ for wait,\nrecording_unavailable requires remote kiteline terminal recover.\n`,
+    details: `Keys: ${terminalKeys.join(", ")}. --key cannot use --enter.\n--text sends literal text; the word Enter is not a key. --paste uses terminal paste\nmode. --enter appends Enter after the text or paste. No stdin is read.\n--if-input comes from snapshot.input for the same session (EPOCH:INPUTSEQ).\nIt includes Web, CLI and attached tmux input. A stale condition rejects the whole\nrequest, including Enter. Check for a draft before sending. On conflict, ask the\noperator to review it before taking a new position. Each successful send returns\nits own input position. This does not guarantee echo or command completion.\nTimeout: 1..${maxTerminalTimeoutMs}ms, default ${defaultTerminalOperationTimeoutMs}ms. unknown may have sent input; observe before\ndeciding to repeat. No automatic resend or waiting. before is EPOCH:SEQ for wait,\nrecording_unavailable starts automatic recovery on the device.\n`,
     parameters: (raw) => ({ params: parseSend(raw) }),
   }),
   defineCommand("terminal wait", {
@@ -528,8 +528,8 @@ continues waiting, then reports the error if recording is still unavailable at t
 On timeout, reason=timeout includes the current screen and status. Without a reply,
 wait fails with error code timeout. An offline device fails immediately.
 Timeouts and observation failures print a verification command to continue waiting.
-Explicit quiet/change/state/contains waits report recording_unavailable immediately;
-remote kiteline terminal recover restores recording for those screen observations.
+Explicit quiet/change/state/contains waits report recording_unavailable immediately.
+The device restores recording automatically.
 quiet defaults to ${defaultTerminalQuietMs}ms within a total ${defaultTerminalWaitTimeoutMs}ms; quiet: 1..${maxTerminalQuietMs}ms,
 timeout: 1..${maxTerminalTimeoutMs}ms. Timeout may be shorter than quiet.
 Output/resize activity resets quiet, even for identical text. change requires
@@ -574,7 +574,10 @@ State/contains cannot use --mode or --quiet-ms; contains rejects --after.
     description: "Request recorder recovery",
 
     syntax: `terminal recover`,
-    details: `Request recorder recovery and show actual Session/webStatus. Acceptance does not\nconfirm availability; use terminal list/snapshot afterward. Recovery can reset\nepoch and report a history gap. Input is not resent; there is no automatic polling.\n`,
+    details: `The device recovers recording automatically. Request an immediate check and
+show the current webStatus. Use terminal list or snapshot to check availability
+afterward. Rebuilding the recording changes epoch. Recovery never resends input.
+`,
     parameters: emptyParameters,
   }),
   defineCommand("files download", {

@@ -100,7 +100,11 @@ Use result.before to form EPOCH:SEQ for the next state wait:
 
     kiteline-agent terminal wait --workspace WORKSPACE_ID --session DEPLOY_ID --state blocked,done,error,idle --after EPOCH:SEQ --timeout-ms 60000 --json
 
-Verify the deployment receipt or actual outcome after waking. Input acceptance is not completion, and a conflict requires a fresh snapshot.
+Verify the actual outcome after waking. A send receipt only confirms that tmux
+queued the input. A person may be editing a draft in the same terminal, including
+through an attached client. Read the screen before sending. If there is a draft,
+leave it untouched. On conflict, take a fresh snapshot and check with the operator
+before sending. A timeout leaves delivery uncertain. Never resend automatically.
 
 ## Register a worktree and share files
 
@@ -256,12 +260,13 @@ Keys: Enter, Escape, CtrlC, Tab, Up, Down, PageUp, PageDown. --key cannot use --
 --text sends literal text; the word Enter is not a key. --paste uses terminal paste
 mode. --enter appends Enter after the text or paste. No stdin is read.
 --if-input comes from snapshot.input for the same session (EPOCH:INPUTSEQ).
-It compares input accepted by this recorder, including Web input; conflict
-means no input accepted. Reobserve before choosing a new condition. Acceptance
-does not mean echo, exclusivity or command completion. Local tmux and remote attach input is uncounted.
+It includes Web, CLI and attached tmux input. A stale condition rejects the whole
+request, including Enter. Check for a draft before sending. On conflict, ask the
+operator to review it before taking a new position. Each successful send returns
+its own input position. This does not guarantee echo or command completion.
 Timeout: 1..10000ms, default 5000ms. unknown may have sent input; observe before
 deciding to repeat. No automatic resend or waiting. before is EPOCH:SEQ for wait,
-recording_unavailable requires remote kiteline terminal recover.
+recording_unavailable starts automatic recovery on the device.
 
 Use --json for structured results. Help works offline.
 ",
@@ -278,7 +283,7 @@ For full command output, write it to a workspace file. Ended exitCode/explicit
 meanings and management exit codes: docs/guide/reference.md#终端与工作区.
 A missing final screen is reported as snapshot=unavailable in text diagnostics.
 Program done is a reported state, not proof of task success. No reported status means "no status reported"; it does not mean idle.
-If snapshot reports recording_unavailable, use remote kiteline terminal recover to restore screen recording.
+On recording_unavailable, the device restores recording automatically.
 
 Use --json for structured results. Help works offline.
 ",
@@ -305,8 +310,8 @@ continues waiting, then reports the error if recording is still unavailable at t
 On timeout, reason=timeout includes the current screen and status. Without a reply,
 wait fails with error code timeout. An offline device fails immediately.
 Timeouts and observation failures print a verification command to continue waiting.
-Explicit quiet/change/state/contains waits report recording_unavailable immediately;
-remote kiteline terminal recover restores recording for those screen observations.
+Explicit quiet/change/state/contains waits report recording_unavailable immediately.
+The device restores recording automatically.
 quiet defaults to 300ms within a total 1000ms; quiet: 1..10000ms,
 timeout: 1..10000ms. Timeout may be shorter than quiet.
 Output/resize activity resets quiet, even for identical text. change requires
@@ -444,7 +449,7 @@ Use --device D --workspace W --session S, or defaults in cwd .kiteline.json.
 Full IDs come from targets and terminal list. Explicit options override this call.
 Interact with an existing running terminal. Requires stdin and stdout TTYs.
 Ctrl+B d detaches; Ctrl+B [ opens tmux history; Ctrl+B Ctrl+B sends the prefix.
-Input and size are shared with Web. --if-input does not count attach input.
+Input and size are shared with Web. Attached input advances --if-input.
 Slow output can end this connection; run attach again to reconnect.
 Exit 0 means detached and local output drained, not the last remote command status.
 
@@ -491,9 +496,9 @@ Use --json for structured results. Help works offline.
     "terminal recover": "terminal recover
 Use --device D --workspace W --session S, or defaults in cwd .kiteline.json.
 Full IDs come from targets and terminal list. Explicit options override this call.
-Request recorder recovery and show actual Session/webStatus. Acceptance does not
-confirm availability; use terminal list/snapshot afterward. Recovery can reset
-epoch and report a history gap. Input is not resent; there is no automatic polling.
+The device recovers recording automatically. Request an immediate check and
+show the current webStatus. Use terminal list or snapshot to check availability
+afterward. Rebuilding the recording changes epoch. Recovery never resends input.
 
 Use --json for structured results. Help works offline.
 ",
@@ -515,12 +520,13 @@ Keys: Enter, Escape, CtrlC, Tab, Up, Down, PageUp, PageDown. --key cannot use --
 --text sends literal text; the word Enter is not a key. --paste uses terminal paste
 mode. --enter appends Enter after the text or paste. No stdin is read.
 --if-input comes from snapshot.input for the same session (EPOCH:INPUTSEQ).
-It compares input accepted by this recorder, including Web input; conflict
-means no input accepted. Reobserve before choosing a new condition. Acceptance
-does not mean echo, exclusivity or command completion. Local tmux and remote attach input is uncounted.
+It includes Web, CLI and attached tmux input. A stale condition rejects the whole
+request, including Enter. Check for a draft before sending. On conflict, ask the
+operator to review it before taking a new position. Each successful send returns
+its own input position. This does not guarantee echo or command completion.
 Timeout: 1..10000ms, default 5000ms. unknown may have sent input; observe before
 deciding to repeat. No automatic resend or waiting. before is EPOCH:SEQ for wait,
-recording_unavailable requires remote kiteline terminal recover.
+recording_unavailable starts automatic recovery on the device.
 
 Use --json for structured results. Help works offline.
 ",
@@ -536,7 +542,7 @@ For full command output, write it to a workspace file. Ended exitCode/explicit
 meanings and management exit codes: docs/guide/reference.md#终端与工作区.
 A missing final screen is reported as snapshot=unavailable in text diagnostics.
 Program done is a reported state, not proof of task success. No reported status means "no status reported"; it does not mean idle.
-If snapshot reports recording_unavailable, use remote kiteline terminal recover to restore screen recording.
+On recording_unavailable, the device restores recording automatically.
 
 Use --json for structured results. Help works offline.
 ",
@@ -562,8 +568,8 @@ continues waiting, then reports the error if recording is still unavailable at t
 On timeout, reason=timeout includes the current screen and status. Without a reply,
 wait fails with error code timeout. An offline device fails immediately.
 Timeouts and observation failures print a verification command to continue waiting.
-Explicit quiet/change/state/contains waits report recording_unavailable immediately;
-remote kiteline terminal recover restores recording for those screen observations.
+Explicit quiet/change/state/contains waits report recording_unavailable immediately.
+The device restores recording automatically.
 quiet defaults to 300ms within a total 1000ms; quiet: 1..10000ms,
 timeout: 1..10000ms. Timeout may be shorter than quiet.
 Output/resize activity resets quiet, even for identical text. change requires

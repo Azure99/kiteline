@@ -231,6 +231,7 @@ test("recovery respects the ACK window before ready, live output, resize and end
         historyLimited: false,
         historySize: 0,
         synchronizedOutput: false,
+        inputSeq: 0,
       },
       100,
     );
@@ -286,9 +287,11 @@ test("small output and resize frames share the consumption window without losing
       historyLimited: false,
       historySize: 0,
       synchronizedOutput: false,
+      inputSeq: 0,
     },
     0,
   );
+
   attachment.acknowledge(outputCredit(sent));
   const startingCredit = outputCredit(sent);
   const initialFrames = sent.length;
@@ -505,6 +508,7 @@ test("only display backlogs carry the slow display retry reason", () => {
         historyLimited: false,
         historySize: 0,
         synchronizedOutput: false,
+        inputSeq: 0,
       },
       0,
     );
@@ -521,5 +525,47 @@ test("only display backlogs carry the slow display retry reason", () => {
     });
 
     attachment.close();
+  }
+});
+
+test.each([
+  { query: "", name: "without a cursor query" },
+  { query: "\x1b[6n", name: "after reporting the last column" },
+])("pending wrap survives a reconnect $name", async ({ query }) => {
+  const terminal = await startObservation({ cols: 10, rows: 4 });
+  const display = screen(10, 4);
+  const live: TerminalEvent[] = [];
+  let snapshot!: Snapshot;
+
+  try {
+    await terminal.write("\x1b[?7l\x1b[2;3H\x1b7\x1b[?7h\x1b[3;1HTEST\x1b8!0123456789" + query);
+    await terminal.attach(
+      "retained",
+      (value) => {
+        snapshot = value;
+      },
+      (event) => live.push(event),
+      new AbortController().signal,
+    );
+    await display.write(snapshot.data);
+    expect(display.terminal.buffer.active.cursorX).toBe(10);
+
+    await terminal.write("\x1b[?7hB\x1b[6n");
+    for (const event of live) {
+      await apply(display, event);
+    }
+
+    expect(display.text()[2]?.text.trim()).toBe("BEST");
+
+    expect(await terminal.observe({})).toMatchObject({
+      cursor: { x: 1, y: 2 },
+      screen: [{}, {}, { text: "BEST" }, {}],
+    });
+
+    const before = query ? "\x1b[2;10R" : "";
+
+    await expect.poll(terminal.received).toBe(before + "\x1b[3;2R");
+  } finally {
+    display.terminal.dispose();
   }
 });

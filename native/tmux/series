@@ -6,3 +6,4 @@ reflow-wide.patch
 reset-history.patch
 capture.patch
 sgr.patch
+input-position.patch
