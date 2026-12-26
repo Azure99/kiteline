@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, test, vi } from "vitest";
 import type { GitOperation, GitReview } from "@kiteline/shared/protocol";
 import { GitActions, type GitTarget } from "../src/git/actions";
+import { TabDrafts } from "../src/workspace/tab-drafts";
 import { GitFeedback } from "../src/git/feedback";
 import { DiscardSummary } from "../src/git/change-actions";
 import { OperationBar } from "../src/git/operation-bar";
@@ -37,7 +38,7 @@ test.each([
   "Git feedback preserves the %s outcome and full diagnostics",
   async (outcome, label) => {
     await setLanguagePreference("en");
-    const actions = new GitActions();
+    const actions = new GitActions(new TabDrafts());
     const value = actions.get(target);
     const stderr = "first diagnostic\nsecond diagnostic\n";
 
@@ -77,7 +78,7 @@ test.each([
 
 test("an unreadable post-commit diff still shows the confirmed commit ID", async () => {
   await setLanguagePreference("en");
-  const actions = new GitActions();
+  const actions = new GitActions(new TabDrafts());
   const commitOid = "ab".repeat(20);
 
   const error = new ApiError("io_error", "Diff unavailable", "unknown", undefined, {
@@ -95,7 +96,7 @@ test("an unreadable post-commit diff still shows the confirmed commit ID", async
 
 test("Git feedback leaves an absent outcome unlabeled", async () => {
   await setLanguagePreference("en");
-  const actions = new GitActions();
+  const actions = new GitActions(new TabDrafts());
   const value = actions.get(target);
 
   value.completion = {
@@ -113,7 +114,7 @@ test("Git feedback leaves an absent outcome unlabeled", async () => {
 
 test("Git feedback merges identical streams while retaining a distinct error message", async () => {
   await setLanguagePreference("en");
-  const actions = new GitActions();
+  const actions = new GitActions(new TabDrafts());
   const value = actions.get(target);
 
   value.completion = {
@@ -148,7 +149,7 @@ test.each([
   "Git feedback applies line overwrites after merging identical streams: %j",
   async (stderr, diagnostic) => {
     await setLanguagePreference("en");
-    const actions = new GitActions();
+    const actions = new GitActions(new TabDrafts());
     const result = { stdout: stderr, stderr, truncated: false, headOid: null };
 
     actions.get(target).completion = { method: "git.continue", outcome: "succeeded", result };
@@ -177,7 +178,7 @@ test.each([
   "failed Git feedback preserves diagnostics after raw error deduplication: %j",
   async (stderr, diagnostic) => {
     await setLanguagePreference("en");
-    const actions = new GitActions();
+    const actions = new GitActions(new TabDrafts());
 
     const error = new ApiError("io_error", stderr.trim(), "failed", undefined, {
       stdout: "standard output\n",
@@ -200,7 +201,7 @@ test.each([
 
 test("pending feedback offers cancellation without dismissal and successful index changes stay silent", async () => {
   await setLanguagePreference("en");
-  const actions = new GitActions();
+  const actions = new GitActions(new TabDrafts());
   const value = actions.get(target);
 
   value.request = { id: "request", method: "git.fetch", phase: "queued", cancelling: false };
@@ -226,7 +227,7 @@ test("pending feedback offers cancellation without dismissal and successful inde
 
 test("successful feedback names Fetch and shows the actual commit OID for a commit", async () => {
   await setLanguagePreference("en");
-  const actions = new GitActions();
+  const actions = new GitActions(new TabDrafts());
   const value = actions.get(target);
 
   value.completion = {
@@ -259,7 +260,7 @@ test("successful feedback names Fetch and shows the actual commit OID for a comm
 });
 
 test("a refused commit names the stale target without blaming unrelated conflicts", async (): Promise<void> => {
-  const actions: GitActions = new GitActions();
+  const actions: GitActions = new GitActions(new TabDrafts());
   const activity = actions.get(target);
 
   const error: ApiError = new ApiError("conflict", "The commit target changed", "failed", {
@@ -286,7 +287,7 @@ test.each(["en", "zh-CN"] as const)(
   "remote action feedback uses the existing Git terms in %s",
   async (language) => {
     await setLanguagePreference(language);
-    const actions = new GitActions();
+    const actions = new GitActions(new TabDrafts());
 
     for (const [method, label] of [
       ["git.fetch", "Fetch"],
@@ -399,7 +400,7 @@ test.each([
             blocked,
           },
           target,
-          actions: new GitActions(),
+          actions: new GitActions(new TabDrafts()),
           disabled: false,
           onTerminal() {},
         }),

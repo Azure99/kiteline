@@ -3,7 +3,7 @@ import { ApiError } from "../src/lib/api";
 import { uploadFile } from "../src/files/content";
 import { Uploads, type ComposeUpload, type UploadRequest } from "../src/files/uploads";
 import type { UploadedFile } from "@kiteline/shared/protocol";
-import { ComposeDrafts } from "../src/terminal/compose-drafts";
+import { TabDrafts } from "../src/workspace/tab-drafts";
 import { startComposeUpload } from "../src/terminal/compose-files";
 
 vi.mock("../src/files/content", () => ({ uploadFile: vi.fn() }));
@@ -226,7 +226,7 @@ test("file-panel uploads close when all remaining rows are skipped or uploaded",
 
 test("a pending attachment batch uses the reopened editor's selection and keeps failures inline", async () => {
   const target = { deviceId: "device", workspaceId: "workspace", sessionId: "session" };
-  const drafts = new ComposeDrafts();
+  const drafts = new TabDrafts();
   const original = drafts.get(target);
 
   original.setText("keep this suffix", [16, 16]);
@@ -302,7 +302,7 @@ test("retrying three failed attachments counts the active file and both queued f
 });
 
 test("an open but hidden compose auto-prompts when its batch finishes", async () => {
-  const draft = new ComposeDrafts().get({
+  const draft = new TabDrafts().get({
     deviceId: "device",
     workspaceId: "workspace",
     sessionId: "session",
@@ -368,7 +368,7 @@ test("an attachment retry only prompts again after its dialog is hidden", async 
 });
 
 test("unmounting a compose view removes its visibility callback before a batch finishes", async () => {
-  const draft = new ComposeDrafts().get({
+  const draft = new TabDrafts().get({
     deviceId: "device",
     workspaceId: "workspace",
     sessionId: "session",

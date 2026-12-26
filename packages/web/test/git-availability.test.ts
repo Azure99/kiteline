@@ -4,6 +4,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import type { Device, Workspace } from "@kiteline/shared/protocol";
 import { GitTool } from "../src/git/git";
 import { GitActions } from "../src/git/actions";
+import { TabDrafts } from "../src/workspace/tab-drafts";
 import { DraftStore } from "../src/files/drafts";
 import { WorkspaceMemories } from "../src/workspace/memory";
 import { WorkspaceGitState } from "../src/git/use-repos";
@@ -90,7 +91,7 @@ test.each([
       selected: true,
       visible: true,
       store: new DraftStore(),
-      actions: new GitActions(),
+      actions: new GitActions(new TabDrafts()),
       saved: new Map(),
       repositories,
       programStatuses: new Map(),

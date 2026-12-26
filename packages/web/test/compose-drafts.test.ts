@@ -1,9 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import {
-  composeDraftsKey,
-  ComposeDrafts,
-  quoteTerminalSelection,
-} from "../src/terminal/compose-drafts";
+import { quoteTerminalSelection } from "../src/terminal/compose-drafts";
+import { composeDraftsKey, TabDrafts } from "../src/workspace/tab-drafts";
 import { insertAttachments } from "../src/terminal/compose-files";
 import { ApiError } from "../src/lib/api";
 
@@ -49,7 +46,7 @@ function heldResponse() {
 }
 
 test("draft text and caret belong to their device and terminal across view changes", () => {
-  const drafts = new ComposeDrafts();
+  const drafts = new TabDrafts();
   const first = drafts.get(target);
 
   first.setText("first\n草稿", [6, 8]);
@@ -65,7 +62,7 @@ test("draft text and caret belong to their device and terminal across view chang
 });
 
 test("quoted selections append to their own terminal draft with a blank line and caret at the end", () => {
-  const drafts = new ComposeDrafts();
+  const drafts = new TabDrafts();
   const draft = drafts.get(target);
   const other = drafts.get({ ...target, sessionId: "other" });
 
@@ -84,7 +81,7 @@ test("quoted selections append to their own terminal draft with a blank line and
 test.each(["", "existing", "existing\n", "existing\n\n"])(
   "appending a comment preserves the original draft %j and separates paragraphs",
   (original) => {
-    const draft = new ComposeDrafts().get(target);
+    const draft = new TabDrafts().get(target);
 
     draft.setText(original);
     draft.append("src/main.ts:2 (staged)\n+updated\n\nPlease check.");
@@ -100,7 +97,7 @@ test.each([false, true])(
   "paste with enter=%s sends the original target and clears delivered text",
   async (enter) => {
     const { fetch, succeed } = heldResponse();
-    const drafts = new ComposeDrafts();
+    const drafts = new TabDrafts();
     const draft = drafts.get(target);
 
     draft.setText("first\n第二行", [3, 5]);
@@ -128,7 +125,7 @@ test.each([false, true])(
 
 test("a pending send survives resubscription, prevents duplicate sends and preserves later edits", async () => {
   const { fetch, succeed } = heldResponse();
-  const drafts = new ComposeDrafts();
+  const drafts = new TabDrafts();
   const draft = drafts.get(target);
 
   draft.setText("delivered");
@@ -159,7 +156,7 @@ test("a pending send survives resubscription, prevents duplicate sends and prese
 
 test("a send already started finishes after its last view unsubscribes", async () => {
   const { fetch, succeed } = heldResponse();
-  const draft = new ComposeDrafts().get(target);
+  const draft = new TabDrafts().get(target);
 
   draft.setText("already submitted", [3, 7]);
   const unsubscribe = draft.subscribe(vi.fn());
@@ -190,7 +187,7 @@ test.each(["failed", "unknown"])(
       return Response.json({ id, outcome, error: diagnostic });
     });
 
-    const drafts = new ComposeDrafts();
+    const drafts = new TabDrafts();
     const draft = drafts.get(target);
 
     draft.setText("keep this\n草稿", [4, 8]);
@@ -204,7 +201,7 @@ test.each(["failed", "unknown"])(
       error: { ...diagnostic, outcome },
     });
 
-    expect(new ComposeDrafts().get(target).snapshot().text).toBe("keep this\n草稿");
+    expect(new TabDrafts().get(target).snapshot().text).toBe("keep this\n草稿");
     expect(reopened.snapshot().error).toBeInstanceOf(ApiError);
     expect(reopened.selection).toEqual([4, 8]);
     expect(fetch).toHaveBeenCalledTimes(1);
@@ -219,7 +216,7 @@ test("a lost HTTP response keeps the paste as an unknown result", async () => {
       Response.json({ error: { code: "not_found", message: "No receipt" } }, { status: 404 }),
     );
 
-  const drafts = new ComposeDrafts();
+  const drafts = new TabDrafts();
   const draft = drafts.get(target);
 
   draft.setText("check the program before resending");
@@ -238,13 +235,13 @@ test("a lost HTTP response keeps the paste as an unknown result", async () => {
 
 test("refresh restores text for each complete target without replaying a pending send", async () => {
   const { fetch, succeed } = heldResponse();
-  const drafts = new ComposeDrafts();
+  const drafts = new TabDrafts();
 
   drafts.get(target).setText("pending 草稿", [10, 10]);
   drafts.get({ ...target, workspaceId: "other" }).setText("other workspace");
   const sent = drafts.get(target).send("send");
 
-  const refreshed = new ComposeDrafts();
+  const refreshed = new TabDrafts();
 
   expect(refreshed.get(target).snapshot()).toEqual({
     text: "pending 草稿",
@@ -269,7 +266,7 @@ test("refresh restores text for each complete target without replaying a pending
 
 test("success removes only an unchanged sent prefix and moves the selection", async () => {
   const { succeed } = heldResponse();
-  const draft = new ComposeDrafts().get(target);
+  const draft = new TabDrafts().get(target);
 
   draft.setText("sent", [4, 4]);
   const sent = draft.send("send");
@@ -283,7 +280,7 @@ test("success removes only an unchanged sent prefix and moves the selection", as
 
 test("editing the sent prefix keeps the entire draft on success", async () => {
   const { succeed } = heldResponse();
-  const draft = new ComposeDrafts().get(target);
+  const draft = new TabDrafts().get(target);
 
   draft.setText("before after", [12, 12]);
   const sent = draft.send("send");
@@ -297,7 +294,7 @@ test("editing the sent prefix keeps the entire draft on success", async () => {
 
 test("logout clears drafts without late send replies changing a new draft", async () => {
   const { succeed } = heldResponse();
-  const drafts = new ComposeDrafts();
+  const drafts = new TabDrafts();
   const old = drafts.get(target);
 
   old.setText("old");
@@ -311,7 +308,7 @@ test("logout clears drafts without late send replies changing a new draft", asyn
   succeed();
   expect(await sent).toBe(true);
   expect(next.snapshot().text).toBe("new");
-  expect(new ComposeDrafts().get(target).snapshot().text).toBe("new");
+  expect(new TabDrafts().get(target).snapshot().text).toBe("new");
 });
 
 test("storage read, write and clear failures are reported and preserve in-memory editing", () => {
@@ -319,12 +316,13 @@ test("storage read, write and clear failures are reported and preserve in-memory
     throw new Error("storage unavailable");
   };
 
-  const drafts = new ComposeDrafts({
+  vi.stubGlobal("sessionStorage", {
     getItem: unavailable,
     setItem: unavailable,
     removeItem: unavailable,
   });
 
+  const drafts = new TabDrafts();
   const draft = drafts.get(target);
 
   draft.setText("keep in memory", [4, 4]);
@@ -344,7 +342,7 @@ test("storage read, write and clear failures are reported and preserve in-memory
 
 test("a completed attachment batch appends while sending and survives the sent prefix removal", async () => {
   const { succeed } = heldResponse();
-  const draft = new ComposeDrafts().get(target);
+  const draft = new TabDrafts().get(target);
 
   draft.setOpen(true);
   draft.setText("sent", [1, 3]);
@@ -359,7 +357,7 @@ test("a completed attachment batch appends while sending and survives the sent p
 });
 
 test("review text belongs to the workspace and inserts whole without replacing a selection", () => {
-  const drafts = new ComposeDrafts();
+  const drafts = new TabDrafts();
   const review = drafts.review(target);
 
   review.setText("First thought");
@@ -367,7 +365,7 @@ test("review text belongs to the workspace and inserts whole without replacing a
   expect(drafts.review({ ...target, deviceId: "other" }).snapshot().text).toBe("");
   expect(drafts.review({ ...target, workspaceId: "other" }).snapshot().text).toBe("");
 
-  const restored = new ComposeDrafts();
+  const restored = new TabDrafts();
   const expected = "First thought\n\nNext thought";
   const text = restored.review(target).snapshot().text;
 
@@ -380,19 +378,18 @@ test("review text belongs to the workspace and inserts whole without replacing a
   compose.setText(before + after, [0, before.length]);
   compose.insertReview(text, before.length);
   expect(compose.snapshot().text).toBe(before + expected + after);
-  expect(new ComposeDrafts().review(target).snapshot().text).toBe(expected);
+  expect(new TabDrafts().review(target).snapshot().text).toBe(expected);
   expect(restored.clear()).toBe(true);
-  expect(new ComposeDrafts().review(target).snapshot().text).toBe("");
+  expect(new TabDrafts().review(target).snapshot().text).toBe("");
 });
 
 test("an unsaved review survives a quota error without blocking other drafts", () => {
-  const storage = memoryStorage();
-  const drafts = new ComposeDrafts(storage);
+  const drafts = new TabDrafts();
   const review = drafts.review(target);
 
   review.setText("saved");
 
-  vi.spyOn(storage, "setItem").mockImplementationOnce(() => {
+  vi.spyOn(sessionStorage, "setItem").mockImplementationOnce(() => {
     throw new DOMException("No space", "QuotaExceededError");
   });
 
@@ -402,7 +399,7 @@ test("an unsaved review survives a quota error without blocking other drafts", (
   expect(drafts.hasUnsavedText()).toBe(true);
   drafts.get(target).setText("another draft");
 
-  const restored = new ComposeDrafts(storage);
+  const restored = new TabDrafts();
 
   expect(restored.review(target).snapshot().text).toBe("saved");
   expect(restored.get(target).snapshot().text).toBe("another draft");
@@ -412,7 +409,7 @@ test("an unsaved review survives a quota error without blocking other drafts", (
 });
 
 test("phone insert keeps the input seen before editing and requires another look after each conflict", async () => {
-  const draft = new ComposeDrafts().get(target);
+  const draft = new TabDrafts().get(target);
   const epoch = "ledger";
   let inputSeq = 0;
   let bracketed = false;
@@ -476,7 +473,7 @@ test("phone insert keeps the input seen before editing and requires another look
 
 test("a failed input check allows editing but never sends an unchecked paste", async () => {
   const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(new TypeError("Offline"));
-  const draft = new ComposeDrafts().get(target);
+  const draft = new TabDrafts().get(target);
 
   await draft.checkInput();
   draft.setText("keep");

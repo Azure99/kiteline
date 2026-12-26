@@ -484,7 +484,7 @@ export const en = {
   terminal: {
     addToCompose: "Add to compose",
     draftNotSaved:
-      "The browser could not save your changes. Copy any text you need before refreshing or leaving.",
+      "The browser cannot save this draft. Copy any text you need before refreshing or leaving.",
     unavailable: "Terminal input could not be checked. View the terminal before inserting.",
     newInput: "The terminal received new input. View the terminal before inserting.",
     multiline:

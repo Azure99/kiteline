@@ -2,6 +2,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { createInstance } from "i18next";
 import { resources } from "../src/i18n";
 import { GitActions } from "../src/git/actions";
+import { TabDrafts } from "../src/workspace/tab-drafts";
 import { switchBranch } from "../src/git/branch-switch";
 import { serveRpc, succeed, type RpcRequest } from "./support/rpc-http";
 
@@ -25,7 +26,7 @@ test("cancelling a branch switch sends no request; confirming sends one", async 
     },
     async () => {
       const options = {
-        actions: new GitActions(),
+        actions: new GitActions(new TabDrafts()),
         target: { deviceId: "device", workspaceId: "workspace", repoId: "repository" },
         branch: { name: "feature", oid: "a".repeat(40) },
         t: translation.t,

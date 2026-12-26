@@ -15,21 +15,22 @@ import { ErrorNotice } from "../components/error-notice";
 import { appModifier } from "../lib/app-modifier";
 import { cn } from "../lib/utils";
 import { CopyDraft, DraftSaveWarning, ReviewDraft } from "../workspace/review-draft";
-import type { ComposeAction, ComposeDraft, ComposeDrafts } from "./compose-drafts";
+import type { ComposeAction, ComposeDraft } from "./compose-drafts";
+import type { TabDrafts } from "../workspace/tab-drafts";
 import { type Uploads } from "../files/uploads";
 
 export function isComposeShortcut(event: KeyboardEvent | React.KeyboardEvent): boolean {
   return event.key === "Enter" && event.shiftKey && (event.ctrlKey || event.metaKey);
 }
 
-const Host = createContext<{ drafts: ComposeDrafts; uploads: Uploads } | undefined>(undefined);
+const Host = createContext<{ drafts: TabDrafts; uploads: Uploads } | undefined>(undefined);
 
 export function ComposeProvider({
   drafts,
   uploads,
   children,
 }: {
-  drafts: ComposeDrafts;
+  drafts: TabDrafts;
   uploads: Uploads;
   children: ReactNode;
 }): ReactNode {
@@ -48,7 +49,7 @@ export function useComposeDraft(
   return { draft, ...state, uploads: host.uploads };
 }
 
-export function useComposeDrafts(): ComposeDrafts {
+export function useComposeDrafts(): TabDrafts {
   return useContext(Host)!.drafts;
 }
 

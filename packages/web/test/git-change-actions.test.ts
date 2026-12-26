@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { GitReview, Outcome } from "@kiteline/shared/protocol";
 import { DraftStore } from "../src/files/drafts";
 import { GitActions } from "../src/git/actions";
+import { TabDrafts } from "../src/workspace/tab-drafts";
 import { createChangeActions } from "../src/git/selection-actions";
 import { withoutSelection, type ChangeSelection } from "../src/git/selection";
 
@@ -31,7 +32,7 @@ function setup() {
     }),
   );
 
-  const actions = new GitActions();
+  const actions = new GitActions(new TabDrafts());
   const store = new DraftStore();
 
   let selected: ChangeSelection[] = ["file", "changed", "unrelated"].flatMap((path) =>

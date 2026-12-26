@@ -1,17 +1,13 @@
 import type { InputPosition } from "@kiteline/shared/protocol";
 import { ApiError, rpc } from "../lib/api";
 import type { WorkspaceTarget } from "../lib/navigation";
+import { TextDraft, type TextDraftState, type SaveText } from "../lib/text-draft";
 
-interface ComposeTarget extends WorkspaceTarget {
+export interface ComposeTarget extends WorkspaceTarget {
   sessionId: string;
 }
 
-interface DraftText {
-  text: string;
-  storageError?: boolean;
-}
-
-interface DraftState extends DraftText {
+interface DraftState extends TextDraftState {
   sending: boolean;
   open: boolean;
   error?: unknown;
@@ -19,17 +15,6 @@ interface DraftState extends DraftText {
   checking?: boolean;
   insertBlocked?: "unavailable" | "newInput" | "multiline";
 }
-
-interface SavedDraft extends WorkspaceTarget {
-  sessionId?: string;
-  text: string;
-}
-
-export const composeDraftsKey = "kiteline.composeDrafts";
-
-type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
-
-type SaveText = (text: string) => boolean;
 
 export type ComposeAction = "send" | "insert" | "insertMobile";
 
@@ -40,45 +25,6 @@ export function quoteTerminalSelection(text: string): string {
     .join("\n");
 }
 
-export class TextDraft<State extends DraftText = DraftText> {
-  private listeners = new Set<() => void>();
-
-  constructor(
-    protected state: State,
-    private save: SaveText,
-  ) {}
-
-  subscribe = (listener: () => void): (() => void) => {
-    this.listeners.add(listener);
-
-    return () => void this.listeners.delete(listener);
-  };
-
-  snapshot = (): State => this.state;
-
-  protected publish(state: State): void {
-    this.state = state;
-    for (const listener of this.listeners) {
-      listener();
-    }
-  }
-
-  setText(text: string): void {
-    this.publish({ ...this.state, text, storageError: !this.save(text) });
-  }
-
-  append(text: string): void {
-    const existing = this.state.text;
-    let separator = "";
-
-    if (existing && !existing.endsWith("\n\n")) {
-      separator = existing.endsWith("\n") ? "\n" : "\n\n";
-    }
-
-    this.setText(existing + separator + text);
-  }
-}
-
 export class ComposeDraft extends TextDraft<DraftState> {
   readonly editor: { current: HTMLTextAreaElement | null } = { current: null };
   selection: [number, number];
@@ -86,11 +32,11 @@ export class ComposeDraft extends TextDraft<DraftState> {
 
   constructor(
     readonly target: ComposeTarget,
-    text: string,
+    initial: TextDraftState,
     save: SaveText,
   ) {
-    super({ text, sending: false, open: false }, save);
-    this.selection = [text.length, text.length];
+    super({ ...initial, sending: false, open: false }, save);
+    this.selection = [initial.text.length, initial.text.length];
   }
 
   setOpen(open: boolean): void {
@@ -223,131 +169,6 @@ export class ComposeDraft extends TextDraft<DraftState> {
         error: reason ? undefined : error,
       });
 
-      return false;
-    }
-  }
-}
-
-export class ComposeDrafts {
-  private drafts = new Map<string, ComposeDraft>();
-  private reviews = new Map<string, TextDraft>();
-  private saved = new Map<string, SavedDraft>();
-  private storage?: DraftStorage;
-
-  constructor(storage?: DraftStorage) {
-    try {
-      this.storage = storage ?? sessionStorage;
-      const entries: SavedDraft[] = JSON.parse(this.storage.getItem(composeDraftsKey) ?? "[]");
-
-      for (const entry of entries) {
-        this.saved.set(this.key(entry), entry);
-      }
-    } catch {
-      // Leave unread drafts alone and report any edits as unsaved.
-      this.storage = undefined;
-    }
-  }
-
-  private key({
-    deviceId,
-    workspaceId,
-    sessionId,
-  }: WorkspaceTarget & { sessionId?: string }): string {
-    return JSON.stringify([deviceId, workspaceId, sessionId]);
-  }
-
-  private save(key: string, entry: SavedDraft): boolean {
-    if (!this.storage) {
-      return false;
-    }
-
-    // A large unsaved draft must not stop another draft from being saved or removed.
-    const next = new Map(this.saved);
-
-    if (entry.text) {
-      next.set(key, entry);
-    } else {
-      next.delete(key);
-    }
-
-    try {
-      if (next.size) {
-        this.storage.setItem(composeDraftsKey, JSON.stringify([...next.values()]));
-      } else {
-        this.storage.removeItem(composeDraftsKey);
-      }
-
-      this.saved = next;
-
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  get({ deviceId, workspaceId, sessionId }: ComposeTarget): ComposeDraft {
-    const target = { deviceId, workspaceId, sessionId };
-    const key = this.key(target);
-    const existing = this.drafts.get(key);
-
-    if (existing) {
-      return existing;
-    }
-
-    const draft: ComposeDraft = new ComposeDraft(
-      target,
-      this.saved.get(key)?.text ?? "",
-      (text) => this.drafts.get(key) === draft && this.save(key, { ...target, text }),
-    );
-
-    this.drafts.set(key, draft);
-
-    return draft;
-  }
-
-  review({ deviceId, workspaceId }: WorkspaceTarget): TextDraft {
-    const target = { deviceId, workspaceId };
-    const key = this.key(target);
-    const existing = this.reviews.get(key);
-
-    if (existing) {
-      return existing;
-    }
-
-    const draft: TextDraft = new TextDraft(
-      { text: this.saved.get(key)?.text ?? "" },
-      (text) => this.reviews.get(key) === draft && this.save(key, { ...target, text }),
-    );
-
-    this.reviews.set(key, draft);
-
-    return draft;
-  }
-
-  hasUnsavedText(): boolean {
-    return [...this.drafts.values(), ...this.reviews.values()].some(
-      (draft) => draft.snapshot().storageError,
-    );
-  }
-
-  hasDrafts(): boolean {
-    return this.saved.size > 0 || this.hasUnsavedText();
-  }
-
-  clear(): boolean {
-    this.drafts.clear();
-    this.reviews.clear();
-    this.saved.clear();
-
-    if (!this.storage) {
-      return false;
-    }
-
-    try {
-      this.storage.removeItem(composeDraftsKey);
-
-      return true;
-    } catch {
       return false;
     }
   }

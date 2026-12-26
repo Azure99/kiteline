@@ -1,21 +1,20 @@
-import type { ReactElement } from "react";
+import { useSyncExternalStore, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import type { GitStatus, RpcParams } from "@kiteline/shared/protocol";
 import { Button } from "../components/ui/button";
 import { Textarea } from "../components/ui/textarea";
 import { useRevisionGuard } from "../lib/activation";
-import { type GitActions, type GitTarget, useGitMessage } from "./actions";
+import type { TextDraft, TextDraftState } from "../lib/text-draft";
+import { DraftSaveWarning } from "../workspace/review-draft";
 
 export function CommitBox({
-  target,
-  actions,
+  draft,
   status,
   branch,
   disabled,
   onCommit,
 }: {
-  target: GitTarget;
-  actions: GitActions;
+  draft: TextDraft;
   status?: GitStatus;
   branch: string;
   disabled: boolean;
@@ -23,7 +22,11 @@ export function CommitBox({
 }): ReactElement | null {
   const { t } = useTranslation();
 
-  const message: string = useGitMessage(actions, target);
+  const { text: message, storageError }: TextDraftState = useSyncExternalStore(
+    draft.subscribe,
+    draft.snapshot,
+  );
+
   const indexToken: string | undefined = status?.indexToken;
   const guard: ReturnType<typeof useRevisionGuard> = useRevisionGuard(indexToken);
 
@@ -53,6 +56,7 @@ export function CommitBox({
 
   return (
     <div className="commit-strip shrink-0 border-t border-border p-1">
+      {storageError && <DraftSaveWarning />}
       <div className="commit-form">
         <div className="commit-message" data-text={message}>
           <Textarea
@@ -60,7 +64,7 @@ export function CommitBox({
             placeholder={label}
             rows={1}
             value={message}
-            onChange={(event) => actions.message(target, event.target.value)}
+            onChange={(event) => draft.setText(event.target.value)}
             onKeyDown={(event) => {
               if (event.key !== "Enter" || event.nativeEvent.isComposing) {
                 return;

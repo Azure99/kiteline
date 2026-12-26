@@ -10,6 +10,8 @@ import type {
 } from "@kiteline/shared/protocol";
 import { apiError, ApiError, cancelRequest, rpcReply } from "../lib/api";
 import { readController } from "../lib/read-controller";
+import type { TextDraft } from "../lib/text-draft";
+import type { TabDrafts } from "../workspace/tab-drafts";
 
 export interface GitTarget {
   deviceId: string;
@@ -31,8 +33,7 @@ export type GitCompletion =
     };
 
 interface GitActivity {
-  message: string;
-  messageVersion: number;
+  message: TextDraft;
   request?: {
     id: string;
     method: GitWriteMethod;
@@ -43,14 +44,14 @@ interface GitActivity {
   completion?: GitCompletion;
 }
 
-const key = (target: GitTarget) => `${target.deviceId}:${target.workspaceId}:${target.repoId}`;
-
 export class GitActions {
-  private entries = new Map<string, GitActivity>();
+  private entries = new Map<TextDraft, GitActivity>();
   private listeners = new Set<() => void>();
-  private messageListeners = new Map<string, Set<() => void>>();
   private version = 0;
-  subscribe = (listener: () => void) => {
+
+  constructor(private readonly drafts: TabDrafts) {}
+
+  subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
 
     return () => {
@@ -58,65 +59,30 @@ export class GitActions {
     };
   };
 
-  snapshot = () => this.version;
-  private notify() {
+  snapshot = (): number => this.version;
+
+  private notify(): void {
     this.version++;
     for (const listener of this.listeners) {
       listener();
     }
   }
 
-  subscribeMessage(target: GitTarget, listener: () => void) {
-    const id = key(target);
-    let listeners = this.messageListeners.get(id);
-
-    if (!listeners) {
-      this.messageListeners.set(id, (listeners = new Set()));
-    }
-
-    listeners.add(listener);
-
-    return () => {
-      listeners.delete(listener);
-      if (!listeners.size) {
-        this.messageListeners.delete(id);
-      }
-    };
-  }
-
-  private notifyMessage(target: GitTarget) {
-    for (const listener of this.messageListeners.get(key(target)) ?? []) {
-      listener();
-    }
-  }
-
   get(target: GitTarget): GitActivity {
-    let value = this.entries.get(key(target));
+    const message = this.drafts.commitMessage(target);
+    let value = this.entries.get(message);
 
     if (!value) {
-      this.entries.set(key(target), (value = { message: "", messageVersion: 0 }));
+      value = { message };
+      this.entries.set(message, value);
     }
 
     return value;
   }
 
-  clear() {
+  clear(): void {
     this.entries.clear();
-    for (const listeners of this.messageListeners.values()) {
-      for (const listener of listeners) {
-        listener();
-      }
-    }
-
     this.notify();
-  }
-
-  message(target: GitTarget, message: string) {
-    const value = this.get(target);
-
-    value.message = message;
-    value.messageVersion++;
-    this.notifyMessage(target);
   }
 
   async run(
@@ -138,7 +104,7 @@ export class GitActions {
       cancelling: false,
     };
 
-    const messageVersion = value.messageVersion;
+    const submitted = value.message.snapshot();
 
     value.request = request;
     value.completion = undefined;
@@ -189,11 +155,9 @@ export class GitActions {
     if (
       completion.outcome === "succeeded" &&
       method === "git.commit" &&
-      messageVersion === value.messageVersion
+      submitted === value.message.snapshot()
     ) {
-      value.message = "";
-      value.messageVersion++;
-      this.notifyMessage(target);
+      value.message.setText("");
     }
 
     this.notify();
@@ -236,17 +200,9 @@ export class GitActions {
     }
   }
 }
-export function useGitActivity(store: GitActions, target: GitTarget) {
+
+export function useGitActivity(store: GitActions, target: GitTarget): GitActivity {
   useSyncExternalStore(store.subscribe, store.snapshot);
 
   return store.get(target);
-}
-
-export function useGitMessage(store: GitActions, target: GitTarget) {
-  useSyncExternalStore(
-    (listener) => store.subscribeMessage(target, listener),
-    () => store.get(target).messageVersion,
-  );
-
-  return store.get(target).message;
 }

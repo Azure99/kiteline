@@ -475,7 +475,7 @@ export const zhCN = {
   },
   terminal: {
     addToCompose: "加入撰写",
-    draftNotSaved: "浏览器未能保存本次修改。刷新或离开前，请复制要保留的文字。",
+    draftNotSaved: "浏览器无法保存这份草稿。刷新或离开前，请复制要保留的文字。",
     unavailable: "未能核对终端输入。请先查看终端，再回来插入。",
     newInput: "终端里有新输入。请先查看终端，再回来插入。",
     multiline: "程序未启用括号粘贴，无法安全插入多行文字。可以复制草稿。",

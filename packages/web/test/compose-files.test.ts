@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { ComposeDrafts } from "../src/terminal/compose-drafts";
+import { TabDrafts } from "../src/workspace/tab-drafts";
 import { insertAttachments } from "../src/terminal/compose-files";
 
 const target = { deviceId: "device", workspaceId: "workspace", sessionId: "session" };
@@ -39,7 +39,7 @@ const insertions: InsertionCase[] = [
 ];
 
 test.each(insertions)("attachment whitespace at $name", ({ text, selection, expected, caret }) => {
-  const draft = new ComposeDrafts().get(target);
+  const draft = new TabDrafts().get(target);
 
   draft.setOpen(true);
   draft.setText(text, selection);
@@ -49,7 +49,7 @@ test.each(insertions)("attachment whitespace at $name", ({ text, selection, expe
 });
 
 test.each(["", "xyz", "xyz ", "xyz\n"])("closed compose appends to %j", (text) => {
-  const draft = new ComposeDrafts().get(target);
+  const draft = new TabDrafts().get(target);
 
   draft.setText(text, [0, 0]);
   insertAttachments(draft, ["P"]);
@@ -60,7 +60,7 @@ test.each(["", "xyz", "xyz ", "xyz\n"])("closed compose appends to %j", (text) =
 });
 
 test("one batch, a later batch and retry receipts have one separating space", () => {
-  const draft = new ComposeDrafts().get(target);
+  const draft = new TabDrafts().get(target);
 
   draft.setOpen(true);
   insertAttachments(draft, ["P1", "P2"]);
@@ -73,7 +73,7 @@ test("one batch, a later batch and retry receipts have one separating space", ()
 });
 
 test("an empty receipt leaves its draft and other terminals unchanged", () => {
-  const drafts = new ComposeDrafts();
+  const drafts = new TabDrafts();
   const draft = drafts.get(target);
   const other = drafts.get({ ...target, sessionId: "other" });
 

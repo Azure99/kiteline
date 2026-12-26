@@ -89,7 +89,7 @@ import { UploadDialog } from "./files/upload-dialog";
 import { attachmentResultLabel } from "./files/attachment-status";
 import { ComposeProvider } from "./terminal/compose";
 import { preventFileNavigation } from "./files/input";
-import { ComposeDrafts } from "./terminal/compose-drafts";
+import { TabDrafts } from "./workspace/tab-drafts";
 import { FileOperationDialog, type FileAction } from "./files/operation-dialog";
 import { PortDialog } from "./devices/port-dialog";
 import { WriteResults } from "./components/write-results";
@@ -127,8 +127,8 @@ export function Workbench({
   // These owners survive reauthentication; successful sign-out clears their contents.
   const [memories] = useState(() => new WorkspaceMemories());
   const [drafts] = useState(() => new DraftStore());
-  const [composeDrafts] = useState(() => new ComposeDrafts());
-  const [gitActions] = useState(() => new GitActions());
+  const [tabDrafts] = useState(() => new TabDrafts());
+  const [gitActions] = useState(() => new GitActions(tabDrafts));
   const [error, setError] = useState<WorkbenchError>();
 
   useEffect(
@@ -137,7 +137,7 @@ export function Workbench({
         if (
           drafts.snapshot().some(isDirty) ||
           memories.hasUnfinishedComments() ||
-          composeDrafts.hasUnsavedText()
+          tabDrafts.hasUnsavedText()
         ) {
           event.preventDefault();
           event.returnValue = "";
@@ -179,7 +179,7 @@ export function Workbench({
         window.removeEventListener("kiteline:event", failed);
       };
     },
-    [drafts, memories, composeDrafts],
+    [drafts, memories, tabDrafts],
   );
 
   useEffect(trackViewport, []);
@@ -195,9 +195,7 @@ export function Workbench({
 
   async function signOut(): Promise<void> {
     const discard =
-      drafts.snapshot().some(isDirty) ||
-      memories.hasUnfinishedComments() ||
-      composeDrafts.hasDrafts();
+      drafts.snapshot().some(isDirty) || memories.hasUnfinishedComments() || tabDrafts.hasDrafts();
 
     if (discard && !window.confirm(t(($) => $.shell.discardLogout))) {
       return;
@@ -207,11 +205,13 @@ export function Workbench({
       await signOutBrowser(() => {
         memories.clear();
         drafts.clear();
+
+        const draftsCleared = tabDrafts.clear();
+
         gitActions.clear();
-        const cleared = composeDrafts.clear();
 
         setSession(undefined);
-        if (!cleared) {
+        if (!draftsCleared) {
           window.alert(t(($) => $.shell.clearDraftsFailed));
         }
       });
@@ -315,7 +315,7 @@ export function Workbench({
       title={title}
       recents={recents}
       drafts={drafts}
-      composeDrafts={composeDrafts}
+      tabDrafts={tabDrafts}
       gitActions={gitActions}
       memories={memories}
       sidebarOpen={sidebarOpen}
@@ -387,7 +387,7 @@ interface SignedInWorkbenchProps {
   title: string;
   recents: RecentWorkspace[];
   drafts: DraftStore;
-  composeDrafts: ComposeDrafts;
+  tabDrafts: TabDrafts;
   gitActions: GitActions;
   memories: WorkspaceMemories;
   sidebarOpen: boolean;
@@ -412,7 +412,7 @@ function SignedInWorkbench({
   title,
   recents,
   drafts,
-  composeDrafts,
+  tabDrafts,
   gitActions,
   memories,
   sidebarOpen,
@@ -894,7 +894,7 @@ function SignedInWorkbench({
   }
 
   return (
-    <ComposeProvider drafts={composeDrafts} uploads={uploads}>
+    <ComposeProvider drafts={tabDrafts} uploads={uploads}>
       <PageTitle title={title} reminderCount={reminderCount} />
       <a
         href="#workbench-main"

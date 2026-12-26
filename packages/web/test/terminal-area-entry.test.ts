@@ -7,7 +7,7 @@ import { AgentReleaseNotice, DeviceOfflineNotice } from "../src/devices/agent-re
 import type { DeviceSessions } from "../src/devices/workspace-status";
 import { Uploads } from "../src/files/uploads";
 import { ComposeProvider } from "../src/terminal/compose";
-import { ComposeDrafts } from "../src/terminal/compose-drafts";
+import { TabDrafts } from "../src/workspace/tab-drafts";
 import { TerminalArea } from "../src/terminal/terminal-area";
 import { setLanguagePreference } from "../src/i18n";
 
@@ -118,7 +118,7 @@ test.each([
 ])("an unlisted terminal route shows $expected before a reply", ({ loaded, valid, expected }) => {
   browser.location.search = "?session=unknown";
 
-  const drafts = new ComposeDrafts();
+  const drafts = new TabDrafts();
   const target = { deviceId: "device", workspaceId: "workspace", sessionId: "unknown" };
 
   drafts.get(target).setText("Keep this unsent note");

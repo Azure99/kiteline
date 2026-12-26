@@ -1,8 +1,25 @@
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { GitActions } from "../src/git/actions";
+import type { ServerResponse } from "node:http";
+import { afterEach, assert, beforeEach, expect, test, vi } from "vitest";
+import { GitActions, type GitCompletion, type GitTarget } from "../src/git/actions";
+import type { WorkspaceTarget } from "../src/lib/navigation";
+import type { ComposeTarget } from "../src/terminal/compose-drafts";
+import { composeDraftsKey, TabDrafts } from "../src/workspace/tab-drafts";
+import { deferred } from "./connection-transport";
+import { serveRpc, succeed, type RpcRequest } from "./support/rpc-http";
 
 beforeEach(() => {
   vi.stubGlobal("window", new EventTarget());
+  const values: Map<string, string> = new Map();
+
+  vi.stubGlobal("sessionStorage", {
+    getItem: (key: string): string | null => values.get(key) ?? null,
+    setItem: (key: string, value: string): void => {
+      values.set(key, value);
+    },
+    removeItem: (key: string): void => {
+      values.delete(key);
+    },
+  });
 });
 
 afterEach(() => {
@@ -11,7 +28,8 @@ afterEach(() => {
 });
 
 test("message subscriptions stay with their repository and do not refresh operation consumers", () => {
-  const actions = new GitActions();
+  const drafts: TabDrafts = new TabDrafts();
+  const actions: GitActions = new GitActions(drafts);
   const first = { deviceId: "d", workspaceId: "w", repoId: "one" };
   const second = { ...first, repoId: "two" };
 
@@ -20,20 +38,85 @@ test("message subscriptions stay with their repository and do not refresh operat
   let secondChanges = 0;
 
   actions.subscribe(() => activity++);
-  const unsubscribe = actions.subscribeMessage(first, () => firstChanges++);
 
-  actions.subscribeMessage(second, () => secondChanges++);
-  actions.message(first, "first message");
-  actions.message(second, "second message");
-  expect([activity, firstChanges, secondChanges]).toEqual([0, 1, 1]);
-  expect(actions.get(first).message).toBe("first message");
-  unsubscribe();
-  actions.message(first, "retained without a view");
+  const unsubscribe: () => void = actions
+    .get(first)
+    .message.subscribe((): number => firstChanges++);
+
+  actions.get(second).message.subscribe((): number => secondChanges++);
+  actions.get(first).message.setText("first message");
+  actions.get(second).message.setText("second message");
+  expect(activity).toBe(0);
   expect(firstChanges).toBe(1);
+  expect(secondChanges).toBe(1);
+  expect(actions.get(first).message.snapshot().text).toBe("first message");
+  unsubscribe();
+  actions.get(first).message.setText("retained without a view");
+  expect(firstChanges).toBe(1);
+  drafts.clear();
   actions.clear();
-  expect([activity, firstChanges, secondChanges]).toEqual([1, 1, 2]);
-  expect(actions.get(first).message).toBe("");
-  expect(actions.get(second).message).toBe("");
+  expect(activity).toBe(1);
+  expect(actions.get(first).message.snapshot().text).toBe("");
+  expect(actions.get(second).message.snapshot().text).toBe("");
+});
+
+test("a commit message survives a reload on its own, one per repository", (): void => {
+  const actions: GitActions = new GitActions(new TabDrafts());
+  const target: GitTarget = { deviceId: "device", workspaceId: "shop", repoId: "shipping" };
+  const other: GitTarget = { ...target, repoId: "products" };
+
+  actions.get(target).message.setText("Reduce the shipping fee");
+  actions.get(other).message.setText("Add product");
+
+  const refreshed: TabDrafts = new TabDrafts();
+  const restored: GitActions = new GitActions(refreshed);
+
+  expect(restored.get(target).message.snapshot().text).toBe("Reduce the shipping fee");
+  expect(restored.get(other).message.snapshot().text).toBe("Add product");
+  expect(refreshed.clear()).toBe(true);
+  restored.clear();
+  expect(new TabDrafts().commitMessage(target).snapshot().text).toBe("");
+});
+
+test("editing a different repository after a storage read failure leaves unread drafts intact", (): void => {
+  const products: GitTarget = { deviceId: "device", workspaceId: "shop", repoId: "products" };
+  const shipping: GitTarget = { ...products, repoId: "shipping" };
+
+  new GitActions(new TabDrafts()).get(products).message.setText("Original message");
+
+  vi.spyOn(sessionStorage, "getItem").mockImplementationOnce((): never => {
+    throw new Error("Drafts unavailable");
+  });
+
+  const drafts: TabDrafts = new TabDrafts();
+  const blocked: GitActions = new GitActions(drafts);
+
+  expect(blocked.get(shipping).message.snapshot().storageError).toBe(true);
+  expect(drafts.hasUnsavedText()).toBe(false);
+  expect(drafts.hasDrafts()).toBe(true);
+  blocked.get(shipping).message.setText("New message");
+  expect(blocked.get(shipping).message.snapshot().text).toBe("New message");
+  expect(blocked.get(shipping).message.snapshot().storageError).toBe(true);
+  expect(drafts.hasUnsavedText()).toBe(true);
+  expect(new TabDrafts().commitMessage(products).snapshot().text).toBe("Original message");
+  expect(drafts.clear()).toBe(true);
+  blocked.clear();
+  expect(new TabDrafts().commitMessage(products).snapshot().text).toBe("");
+  blocked.get(shipping).message.setText("After login");
+  expect(new TabDrafts().commitMessage(shipping).snapshot().text).toBe("After login");
+});
+
+test("a blocked tab store preserves editing and reports unsaved text and failed sign-out cleanup", (): void => {
+  vi.stubGlobal("sessionStorage", undefined);
+  const drafts: TabDrafts = new TabDrafts();
+  const actions: GitActions = new GitActions(drafts);
+  const target: GitTarget = { deviceId: "device", workspaceId: "shop", repoId: "shipping" };
+
+  actions.get(target).message.setText("Local text");
+  expect(actions.get(target).message.snapshot().text).toBe("Local text");
+  expect(drafts.hasUnsavedText()).toBe(true);
+  expect(drafts.clear()).toBe(false);
+  actions.clear();
 });
 
 test("an unconfirmed Git write keeps its request identity, message and diagnostics", async () => {
@@ -45,10 +128,10 @@ test("an unconfirmed Git write keeps its request identity, message and diagnosti
     }),
   );
 
-  const actions = new GitActions();
+  const actions: GitActions = new GitActions(new TabDrafts());
   const target = { deviceId: "device", workspaceId: "work", repoId: "repo" };
 
-  actions.message(target, "keep this message");
+  actions.get(target).message.setText("keep this message");
 
   const pending = actions.run(target, "git.commit", {
     message: "keep this message",
@@ -62,7 +145,7 @@ test("an unconfirmed Git write keeps its request identity, message and diagnosti
   expect(actions.get(target).request?.method).toBe("git.commit");
 
   expect(
-    await actions.run(target, "git.stage", { expectedChanges: { other: "listed" } }),
+    await actions.run(target, "git.stage", { expectedChanges: { other: "original" } }),
   ).toBeUndefined();
 
   expect(fetch).toHaveBeenCalledTimes(1);
@@ -89,16 +172,18 @@ test("an unconfirmed Git write keeps its request identity, message and diagnosti
     error: { ...error, outcome: "unknown", result: { head: "observed" } },
   });
 
+  expect(actions.get(target).message.snapshot().text).toBe("keep this message");
+
   expect(actions.get(target)).toMatchObject({
-    message: "keep this message",
     request: undefined,
     completion,
   });
 
   actions.dismiss(target);
 
+  expect(actions.get(target).message.snapshot().text).toBe("keep this message");
+
   expect(actions.get(target)).toMatchObject({
-    message: "keep this message",
     completion: undefined,
   });
 });
@@ -123,11 +208,11 @@ test.each(["failed", "partial"])(
       });
     });
 
-    const actions = new GitActions();
+    const actions: GitActions = new GitActions(new TabDrafts());
     const target = { deviceId: "d", workspaceId: "w", repoId: "repo" };
 
-    const completion = await actions.run(target, "git.stage", {
-      expectedChanges: { file: "listed" },
+    const completion: GitCompletion | undefined = await actions.run(target, "git.stage", {
+      expectedChanges: { file: "original" },
     });
 
     expect(completion).toMatchObject({
@@ -151,7 +236,7 @@ test("an HTTP error returns this write's error without inventing an outcome", as
     ),
   );
 
-  const actions = new GitActions();
+  const actions: GitActions = new GitActions(new TabDrafts());
   const target = { deviceId: "d", workspaceId: "w", repoId: "repo" };
 
   const completion = await actions.run(target, "git.branch.create", {
@@ -187,9 +272,13 @@ test.each(["succeeded", "failed"] as const)(
     );
 
     fetch.mockResolvedValueOnce(Response.json({ found: true }));
-    const actions = new GitActions();
+    const actions: GitActions = new GitActions(new TabDrafts());
     const target = { deviceId: "d", workspaceId: "w", repoId: "repo" };
-    const pending = actions.run(target, "git.stage", { expectedChanges: { file: "listed" } });
+
+    const pending: Promise<GitCompletion | undefined> = actions.run(target, "git.stage", {
+      expectedChanges: { file: "original" },
+    });
+
     const id = actions.get(target).request!.id;
 
     await actions.cancel(target);
@@ -249,9 +338,13 @@ test.each([false, true])(
         }),
       );
 
-    const actions = new GitActions();
+    const actions: GitActions = new GitActions(new TabDrafts());
     const target = { deviceId: "d", workspaceId: "w", repoId: "repo" };
-    const pending = actions.run(target, "git.stage", { expectedChanges: { first: "listed" } });
+
+    const pending: Promise<GitCompletion | undefined> = actions.run(target, "git.stage", {
+      expectedChanges: { first: "original" },
+    });
+
     const id = actions.get(target).request!.id;
     const cancelling = actions.cancel(target);
 
@@ -260,7 +353,7 @@ test.each([false, true])(
     let next: ReturnType<typeof actions.run> | undefined;
 
     if (startNext) {
-      next = actions.run(target, "git.stage", { expectedChanges: { second: "listed" } });
+      next = actions.run(target, "git.stage", { expectedChanges: { second: "original" } });
     }
 
     finishCancel(
@@ -302,23 +395,22 @@ test("dismissing completed feedback preserves the message and another repository
     });
   });
 
-  const actions = new GitActions();
+  const actions: GitActions = new GitActions(new TabDrafts());
   const first = { deviceId: "d", workspaceId: "w", repoId: "one" };
   const second = { ...first, repoId: "two" };
 
-  actions.message(first, "first draft");
-  actions.message(second, "second draft");
+  actions.get(first).message.setText("first draft");
+  actions.get(second).message.setText("second draft");
   await actions.run(first, "git.fetch", {});
   await actions.run(second, "git.fetch", {});
   actions.dismiss(first);
 
-  expect(actions.get(first)).toMatchObject({
-    message: "first draft",
-    completion: undefined,
-  });
+  expect(actions.get(first).message.snapshot().text).toBe("first draft");
+  expect(actions.get(first).completion).toBeUndefined();
+
+  expect(actions.get(second).message.snapshot().text).toBe("second draft");
 
   expect(actions.get(second)).toMatchObject({
-    message: "second draft",
     completion: {
       method: "git.fetch",
       outcome: "succeeded",
@@ -338,11 +430,11 @@ test.each([false, true])(
       }),
     );
 
-    const actions = new GitActions();
+    const actions: GitActions = new GitActions(new TabDrafts());
     const first = { deviceId: "d", workspaceId: "w", repoId: "one" };
     const second = { ...first, repoId: "two" };
 
-    actions.message(first, "submitted");
+    actions.get(first).message.setText("submitted");
 
     const pending = actions.run(first, "git.commit", {
       message: "submitted",
@@ -351,9 +443,9 @@ test.each([false, true])(
 
     const id = actions.get(first).request!.id;
 
-    actions.message(second, "another repository");
+    actions.get(second).message.setText("another repository");
     if (edited) {
-      actions.message(first, "next commit");
+      actions.get(first).message.setText("next commit");
     }
 
     finish(Response.json({ id, outcome: "succeeded", result: { commitOid: "a".repeat(40) } }));
@@ -364,13 +456,150 @@ test.each([false, true])(
       result: { commitOid: "a".repeat(40) },
     });
 
-    expect(actions.get(first).message).toBe(edited ? "next commit" : "");
+    expect(actions.get(first).message.snapshot().text).toBe(edited ? "next commit" : "");
 
-    expect(actions.get(second)).toMatchObject({
-      message: "another repository",
-    });
+    expect(actions.get(second).message.snapshot().text).toBe("another repository");
 
     expect(actions.get(second).request).toBeUndefined();
     expect(actions.get(second).completion).toBeUndefined();
   },
 );
+
+test.each(["erase", "commit"])(
+  "a quota failure in a different repository cannot restore a message after %s",
+  async (operation: string): Promise<void> => {
+    const first: GitTarget = { deviceId: "device", workspaceId: "shop", repoId: "products" };
+    const second: GitTarget = { ...first, repoId: "shipping" };
+
+    const submitted: { message: string; indexToken: string } = {
+      message: "Add product",
+      indexToken: "reviewed",
+    };
+
+    const drafts: TabDrafts = new TabDrafts();
+    const actions: GitActions = new GitActions(drafts);
+
+    actions.get(first).message.setText(submitted.message);
+    actions.get(second).message.setText("Stored version");
+    const stored: string | null = sessionStorage.getItem(composeDraftsKey);
+
+    assert.isNotNull(stored);
+    const quota: number = stored.length;
+    const oversized: string = "x".repeat(quota + 1);
+    const save: Storage["setItem"] = sessionStorage.setItem.bind(sessionStorage);
+
+    vi.spyOn(sessionStorage, "setItem").mockImplementation((key: string, value: string): void => {
+      if (value.length > quota) {
+        throw new DOMException("No space", "QuotaExceededError");
+      }
+
+      save(key, value);
+    });
+
+    actions.get(second).message.setText(oversized);
+
+    if (operation === "erase") {
+      actions.get(first).message.setText("");
+    } else {
+      await serveRpc(
+        (request: RpcRequest, response: ServerResponse): void => {
+          succeed(response, request, { commitOid: "a".repeat(40) });
+        },
+        async (): Promise<void> => {
+          expect((await actions.run(first, "git.commit", submitted))?.outcome).toBe("succeeded");
+        },
+      );
+    }
+
+    expect(actions.get(second).message.snapshot()).toMatchObject({
+      text: oversized,
+      storageError: true,
+    });
+
+    expect(actions.get(first).message.snapshot().storageError).toBe(false);
+    expect(drafts.hasUnsavedText()).toBe(true);
+
+    const restored: GitActions = new GitActions(new TabDrafts());
+
+    expect(restored.get(first).message.snapshot().text).toBe("");
+    expect(restored.get(second).message.snapshot().text).toBe("Stored version");
+    actions.get(second).message.setText("Fits now");
+    expect(drafts.hasUnsavedText()).toBe(false);
+    expect(new TabDrafts().commitMessage(second).snapshot().text).toBe("Fits now");
+  },
+);
+
+test("logout clears every kind of draft and a late commit cannot erase a new message", async (): Promise<void> => {
+  const workspace: WorkspaceTarget = { deviceId: "device", workspaceId: "shop" };
+  const terminal: ComposeTarget = { ...workspace, sessionId: "shipping" };
+  const repository: GitTarget = { ...workspace, repoId: "shipping" };
+
+  const submitted: { message: string; indexToken: string } = {
+    message: "Ship today",
+    indexToken: "reviewed",
+  };
+
+  const previous: ComposeTarget & { text: string } = {
+    ...terminal,
+    text: "Existing terminal draft",
+  };
+
+  sessionStorage.setItem(composeDraftsKey, JSON.stringify([previous]));
+  const drafts: TabDrafts = new TabDrafts();
+  const actions: GitActions = new GitActions(drafts);
+
+  drafts.review(workspace).setText("Review notes");
+  actions.get(repository).message.setText(submitted.message);
+  const restored: TabDrafts = new TabDrafts();
+
+  expect(restored.hasDrafts()).toBe(true);
+  expect(restored.get(terminal).snapshot().text).toBe(previous.text);
+  expect(restored.review(workspace).snapshot().text).toBe("Review notes");
+  expect(restored.commitMessage(repository).snapshot().text).toBe(submitted.message);
+
+  const response: ReturnType<typeof deferred<Response>> = deferred<Response>();
+
+  vi.spyOn(globalThis, "fetch").mockReturnValue(response.promise);
+
+  const pending: ReturnType<GitActions["run"]> = actions.run(repository, "git.commit", submitted);
+  const request: ReturnType<GitActions["get"]>["request"] = actions.get(repository).request;
+
+  assert.isDefined(request);
+
+  expect(drafts.clear()).toBe(true);
+  actions.clear();
+  expect(new TabDrafts().hasDrafts()).toBe(false);
+  expect(drafts.get(terminal).snapshot().text).toBe("");
+  expect(drafts.review(workspace).snapshot().text).toBe("");
+  expect(actions.get(repository).message.snapshot().text).toBe("");
+
+  actions.get(repository).message.setText("Next shipment");
+
+  response.resolve(
+    Response.json({ id: request.id, outcome: "succeeded", result: { commitOid: "a".repeat(40) } }),
+  );
+
+  expect((await pending)?.outcome).toBe("succeeded");
+  expect(new TabDrafts().commitMessage(repository).snapshot().text).toBe("Next shipment");
+  expect(actions.get(repository).completion).toBeUndefined();
+});
+
+test("clearing the last message reports a failed removal and keeps logout protection", (): void => {
+  const drafts: TabDrafts = new TabDrafts();
+  const actions: GitActions = new GitActions(drafts);
+  const target: GitTarget = { deviceId: "device", workspaceId: "shop", repoId: "shipping" };
+
+  actions.get(target).message.setText("Stored message");
+
+  vi.spyOn(sessionStorage, "removeItem").mockImplementationOnce((): never => {
+    throw new Error("Could not delete the saved draft");
+  });
+
+  actions.get(target).message.setText("");
+  expect(actions.get(target).message.snapshot()).toEqual({ text: "", storageError: true });
+  expect(drafts.hasUnsavedText()).toBe(true);
+  expect(drafts.hasDrafts()).toBe(true);
+  expect(new TabDrafts().commitMessage(target).snapshot().text).toBe("Stored message");
+  expect(drafts.clear()).toBe(true);
+  expect(new TabDrafts().hasDrafts()).toBe(false);
+});

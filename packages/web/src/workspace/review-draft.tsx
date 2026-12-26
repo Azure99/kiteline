@@ -12,7 +12,8 @@ import {
   DialogTitle,
 } from "../components/ui/dialog";
 import { useCopyFeedback } from "../lib/use-copy-feedback";
-import type { ComposeDraft, TextDraft } from "../terminal/compose-drafts";
+import type { ComposeDraft } from "../terminal/compose-drafts";
+import type { TextDraft } from "../lib/text-draft";
 
 export function CopyDraft({ text }: { text: string }): ReactElement {
   const { t } = useTranslation();

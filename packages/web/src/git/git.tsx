@@ -670,8 +670,7 @@ function RepoView({
                   />
                 )}
                 <CommitBox
-                  target={actionTarget}
-                  actions={actions}
+                  draft={activity.message}
                   status={value}
                   branch={branchLabel}
                   disabled={disabled || state.busy}

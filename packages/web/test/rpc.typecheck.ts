@@ -7,6 +7,7 @@ import type {
 } from "@kiteline/shared/protocol";
 import { ApiError, apiError, fileChannel, openChannel, rpc, rpcReply } from "../src/lib/api";
 import { GitActions, type GitTarget } from "../src/git/actions";
+import { TabDrafts } from "../src/workspace/tab-drafts";
 
 export async function checkChannelContracts(deviceId: string) {
   const target = { deviceId, workspaceId: "w", path: "f" };
@@ -110,7 +111,7 @@ export async function checkRpcContracts(deviceId: string, target: GitTarget, met
   await rpc(deviceId, method, { workspaceId: "w", sessionId: "s" });
   // @ts-expect-error commit-side diff requires a commit identity
   await rpc(deviceId, "git.diff", { workspaceId: "w", repoId: "r", path: "a", side: "commit" });
-  const actions = new GitActions();
+  const actions = new GitActions(new TabDrafts());
 
   await actions.run(target, "git.commit", { message: "m", indexToken: "t" });
   await actions.run(target, "git.pull", { expectedHead: { symbolicRef: null, oid: null } });

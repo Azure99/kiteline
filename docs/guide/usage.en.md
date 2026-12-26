@@ -35,9 +35,9 @@ The server blocks duplicate submissions under the same login during the [protect
 | Content                                                                                           | Storage                               |
 | ------------------------------------------------------------------------------------------------- | ------------------------------------- |
 | Language, appearance, recent workspaces, terminal font size, file font size, system notifications | Current browser                       |
-| Terminal groups, splits, compose and review drafts                                                | Current browser tab                   |
+| Terminal groups, splits, compose drafts, review drafts and commit messages                        | Current browser tab                   |
 | Work-page tabs, content mode and Together layout                                                  | Current page, per workspace           |
-| Unsaved file changes, unfinished diff comments, commit messages                                   | Current page; lost on reload or close |
+| Unsaved file changes and unfinished diff comments                                                 | Current page; lost on reload or close |
 | New-session scrollback lines, terminal shortcuts                                                  | Device; shared across origins         |
 | Device name                                                                                       | Server                                |
 | Workspace names and paths                                                                         | Device                                |
@@ -62,7 +62,7 @@ A workspace is not a sandbox. Terminal, file and Git operations use the project 
 
 An existing Git worktree can be registered as a separate workspace. Registration does not create a worktree; deleting the worktree outside Kiteline leaves its workspace registration, which you must remove yourself.
 
-Terminal sessions keep running when you switch tools, workspaces or devices; unsaved changes and Git commit messages remain until the page closes. Signing out clears saved terminal layouts.
+Terminal sessions keep running when you switch tools, workspaces or devices. Unsaved file changes remain until the page closes. Signing out clears saved terminal layouts and commit messages.
 
 ## Terminal
 
@@ -334,7 +334,7 @@ Staging reads the current disk contents, which can differ from the version you r
 
 When staging, unstaging or discarding fails, partially completes or has an unconfirmed result, refresh to check the actual state.
 
-The commit includes everything staged in the repository, regardless of the current page or selected rows. Check the branch and staged changes before pressing **Commit**. If someone switches branches or stages a new file or a new version of an existing file while you write, the commit uses those changes as soon as the panel shows the updated state.
+The commit includes everything staged in the repository, regardless of the current page or selected rows. Check the branch and staged changes before pressing **Commit**. If someone switches branches or stages a new file or a new version of an existing file while you write, the commit uses those changes as soon as the panel shows the updated state. Reloading the same tab preserves your message.
 
 Before running the commit, the device checks the staged contents, branch, HEAD and merge state against the panel state when you pressed **Commit**. If it detects a difference, it refuses the commit. The panel keeps your message. Check the updated panel before trying again.
 
