@@ -113,7 +113,7 @@ agent 访问 server 的流量（绑定请求，以及控制和数据 WebSocket �
 | `no_proxy`、`NO_PROXY`       | 直连的主机列表                        |
 
 - Linux 和 macOS 上，小写变量优先于大写变量：残留的 `https_proxy` 会覆盖你新设置的 `HTTPS_PROXY`。Windows 的环境变量名不区分大小写。
-- 代理地址必须以 `http://` 或 `https://` 开头，其他协议（例如 `socks5://`）会报 `Agent environment proxy must use HTTP or HTTPS`。省略协议时，agent 按 server 地址的协议补全，例如 `HTTPS_PROXY=proxy.example.com:3128` 会被当作 `https://proxy.example.com:3128`，通常连接失败，所以始终写明 `http://`。
+- 代理地址必须以 `http://` 或 `https://` 开头，其他协议（例如 `socks5://`）会使连接失败。`run` 会报 `Agent environment proxy must use HTTP or HTTPS`，绑定结果不明时请先[核对绑定状态](devices.md#重新绑定)。省略协议时，agent 按 server 地址的协议补全，例如 `HTTPS_PROXY=proxy.example.com:3128` 会被当作 `https://proxy.example.com:3128`，通常连接失败，所以请写明代理实际使用的协议。
 - 代理必须允许 CONNECT 到 server 的主机和端口；server 地址是 `http://` 时也使用 CONNECT。有些代理默认只允许 CONNECT 到 443 端口，server 使用其他端口时要调整代理设置。
 - `no_proxy` 用逗号或空格分隔；`*` 表示全部直连；以 `.` 或 `*` 开头的项按后缀匹配（`.example.com` 匹配 `kiteline.example.com`）；可以带 `:端口`；不支持 CIDR 网段。server 地址使用 `localhost`、`127.0.0.1` 或 `[::1]` 时也按代理变量连接；需要直连时，把对应主机（IPv6 项保留方括号，例如 `[::1]`）加入 `no_proxy`，否则绑定、控制和数据连接也会经过代理。
 
@@ -190,7 +190,7 @@ volumes:
   agent-data:
 ```
 
-`KITELINE_VERSION` 必须与 server 版本相同。`./projects` 是宿主机上的项目目录，属主应与容器中的 `dev` 用户一致（UID 1000）。设备名取绑定时的主机名，`hostname` 固定容器的主机名，否则设备名是随机的容器 ID；绑定后也可以在“设备操作”菜单中点击“重命名”。`init: true` 让 init 进程回收子进程，`stop_grace_period` 给 agent 留出结束终端会话和定时任务运行的时间。构建镜像并绑定一次：
+`KITELINE_VERSION` 必须与 server 版本相同。`./projects` 是宿主机上的项目目录，属主应与容器中的 `dev` 用户一致（UID 1000）。设备名取绑定时的主机名，`hostname` 固定容器的主机名，否则设备名是随机的容器 ID；绑定后也可以在设备菜单中点击“重命名”。`init: true` 让 init 进程回收子进程，`stop_grace_period` 给 agent 留出结束终端会话和定时任务运行的时间。构建镜像并绑定一次：
 
 ```sh
 mkdir -p projects

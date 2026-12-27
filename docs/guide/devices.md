@@ -58,11 +58,10 @@ kiteline-agent run
 - 缺少工具或检查未通过：命令列出缺失项和安装建议，见[安装系统依赖](#安装系统依赖)。处理后，在绑定码有效期内重新执行同一条命令。
 - 提示 `… uses the installation configuration`：当前 Shell 中设置了 `KITELINE_AGENT_HOME` 或 `KITELINE_AGENT_RUN_DIR`。取消这两个变量后重试；需要自定义目录时改用[手工安装](devices-advanced.md#手工安装)。
 - 绑定码过期：对话框显示“绑定码已过期”，点击“重新生成”，复制新命令执行。
-- 程序已安装但绑定失败：重新执行接入命令，不会重复安装，直接重试绑定。
 - 提示 `This installation is already bound`：这台设备已经绑定，命令不会启动 agent，直接执行 `kiteline-agent run`。
-- 提示 `A different version is installed`：先[升级 agent](#升级-agent)。
+- 提示 `A different version is installed`：先[升级 agent](#升级-agent)。当前 server 上还没有这台设备时，用完整包[手工升级](#手工升级)。
 - 提示 `… belongs to …`：这台机器已为另一个项目用户安装。用该用户执行命令，或先[卸载](#卸载)再重新接入。
-- 提示 `Binding result is unknown`：按[重新绑定](#重新绑定)处理。
+- 提示 `Binding result is unknown` 或已登记但凭据未保存时，先按[重新绑定](#重新绑定)中的说明核对结果。
 
 ### 仅绑定命令
 
@@ -354,7 +353,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path ([Environment
 
 通用步骤：
 
-1. 停止 agent（前台按 Ctrl-C，或停止服务）。
+1. 停止 agent（前台按 Ctrl-C，或停止服务）。这会结束这台设备上的全部 Kiteline 终端和正在运行的定时任务。
 2. 删除 agent 数据目录中的 `connection.json`：
 
    ```sh
@@ -369,16 +368,16 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path ([Environment
 
 3. 在工作台点击“绑定设备”，以项目用户执行[仅绑定命令](#仅绑定命令)。
 4. 启动 agent。
-5. 工作台中旧的设备记录会一直离线，在它的“设备操作”菜单中点击“删除设备”。
+5. 确认旧记录已无人使用后，在旧设备的菜单中点击“删除设备”。给克隆的副本重新绑定时，保留原设备的记录。
 
 各种情况的处理：
 
 - 提示 `Binding result is unknown`：server 可能已经处理了绑定请求。按网页绑定对话框的状态处理：
-  - “等待设备”：重新执行同一条命令。
+  - “等待设备”：确认网页能刷新绑定状态，按报错检查设备访问的地址、连接、证书和[代理](devices-advanced.md#出站代理与证书)。解决问题后，绑定码仍有效时可重试原命令。
   - “绑定码已过期”：点击“重新生成”，执行新命令。
   - 已显示设备名称或“已登记”时，检查 agent 数据目录。已有 `connection.json` 就直接启动 agent。没有时在网页删除这台新登记的设备，再用新绑定码执行仅绑定命令。
 - 提示 `was registered but its credentials were not saved`：在网页删除该设备，再用新绑定码绑定。
-- 绑定凭据丢失（数据目录被删除或换了数据目录）：按通用步骤绑定，并删除旧的设备记录。
+- 绑定凭据丢失（数据目录被删除或换了数据目录）：跳过删除文件这一步，按通用步骤绑定。
 - 两个 agent 数据目录中有同一份凭据（例如克隆了虚拟机或磁盘，或复制了数据目录）：后连接的 agent 会顶替先连接的，被顶替的 agent 输出 `Remote connection stopped`（原因为 `connection_replaced`）并停止连接。在副本上按通用步骤重新绑定。
 - 设备在网页中被删除：agent 输出 `Remote connection stopped` 并停止连接。需要继续使用时按通用步骤重新绑定。
 - server 地址变化或换用另一个 server：agent 只连接绑定时的地址。按通用步骤，从设备能访问的新入口生成绑定码并绑定。

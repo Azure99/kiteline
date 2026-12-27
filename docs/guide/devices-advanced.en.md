@@ -113,7 +113,7 @@ Agent traffic to the server (binding requests and control/data WebSocket connect
 | `no_proxy`, `NO_PROXY`       | Hosts to connect to directly                         |
 
 - On Linux and macOS, lowercase variables take precedence: a leftover `https_proxy` overrides a newly set `HTTPS_PROXY`. Windows environment variable names are case-insensitive.
-- Proxy addresses must start with `http://` or `https://`; other schemes, such as `socks5://`, produce `Agent environment proxy must use HTTP or HTTPS`. Without a scheme, the agent uses the server address's scheme. For example, `HTTPS_PROXY=proxy.example.com:3128` becomes `https://proxy.example.com:3128`, which usually fails to connect, so always write `http://` explicitly.
+- Proxy addresses must start with `http://` or `https://`; other schemes, such as `socks5://`, cause `run` to report `Agent environment proxy must use HTTP or HTTPS`. If the binding result is unknown, [check the binding status](devices.en.md#bind-again) first. Without a scheme, the agent uses the server address's scheme. For example, `HTTPS_PROXY=proxy.example.com:3128` becomes `https://proxy.example.com:3128`, which usually fails to connect, so always specify the proxy's actual scheme.
 - The proxy must allow CONNECT to the server's host and port, even for an `http://` server address. Some proxies allow CONNECT only to port 443 by default; adjust them for other server ports.
 - Separate `no_proxy` entries with commas or spaces. `*` bypasses the proxy for everything. Entries starting with `.` or `*` match suffixes (`.example.com` matches `kiteline.example.com`). An entry can include `:port`. CIDR networks are not supported. Server addresses using `localhost`, `127.0.0.1` or `[::1]` also use the proxy variables. Add the corresponding host to `no_proxy`, preserving square brackets for IPv6 (for example, `[::1]`) when it must connect directly; otherwise binding and control/data connections also pass through the proxy.
 
@@ -190,7 +190,7 @@ volumes:
   agent-data:
 ```
 
-`KITELINE_VERSION` must match the server. `./projects` is the host project directory and should have the same owner as `dev` in the container (UID 1000). A device takes its name from the hostname at binding time. `hostname` fixes the container hostname; otherwise its random container ID becomes the device name. You can also choose "Rename" from "Device actions" after binding. `init: true` lets an init process reap child processes, and `stop_grace_period` gives the agent time to end terminal sessions and scheduled-task runs. Build and bind once:
+`KITELINE_VERSION` must match the server. `./projects` is the host project directory and should have the same owner as `dev` in the container (UID 1000). A device takes its name from the hostname at binding time. `hostname` fixes the container hostname; otherwise its random container ID becomes the device name. You can also choose "Rename" from the device menu after binding. `init: true` lets an init process reap child processes, and `stop_grace_period` gives the agent time to end terminal sessions and scheduled-task runs. Build and bind once:
 
 ```sh
 mkdir -p projects

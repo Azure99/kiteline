@@ -58,11 +58,10 @@ To keep the agent running after closing the terminal or signing out, see [Run in
 - Missing tools or failed checks: the command lists missing items and installation suggestions; see [Install system dependencies](#install-system-dependencies). Fix them and rerun the same command while the binding code remains valid.
 - `… uses the installation configuration`: `KITELINE_AGENT_HOME` or `KITELINE_AGENT_RUN_DIR` is set in the current shell. Unset both and retry; use [Manual installation](devices-advanced.en.md#manual-installation) to customize directories.
 - Expired code: the dialog shows "Binding code expired". Click "Generate again", copy the new command and run it.
-- Installed but binding failed: rerunning the command skips installation and retries binding directly.
 - `This installation is already bound`: this device is already bound, and the command does not start the agent. Run `kiteline-agent run` directly.
-- `A different version is installed`: [upgrade the agent](#upgrade-the-agent) first.
+- `A different version is installed`: [upgrade the agent](#upgrade-the-agent) first. If this server doesn't list the device, use the complete package for a [manual upgrade](#manual-upgrade).
 - `… belongs to …`: this machine is already installed for another project user. Run the command as that user, or [uninstall](#uninstall) first and connect again.
-- `Binding result is unknown`: follow [Bind again](#bind-again).
+- If you see `Binding result is unknown` or the device was registered but credentials were not saved, first check the result as described in [Bind again](#bind-again).
 
 ### Bind-only command
 
@@ -354,7 +353,7 @@ Binding again gives the device a new identity. Workspace registrations and sched
 
 General procedure:
 
-1. Stop the agent (Ctrl-C in the foreground, or stop the service).
+1. Stop the agent (Ctrl-C in the foreground, or stop the service). This ends all Kiteline terminals and running scheduled tasks on this device.
 2. Delete `connection.json` from the agent data directory:
 
    ```sh
@@ -369,16 +368,16 @@ General procedure:
 
 3. Click "Connect device" in the workbench and run the [bind-only command](#bind-only-command) as the project user.
 4. Start the agent.
-5. The old device record remains offline. Choose "Delete device" from its "Device actions" menu.
+5. Once you've confirmed that the old device record is no longer in use, choose "Delete device" from that device's menu. When binding a clone, keep the original device's record.
 
 Handling specific cases:
 
 - `Binding result is unknown`: the server may already have processed the request. Use the binding dialog's status:
-  - "Waiting for device": run the same command again.
+  - "Waiting for device". Make sure the dialog can refresh the status. Check the address, connection, certificate and [proxy](devices-advanced.en.md#outbound-proxies-and-certificates) on the device as indicated by the error. Once you fix the problem, retry the command if the code is still valid.
   - "Binding code expired": click "Generate again" and run the new command.
   - If the dialog shows the device name or "Registered", check the agent data directory. If it contains `connection.json`, start the agent. Otherwise, delete the newly registered device in the web app, then use a new code with the bind-only command.
 - `was registered but its credentials were not saved`: delete that device in the web app and bind using a new code.
-- Lost credentials, for example after deleting or changing the data directory: follow the general procedure and delete the old device record.
+- Lost credentials, for example after deleting or changing the data directory: follow the general procedure, skipping the file deletion step.
 - Two agent data directories contain the same credentials, for example after cloning a VM, disk or data directory: the later connection replaces the earlier agent, which prints `Remote connection stopped` with reason `connection_replaced` and stops connecting. Follow the general procedure on the copy.
 - Device deleted in the web app: the agent prints `Remote connection stopped` and stops connecting. Follow the general procedure to use it again.
 - Changed server address or a different server: the agent connects only to its original binding address. Follow the general procedure, generating a code from the new origin that the device can reach.

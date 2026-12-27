@@ -17,7 +17,7 @@ function proxyFor(target: string | URL) {
   const proxy = getProxyForUrl(url.href);
 
   if (proxy && !["http:", "https:"].includes(new URL(proxy).protocol)) {
-    throw new Error("Agent environment proxy must use HTTP or HTTPS");
+    throw new URIError("Agent environment proxy must use HTTP or HTTPS");
   }
 
   return proxy;

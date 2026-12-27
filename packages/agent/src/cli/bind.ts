@@ -41,6 +41,68 @@ async function input(prompt: string): Promise<string> {
   }
 }
 
+function bindingFailureHint(error: unknown): string {
+  const connectionHint = "Check the server URL, network connection and proxy settings.";
+
+  if (!(error instanceof Error)) {
+    return connectionHint;
+  }
+
+  // Fetch errors can include proxy credentials or a fragment of the device token.
+  let cause = error;
+
+  while (cause.cause instanceof Error) {
+    cause = cause.cause;
+  }
+
+  const code = "code" in cause ? cause.code : undefined;
+
+  if (cause instanceof SyntaxError || cause instanceof AppError) {
+    return "The binding response had an invalid format.";
+  }
+
+  if (cause.name === "HTTPParserError" || code === "Z_DATA_ERROR") {
+    return "The HTTP response had an invalid format.";
+  }
+
+  if (cause instanceof URIError) {
+    return "Check the proxy URL and credentials. Only HTTP and HTTPS proxies are supported.";
+  }
+
+  if (code === "ERR_INVALID_URL") {
+    return "Check the proxy URL and any redirects from the server.";
+  }
+
+  if (code === "UND_ERR_ABORTED") {
+    return "Check whether the proxy allows connections to the server.";
+  }
+
+  if (code === "ENOTFOUND" || code === "EAI_AGAIN") {
+    return "DNS lookup failed. Check the server and proxy hostnames.";
+  }
+
+  if (
+    typeof code === "string" &&
+    (code.includes("CERT") || code === "UNABLE_TO_VERIFY_LEAF_SIGNATURE")
+  ) {
+    return "TLS certificate verification failed.";
+  }
+
+  if (code === "ECONNREFUSED") {
+    return "Connection refused. Check the server address, port and proxy settings.";
+  }
+
+  if (code === "ERR_SSL_WRONG_VERSION_NUMBER") {
+    return "TLS connection failed. Check the protocol and port.";
+  }
+
+  if (cause.name === "TimeoutError" || code === "UND_ERR_CONNECT_TIMEOUT") {
+    return "The binding request timed out.";
+  }
+
+  return connectionHint;
+}
+
 export async function bindCli(args: string[]): Promise<void> {
   const { values } = parseArgs({
     args,
@@ -121,7 +183,7 @@ export async function bindCli(args: string[]): Promise<void> {
     } catch (error) {
       const failure = new OperationError(
         "io_error",
-        "Binding result is unknown. Sign in to the web app and check this binding. If the code was consumed but no credentials were saved locally, delete the device and bind again with a new code.",
+        `Binding result is unknown. Sign in to the web app and check this binding first. ${bindingFailureHint(error)} If the code was used but no credentials were saved locally, delete the newly registered device and bind again with a new code.`,
         "unknown",
       );
 

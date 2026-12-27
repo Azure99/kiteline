@@ -27,7 +27,10 @@ type BindingMode =
   | "save-failure"
   | "reject";
 
-async function bindingFixture(mode: BindingMode): Promise<{
+async function bindingFixture(
+  mode: BindingMode,
+  { proxyUrl }: { proxyUrl?: string } = {},
+): Promise<{
   server: Awaited<ReturnType<typeof serverFixture>>;
   dataDir: string;
   origin: string;
@@ -64,8 +67,10 @@ async function bindingFixture(mode: BindingMode): Promise<{
     TEMP: join(root, "tmp"),
     KITELINE_AGENT_HOME: dataDir,
     KITELINE_AGENT_RUN_DIR: join(root, "run"),
-    NO_PROXY: "127.0.0.1",
-    no_proxy: "127.0.0.1",
+    HTTP_PROXY: proxyUrl,
+    http_proxy: proxyUrl,
+    NO_PROXY: proxyUrl ? "" : "127.0.0.1",
+    no_proxy: proxyUrl ? "" : "127.0.0.1",
   };
 
   for (const path of [env.HOME, env.TMPDIR]) {
@@ -197,6 +202,8 @@ test("binding disconnect after actual registration reports unknown and exit 3", 
   expect(fixture.server.store.devices()).toHaveLength(1);
   expect(reply).toMatchObject({ exitCode: 3, signal: null, stdout: "" });
   expect(reply.stderr).toMatch(/^unknown \[io_error\] Binding result is unknown\./);
+  expect(reply.stderr).toContain("check this binding");
+  expect(reply.stderr).toContain("connection");
   expect(reply.stderr).not.toContain("deviceToken");
   expect(reply.stderr).not.toContain(fixture.identity!.deviceToken);
 
@@ -215,12 +222,31 @@ test.each(["invalid-record", "invalid-identity", "invalid-rejection", "invalid-j
     expect(fixture.server.store.devices()).toHaveLength(1);
     expect(reply).toMatchObject({ exitCode: 3, signal: null, stdout: "" });
     expect(reply.stderr).toMatch(/^unknown \[io_error\] Binding result is unknown\./);
+    expect(reply.stderr).toContain("invalid format");
     expect(reply.stderr).not.toContain("deviceToken");
     expect(reply.stderr).not.toContain(fixture.identity!.deviceToken);
 
     await expect(readFile(join(fixture.dataDir, "connection.json"))).rejects.toMatchObject({
       code: "ENOENT",
     });
+  },
+);
+
+test.each([
+  { problem: "unsupported protocol", proxyUrl: "socks5://user:private-password@127.0.0.1" },
+  { problem: "missing host", proxyUrl: "http://user:private-password@:8080" },
+])(
+  "a proxy with $problem keeps binding unconfirmed and hides credentials",
+  async ({ proxyUrl }) => {
+    const fixture = await bindingFixture("success", { proxyUrl });
+
+    const reply = await fixture.run();
+
+    expect(fixture.posted).toBe(0);
+    expect(reply).toMatchObject({ exitCode: 3, signal: null, stdout: "" });
+    expect(reply.stderr).toContain("check this binding");
+    expect(reply.stderr).toContain("proxy URL");
+    expect(reply.stderr).not.toContain("private-password");
   },
 );
 
