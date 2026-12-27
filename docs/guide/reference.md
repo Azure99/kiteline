@@ -177,7 +177,7 @@ KITELINE_AGENT_RUN_DIR="/srv/kiteline/run"
 | `PATH`                                                          | agent 从中查找 Git、SSH 和 Windows 的 `pwsh.exe`                                                                             |
 | `SSH_AUTH_SOCK`                                                 | Linux、macOS 上的 `doctor` 检查它指向可访问的 socket；Git 通过它使用 SSH agent                                               |
 
-终端会话和定时任务继承 agent 进程的环境。修改环境后需要重启 agent 才生效。
+终端会话和定时任务继承 agent 进程的环境。修改环境后需要重启 agent 才生效。**重启会结束这台设备上的全部终端和正在运行的定时任务**，请先保存工作。
 
 ## agent 配置文件
 
@@ -193,7 +193,7 @@ KITELINE_AGENT_RUN_DIR="/srv/kiteline/run"
 }
 ```
 
-`run` 只在启动时读取这个文件，修改后重启 agent 才生效。其他读取配置的命令（如 `bind`、`terminal`、`schedule`）在文件无效时也会报错；值无效时报错 `Invalid <键名>`，`doctor` 在 agent 未运行时把它列为 `Configuration on disk` 错误。
+`run` 只在启动时读取这个文件，修改后重启 agent 才生效。**重启会结束这台设备上的全部终端和正在运行的定时任务**，请先保存工作。其他读取配置的命令（如 `bind`、`terminal`、`schedule`）在文件无效时也会报错；值无效时报错 `Invalid <键名>`，`doctor` 在 agent 未运行时把它列为 `Configuration on disk` 错误。
 
 ### shell
 
@@ -215,9 +215,9 @@ Windows 上支持 Windows PowerShell 5.1 Desktop 和 PowerShell 7.4 及以上 7.
 
 ### limits
 
-`limits` 中的每个值都是不小于 1 的整数。名称以 `Bytes` 结尾的单位是字节，以 `Timeout` 结尾的单位是毫秒，`imagePixels` 是像素数，其余是个数。`tasksPerDevice` 最大 300，超时值不能超过约 24.8 天，其余键没有上限。未列出的键被忽略。可用的键、默认值和含义见[限额](#限额)。
+`limits` 中的每个值都是不小于 1 的整数。名称以 `Bytes` 结尾的单位是字节，以 `Timeout` 结尾的单位是毫秒，`imagePixels` 是像素数，其余是个数。`tasksPerDevice` 最大 300，超时值不能超过约 24.8 天，其余值最大为 9,007,199,254,740,991。未列出的键被忽略。可用的键、默认值和含义见[限额](#限额)。
 
-调低 `tasksPerDevice` 只限制新建任务，已有任务仍可管理。调低输出限额只影响之后写入的输出。
+调低 `tasksPerDevice` 只限制新建任务，已有任务仍可管理。调低 `taskHistoryRuns` 后，agent 启动时就会删除超额的旧记录及输出。调低 `taskOutputTotalBytes` 也可能让新运行更早清掉旧记录。请先另存需要保留的结果。
 
 ### agent 管理的文件
 

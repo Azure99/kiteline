@@ -86,7 +86,10 @@ export function checkSchedule(value: unknown): TaskSchedule {
       !fourDigitYear ||
       new Date(match[1] + "Z").toISOString().slice(0, 19) !== match[1]
     ) {
-      throw new AppError("invalid_argument", "Use an ISO timestamp with a timezone offset");
+      throw new AppError(
+        "invalid_argument",
+        "The ISO timestamp must include seconds (HH:mm:ss) and Z or a UTC offset such as +08:00.",
+      );
     }
 
     return { kind: "once", at: instant.toISOString() };

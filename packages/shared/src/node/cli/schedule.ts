@@ -113,15 +113,18 @@ export function scheduleHelp(command?: string): string {
 ${lines.map((line) => "  kiteline-agent schedule " + line + " [--json]").join("\n")}
 
 All commands support --help and --json. Help works without a running or configured agent.
-Management requires the bound agent running under the same OS user. No command starts
-the agent. IDs are stable opaque strings; copy them from results.
+These commands need a bound, running agent. Use the same OS user and run directory.
+No schedule command starts the agent.
+Copy IDs from results. Custom --task-id and --run-id values must be unique even
+when case is ignored. Use 1 to 128 ASCII letters, digits, underscores or hyphens.
 
-Schedules: --cron is numeric five-field cron (minute hour day month weekday), with
-OR semantics for day and weekday. --at is a future ISO timestamp with Z or an explicit
-offset. Missed occurrences are skipped, not replayed. The default saved timezone is
-the device timezone; it does not follow your browser or override the command's TZ.
+--cron uses five numeric fields (minute hour day month weekday). If both day
+and weekday are restricted, either can match. --timezone sets the cron timezone.
+It defaults to the device timezone at creation and does not set the command's TZ.
+--at requires a future ISO timestamp with seconds and Z or an explicit UTC offset.
+Missed occurrences are skipped.
 The default cwd is the agent user's HOME. --cwd must be an existing absolute directory.
-The configured Shell runs non-interactively with stdin closed, inheriting the agent's
+The configured shell runs non-interactively with stdin closed, inheriting the agent's
 environment, credentials and PATH. The command receives KITELINE_TASK_ID and
 KITELINE_TASK_REVISION from the accepted task.
 Linux/macOS use SHELL -c COMMAND. Windows uses PowerShell with
@@ -129,51 +132,41 @@ Linux/macOS use SHELL -c COMMAND. Windows uses PowerShell with
 There is no PTY, interactive approval, automatic retry or default runtime limit.
 
 create stores an active task. update changes only supplied fields, preserving running
-commands. It reads the current revision unless --expected-revision is supplied;
-a conflict means read again and review before updating.
-run returns after acceptance, not completion. Same-task overlap and device capacity
-return busy. Closing this CLI, the browser or relay does not stop accepted commands.
-pause prevents future schedules but allows manual run. stop stops only that run.
+commands. It reads the current revision unless --expected-revision is supplied.
+On conflict, read and review the task again before updating.
+run returns on acceptance. It reports busy if this task is running or the device
+is at capacity. Runs continue if you close the CLI or browser or stop the server.
+pause suspends the schedule but allows manual runs. stop ends one run.
 Linux/macOS send TERM to the process group, then KILL if it has not stopped.
 Windows terminates the Job immediately. Poll status until it ends.
-Keep commands in the foreground. Normal agent stop stops in-flight runs;
-saved definitions and results remain. Stop the agent before upgrading;
-upgrades refuse an installation still in use.
+Keep commands in the foreground. Stopping the agent ends all device terminals and
+running tasks. Saved definitions and results remain. Stop the agent before upgrading
+and wait for other commands using the installation to exit.
 Interrupted runs become unknown on restart. They free their slots and the next
 schedule runs normally. The previous command might still be running. Paused tasks
 stay paused. Inspect the results before starting another run by hand.
 delete removes a task and retained results. Stop active runs first. Files created by
 the command remain. Use --yes without an interactive terminal.
 
-Results: list and runs return bounded pages with offset/total; use --offset for more.
-status includes the command's exitCode/signal. output --limit accepts 4 to ${taskOutputReadBytes} bytes.
-It reads bounded UTF-8 text from
-stdout or stderr; offset/nextOffset are bytes. Follow nextOffset to read further.
-Output and records have finite retention: truncated means a retained prefix only.
-A missing record may have been cleaned; it does not prove a command never ran.
+preview returns timezone and nextRunAts (UTC). Pass the id from create to show
+to check the saved schedule, timezone, state and nextRunAt.
+list and runs return items, offset and total. Use --offset for more.
+Pass the id from run to status. Check state and any exitCode or signal.
+output reads UTF-8 text from stdout (default) or stderr. --limit accepts 4 to
+${taskOutputReadBytes} bytes. Follow nextOffset in bytes. If truncated, only a prefix was kept.
+A missing record may have expired even if the command ran.
 
-JSON: one stdout object {outcome,result} or {outcome,error,result?}. Retained taskId/runId
-are inside result. Prompts go to stderr; JSON errors are not duplicated there. Errors preserve code/details/outcome. Exit codes: 0 management success
-or accepted, 1 confirmed management failure, 2 usage error, 3 unconfirmed outcome.
-Neither run exit 0 nor status exit 0 means the command succeeded; inspect its state.
+--json writes {outcome,result} or {outcome,error,result?} to stdout. On failure,
+look for error.code, error.details and any retained result.taskId or result.runId.
+Prompts go to stderr. Errors stay in JSON. Exit 0 means success or acceptance,
+1 failure or partial result, 2 usage or configuration error, 3 unconfirmed outcome.
+Even if run or status exits 0, check for state=succeeded to confirm command success.
 For partial or unknown outcomes, execute the printed verification command before
 deciding to repeat. Never automatically replay a mutation.
 
-Examples (create examples below use Linux/macOS syntax):
-  kiteline-agent schedule preview --cron '0 9 * * 1-5' --timezone Asia/Shanghai --json
-  kiteline-agent schedule create --name 'Daily review' --cron '0 9 * * 1-5' --timezone Asia/Shanghai --cwd '/srv/My Project' --command './daily-review.sh' --json
+Linux/macOS examples (replace the date with a future date):
+  kiteline-agent schedule create --name 'Daily review' --cron '0 9 * * *' --timezone Asia/Shanghai --cwd '/srv/My Project' --command './daily-review.sh' --json
   kiteline-agent schedule create --name 'One check' --at '2027-01-05T09:00:00+08:00' --command 'printf ready' --json
-  kiteline-agent schedule list --json
-  kiteline-agent schedule show TASK_ID --json
-  kiteline-agent schedule update TASK_ID --name 'Review' --expected-revision 1 --json
-  kiteline-agent schedule run TASK_ID --run-id MY_RUN_ID --json
-  kiteline-agent schedule status MY_RUN_ID --json
-  kiteline-agent schedule output MY_RUN_ID --stream stdout --offset 0 --json
-  kiteline-agent schedule runs TASK_ID --json
-  kiteline-agent schedule pause TASK_ID --json
-  kiteline-agent schedule stop MY_RUN_ID --json
-  kiteline-agent schedule resume TASK_ID --json
-  kiteline-agent schedule delete TASK_ID --yes --json
 `;
 }
 

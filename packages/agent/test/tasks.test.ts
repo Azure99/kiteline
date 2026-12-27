@@ -3270,6 +3270,16 @@ test("offline CLI help, usage and socket management share the same task and exec
     expect((await cli(f.root, ["list", "--json"])).code).toBe(1);
     await local.start();
 
+    const missingSeconds = await cli(f.root, [
+      "preview",
+      "--at",
+      "2027-01-05T09:00+08:00",
+      "--json",
+    ]);
+
+    expect(missingSeconds.code).toBe(1);
+    expect(missingSeconds.json().error.message).toContain("seconds");
+
     const created = await cli(f.root, [
       "create",
       "--task-id",

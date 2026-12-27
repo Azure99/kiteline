@@ -177,7 +177,7 @@ Each key may appear at most once. The entire line must be `KEY="/absolute/path"`
 | `PATH`                                                                   | Used to locate Git, SSH and Windows `pwsh.exe`                                                                                                                                              |
 | `SSH_AUTH_SOCK`                                                          | On Linux/macOS, `doctor` checks that it points to an accessible socket; Git uses it for SSH agent access                                                                                    |
 
-Terminal sessions and scheduled tasks inherit the agent process's environment. Restart the agent after environment changes.
+Terminal sessions and scheduled tasks inherit the agent process's environment. Restart the agent after environment changes. **Restarting ends all terminals and running scheduled tasks on this device.** Save your work first.
 
 ## Agent configuration file
 
@@ -193,7 +193,7 @@ Terminal sessions and scheduled tasks inherit the agent process's environment. R
 }
 ```
 
-`run` reads it only at startup; restart the agent for changes to take effect. Other commands that read configuration, such as `bind`, `terminal` and `schedule`, also fail if it is invalid. Invalid values report `Invalid <key>`; with no running agent, `doctor` reports a `Configuration on disk` error.
+`run` reads it only at startup; restart the agent for changes to take effect. **Restarting ends all terminals and running scheduled tasks on this device.** Save your work first. Other commands that read configuration, such as `bind`, `terminal` and `schedule`, also fail if it is invalid. Invalid values report `Invalid <key>`; with no running agent, `doctor` reports a `Configuration on disk` error.
 
 ### Shell
 
@@ -215,9 +215,9 @@ Windows PowerShell 5.1 Desktop and PowerShell 7.x starting at 7.4 are supported.
 
 ### Limit settings
 
-Every `limits` value is an integer of at least 1. Names ending in `Bytes` use bytes; names ending in `Timeout` use milliseconds; `imagePixels` counts pixels; all others are counts. `tasksPerDevice` has a maximum of 300, and timeout values cannot exceed approximately 24.8 days. Other keys have no upper bound. Unlisted keys are ignored. See [Limits](#limits) for available keys, defaults and meanings.
+Every `limits` value is an integer of at least 1. Names ending in `Bytes` use bytes; names ending in `Timeout` use milliseconds; `imagePixels` counts pixels; all others are counts. `tasksPerDevice` has a maximum of 300, and timeout values cannot exceed approximately 24.8 days. The maximum for other values is 9,007,199,254,740,991. Unlisted keys are ignored. See [Limits](#limits) for available keys, defaults and meanings.
 
-Lowering `tasksPerDevice` restricts only new tasks; existing tasks remain manageable. Lowering output limits affects only subsequently written output.
+Lowering `tasksPerDevice` restricts only new tasks; existing tasks remain manageable. Lowering `taskHistoryRuns` removes excess older records and their output at agent startup. Lowering `taskOutputTotalBytes` can make new runs delete older records sooner. Save results you need first.
 
 ### Agent-managed files
 
