@@ -2,7 +2,7 @@
 
 [中文](devices-advanced.md)
 
-This guide covers setups needed only in a few cases when connecting devices: manual download and installation (including running directly without a system installation), connecting to the server through a proxy or a private CA, and running the agent in a container. For the usual connection process, see [Connect devices](devices.en.md).
+For regular setup and upgrades, see [Connect devices](devices.en.md). This guide covers manual installation and upgrades, proxies and certificates, and running the agent in a container.
 
 ## Manual installation
 
@@ -14,13 +14,13 @@ The agent version must match the server or the device cannot connect. Check the 
 
 ### Linux and macOS
 
-Run these commands as the project user in a new directory you own. If a download, verification, extraction or check fails, resolve the error before continuing.
+Run these commands as the project user in a new directory you own. Set the first two lines to the workbench address and the server version. Change `linux` to `macos` on macOS, and `amd64` to `arm64` on ARM64 or Apple Silicon. If a download, verification, extraction or check fails, resolve the error before continuing.
 
 ```sh
-KITELINE_SERVER=https://YOUR_SERVER  # Replace with the workbench address
-KITELINE_VERSION=X.Y.Z               # Replace with the server version
-KITELINE_PLATFORM=linux              # Use macos for macOS
-KITELINE_ARCH=amd64                  # Use arm64 for ARM64 and Apple Silicon
+KITELINE_SERVER=https://YOUR_SERVER
+KITELINE_VERSION=X.Y.Z
+KITELINE_PLATFORM=linux
+KITELINE_ARCH=amd64
 name="kiteline-agent-$KITELINE_VERSION-$KITELINE_PLATFORM-$KITELINE_ARCH"
 (
   set -e
@@ -32,7 +32,6 @@ name="kiteline-agent-$KITELINE_VERSION-$KITELINE_PLATFORM-$KITELINE_ARCH"
     sha256sum -c "$name.tar.gz.sha256"
   fi
   tar -xpzf "$name.tar.gz" --no-same-owner
-  "./$name/bin/kiteline-agent" check
 )
 ```
 
@@ -46,7 +45,7 @@ To run without a system installation, expand the web app's [bind-only command](d
 
 Keep the entire extracted directory and use this entry for subsequent commands.
 
-To install in system directories instead, run:
+For a system installation, run `"./$name/bin/kiteline-agent" check` as the project user. If it passes, install with the following command.
 
 ```sh
 sudo "./$name/bin/kiteline-agent" install --user "$(id -un)"
@@ -58,11 +57,11 @@ An administrator installing for another account runs this command with the proje
 
 Then, as the project user, run the [bind-only command](devices.en.md#bind-only-command) copied from the web app, followed by `kiteline-agent run`.
 
-Installing the same version again for the same user reports that it is already installed and does not change the programs, binding or tasks. `install` refuses if another version is installed; use [Upgrade the agent](devices.en.md#upgrade-the-agent).
+Installing the same version again for the same user reports that it is already installed and does not change the programs, binding or tasks. `install` refuses if another version is installed; see [Manual upgrade](#manual-upgrade).
 
 ### Windows
 
-Choose a directory whose path contains no junctions or other reparse points. Download, verify and check in the project user's regular PowerShell window. Resolve any errors before continuing.
+Choose a directory whose path contains no junctions or other reparse points. Download, verify and extract the package in the project user's regular PowerShell window. Resolve any errors before continuing.
 
 ```powershell
 $server = 'https://YOUR_SERVER'  # Replace with the workbench address
@@ -76,7 +75,6 @@ $package = "kiteline-agent-$version-windows-amd64"
   $expected = (Get-Content "$package.zip.sha256" -Raw).Trim().Split(' ')[0]
   if ((Get-FileHash "$package.zip" -Algorithm SHA256).Hash -ine $expected) { throw 'Checksum mismatch' }
   Expand-Archive -LiteralPath "$package.zip" -DestinationPath .
-  & ".\$package\command\kiteline-agent.exe" check
 }
 ```
 
@@ -88,7 +86,7 @@ To run without a system installation, expand the web app's [bind-only command](d
 
 Keep the entire extracted directory and use this entry for subsequent commands.
 
-To install in system directories instead, first run `whoami` in the current window and note the project user's account name, such as `desktop-1234\alice`. Open PowerShell as administrator (right-click and choose "Run as administrator"), go to the same download directory and install, using that account name for `--user`:
+For a system installation, run `& ".\$package\command\kiteline-agent.exe" check`. If it passes, run `whoami` in the current window and note the project user's account name, such as `desktop-1234\alice`. Open PowerShell as administrator (right-click and choose "Run as administrator"), go to the same download directory and install, using that account name for `--user`:
 
 ```powershell
 # Replace X.Y.Z with the version downloaded above
@@ -100,15 +98,40 @@ The data directory defaults to the project user's `%LOCALAPPDATA%\kiteline-agent
 
 Close the administrator window after installation. Open a new ordinary PowerShell window as the project user from the Windows Start menu, then run the web app's [bind-only command](devices.en.md#bind-only-command), then `kiteline-agent run`.
 
-### Restore Windows repository ownership
+## Manual package replacement
 
-After running the agent elevated, the root of your repository may be owned by `Administrators`. Git may report `dubious ownership` when you return to ordinary permissions, even if you can still read and write files. Use the following only for your own repository, when its root is owned by `Administrators` and your account already has `FullControl` on that directory. In your ordinary PowerShell session, enter the repository root and restore its owner:
+If you run directly from an extracted directory, press Ctrl-C in the terminal outside Kiteline where you started the agent and wait for it to exit. **Stopping the agent ends all Kiteline terminals and running scheduled tasks on this device.**
 
-```powershell
-icacls . /setowner ([Security.Principal.WindowsIdentity]::GetCurrent().Name)
+Follow [Manual installation](#manual-installation) to download and verify the complete package matching the server. Extract it into a new directory. Keep the program directories separate. Use the original project account, data directory and runtime directory. Use the `run` command from the new package without binding again. Once the device is back online, you can remove the old program directory you own.
+
+## Manual upgrade
+
+For a system installation without a usable web upgrade command, [stop all processes using the installation](devices.en.md#upgrade-the-agent) from outside Kiteline. Stopping the agent ends all Kiteline terminals and running scheduled tasks on this device.
+
+Follow [Manual installation](#manual-installation) to download and verify the target version. Extract it into a new directory. Keep the archive and its matching `.sha256` file. Skip installation and binding. Run the upgrade using **the launcher in the target package**.
+
+On Linux and macOS, use the `name` variable from the download steps in the same directory.
+
+```sh
+sudo "./$name/bin/kiteline-agent" upgrade --archive "$PWD/$name.tar.gz"
 ```
 
-This does not recursively change child-file owners, grant additional access, or add a Git trust exception.
+On Windows, open administrator PowerShell in the download directory and replace `X.Y.Z` with the target version.
+
+```powershell
+$package = 'kiteline-agent-X.Y.Z-windows-amd64'
+& (Join-Path $PSHOME $(if ($PSVersionTable.PSVersion.Major -eq 5) { 'powershell.exe' } else { 'pwsh.exe' })) -NoProfile -ExecutionPolicy Bypass -File ".\$package\bin\kiteline-agent.ps1" upgrade --archive "$PWD\$package.zip"
+```
+
+Check the version and type `yes`. The upgrade leaves the agent stopped. If you're [rolling back](devices.en.md#roll-back-to-the-previous-version), return to those instructions to restore data. For a regular upgrade, if already bound to this server, [start the agent and check that it comes online](devices.en.md#upgrade-the-agent). For a new device, [bind it first](devices.en.md#bind-only-command). If changing servers, [bind again](devices.en.md#bind-again) first.
+
+## Interrupted upgrades
+
+After a forced exit or power failure, disable automatic restarts and stop processes using this installation. Stopping the agent ends all Kiteline terminals and running scheduled tasks on this device. Keep the current program, data and maintenance directories. Check the project account and the paths actually in use.
+
+- If the upgrade took effect but cleanup failed, run `kiteline-agent --version` before inspecting the reported backup path.
+- For a system installation with an intact installation record, directory settings, data and launcher, retry the web upgrade command. If only the program directory or launcher is missing, [upgrade manually](#manual-upgrade) from the complete package. If running directly from an extracted directory, [replace the package](#manual-package-replacement).
+- If the installation record is missing or damaged, confirm the original account and directory settings. As administrator, rename any remaining program directory, launcher and installation record to keep them for inspection. See [File locations](reference.en.md#file-locations). Keep the installation locks, service configuration and, on Unix, `/etc/kiteline-agent.env`. [Install manually](#manual-installation) for the original project user, specifying any custom paths again on Windows. If the data and binding are intact, skip binding.
 
 ## Outbound proxies and certificates
 
@@ -126,7 +149,7 @@ Agent traffic to the server (binding requests and control/data WebSocket connect
 - The proxy must allow CONNECT to the server's host and port, even for an `http://` server address. Some proxies allow CONNECT only to port 443 by default; adjust them for other server ports.
 - Separate `no_proxy` entries with commas or spaces. `*` bypasses the proxy for everything. Entries starting with `.` or `*` match suffixes (`.example.com` matches `kiteline.example.com`). An entry can include `:port`. CIDR networks are not supported. Server addresses using `localhost`, `127.0.0.1` or `[::1]` also use the proxy variables. Add the corresponding host to `no_proxy`, preserving square brackets for IPv6 (for example, `[::1]`) when it must connect directly; otherwise binding and control/data connections also pass through the proxy.
 
-For foreground use, set variables in the same shell where you run the install command or `kiteline-agent run`:
+Restart a running agent after changing its proxy or certificate environment variables. **Restarting ends all Kiteline terminals and running scheduled tasks on this device.** For a service, set the variables in the [service configuration](devices.en.md#run-in-the-background). For foreground use, set them in the shell where you run the install command or `kiteline-agent run`.
 
 ```sh
 export HTTPS_PROXY=http://proxy.example.com:3128
@@ -141,8 +164,6 @@ kiteline-agent run
 ```
 
 Install and upgrade commands download with curl, or PowerShell on Windows. curl recognizes only lowercase `http_proxy`, so HTTP origins need that lowercase variable; the example sets both types. On Windows, the agent reads environment variables only and does not use system proxy settings.
-
-For a service, set these variables in its configuration (see [Run in the background](devices.en.md#run-in-the-background)), then restart the service. Restarting ends current terminal sessions and scheduled-task runs.
 
 If the server uses a certificate issued by a private CA:
 
@@ -216,7 +237,7 @@ docker compose logs -f agent
 
 When adding a workspace in the web app, choose a directory under `/home/dev/projects`.
 
-To upgrade, change `KITELINE_VERSION`, run `docker compose build`, then `docker compose up -d`. The volume keeps the binding, so no rebinding is needed. Stopping or recreating a container ends the agent's terminal sessions and scheduled-task runs, just like stopping a foreground agent.
+Stopping or recreating the container ends all Kiteline terminals and running scheduled tasks on this device. [Upgrade the server](server.en.md#upgrade-the-server) first and refresh the web app. On the host, run `docker compose stop agent`, change `KITELINE_VERSION` to the target version, then run `docker compose build agent`. After a successful build, keep the original data volume, run `docker compose up -d agent` and verify that the device comes back online.
 
 - Git authentication: mount the project user's SSH keys, `config` and `known_hosts` at `/home/dev/.ssh`, or mount an SSH agent socket and set `SSH_AUTH_SOCK`. Install any credential helper referenced by `.gitconfig` in the image too. A read-only `known_hosts` mount cannot record new hosts; add them beforehand.
 - Linked worktrees: mount the main repository and each worktree at the same absolute paths as on the host, or paths recorded in `.git` files will not exist inside the container.

@@ -2,11 +2,11 @@
 
 [English](devices-advanced.en.md)
 
-本文收录接入设备时少数情况才需要的做法：手工下载安装（包括不经系统安装直接运行）、通过代理或私有 CA 连接 server、在容器中运行 agent。常规接入流程见[接入设备](devices.md)。
+常规接入和升级见[接入设备](devices.md)。下文介绍手工安装和升级、代理与证书，以及怎样在容器中运行 agent。
 
 ## 手工安装
 
-手工下载、校验并解包完整发布包后，可以以项目用户直接前台运行，也可以由管理员安装到系统目录。两种方式都使用网页上的[仅绑定命令](devices.md#仅绑定命令)。
+下载、校验并解包后，项目用户可以直接在前台运行 agent，也可以请管理员安装到系统目录。两种方式都使用网页上的[仅绑定命令](devices.md#仅绑定命令)。
 
 直接运行时，数据目录和运行目录使用 [agent 环境变量](reference.md#agent-环境变量)所列的默认值。需要自定义时，在执行 `check`、绑定和 `run` 的同一 Shell 中设置 `KITELINE_AGENT_HOME` 和 `KITELINE_AGENT_RUN_DIR`。数据目录和运行目录都放在程序目录外，换包时沿用原来的目录设置。
 
@@ -14,13 +14,13 @@ agent 版本必须与 server 版本相同，否则设备无法连接。用 `curl
 
 ### Linux 和 macOS
 
-以项目用户在自己拥有的新目录中执行。下载、校验、解包或检查失败时，先解决问题再继续。
+以项目用户在自己拥有的新目录中执行。前两行换成工作台地址和 server 的版本，macOS 把 `linux` 改为 `macos`，ARM64 和 Apple 芯片把 `amd64` 改为 `arm64`。下载、校验、解包或检查失败时，先解决问题再继续。
 
 ```sh
-KITELINE_SERVER=https://YOUR_SERVER  # 替换为工作台地址
-KITELINE_VERSION=X.Y.Z               # 替换为 server 的版本
-KITELINE_PLATFORM=linux              # macOS 改为 macos
-KITELINE_ARCH=amd64                  # ARM64 和 Apple 芯片改为 arm64
+KITELINE_SERVER=https://YOUR_SERVER
+KITELINE_VERSION=X.Y.Z
+KITELINE_PLATFORM=linux
+KITELINE_ARCH=amd64
 name="kiteline-agent-$KITELINE_VERSION-$KITELINE_PLATFORM-$KITELINE_ARCH"
 (
   set -e
@@ -32,7 +32,6 @@ name="kiteline-agent-$KITELINE_VERSION-$KITELINE_PLATFORM-$KITELINE_ARCH"
     sha256sum -c "$name.tar.gz.sha256"
   fi
   tar -xpzf "$name.tar.gz" --no-same-owner
-  "./$name/bin/kiteline-agent" check
 )
 ```
 
@@ -46,7 +45,7 @@ name="kiteline-agent-$KITELINE_VERSION-$KITELINE_PLATFORM-$KITELINE_ARCH"
 
 保留整个解包目录，后续命令也使用这个入口。
 
-需要安装到系统目录时，执行：
+需要安装到系统目录时，先以项目用户执行 `"./$name/bin/kiteline-agent" check`。检查通过后安装。
 
 ```sh
 sudo "./$name/bin/kiteline-agent" install --user "$(id -un)"
@@ -58,11 +57,11 @@ sudo "./$name/bin/kiteline-agent" install --user "$(id -un)"
 
 然后以项目用户执行网页上的[仅绑定命令](devices.md#仅绑定命令)，再执行 `kiteline-agent run`。
 
-同一用户重复安装同一版本时，`install` 提示已经安装，不改动程序、绑定和任务；已安装其他版本时，`install` 拒绝执行，改用[升级 agent](devices.md#升级-agent)。
+同一用户重复安装同一版本时，`install` 提示已经安装，不改动程序、绑定和任务；已安装其他版本时，`install` 拒绝执行，改用[手工升级](#手工升级)。
 
 ### Windows
 
-请选择实际目录，路径中不能有目录联接等重解析点。在项目用户的普通 PowerShell 窗口中下载、校验并检查。任何一步失败都先解决问题再继续。
+请选择实际目录，路径中不能有目录联接等重解析点。在项目用户的普通 PowerShell 窗口中下载、校验并解包。任何一步失败都先解决问题再继续。
 
 ```powershell
 $server = 'https://YOUR_SERVER'  # 替换为工作台地址
@@ -76,7 +75,6 @@ $package = "kiteline-agent-$version-windows-amd64"
   $expected = (Get-Content "$package.zip.sha256" -Raw).Trim().Split(' ')[0]
   if ((Get-FileHash "$package.zip" -Algorithm SHA256).Hash -ine $expected) { throw 'Checksum mismatch' }
   Expand-Archive -LiteralPath "$package.zip" -DestinationPath .
-  & ".\$package\command\kiteline-agent.exe" check
 }
 ```
 
@@ -88,7 +86,7 @@ $package = "kiteline-agent-$version-windows-amd64"
 
 保留整个解包目录，后续命令也使用这个入口。
 
-需要安装到系统目录时，先在当前窗口执行 `whoami`，记下项目用户的账户名，例如 `desktop-1234\alice`。然后以管理员身份打开 PowerShell（右键“以管理员身份运行”），进入同一个下载目录安装，`--user` 填这个账户名：
+需要安装到系统目录时，先在当前窗口执行 `& ".\$package\command\kiteline-agent.exe" check`，通过后执行 `whoami`，记下项目用户的账户名，例如 `desktop-1234\alice`。然后以管理员身份打开 PowerShell（右键“以管理员身份运行”），进入同一个下载目录安装，`--user` 填这个账户名：
 
 ```powershell
 # 把 X.Y.Z 换成上一步下载的版本
@@ -100,15 +98,40 @@ agent 数据目录默认为项目用户的 `%LOCALAPPDATA%\kiteline-agent`，运
 
 安装完成后关闭管理员窗口，从开始菜单新开项目用户的普通 PowerShell 窗口，执行网页上的[仅绑定命令](devices.md#仅绑定命令)，再执行 `kiteline-agent run`。
 
-### 恢复 Windows 仓库所有者
+## 手工换包
 
-曾提权运行 agent 后，本人仓库的根目录可能属于 `Administrators`。恢复普通权限后，即使文件仍能读写，Git 也可能报 `dubious ownership`。仅当这是你本人的仓库、根目录 owner 确为 `Administrators`，且本人已拥有该目录的 `FullControl` 权限时，在本人的普通 PowerShell 中进入该仓库根目录，恢复根目录 owner：
+直接从解包目录运行时，在启动 agent 的外部终端按 Ctrl-C 停止它，等待命令退出。**停止会结束这台设备上的全部 Kiteline 终端和正在运行的定时任务。**
 
-```powershell
-icacls . /setowner ([Security.Principal.WindowsIdentity]::GetCurrent().Name)
+按[手工安装](#手工安装)下载、校验与 server 同版的完整包，解到新目录。不要合并新旧程序。用原项目账户和原数据、运行目录设置，从新包入口执行 `run`，无需重新绑定。确认设备恢复在线后，可删除自己拥有的旧程序目录。
+
+## 手工升级
+
+系统安装没有可用的网页升级命令时，先在 Kiteline 以外按[升级 agent](devices.md#升级-agent)的步骤停用这份安装。停止 agent 会结束这台设备上的全部 Kiteline 终端和正在运行的定时任务。
+
+按[手工安装](#手工安装)下载并校验目标版本，解到新目录。保留原归档和同名 `.sha256` 文件。跳过安装和绑定，用**目标包里的入口**执行升级。
+
+Linux 和 macOS 在下载目录中沿用 `name` 变量。
+
+```sh
+sudo "./$name/bin/kiteline-agent" upgrade --archive "$PWD/$name.tar.gz"
 ```
 
-这不会递归更改子文件 owner，也不新增访问权限或 Git 信任例外。
+Windows 用管理员 PowerShell 进入下载目录，把 `X.Y.Z` 换成目标版本。
+
+```powershell
+$package = 'kiteline-agent-X.Y.Z-windows-amd64'
+& (Join-Path $PSHOME $(if ($PSVersionTable.PSVersion.Major -eq 5) { 'powershell.exe' } else { 'pwsh.exe' })) -NoProfile -ExecutionPolicy Bypass -File ".\$package\bin\kiteline-agent.ps1" upgrade --archive "$PWD\$package.zip"
+```
+
+核对版本后输入 `yes`。升级不会自动启动 agent。若在[退回上一版](devices.md#退回上一版)，回到该节继续恢复数据。普通升级时，已绑定到当前 server 就按[升级 agent](devices.md#升级-agent)启动并确认在线。尚未绑定或更换 server 时，先完成[绑定](devices.md#仅绑定命令)或[重新绑定](devices.md#重新绑定)。
+
+## 升级中断后
+
+强制结束或断电后，先暂停自动重启，停止使用这份安装的进程。停止 agent 会结束这台设备上的全部 Kiteline 终端和正在运行的定时任务。保留当前程序、数据和维护目录，核对项目账户与实际目录。
+
+- 提示升级已生效但清理失败时，先用 `kiteline-agent --version` 核对版本，再检查提示中的备份路径。
+- 系统安装的记录、目录设置和数据完好，且命令入口还在时，可重试网页升级命令。只缺程序目录或命令入口时，用完整包[手工升级](#手工升级)。直接解包运行时按[手工换包](#手工换包)处理。
+- 安装记录损坏或丢失时，确认原项目账户和目录设置后，由管理员把残留的程序目录、命令入口和安装记录分别改名留存，见[文件位置](reference.md#文件位置)。保留安装锁、服务配置和 Unix 的 `/etc/kiteline-agent.env`。用原账户名[手工安装](#手工安装)，Windows 上重新指定原来的自定义目录。数据和绑定完整时无需重新绑定。
 
 ## 出站代理与证书
 
@@ -126,7 +149,7 @@ agent 访问 server 的流量（绑定请求，以及控制和数据 WebSocket �
 - 代理必须允许 CONNECT 到 server 的主机和端口；server 地址是 `http://` 时也使用 CONNECT。有些代理默认只允许 CONNECT 到 443 端口，server 使用其他端口时要调整代理设置。
 - `no_proxy` 用逗号或空格分隔；`*` 表示全部直连；以 `.` 或 `*` 开头的项按后缀匹配（`.example.com` 匹配 `kiteline.example.com`）；可以带 `:端口`；不支持 CIDR 网段。server 地址使用 `localhost`、`127.0.0.1` 或 `[::1]` 时也按代理变量连接；需要直连时，把对应主机（IPv6 项保留方括号，例如 `[::1]`）加入 `no_proxy`，否则绑定、控制和数据连接也会经过代理。
 
-前台运行时，在执行接入命令或 `kiteline-agent run` 的同一个 Shell 中设置变量：
+修改运行中 agent 的代理或证书环境变量后，要重启 agent 才能生效。**重启会结束这台设备上的全部 Kiteline 终端和正在运行的定时任务。** 服务运行时，在[服务配置](devices.md#后台运行)中设置变量。前台运行时，在执行接入命令或 `kiteline-agent run` 的同一 Shell 中设置。
 
 ```sh
 export HTTPS_PROXY=http://proxy.example.com:3128
@@ -141,8 +164,6 @@ kiteline-agent run
 ```
 
 接入和升级命令中的下载由 curl（Windows 上由 PowerShell）完成。curl 只识别小写的 `http_proxy`，所以 HTTP 入口要设置小写变量，上例两种都设置了。Windows 上 agent 只读取环境变量，不使用系统的代理设置。
-
-作为服务运行时，在服务配置中设置这些变量（见[后台运行](devices.md#后台运行)），然后重启服务；重启会结束当前的终端会话和定时任务运行。
 
 server 使用私有 CA 签发的证书时：
 
@@ -216,7 +237,7 @@ docker compose logs -f agent
 
 在网页添加工作区时选择 `/home/dev/projects` 下的目录。
 
-升级时把 `KITELINE_VERSION` 改为新版本，执行 `docker compose build` 和 `docker compose up -d`；绑定保留在卷中，不需要重新绑定。停止或重建容器会结束 agent 管理的终端会话和定时任务运行，与停止前台 agent 相同。
+停止或重建容器会结束这台设备上的全部 Kiteline 终端和正在运行的定时任务。先[升级 server](server.md#升级-server)，刷新网页。在宿主机执行 `docker compose stop agent`，把 `KITELINE_VERSION` 改为目标版本，执行 `docker compose build agent`。构建成功后保留原数据卷，执行 `docker compose up -d agent`，确认设备恢复在线。
 
 - Git 认证：把项目用户的 SSH 密钥、`config` 和 `known_hosts` 挂载到 `/home/dev/.ssh`，或挂载一个 SSH agent socket 并设置 `SSH_AUTH_SOCK`；`.gitconfig` 引用的 credential helper 也要安装在镜像中。只读挂载的 `known_hosts` 无法记录新主机，要事先写入。
 - linked worktree：把主仓库和各个工作树按宿主机上相同的绝对路径挂载，否则 `.git` 文件中记录的路径在容器中不存在。

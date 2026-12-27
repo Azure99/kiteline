@@ -32,16 +32,16 @@ Windows 上通过 WinSW 后台运行时，服务必须使用安装时记录的�
 
 ## 用网页命令接入
 
-尚无设备时，可在主页点击“绑定设备”；也可从设备导航打开。选择设备的系统，复制接入命令，在设备上以项目用户执行。Windows 上使用普通（非管理员）的 PowerShell 窗口，在管理员窗口中执行会被拒绝。命令包含一次性绑定码，要在到期前执行（有效期见[限额](reference.md#限额)）。
+尚无设备时，可在主页点击“绑定设备”；也可从设备导航打开。选择设备的系统，复制接入命令，在设备上以项目用户执行。确认绑定结果前，请保留绑定窗口，不要刷新网页。Windows 上使用普通（非管理员）的 PowerShell 窗口，在管理员窗口中执行会被拒绝。命令包含一次性绑定码，要在到期前执行（有效期见[限额](reference.md#限额)）。
 
-命令中的 server 地址就是浏览器当前使用的入口，设备必须能访问这个地址。如果你通过 `127.0.0.1`、`localhost` 或 SSH 端口转发打开工作台，先改用设备能访问的地址打开工作台，再生成命令。用 HTTPS 入口生成的命令只通过 HTTPS 下载。
+命令中的 server 地址就是浏览器当前使用的入口，设备必须能访问这个地址。如果你通过 `127.0.0.1`、`localhost` 或 SSH 端口转发打开工作台，只有设备也能从这个入口连接同一台 server 时才可直接使用。用 HTTPS 入口生成的命令只通过 HTTPS 下载。
 
 接入命令从 server 下载与 server 版本相同的 agent 发布包并校验 SHA-256，执行 `kiteline-agent check` 检查前置条件，然后安装 agent、用绑定码绑定，最后在当前终端前台运行 agent：
 
 - Linux 和 macOS：用 sudo 安装到 `/opt/kiteline-agent`，命令入口为 `/usr/local/bin/kiteline-agent`。以 root 执行时直接安装。
 - Windows：确认 UAC 提示后，由一个新的管理员 PowerShell 窗口安装到 `C:\Program Files\kiteline-agent`，并把 `kiteline-agent` 加入系统 PATH；绑定和运行仍在原窗口中进行。接入命令只在安装和绑定期间临时放宽 PowerShell 执行策略，启动 agent 前会恢复。当前窗口可以直接使用 `kiteline-agent`，其他已打开的窗口要从开始菜单重新打开才能使用。
 
-绑定后如果网页只显示“已登记”，先检查接入命令是否仍在运行。设备在线后就可以添加工作区。
+绑定后如果网页只显示“已登记”，先检查接入命令是否仍在运行。设备在线后就可以[添加工作区](usage.md#设备与工作区)。
 
 按 Ctrl-C 停止前台 agent。Linux 和 macOS 上关闭终端也会触发停止。agent 会尝试结束终端会话和正在执行的定时任务。Windows 上直接关闭 PowerShell 窗口或注销会强制结束 agent，跳过清理，未结束的运行将在下次启动时标为[未知](scheduled-tasks.md#agent-重启后的核查)。清理失败或被跳过时，请检查[遗留的终端会话](reference.md#清理遗留的终端会话)。
 
@@ -58,34 +58,28 @@ kiteline-agent run
 - 缺少工具或检查未通过：命令列出缺失项和安装建议，见[安装系统依赖](#安装系统依赖)。处理后，在绑定码有效期内重新执行同一条命令。
 - 提示 `… uses the installation configuration`：当前 Shell 中设置了 `KITELINE_AGENT_HOME` 或 `KITELINE_AGENT_RUN_DIR`。取消这两个变量后重试；需要自定义目录时改用[手工安装](devices-advanced.md#手工安装)。
 - 绑定码过期：对话框显示“绑定码已过期”，点击“重新生成”，复制新命令执行。
-- 提示 `This installation is already bound`：这台设备已经绑定，命令不会启动 agent，直接执行 `kiteline-agent run`。
-- 提示 `A different version is installed`：先[升级 agent](#升级-agent)。当前 server 上还没有这台设备时，用完整包[手工升级](#手工升级)。
-- 提示 `… belongs to …`：这台机器已为另一个项目用户安装。用该用户执行命令，或先[卸载](#卸载)再重新接入。
+- 提示 `This installation is already bound`：这台设备已有绑定。要沿用它，执行 `kiteline-agent run`。要换 server，先[重新绑定](#重新绑定)。
+- 提示 `A different version is installed`：先[升级 agent](#升级-agent)。当前 server 上还没有这台设备时，用完整包[手工升级](devices-advanced.md#手工升级)。
+- 提示 `… belongs to …`：这台机器已为另一个项目用户安装。用该用户执行命令，或先[卸载](#卸载)再重新接入。Windows 提示当前账户看不到安装记录时，请管理员在批准安装前先核对记录中的 `user`。
 - 提示 `Binding result is unknown` 或已登记但凭据未保存时，先按[重新绑定](#重新绑定)中的说明核对结果。
 
 ### 仅绑定命令
 
-绑定对话框也提供仅绑定命令：先执行 `check`，再用绑定码绑定，不安装也不启动 agent。用于已经手工安装或需要重新绑定的设备；绑定后执行 `kiteline-agent run`。
-
-## 添加工作区
-
-设备在线后，可从绑定对话框或设备详情打开“添加工作区”。输入新路径时，先前往再登记，具体操作见[设备与工作区](usage.md#设备与工作区)；登记项目目录后即可打开[终端](usage.md#终端)、文件和 Git。
+绑定对话框也提供仅绑定命令：先执行 `check`，再用绑定码绑定，不安装也不启动 agent。它不会覆盖已有凭据。要[重新绑定](#重新绑定)请先按相应步骤处理。绑定成功后执行 `kiteline-agent run`。
 
 ## 后台运行
-
-Kiteline 会提高 Linux 终端进程相对于该用户其他进程被内核 OOM killer 选中的可能性，以降低整个 agent 被结束的风险。
 
 前台运行的 agent 随终端关闭、Ctrl-C 或用户注销而停止。要让 agent 开机自动运行，并在项目用户注销后继续运行终端和定时任务，需要用服务管理器运行它：Linux 用 systemd，macOS 用 launchd，Windows 用 WinSW。
 
 以下步骤用于系统目录安装。程序目录的 `deploy/` 中附带示例配置（Linux 和 macOS 为 `/opt/kiteline-agent/deploy/`，Windows 为 `C:\Program Files\kiteline-agent\deploy\`）。项目不会替你安装、启动或删除服务。程序目录在升级时整体替换，所以先把示例复制到别处再修改。Alpine 默认使用 OpenRC，可以参照 systemd 示例中的用户、目录和环境变量自行编写服务。
 
-配置服务之前，先在前台完成安装和绑定、确认 agent 能连接，然后按 Ctrl-C 停止它。停止会结束这台设备上的全部 Kiteline 终端和正在运行的定时任务。同一个数据目录同时只能运行一个 agent。
+配置服务之前，先在前台完成安装和绑定，确认 agent 能连接。按 Ctrl-C 停止它会结束这台设备上的全部 Kiteline 终端和正在运行的定时任务，请先保存工作。同一数据目录或运行目录同时只能由一个 agent 使用。
 
 服务的运行环境与你的登录 Shell 不同：
 
-- 服务不读取 Shell 配置文件。agent、工作台 Git 和定时任务需要的 `PATH`、locale 和代理变量要写在服务配置中；`/etc/kiteline-agent.env` 只提供数据目录和运行目录的位置。终端与定时任务使用的 Shell 启动参数不同，见 [shell](reference.md#shell)。
+- 服务不读取 Shell 配置文件。agent、工作台 Git 和定时任务需要的 `PATH`、locale 和代理变量要写在服务配置中；`/etc/kiteline-agent.env` 只应填写数据目录和运行目录的位置。终端与定时任务使用的 Shell 启动参数不同，见 [shell](reference.md#shell)。
 - 需要交互解锁的 Git 凭据（例如只加载在桌面会话 SSH agent 中、带口令的密钥）在服务中不可用，要改用无需交互的认证方式。
-- 服务启动后，以项目用户执行 `kiteline-agent doctor` 查看正在运行的 agent 的实际环境，再在工作台的 Git 中执行一次 Fetch，确认认证可用。
+- 服务启动后，以项目用户执行 `kiteline-agent doctor`，确认输出包含运行中 agent 的 PID 和实际环境，再在工作台的 Git 中执行一次 Fetch，确认认证可用。
 
 ### systemd
 
@@ -104,7 +98,7 @@ sudo -e /etc/systemd/system/kiteline-agent.service
 - `LANG`：一个已安装的 UTF-8 locale。
 - 代理：需要时加入 `Environment=HTTPS_PROXY=http://proxy.example.com:3128` 等行，见[出站代理与证书](devices-advanced.md#出站代理与证书)。
 
-保留 `KillMode`、`TimeoutStopSec=45` 等其余设置。然后启用并启动服务：
+保留 `OOMPolicy=continue`、`KillMode`、`TimeoutStopSec=45` 等其余设置。然后启用并启动服务：
 
 ```sh
 sudo systemctl daemon-reload
@@ -113,10 +107,13 @@ systemctl status kiteline-agent
 sudo journalctl -u kiteline-agent -f
 ```
 
-服务开机自动启动，agent 异常退出时 systemd 会重新启动它。停止和启动：
+服务开机自动启动，agent 异常退出时 systemd 会重新启动它。停止会结束这台设备上的全部 Kiteline 终端和正在运行的定时任务。按需单独执行以下停止或启动命令。
 
 ```sh
 sudo systemctl stop kiteline-agent
+```
+
+```sh
 sudo systemctl start kiteline-agent
 ```
 
@@ -141,10 +138,13 @@ sudo launchctl bootstrap system /Library/LaunchDaemons/com.kiteline.agent.plist
 
 agent 立即启动，以后每次开机自动启动；它异常退出时 launchd 不会重新启动它。日志写在项目用户主目录中的 `~/.local/share/kiteline-agent/launchd.log` 和 `launchd-error.log`。后台运行的 agent 可能被 macOS 的隐私保护拒绝访问“桌面”“文稿”“下载”等目录，项目目录请放在这些目录之外。
 
-停止和启动：
+停止会结束这台设备上的全部 Kiteline 终端和正在运行的定时任务。按需单独执行以下停止或启动命令。
 
 ```sh
 sudo launchctl bootout system /Library/LaunchDaemons/com.kiteline.agent.plist
+```
+
+```sh
 sudo launchctl bootstrap system /Library/LaunchDaemons/com.kiteline.agent.plist
 ```
 
@@ -165,7 +165,7 @@ notepad "$service\kiteline-agent.xml"
 WinSW 按自身文件名查找配置，所以 `kiteline-agent.exe` 必须与 `kiteline-agent.xml` 同名并放在同一目录。在记事本中检查：
 
 - `executable` 指向已安装的命令入口，可用 `Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'kiteline-agent/command/kiteline-agent.exe'` 查询。服务目录里的同名文件是 WinSW 自身。`arguments` 填 `run`。
-- `PATH`：包含 Git 的 `cmd` 目录和项目工具所在的目录；使用 PowerShell 7 时也包含它的目录。
+- `PATH` 中保留安装目录下的 `command`，让终端和任务能找到本机命令。加入 Git 的 `cmd` 目录、项目工具目录和所用 PowerShell 7 的目录。
 - 数据和运行目录由安装记录提供，不要在 XML 中设置 `KITELINE_AGENT_HOME` 或 `KITELINE_AGENT_RUN_DIR`。
 - 代理：需要时加入 `<env name="HTTPS_PROXY" value="http://proxy.example.com:3128" />` 等行。
 - 保留 `<hidewindow>false</hidewindow>`、`<stopparentprocessfirst>true</stopparentprocessfirst>` 和 `<stoptimeout>45sec</stoptimeout>`：停止服务时，WinSW 靠它们把 Ctrl-C 送到 agent，并留出结束终端会话和定时任务运行的时间。
@@ -183,10 +183,13 @@ WinSW 按自身文件名查找配置，所以 `kiteline-agent.exe` 必须与 `ki
 & "$service\kiteline-agent.exe" status
 ```
 
-服务开机自动启动，日志文件写在服务目录中。停止服务用 `stopwait`，它等到服务真正停止后才返回；`stop` 只发出停止请求：
+服务开机自动启动，日志文件写在服务目录中。停止服务用 `stopwait`，它等到服务真正停止后才返回；`stop` 只发出停止请求。停止会结束这台设备上的全部 Kiteline 终端和正在运行的定时任务。按需单独执行以下停止或启动命令。
 
 ```powershell
 & 'C:\Users\PROJECT_USER\kiteline-service\kiteline-agent.exe' stopwait
+```
+
+```powershell
 & 'C:\Users\PROJECT_USER\kiteline-service\kiteline-agent.exe' start
 ```
 
@@ -225,7 +228,17 @@ winget install --id Git.Git --source winget
 
 安装后打开新的 PowerShell 窗口，确认 `git --version` 可以执行。项目用户需要已经登录过一次 Windows（已有用户配置文件）。项目用户是标准用户时，安装过程中的 UAC 提示需要输入管理员的账户和密码。
 
-日常以普通权限运行。项目账户本身是管理员、且确实需要管理员权限时，先停止 agent（这会结束这台设备上的全部 Kiteline 终端和正在运行的定时任务），再以同一账户“以管理员身份运行”PowerShell，执行 `kiteline-agent run`；此时终端、文件、Git 和定时任务也会获得管理员权限。标准用户输入另一管理员的凭据会切换账户，不能用它运行原项目用户的安装。
+**每次停止 agent 都会结束这台设备上的全部 Kiteline 终端和正在运行的定时任务。** 切换权限或启动环境前先保存工作。
+
+日常用普通权限。项目账户本身是管理员、且确实需要管理员权限时，先停止 agent，再用同一账户“以管理员身份运行”PowerShell，执行 `kiteline-agent run`。终端、文件、Git 和定时任务都将获得管理员权限。标准用户输入另一管理员的凭据会切换账户，不能用它运行原项目用户的安装。
+
+- **脚本被阻止。** 用 `kiteline-agent doctor` 的 `Shell` 项确认运行中的 agent 使用哪个 [PowerShell](reference.md#shell)。终端和任务继承你在启动 agent 时显式设置的进程执行策略。用相同账户和 PowerShell 版本执行 `Get-ExecutionPolicy`、`Get-ExecutionPolicy -List` 和 `Get-Command -All NAME`，把 `NAME` 换成实际命令名。若策略禁止执行 npm 安装的 `.ps1`，而工具也提供 `.cmd` 入口，可在快捷方式或任务里明确写 `NAME.cmd`。这样不用修改[脚本执行策略](https://learn.microsoft.com/zh-cn/powershell/module/microsoft.powershell.core/about/about_execution_policies?view=powershell-5.1)。若要改用 `CurrentUser` 范围的 `RemoteSigned`，它会持续允许该账户在 Windows PowerShell 5.1 中运行未签名的本地脚本，来自互联网的脚本仍需可信签名。组策略和进程设置优先。
+- **PowerShell 5.1 加载模块失败。** 从 PowerShell 7 启动 agent 时，使用 5.1 的终端和任务可能继承了 7 的模块路径，连 `Get-ExecutionPolicy` 都无法运行。停止前台 agent，从开始菜单打开 Windows PowerShell 5.1，再执行 `kiteline-agent run`。
+- **Git 报 `dubious ownership`。** 提权后再恢复普通权限时，检查仓库根目录的所有者。仅当仓库属于你、根目录所有者是 `Administrators` 且你的账户已有 `FullControl` 时，才在普通 PowerShell 中进入仓库根目录执行以下命令。它只恢复根目录的所有者，不递归修改子文件或添加 Git 信任例外。
+
+```powershell
+icacls . /setowner ([Security.Principal.WindowsIdentity]::GetCurrent().Name)
+```
 
 ### UTF-8 locale
 
@@ -240,121 +253,73 @@ export LANG=en_US.UTF-8  # macOS
 
 ## 升级 agent
 
-不要在 Kiteline 的终端里执行升级；停止 agent 会结束这些终端，请用独立终端或 SSH。
+先[升级 server](server.md#升级-server)，刷新网页，再逐台升级 agent。本机命令、agent 和 server 的版本必须一致。单独安装的[远程 CLI](cli.md#下载) 也要换到同一版本。
 
-本机 CLI、agent 和 server 必须使用同一版本。混用时本机请求会返回 `version_mismatch`。先[升级 server](server.md#升级-server)，再升级显示“版本不匹配”的每台设备。升级后用 `kiteline-agent --version` 确认当前命令的版本。
+server 停机时，设备上的终端和定时任务仍在运行。**停止 agent 会结束这台设备上的全部 Kiteline 终端和正在运行的定时任务。** 请先保存工作，在 Kiteline 以外的终端或 SSH 中操作。
 
-直接运行解包目录的用户按[手工换包](#手工换包)更新；系统目录安装使用下面的网页命令或手工升级命令。
+**用脚本或定时任务时**，自行决定是否暂停。暂停计划不会停止已开始的运行。agent 停机期间错过的执行不会补跑，启动后计划可能在网页显示设备在线之前就执行。升级后核对一次脚本或任务的实际结果，避免重复执行。
 
-**Windows 脚本执行策略。** 升级保留原有任务和快捷方式。终端和定时任务仍继承你启动 agent 时显式设置的进程策略。例如 Windows PowerShell 5.1 在客户端默认的 `Restricted` 策略下不能运行脚本，输入命令名时可能正好选中了 npm 安装的 `.ps1`。
+自定义目录时，确保数据和运行目录都在程序目录外。**系统安装升级时会替换整个程序目录。**
 
-用 `kiteline-agent doctor` 的 `Shell` 一项确认运行中的 agent 使用哪个版本的 [PowerShell](reference.md#shell)。如果从 PowerShell 7 窗口启动 agent，使用 5.1 的终端和任务可能因继承了 7 的模块路径而无法加载模块，连 `Get-ExecutionPolicy` 也会失败。遇到这种情况，先停止前台 agent（这会结束这台设备上的全部 Kiteline 终端和正在运行的定时任务），从开始菜单另开 Windows PowerShell 5.1 窗口，执行 `kiteline-agent run`。
+1. 系统安装时，从设备也能访问的地址打开工作台。在设备菜单中选择“升级 agent”，核对系统和运行方式。停止使用这份安装的所有 agent，前台按 Ctrl-C，服务用[后台运行](#后台运行)中的停止命令。等其他命令退出。
+2. 系统安装用窗口中的升级命令，核对目标版本后输入 `yes`。解包运行或容器部署时，按窗口提示[换包](devices-advanced.md#手工换包)或[重建容器](devices-advanced.md#在容器中运行)。
+3. 系统安装要用原项目账户执行 `kiteline-agent run` 或启动原服务。确认设备恢复在线、版本一致。沿用原数据目录即可保留绑定、配置、工作区、任务和运行记录。
 
-用运行 agent 的账户在相同版本的 PowerShell 中执行 `Get-ExecutionPolicy` 和 `Get-ExecutionPolicy -List`，查看生效的策略和各级设置。执行 `Get-Command -All NAME`，把 `NAME` 换成实际命令名，核对入口。
+遇到 `… installation is busy`，检查服务和其他窗口，用项目账户执行 `kiteline-agent doctor` 查看运行中的 agent 的 PID。等占用进程退出再试，不要删除锁文件。升级中途断电或被强制结束时，见[升级中断后](devices-advanced.md#升级中断后)。
 
-- 如果同一工具也提供 `.cmd` 入口，用 `Get-Command NAME.cmd` 确认路径，在快捷方式或任务里明确写 `NAME.cmd`。这不会改变账户策略。
-- 如果需要运行可信的本地脚本，并接受对整个账户放宽限制，可在 Windows PowerShell 5.1 中执行 `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`。这会持续影响该账户的所有 5.1 会话，允许执行未签名的本地脚本。标记为来自互联网的脚本仍需可信签名。组策略和进程级设置优先，修改后请核对[生效的策略](https://learn.microsoft.com/zh-cn/powershell/module/microsoft.powershell.core/about/about_execution_policies?view=powershell-5.1)。
+## 退回上一版
 
-命令入口必须和程序包放在一起。升级不会改写服务配置。服务自行设置 `PATH` 时，保留已有目录，并按示例补上安装目录下的 `command`，以便在终端和任务中使用本机命令。解包运行请用[新包入口](devices-advanced.md#手工安装)。
+只在升级前**停机保存了整套现场**时按以下步骤退回。需要当时的 server 和 agent 程序包或镜像、部署配置、server 数据和每台已升级设备的 [agent 数据](reference.md#agent-数据目录)，包括绑定、工作区登记、任务定义和运行记录。系统安装还要能核对原项目账户、安装记录和自定义目录。配套的 agent 包也可从当时的 server 取得。缺少配套数据时，旧程序可能读不了现有数据，不要直接启动试用。
 
-升级系统目录安装前，停止所有使用这份安装的进程，否则升级会拒绝执行（提示 `Agent installation is busy`，Windows 上为 `Installation is busy`）：
+退回会丢失备份之后对这些数据的更改，**期间撤销的登录、凭据和设备可能重新生效**。项目文件、推送和部署结果不会一起退回。先另存网页里没保存的内容。备份中含有凭据，请限制访问。
 
-- 前台运行的 agent：按 Ctrl-C。
-- 服务：用[后台运行](#后台运行)中的停止命令，它们同时阻止服务管理器自动重启。
-- 使用其他数据目录运行的 agent 实例。
-- 正在执行的其他 `kiteline-agent` 命令和包内 CLI 调用：等待它们结束。
-
-停止 agent 时，它会尝试结束终端会话和定时任务运行。若停止时报清理失败，先检查[遗留的终端会话](reference.md#清理遗留的终端会话)。绑定、配置、工作区、定时任务定义和保留的运行记录都会保留。
-
-若提示被占用，用项目账户运行 `kiteline-agent doctor` 查看在线 agent 的 PID，核对服务状态和其他终端。Linux 可以用 `sudo fuser -v /opt/.kiteline-agent-use.lock`，macOS 可以用 `sudo lsof /opt/.kiteline-agent-use.lock` 查看仍打开使用锁的进程。Windows 在任务管理器的“详细信息”里显示“命令行”，检查指向安装目录的进程。先核对身份，按原启动方式停止，不要删除锁文件。
-
-停机后按[文件位置](reference.md#文件位置)保存安装记录、目录配置和完整数据目录，包含 `tasks/` 和运行记录。保留旧版完整包和校验文件，妥善保护备份中的凭据。升级成功前不要恢复自动重启。
-
-### 手工换包
-
-按 Ctrl-C 停止旧 agent，等命令结束后，再按[手工安装](devices-advanced.md#手工安装)下载、校验与 server 同版的完整发布包，解到新目录。以同一项目用户使用新包入口执行 `check` 和 `run`，沿用原数据目录与运行目录设置，不重新绑定。绑定、配置、定时任务定义和保留的运行记录继续使用原数据；工作区文件仍在原位置。
-
-同版重解包也使用新目录，不向旧程序目录合并文件。新包检查和运行正常后，可以删除自己拥有的旧程序目录。
-
-### 用网页命令升级
-
-在设备页的“升级 agent”中复制升级命令，到设备上的交互式终端或 SSH 会话执行；先确认平台和运行方式，涉及服务时按自己的服务名和路径修改示例。命令从当前入口下载与 server 版本相同的发布包并校验：Linux 和 macOS 上用 sudo 执行升级；Windows 上在 PowerShell 中执行，确认 UAC 提示后在新的管理员窗口中升级。升级前提示 `Type yes to continue:`，输入 `yes` 继续。server 版本在复制命令之后又变化时，命令提示 `The server release changed` 并停止，重新复制即可。
-
-升级不改变绑定和保存的 server 地址。升级成功后 agent 不会自动启动（输出中有 `not started`），按平时的方式启动：前台执行 `kiteline-agent run`，或启动服务。
-
-### 手工升级
-
-按[手工安装](devices-advanced.md#手工安装)下载并校验目标版本，解到新目录即可，跳过安装和绑定。使用新包内的入口升级。在 Linux 和 macOS 上直接调用已安装的 `kiteline-agent upgrade` 会执行旧版升级代码。
-
-Linux 和 macOS 沿用前面的 `name` 变量。在 Windows 上用管理员 PowerShell 进入下载目录，按实际名称设置 `$package`。
-
-```sh
-sudo "./$name/bin/kiteline-agent" upgrade --archive "$PWD/$name.tar.gz"
-```
-
-```powershell
-$package = 'kiteline-agent-X.Y.Z-windows-amd64'
-& (Join-Path $PSHOME $(if ($PSVersionTable.PSVersion.Major -eq 5) { 'powershell.exe' } else { 'pwsh.exe' })) -NoProfile -ExecutionPolicy Bypass -File ".\$package\bin\kiteline-agent.ps1" upgrade --archive "$PWD\$package.zip"
-```
-
-加 `--yes` 可跳过确认。发布前失败且旧程序仍在或已恢复时，可直接启动旧版。若提示升级已生效但清理失败，先用 `kiteline-agent --version` 核对当前版本，再检查提示中的备份路径。
-
-### 中断恢复和回退
-
-强杀、断电或自动恢复失败后，先[停止所有使用者](#升级-agent)，另存当前现场。确认安装目录、数据路径和项目账户，保留隐藏的维护目录供排查。不要把新旧程序合并。
-
-**继续升级。** 系统安装的记录、目录配置和数据完好时，即使程序目录已被移走，也可以用新包再次[手工升级](#手工升级)。已安装的命令入口还在时，也可以重跑[网页升级命令](#用网页命令升级)。旧维护目录中的备份会保留。直接运行解包目录时按[手工换包](#手工换包)操作。若安装记录丢失或损坏，先从停机备份核实项目账户及目录配置，再从下面第 3 步开始重装。
-
-**回退旧版**
-
-1. 隔离网络，按[回退 server](server.md#回退-server)恢复同一时间点的服务和设备备份。将当前数据目录改名留存，在原位恢复停机副本和权限。不要恢复锁、socket 和会话文件。若运行与数据共用目录，只排除运行文件和锁。备份之后的工作区登记、任务修改和运行记录会丢失。即使使用相同的运行编号，再次手动执行也可能重复产生副作用。
-2. 检查地址、凭据和授权，避免恢复已撤销的访问。备份不会撤销命令对项目或外部系统的修改。如不确定哪些任务已执行，先把 `tasks/` 整体移出，核对后停机放回。
-3. 系统安装以管理员身份将以下三项中仍存在的分别在原目录改名留存。保留同级锁和服务配置。Linux 和 macOS 保留 `/etc/kiteline-agent.env`。直接运行解包目录的用户跳过后续系统安装步骤，按[手工换包](#手工换包)恢复。
-   - Linux、macOS 的三项是 `/opt/kiteline-agent`、`/usr/local/bin/kiteline-agent`、`/etc/kiteline-agent.json`。
-   - Windows 的三项是 `%ProgramFiles%\kiteline-agent`、`%ProgramData%\kiteline-agent\kiteline-agent.ps1`、`%ProgramData%\kiteline-agent\installation.json`。
-4. 按[手工安装](devices-advanced.md#手工安装)重新校验完整包，解到空目录，执行包内入口的 `install --user 原项目账户`。Windows 如曾自定义目录，按旧安装记录补上 `--data-dir` 和 `--run-dir`。确认目录和身份无误，已有绑定无需重新绑定。
-5. 以原项目账户运行 `kiteline-agent --version` 和 `kiteline-agent check`。检查通过后执行 `kiteline-agent run` 或启动原服务，核对设备、工作区、计划的暂停状态和最近一次运行结果。
+1. 限制外部访问。在 Kiteline 以外暂停自动重启，停掉各台 agent，再停止 server。停止 agent 会结束这台设备上的全部 Kiteline 终端和正在运行的定时任务。另存当前程序和配置，勿覆盖原备份。后面的恢复步骤会保留当前数据。
+2. 换回原来的 server 程序和部署配置。原生部署换回整个程序目录，修改过 systemd 配置时执行 `sudo systemctl daemon-reload`。Docker 恢复原 `compose.yaml`、`.env` 和镜像，核对实际镜像版本与数据挂载。按[从备份恢复](server.md#从备份恢复)换回配套数据后才启动 server。刷新网页，核对版本、原拥有者和设备，重新撤销不该再有的访问权限。暂不对外开放。若恢复失败要切回原数据，先换回与之配套的程序和配置。
+3. 在已升级设备上换回配套的 agent。系统安装需要完好的安装记录。入口可用、设备能访问恢复后的网页地址时，在网页的设备菜单里选择“升级 agent”，执行窗口中的命令。入口或地址不可用时，用配套完整包[手工升级](devices-advanced.md#手工升级)。两种方式都要核对目标版本，**先不要启动 agent**。解包运行时把完整包解到新目录，容器部署用原镜像和挂载。单独安装的 CLI 也换回配套版本。
+4. 恢复每台受影响设备的服务配置、目录设置和账户权限。将当前 agent 数据目录和另设的运行目录改名保留。用卷时保留当前卷，换用空卷。在原路径的空目录里放回备份中已有的 `connection.json`、`agent.json`、`config.json` 和 `tasks/`，恢复原来的属主和权限，不要复制其他文件。先不启动，在 `connection.json` 里核对 server 地址和设备 ID，在 `tasks/*.json` 里看 `task.state`：`active` 是启用，`paused` 是暂停。单次任务执行过或错过后也可能仍是 `active`。若不确定哪些任务已执行，先把 `tasks/` 整体移出，核清实际结果后在停机时放回。即使运行 ID 一样，重跑也可能重复产生影响。
+5. 先只让核对过的设备访问 server。用原项目账户启动 agent 或恢复原服务，确认原设备在线，能在工作区新开终端。核对任务、最近的运行结果和访问权限后，再开放外部访问。
 
 ## 卸载
 
-直接运行解包目录时，按 Ctrl-C 停止 agent，然后删除自己拥有的程序目录即可。程序目录外的 agent 数据和工作区文件保留。
+在 Kiteline 以外的终端操作，停止使用这份安装的所有 agent，等其他命令退出。**停止 agent 会结束这台设备上的全部 Kiteline 终端和正在运行的定时任务。** 记下 Shell 或服务中另设的[数据和运行目录](reference.md#agent-环境变量)。把程序目录中要保留的内容移到外面，卸载其中的挂载点。
 
-系统安装的卸载命令会删除整个[程序目录](reference.md#文件位置)、命令入口和安装记录。先移出程序目录内要保留的文件，卸载其中的挂载点。
+直接解包运行时删除自己拥有的程序目录即可。系统安装先移除自己配置的服务。
 
-像[升级 agent](#升级-agent) 一样停止所有使用者。先记下服务或 Shell 覆盖的[数据和运行目录](reference.md#agent-环境变量)，卸载命令只列出安装配置中的路径。服务需自行移除。
+- systemd 用 `sudo systemctl disable --now kiteline-agent`，删除 `/etc/systemd/system/kiteline-agent.service`，再执行 `sudo systemctl daemon-reload`。
+- launchd 用[停止命令](#launchd)中的 `bootout`，再删除 `/Library/LaunchDaemons/com.kiteline.agent.plist`。
+- WinSW 在管理员 PowerShell 中对服务程序执行 `stopwait` 和 `uninstall`，再删除服务目录。
 
-- systemd：执行 `sudo systemctl disable --now kiteline-agent`，删除 `/etc/systemd/system/kiteline-agent.service`，再执行 `sudo systemctl daemon-reload`。
-- launchd：执行[停止命令](#launchd)中的 `bootout`，再删除 `/Library/LaunchDaemons/com.kiteline.agent.plist`。
-- WinSW：在管理员 PowerShell 中对服务程序执行 `stopwait` 和 `uninstall`，再删除服务目录。
+以下命令删除整个程序目录、入口和安装记录。核对路径后输入 `yes` 确认。
 
-在 Linux 和 macOS 上执行以下命令。
+Linux 和 macOS
 
 ```sh
 sudo /usr/local/bin/kiteline-agent uninstall
 ```
 
-Windows（管理员 PowerShell）：
+Windows（管理员 PowerShell，完成后重开窗口使 PATH 更新）
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'kiteline-agent/kiteline-agent.ps1') uninstall
 ```
 
-记下列出的路径，输入 `yes` 确认，或加 `--yes` 跳过确认。Windows 会从系统 PATH 移除命令入口，已打开的窗口要重新打开。
+卸载保留程序目录外的 [agent 数据](reference.md#agent-数据目录)和运行目录，不删除 server 上的设备，也不撤销 [CLI 凭据](cli.md#接入)。
 
-程序目录外的 agent 数据和运行目录会保留，包括设备凭据、工作区登记、定时任务和运行记录。卸载不会删除 server 上的设备记录，也不会撤销或删除独立的 [CLI 凭据](cli.md#接入)。
-
-- **沿用旧数据。** 重装前先核对旧绑定的 server 地址和凭据、已启用的计划及命令。以原项目用户和原路径重装。Linux 和 macOS 会复用 `/etc/kiteline-agent.env`，更换用户前先移走它或更正路径。Windows [手工安装](devices-advanced.md#手工安装)时需再次传入自定义的 `--data-dir` 和 `--run-dir`。启用的任务在 agent 启动后仍可离线执行。已在网页删除设备时请先[重新绑定](#重新绑定)。
-- **全新安装。** 指定新的空目录，或确认旧目录由这份 agent 独占且无人使用后将其移走。运行目录在数据目录内时，移动外层目录一次即可。
-- **清理旧数据。** 以项目用户核对[保留内容](reference.md#agent-数据目录)，包括单独配置的运行目录。停止所有使用这些目录的进程和自动重启，先检查备份、项目文件和挂载点，只删除确认不再需要的内容。没有其他命令使用这份安装且无需保留配置时，管理员可另行删除目录配置与[两个安装锁文件](reference.md#文件位置)。
+- **重装后沿用数据。** 使用原项目账户和目录。先核对原 server 地址、绑定和已启用的任务。**agent 启动后即使离线也能执行计划。** 在网页删过设备时先[重新绑定](#重新绑定)。
+- **换目录或用户。** 全新安装选空目录。Linux 和 macOS 会复用 `/etc/kiteline-agent.env`，换用户前移走它或改正路径。Windows [手工安装](devices-advanced.md#手工安装)时要重新指定自定义目录。
+- **清理数据。** 停止自动重启及使用这些目录的进程，检查备份、项目文件和挂载点，只删除确认不再需要的内容。若运行目录在数据目录内，另存时只移动外层目录。确认无人使用这份安装且不再需要配置时，管理员可移除目录配置和[安装锁文件](reference.md#文件位置)。
 
 ## 重新绑定
 
-重新绑定为设备生成新的身份。工作区登记和定时任务保存在 agent 数据目录中，重新绑定后保留。
+**绑定结果不明时，先核对再处理。** 看到 `Binding result is unknown` 时，server 可能已经登记了设备。等原绑定窗口更新状态，读取失败时在窗口里重试。重开窗口会生成新码。
 
-通用步骤：
+- “等待设备”时，按报错检查设备访问的地址、网络、证书和[代理](devices-advanced.md#出站代理与证书)。若提示响应格式有问题，确认该地址确实指向 Kiteline server。修好后，绑定码仍有效时重试原命令，过期则重新生成。
+- 窗口显示设备名或“已登记”时，检查实际数据目录里的 `connection.json`。已有本次绑定的凭据就直接启动 agent。若没有，或命令报告 `was registered but its credentials were not saved`，只删除确认是这次新登记的设备，不要只凭名称删除。解决写入问题后用新码执行[仅绑定命令](#仅绑定命令)。
 
-1. 停止 agent（前台按 Ctrl-C，或停止服务）。这会结束这台设备上的全部 Kiteline 终端和正在运行的定时任务。
-2. 删除 agent 数据目录中的 `connection.json`：
+**更换 server 地址、网页删除设备或本机凭据丢失时**，按下面步骤重新绑定。重新绑定会生成新的设备 ID。按需重新[授权 CLI](cli.md#接入)，同步更新 `.kiteline.json`、脚本和收藏链接。沿用原数据目录时，工作区登记和定时任务都保留。
+
+1. 先另存网页里没保存的内容，在 Kiteline 以外停止 agent。前台按 Ctrl-C，服务按[后台运行](#后台运行)中的命令停止。**这会结束该设备上的全部 Kiteline 终端和正在运行的定时任务。**
+2. 以项目用户删除[实际数据目录](reference.md#agent-环境变量)中的 `connection.json`，没有就跳过。以下命令只适用于默认目录。
 
    ```sh
    rm ~/.local/share/kiteline-agent/connection.json
@@ -364,20 +329,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path ([Environment
    Remove-Item "$env:LOCALAPPDATA\kiteline-agent\connection.json"
    ```
 
-   修改过数据目录时，换成实际路径。
+3. 从设备能访问的目标地址打开工作台，用“绑定设备”生成[仅绑定命令](#仅绑定命令)，在同一账户和目录设置下执行。成功后启动 agent，确认新设备在线。
+4. 确认旧记录无人使用后，在旧设备菜单中选择“删除设备”。
 
-3. 在工作台点击“绑定设备”，以项目用户执行[仅绑定命令](#仅绑定命令)。
-4. 启动 agent。
-5. 确认旧记录已无人使用后，在旧设备的菜单中点击“删除设备”。给克隆的副本重新绑定时，保留原设备的记录。
-
-各种情况的处理：
-
-- 提示 `Binding result is unknown`：server 可能已经处理了绑定请求。按网页绑定对话框的状态处理：
-  - “等待设备”：确认网页能刷新绑定状态，按报错检查设备访问的地址、连接、证书和[代理](devices-advanced.md#出站代理与证书)。解决问题后，绑定码仍有效时可重试原命令。
-  - “绑定码已过期”：点击“重新生成”，执行新命令。
-  - 已显示设备名称或“已登记”时，检查 agent 数据目录。已有 `connection.json` 就直接启动 agent。没有时在网页删除这台新登记的设备，再用新绑定码执行仅绑定命令。
-- 提示 `was registered but its credentials were not saved`：在网页删除该设备，再用新绑定码绑定。
-- 绑定凭据丢失（数据目录被删除或换了数据目录）：跳过删除文件这一步，按通用步骤绑定。
-- 两个 agent 数据目录中有同一份凭据（例如克隆了虚拟机或磁盘，或复制了数据目录）：后连接的 agent 会顶替先连接的，被顶替的 agent 输出 `Remote connection stopped`（原因为 `connection_replaced`）并停止连接。在副本上按通用步骤重新绑定。
-- 设备在网页中被删除：agent 输出 `Remote connection stopped` 并停止连接。需要继续使用时按通用步骤重新绑定。
-- server 地址变化或换用另一个 server：agent 只连接绑定时的地址。按通用步骤，从设备能访问的新入口生成绑定码并绑定。
+**克隆设备时保留原设备记录。** 两个 agent 共用凭据会互相顶替，被顶替的一端报告 `connection_replaced` 并停止重连。在副本上按第 1 至 3 步重新绑定，启动前确认复制过来的计划可以在两台设备上同时执行。原机若已停止重连，须重启 agent，这也会结束原机的全部 Kiteline 终端和正在运行的定时任务。

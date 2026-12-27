@@ -19,7 +19,7 @@ For server environment variables, see [Reference](reference.en.md#server-environ
 
 ## Deploy with Docker
 
-Docker Engine and Docker Compose v2 (the `docker compose` command) are required. Run these commands on the server host as a user with Docker access (root or a member of the `docker` group).
+Docker Engine and Docker Compose v2 or later (the `docker compose` command) are required. Run these commands on the server host as a user with Docker access (root or a member of the `docker` group).
 
 1. Create a deployment directory and download `compose.yaml` from the latest stable release:
 
@@ -110,7 +110,7 @@ The workbench has one account, the owner. Open any origin in a browser and use t
 
 The setup token is printed only once, on the server's first startup, and expires after a limited time (see [Limits](reference.en.md#limits)). Restarting the server does not print it again. If it expires or is lost, generate another as described in [Reset the setup token or password](#reset-the-setup-token-or-password).
 
-See [Limits](reference.en.md#limits) for the allowed password length and login lifetime, and [Sign-in and language](usage.en.md#sign-in-and-language) for login scope.
+See [Limits](reference.en.md#limits) for the allowed password length and login lifetime, and [Sign in, devices and workspaces](usage.en.md#devices-and-workspaces) for login scope.
 
 If the server is on a remote host and listens only on `127.0.0.1`, you can use SSH port forwarding for initial setup: run `ssh -L 8080:127.0.0.1:8080 USER@SERVER_HOST` on your computer, then open `http://127.0.0.1:8080`. This address is accessible only from your computer. When connecting devices, open the workbench through an origin those devices can also reach; see [Connect using the web command](devices.en.md#connect-using-the-web-command).
 
@@ -230,20 +230,44 @@ This example requires an official Caddy release of 2.7.4 or later. Caddy 2.6.2 f
 
 ### Multiple origins
 
-One server can have several origins at once, such as `http://192.168.1.10:8080` on a LAN and `https://kiteline.example.com` publicly. Add sites to the reverse proxy; origins do not need to be registered with the server. See [Sign-in and language](usage.en.md#sign-in-and-language) for login scope. A device connects only to the origin used when binding it. HTTP-to-HTTPS redirects work only for browsers; use the `https://` address directly when binding a device.
+One server can have several origins at once, such as `http://192.168.1.10:8080` on a LAN and `https://kiteline.example.com` publicly. Add sites to the reverse proxy; origins do not need to be registered with the server. See [Sign in, devices and workspaces](usage.en.md#devices-and-workspaces) for login scope. A device connects only to the origin used when binding it. HTTP-to-HTTPS redirects work only for browsers; use the `https://` address directly when binding a device.
 
 ### Common errors
 
-For symptoms of proxy misconfiguration, such as `Origin mismatch`, `Invalid X-Forwarded-Proto`, terminals failing to connect or downloads not responding, and their remedies, see [Troubleshooting](reference.en.md#troubleshooting).
+| Symptom or error                                                                    | What to check on the reverse proxy                                                                                                                                  |
+| ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Setup or sign-in shows “This request is not allowed.” `[forbidden] Origin mismatch` | Preserve `Origin` and the original `Host`, including the port. Check that the server uses `KITELINE_TRUST_PROXY_PROTO=1` and the proxy forwards the correct scheme. |
+| 400 `Invalid X-Forwarded-Proto`                                                     | Replace the header with a single `https` value. Do not append to it.                                                                                                |
+| 400 `Invalid Host header`                                                           | Forward a single valid `Host` header.                                                                                                                               |
+| 400 `Expected one valid X-Real-IP from the trusted proxy`                           | Have the trusted proxy overwrite `X-Real-IP` with a single valid client IP address.                                                                                 |
+| The web app opens but terminals cannot connect or devices stay offline              | Enable WebSocket forwarding.                                                                                                                                        |
+| Downloads or development pages hang, or large uploads fail                          | Disable request and response buffering and check the upload size limit.                                                                                             |
 
 ## Reset the setup token or password
 
-Both recovery commands must run with the server stopped and with the same data directory. Running them while the server is active produces `database is locked`.
+Choose one block below and run it line by line. For Docker, use the original deployment directory. For a native installation, use the actual data directory. Stop the server first to avoid `database is locked`.
 
-- `setup-token` generates a new setup token, replacing the previous one, with the same lifetime as the first token. It can only be used before owner setup; afterward it reports `Already initialized`.
-- `reset-password`: set a new owner password. Success invalidates every browser login session and CLI operation token. Sign in with the new password and issue replacement tokens. Device bindings are unaffected. It works only after owner setup; before that it reports `Not initialized`.
+**Forgotten password.** Enter a new password when `reset-password` prompts you. A successful reset invalidates all browser sessions and CLI credentials. Sign in again and issue new credentials. Device bindings remain valid. If you see `Not initialized`, use the setup steps below.
 
-Docker (run in the deployment directory):
+Docker
+
+```sh
+docker compose stop server
+docker compose run --rm --no-deps server reset-password
+docker compose up -d server
+```
+
+Native
+
+```sh
+sudo systemctl stop kiteline-server
+sudo -u kiteline /opt/kiteline-server/bin/kiteline-server reset-password --data-dir /var/lib/kiteline
+sudo systemctl start kiteline-server
+```
+
+**Missing or expired setup token.** `setup-token` replaces the token with a new one that has the same lifetime as the initial token. If you see `Already initialized`, the owner already has a password. Use the password reset steps above.
+
+Docker
 
 ```sh
 docker compose stop server
@@ -251,7 +275,7 @@ docker compose run --rm --no-deps server setup-token
 docker compose up -d server
 ```
 
-Native:
+Native
 
 ```sh
 sudo systemctl stop kiteline-server
@@ -259,17 +283,13 @@ sudo -u kiteline /opt/kiteline-server/bin/kiteline-server setup-token --data-dir
 sudo systemctl start kiteline-server
 ```
 
-To reset the password, replace `setup-token` in the middle command with `reset-password`.
-
 ## Backup and restore
 
 These commands back up the owner password, login sessions, CLI credentials and device registrations on the server. Back up each device's [agent data directory](reference.en.md#file-locations) separately for its binding credentials, workspaces and scheduled tasks. Use your usual backup process for project files.
 
-The examples assume the default data directory. Run Docker commands in the original deployment directory with the same Compose project and data mount. If your native installation mounts `/var/lib/kiteline` separately, switch mounts as appropriate for your system. You cannot rename a mount point.
-
 ### Back up with the server stopped
 
-Run one of the following blocks. Each backup gets a new private directory under your home directory. The command prints the full path to the completed archive.
+Choose the block for your installation. Both assume the default data directory. For Docker, run it in your deployment directory with the same Compose project and data mount. Each backup gets a new private directory under your home directory. The command prints the full path to the completed archive.
 
 Docker
 
@@ -317,7 +337,7 @@ sudo systemctl start kiteline-server
 
 Set `BACKUP` to the full path of your archive. The commands extract into a new directory and check for a nonempty regular database file before stopping the server. **Record the location printed for the original data.** Keep it until you confirm the restore. If extraction or the file check fails, the server stays up. Do not proceed if no location was printed.
 
-Docker keeps both copies on the same volume. Subsequent backups exclude the saved `.kiteline-restore.*` directories.
+For Docker, run the commands in your deployment directory with the same Compose project and data mount. Both copies stay on that volume. Subsequent backups exclude the saved `.kiteline-restore.*` directories.
 
 ```sh
 (
@@ -347,7 +367,7 @@ docker compose up -d server
 )
 ```
 
-Native
+The native example renames `/var/lib/kiteline`. If this directory is a separate mount point, switch mounts as appropriate for your system instead.
 
 ```sh
 (
@@ -414,25 +434,35 @@ sudo systemctl start kiteline-server
 )
 ```
 
+## Move the server to another machine
+
+**Keep the same scheme, hostname and port if you can.** If a device's address for the server changes, you must [bind the device again](devices.en.md#bind-again). Stopping the agent ends all Kiteline terminals and running scheduled tasks on that device.
+
+1. Save unsaved work in the browser. Block external access and take an [offline backup](#back-up-with-the-server-stopped) on the original machine. The backup command restarts the server. Stop it again with `docker compose stop server` or `sudo systemctl stop kiteline-server` and keep it offline.
+2. Keep external access to the new machine blocked. Use the same version as the original machine. For Docker, bring `compose.yaml` and `.env` if you have one. For a native deployment, bring `/etc/kiteline-server.env`. Adjust the listen address for the new machine, then start the server once without setting up a new owner. Transfer the backup privately, [restore it](#restore-from-a-backup) and verify the owner, devices and access permissions.
+3. Point DNS or the reverse proxy at the new machine. Devices still using the same address reconnect automatically when you reopen access. For each changed address, use the new address to bind again. This gives the device a new ID. [Issue CLI credentials](cli.en.md#connect) for the new IDs and log in at the new address. Update `.kiteline.json`, scripts and bookmarks.
+
 ## Upgrade the server
 
-Stop writes and take an [offline backup](#backup-and-restore). Keep the old archive or image, deployment files and environment settings. Upgrade the server before the agents. Stopping or restarting the server does not affect terminals or scheduled tasks on devices. Agents with a matching version reconnect automatically when the server returns.
+Save any unsaved work in the browser. **Upgrade the server, reload the page, then [upgrade each agent](devices.en.md#upgrade-the-agent).** While the server is down, remote access stops but terminals and scheduled tasks keep running on the devices. You can’t manage schedules in the web app while versions differ. If you need to pause them, do so beforehand. Stopping an agent ends all Kiteline terminals and running tasks on its device.
 
-For Docker, run the following in the deployment directory to upgrade to the latest stable release. If `.env` or your shell environment sets `KITELINE_VERSION`, remove that override or change it to the target version first. The `curl` command replaces `compose.yaml`. If you customized it, download to `compose.yaml.new` instead (`curl -fsSL -o compose.yaml.new …`), merge your settings, then replace the original file before starting.
+For Docker, run the following commands in the original deployment directory to upgrade to the latest stable release. Remove any `KITELINE_VERSION` override in `.env` or the shell, or set it to the target version. **The download replaces `compose.yaml`. The command first saves a copy of the original in the current directory.** If you customized it, use `curl -fsSL -o compose.yaml.new` with the URL below instead. Merge your changes before replacing the original file. Keep the same project name and data mount, then run the two `docker compose` commands below.
 
 ```sh
-curl -fsSLO https://github.com/Azure99/kiteline/releases/latest/download/compose.yaml
-docker compose pull
+backup=$(mktemp ./compose.yaml.XXXXXX) &&
+cp compose.yaml "$backup" &&
+curl -fsSLO https://github.com/Azure99/kiteline/releases/latest/download/compose.yaml &&
+docker compose pull &&
 docker compose up -d
 ```
 
-Native:
+For a native installation, run the following commands. Replace `X.Y.Z` with the new version, and `amd64` with `arm64` on an ARM64 host. Adjust the health check URL if you changed the listen address.
 
 ```sh
 (
 set -e
-KITELINE_VERSION=X.Y.Z  # Replace with the new version
-KITELINE_ARCH=amd64     # Use arm64 on an ARM64 host
+KITELINE_VERSION=X.Y.Z
+KITELINE_ARCH=amd64
 name="kiteline-server-$KITELINE_VERSION-linux-$KITELINE_ARCH"
 curl -fLO "https://github.com/Azure99/kiteline/releases/download/v$KITELINE_VERSION/$name.tar.gz"
 curl -fLO "https://github.com/Azure99/kiteline/releases/download/v$KITELINE_VERSION/$name.tar.gz.sha256"
@@ -457,14 +487,10 @@ fi
 )
 ```
 
-Note the printed staging directory. It contains the old program in `previous/`. If the new release changes `deploy/systemd/kiteline-server.service`, update the unit and run `sudo systemctl daemon-reload`. Check that `healthz` shows the target version before proceeding.
+The native upgrade leaves the previous program in `previous/` under the printed staging directory. You can remove the staging directory once the upgrade is confirmed.
 
-Refresh the browser after upgrading the server. Devices whose agent version differs from the server display "Version mismatch" and cannot connect until their agents are upgraded. Their terminals and scheduled tasks keep running. Follow [Upgrade the agent](devices.en.md#upgrade-the-agent) for each device.
+Check the target version at [`healthz`](reference.en.md#health-check) and reload the page. Agents on the same version reconnect automatically. Devices showing “Version mismatch” cannot reconnect until you upgrade their agents. Confirm that each device comes back online.
 
-### Roll back the server
+## Roll back to the previous version
 
-You need a complete offline copy from before the upgrade, including the programs, deployment configuration, server data and data on each device.
-
-1. Isolate the deployment from outside traffic, stop the server and upgraded agents, and save the current data separately. Rolling back loses changes since the backup and may restore revoked logins, CLI credentials and devices.
-2. For Docker, restore the original `compose.yaml`, `.env` and image version. For a native installation, rename the current program directory for safekeeping and move the old program back into place. After a power interruption, follow [Native deployment](#native-deployment) to recheck the old archive and extract into an empty directory. Restore the original environment and service unit.
-3. If the new server started or you are unsure, [restore its matching pre-upgrade backup](#backup-and-restore) before starting the old server. Check `healthz` and permissions, then [restore matching agent versions and backups](devices.en.md#interruption-recovery-and-rollback) before reopening external access.
+Follow the [rollback steps](devices.en.md#roll-back-to-the-previous-version) only if you saved a complete offline copy of the programs, configuration and data before upgrading. An older server may be unable to read the current data.

@@ -19,7 +19,7 @@ server 的环境变量见[参考](reference.md#server-环境变量)。
 
 ## 使用 Docker 部署
 
-需要 Docker Engine 和 Docker Compose v2（`docker compose` 命令）。以下命令在 server 主机上，以能使用 Docker 的用户（root 或 `docker` 组成员）执行。
+需要 Docker Engine 和 Docker Compose v2 或更高版本（`docker compose` 命令）。以下命令在 server 主机上，以能使用 Docker 的用户（root 或 `docker` 组成员）执行。
 
 1. 创建部署目录，下载最新正式版的 `compose.yaml`：
 
@@ -110,7 +110,7 @@ Compose 默认使用官方 GHCR 镜像，Docker 自动选择主机架构。在 `
 
 初始化 token 只在 server 第一次启动时打印一次，有效期有限（见[限额](reference.md#限额)）。重启 server 不会再次打印。token 过期或丢失时，按[重置初始化 token 与密码](#重置初始化-token-与密码)生成新 token。
 
-密码长度范围和登录有效期见[限额](reference.md#限额)，登录作用域见[登录与语言](usage.md#登录与语言)。
+密码长度范围和登录有效期见[限额](reference.md#限额)，登录作用域见[登录、设备与工作区](usage.md#设备与工作区)。
 
 server 在远程主机上、又只监听 `127.0.0.1` 时，可以先用 SSH 端口转发完成初始化：在自己的电脑上执行 `ssh -L 8080:127.0.0.1:8080 USER@SERVER_HOST`，然后打开 `http://127.0.0.1:8080`。这个地址只有你的电脑能访问；接入设备时要从设备也能访问的入口打开工作台，见[用网页命令接入](devices.md#用网页命令接入)。
 
@@ -230,20 +230,44 @@ Caddy 自动申请证书、原样转发 `Host`、用实际协议覆盖 `X-Forwar
 
 ### 多个入口
 
-同一个 server 可以同时有多个入口，例如内网的 `http://192.168.1.10:8080` 和公网的 `https://kiteline.example.com`。给反向代理增加多个站点即可，server 不需要登记入口。登录范围见[登录与语言](usage.md#登录与语言)；设备只连接它绑定时使用的入口。HTTP 到 HTTPS 的重定向只对浏览器有效，设备绑定时要直接使用 `https://` 地址。
+同一个 server 可以同时有多个入口，例如内网的 `http://192.168.1.10:8080` 和公网的 `https://kiteline.example.com`。给反向代理增加多个站点即可，server 不需要登记入口。登录范围见[登录、设备与工作区](usage.md#设备与工作区)；设备只连接它绑定时使用的入口。HTTP 到 HTTPS 的重定向只对浏览器有效，设备绑定时要直接使用 `https://` 地址。
 
 ### 常见错误
 
-反向代理配置错误时的现象（例如 `Origin mismatch`、`Invalid X-Forwarded-Proto`、终端无法连接、下载没有响应）和处理见[常见问题](reference.md#常见问题)。
+| 现象或报错                                                         | 检查反向代理                                                                                             |
+| ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| 初始化或登录时提示“该请求未获允许。” `[forbidden] Origin mismatch` | 保留原始 `Origin` 和含端口的 `Host`。确认 server 已启用 `KITELINE_TRUST_PROXY_PROTO=1`，代理正确传递协议 |
+| 400 `Invalid X-Forwarded-Proto`                                    | 用单个 `https` 覆盖这个头，不能追加                                                                      |
+| 400 `Invalid Host header`                                          | 只传一个合法的 `Host`                                                                                    |
+| 400 `Expected one valid X-Real-IP from the trusted proxy`          | 让受信代理用一个有效的客户端 IP 覆盖 `X-Real-IP`                                                         |
+| 网页能打开，但终端连不上或设备一直离线                             | 开启 WebSocket 转发                                                                                      |
+| 下载或开发服务页面长时间无响应、大文件上传失败                     | 关闭请求和响应缓冲，检查上传大小限制                                                                     |
 
 ## 重置初始化 token 与密码
 
-两个恢复命令都必须在 server 停止后、使用同一个数据目录执行；server 运行时执行会报 `database is locked`。
+选择下面对应的一组命令逐行执行。Docker 在原部署目录中操作，原生部署按实际路径填写数据目录。要先停止 server，否则会报 `database is locked`。
 
-- `setup-token`：生成新的初始化 token，替换旧的，有效期与首次打印的 token 相同。只能在设置拥有者之前使用，之后执行会报 `Already initialized`。
-- `reset-password`：设置新的拥有者密码。成功后所有浏览器登录会话和 CLI 操作 token 都失效，需要用新密码重新登录并重新签发 token。设备的绑定不受影响。只能在设置拥有者之后使用，之前执行会报 `Not initialized`。
+**忘记密码。** `reset-password` 提示时输入新密码。成功后所有浏览器登录和 CLI 凭据都会失效，需要重新登录、重新签发凭据。设备绑定不受影响。如果提示 `Not initialized`，请改用下方的初始化步骤。
 
-Docker（在部署目录中执行）：
+Docker：
+
+```sh
+docker compose stop server
+docker compose run --rm --no-deps server reset-password
+docker compose up -d server
+```
+
+原生：
+
+```sh
+sudo systemctl stop kiteline-server
+sudo -u kiteline /opt/kiteline-server/bin/kiteline-server reset-password --data-dir /var/lib/kiteline
+sudo systemctl start kiteline-server
+```
+
+**初始化 token 丢失或过期。** `setup-token` 生成新 token 并替换旧的，有效期与首次打印的 token 相同。如果提示 `Already initialized`，说明已设置拥有者，请使用上方的密码重置步骤。
+
+Docker：
 
 ```sh
 docker compose stop server
@@ -259,17 +283,13 @@ sudo -u kiteline /opt/kiteline-server/bin/kiteline-server setup-token --data-dir
 sudo systemctl start kiteline-server
 ```
 
-重置密码时把中间命令里的 `setup-token` 换成 `reset-password`。
-
 ## 备份与恢复
 
 这里备份 server 上的拥有者密码、登录会话、CLI 凭据和设备登记。各设备的绑定凭据、工作区登记和定时任务要另行备份 [agent 数据目录](reference.md#文件位置)。项目文件按原有方式备份。
 
-下例使用默认数据目录，Docker 命令在原部署目录中执行，沿用原 Compose 项目和数据挂载。原生部署若把 `/var/lib/kiteline` 单独挂载，不能直接改名，请按实际挂载方式切换目录。
-
 ### 停机备份
 
-选用一组命令。每次都在主目录下新建私有目录，成功后打印备份的完整路径。
+下例使用默认数据目录，按部署方式选用一组命令。Docker 命令在部署目录中执行，沿用原 Compose 项目和数据挂载。每次都在主目录下新建私有目录，成功后打印备份的完整路径。
 
 Docker：
 
@@ -317,7 +337,7 @@ sudo systemctl start kiteline-server
 
 把 `BACKUP` 改成备份文件的完整路径。以下命令在新目录中解压，先检查数据库是非空普通文件，再停机切换。**记下输出的原数据位置**，确认恢复成功前不要删除。解压或检查失败时不会停机。未打印原数据位置就停下，不要继续。
 
-Docker 在同一个卷内切换，后续备份会排除卷中保留的 `.kiteline-restore.*` 目录：
+Docker 命令在部署目录中执行，沿用原 Compose 项目和数据挂载。切换在同一卷内完成，后续备份会排除卷中保留的 `.kiteline-restore.*` 目录：
 
 ```sh
 (
@@ -347,7 +367,7 @@ docker compose up -d server
 )
 ```
 
-原生：
+原生示例需要改名 `/var/lib/kiteline`。如果该目录单独挂载，不能直接改名，请按实际挂载方式切换。
 
 ```sh
 (
@@ -414,25 +434,35 @@ sudo systemctl start kiteline-server
 )
 ```
 
+## 换 server 机器
+
+**尽量保留原来的协议、主机名和端口。** 如果设备连接 server 的地址变了，就需要[重新绑定](devices.md#重新绑定)。停止 agent 会结束这台设备上的全部 Kiteline 终端和正在运行的定时任务。
+
+1. 先保存网页里的修改。隔离外部访问，在原机上做[停机备份](#停机备份)。备份命令会重启 server，完成后用 `docker compose stop server` 或 `sudo systemctl stop kiteline-server` 再停一次，保持原机离线。
+2. 新机也先隔离外部访问。两种部署都用原机的相同版本。Docker 带上 `compose.yaml` 和 `.env`（有的话），原生带上 `/etc/kiteline-server.env`。按新机调整监听地址后启动一次，不要设置新拥有者。安全传送备份，在新机上[恢复](#从备份恢复)，核对拥有者、设备和权限。
+3. 将域名或反向代理指向新机。开放访问后，地址不变的设备会自动重连。地址变了的设备从新入口重新绑定，设备编号会变。按新编号[重新签发 CLI 凭据](cli.md#接入)，用新地址登录，并更新 `.kiteline.json`、脚本和收藏链接。
+
 ## 升级 server
 
-先停止写入并[备份](#备份与恢复)，保留旧版安装包或镜像、部署文件和环境配置。先升级 server，再升级各设备的 agent。停止和重启 server 不影响设备上的终端和定时任务；server 恢复后，版本相同的 agent 自动重新连接。
+保存网页里的修改。**先升级 server，刷新网页，再逐台[升级 agent](devices.md#升级-agent)。** server 停机时远程访问中断，设备上的终端和定时任务继续运行。版本不匹配时无法在网页管理计划，如需暂停请提前处理。停止 agent 会结束相应设备上的全部 Kiteline 终端和正在运行的任务。
 
-Docker 部署在部署目录中执行下面的命令，升级到最新正式版。如果 `.env` 或 Shell 环境中设置了 `KITELINE_VERSION`，先删除这个覆盖或将其改为目标版本。`curl` 会替换 `compose.yaml`；如果修改过该文件，先下载到 `compose.yaml.new`（`curl -fsSL -o compose.yaml.new …`），合并自定义设置后替换原文件，再启动。
+Docker 部署在原部署目录中执行下列命令，升级到最新正式版。如果 `.env` 或 Shell 设置了 `KITELINE_VERSION`，先删除该设置或改成目标版本。**下载会替换 `compose.yaml`，命令先在当前目录另存一份原文件。** 如果改过这个文件，先用 `curl -fsSL -o compose.yaml.new` 加下方地址另行下载，合并自定义设置后再替换原文件。保留原 Compose 项目名和数据挂载，再执行下面两条 `docker compose` 命令。
 
 ```sh
-curl -fsSLO https://github.com/Azure99/kiteline/releases/latest/download/compose.yaml
-docker compose pull
+backup=$(mktemp ./compose.yaml.XXXXXX) &&
+cp compose.yaml "$backup" &&
+curl -fsSLO https://github.com/Azure99/kiteline/releases/latest/download/compose.yaml &&
+docker compose pull &&
 docker compose up -d
 ```
 
-原生：
+原生部署执行下列命令，把 `X.Y.Z` 换成新版本，ARM64 主机把 `amd64` 改为 `arm64`。改过监听地址时，相应调整健康检查地址。
 
 ```sh
 (
 set -e
-KITELINE_VERSION=X.Y.Z  # 替换为新版本
-KITELINE_ARCH=amd64     # ARM64 主机改为 arm64
+KITELINE_VERSION=X.Y.Z
+KITELINE_ARCH=amd64
 name="kiteline-server-$KITELINE_VERSION-linux-$KITELINE_ARCH"
 curl -fLO "https://github.com/Azure99/kiteline/releases/download/v$KITELINE_VERSION/$name.tar.gz"
 curl -fLO "https://github.com/Azure99/kiteline/releases/download/v$KITELINE_VERSION/$name.tar.gz.sha256"
@@ -457,14 +487,10 @@ fi
 )
 ```
 
-记下输出的暂存目录，旧程序保留在其中的 `previous/` 下。若新版本的 `deploy/systemd/kiteline-server.service` 有变化，同时更新 unit 并执行 `sudo systemctl daemon-reload`。确认 `healthz` 显示目标版本后再升级设备。
+原生升级会打印暂存目录，原程序保留在其中的 `previous/` 下。确认升级成功后可以删除这个暂存目录。
 
-server 升级后刷新浏览器。agent 版本与 server 不同的设备显示“版本不匹配”，在升级 agent 之前无法连接，设备上的终端和定时任务继续运行。然后按[升级 agent](devices.md#升级-agent) 升级各设备。
+用 [`healthz`](reference.md#健康检查) 确认目标版本，然后刷新网页。同版本 agent 会自动重连，显示“版本不匹配”的设备需要升级 agent 才能连接。逐台确认设备恢复在线。
 
-### 回退 server
+## 退回上一版
 
-前提是升级前已停机保存同一时点的程序、部署配置、server 和各设备数据。
-
-1. 隔离外部访问，停止 server 和已升级的 agent，另存当前数据。回退会丢失备份之后的更改，也可能恢复已撤销的登录、CLI 凭据和设备。
-2. Docker 部署恢复原 `compose.yaml`、`.env` 和镜像版本。原生部署把现有程序目录改名留存，将旧程序移回原位。若中途断电，改按[原生部署](#原生部署)从重新校验过的旧包解到空目录，再恢复原环境和 unit 配置。
-3. 新版启动过或无法确定时，在启动旧版前按[备份与恢复](#备份与恢复)恢复同一份旧版数据。核对 `healthz` 和访问权限，恢复各设备的[对应版本与备份](devices.md#中断恢复和回退)，再开放外部访问。
+只在升级前停机保存了整套程序、配置和数据时，才按[退回步骤](devices.md#退回上一版)操作。只换回 server 程序可能读不了现有数据。
