@@ -34,7 +34,7 @@ export type UploadSource =
   | { purpose: "attachment"; compose: ComposeUpload }
   | { purpose: "upload"; folder: string };
 
-export interface UploadBatch extends UploadRequest {
+export interface UploadBatch extends Omit<UploadRequest, "files"> {
   id: string;
   source: UploadSource;
   rows: UploadRow[];
@@ -57,17 +57,44 @@ export interface UploadSummary {
   pending: number;
   failed: number;
   unknown: number;
+  batch?: UploadBatch;
 }
 
-export function uploadSummary(batch: UploadBatch): UploadSummary {
-  return {
-    pending: batch.rows.filter(
-      (row: UploadRow): boolean =>
-        row.status === "sending" || (row.status === "pending" && batch.busy && !batch.cancelled),
-    ).length,
-    failed: batch.rows.filter((row) => row.status === "failed").length,
-    unknown: batch.rows.filter((row) => row.status === "unknown").length,
-  };
+export function uploadSummary(batches: UploadBatch[]): UploadSummary {
+  let pending: number = 0;
+  let failed: number = 0;
+  let unknown: number = 0;
+  let firstProblem: UploadBatch | undefined;
+
+  for (const batch of batches) {
+    for (const row of batch.rows) {
+      switch (row.status) {
+        case "sending":
+          pending++;
+          break;
+        case "pending":
+          if (batch.busy && !batch.cancelled) {
+            pending++;
+          }
+
+          break;
+        case "failed":
+          failed++;
+          firstProblem ??= batch;
+          break;
+        case "unknown":
+          unknown++;
+          firstProblem ??= batch;
+          break;
+      }
+    }
+  }
+
+  return { pending, failed, unknown, batch: firstProblem ?? batches[0] };
+}
+
+export function canUpload(row: UploadRow): boolean {
+  return row.status === "pending" || row.status === "failed" || row.status === "cancelled";
 }
 
 function rowsComplete(rows: UploadRow[]): boolean {
@@ -128,15 +155,15 @@ export class Uploads {
     }
   }
 
-  add(request: UploadRequest, source: UploadSource): string {
+  add({ files, ...target }: UploadRequest, source: UploadSource): string {
     const id = newId();
     const folder = source.purpose === "upload" ? source.folder : ".";
 
     const batch: UploadBatch = {
-      ...request,
+      ...target,
       id,
       source,
-      rows: request.files.map((file, rowId) => ({
+      rows: files.map((file, rowId) => ({
         id: rowId,
         file,
         path: childPath(folder, file.name),
@@ -186,7 +213,7 @@ export class Uploads {
     }
 
     const rows = batch.rows.map((row): UploadRow => {
-      if (row.status !== "failed" && row.status !== "cancelled") {
+      if (!canUpload(row)) {
         return row;
       }
 
@@ -296,7 +323,17 @@ export class Uploads {
         !batch.source.compose.isComposeVisible() &&
         this.state.activeId !== id;
 
-      this.update(id, { busy: false, prompt });
+      // A disconnect stops the batch. Count the files it never started even if
+      // the user later skips the interrupted file.
+      const stoppedRows: UploadRow[] = current.rows.map((row: UploadRow): UploadRow => {
+        if (row.status === "pending" && !current.cancelled) {
+          return { ...row, status: "failed" };
+        }
+
+        return row;
+      });
+
+      this.update(id, { busy: false, prompt, rows: stoppedRows });
     } finally {
       void finishReads();
     }
@@ -306,7 +343,7 @@ export class Uploads {
     deviceId: string;
     workspaceId: string;
     sessionId: string;
-  }): UploadSummary & { batch?: UploadBatch } {
+  }): UploadSummary {
     const batches = this.state.batches.filter(
       (batch) =>
         batch.source.purpose === "attachment" &&
@@ -316,23 +353,7 @@ export class Uploads {
         !batch.cancelled,
     );
 
-    let pending = 0;
-    let failed = 0;
-    let unknown = 0;
-    let firstFailed: UploadBatch | undefined;
-
-    for (const batch of batches) {
-      const counts = uploadSummary(batch);
-
-      pending += counts.pending;
-      failed += counts.failed;
-      unknown += counts.unknown;
-      if (!firstFailed && counts.failed + counts.unknown > 0) {
-        firstFailed = batch;
-      }
-    }
-
-    return { pending, failed, unknown, batch: firstFailed ?? batches[0] };
+    return uploadSummary(batches);
   }
 
   async cancel(id: string): Promise<void> {

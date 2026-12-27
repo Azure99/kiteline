@@ -21,8 +21,6 @@ import {
   WifiOff,
   Terminal,
   X,
-  Upload,
-  CircleAlert,
   PanelLeftClose,
   PanelLeftOpen,
   Files as FilesIcon,
@@ -82,10 +80,9 @@ import { GitActions } from "./git/actions";
 import { DraftStore, isDirty } from "./files/drafts";
 import { DraftView } from "./files/draft-view";
 import { OpenFiles } from "./files/open-files";
-import { Uploads, uploadSummary } from "./files/uploads";
+import { Uploads } from "./files/uploads";
 import { uploadTargetLabel } from "./files/format";
-import { UploadDialog } from "./files/upload-dialog";
-import { attachmentResultLabel } from "./files/attachment-status";
+import { UploadDialog, UploadMenu } from "./files/upload-dialog";
 import { ComposeProvider } from "./terminal/compose";
 import { preventFileNavigation } from "./files/input";
 import { TabDrafts } from "./workspace/tab-drafts";
@@ -443,6 +440,10 @@ function SignedInWorkbench({
   useEffect(() => () => uploads.dispose(), [uploads]);
   const uploadsBusy = uploadState.batches.some((batch) => batch.busy);
 
+  const uploadMenu: ReactNode = uploadState.batches.length > 0 && (
+    <UploadMenu batches={uploadState.batches} uploads={uploads} />
+  );
+
   useEffect(() => {
     if (!uploadsBusy) {
       return;
@@ -644,6 +645,8 @@ function SignedInWorkbench({
     directoryTarget?.status === "online" ? directoryTarget.environment : undefined;
 
   const navigationVisible = !terminalFocus.active && (mobile ? mobileNavigation : sidebarOpen);
+
+  const mobileNavigationOpen: boolean = mobile && navigationVisible;
 
   const orphan =
     route.tool === "files" && route.deviceId && route.workspaceId && (!device || !workspace)
@@ -874,8 +877,9 @@ function SignedInWorkbench({
             actions={gitActions}
             controlsHost={workspaceControls}
             toolsHost={workspaceTools}
-            navigationOpen={mobile && mobileNavigation}
+            navigationOpen={mobileNavigationOpen}
             uploadDialogOpen={uploadState.activeId !== undefined}
+            uploadMenu={uploadMenu}
             onOperation={(action, folder) =>
               setFileOperation({
                 deviceId: device.id,
@@ -960,6 +964,7 @@ function SignedInWorkbench({
               k
             </span>
             <strong className="min-w-0 flex-1 text-sm">Kiteline</strong>
+            {mobileNavigationOpen && uploadMenu}
             {mobile && (
               <IconButton
                 label={t(($) => $.shell.returnToContent)}
@@ -1007,24 +1012,6 @@ function SignedInWorkbench({
               <MenuTrigger render={<Button variant="ghost" className="w-full justify-start" />}>
                 <Settings />
                 <span className="flex-1 text-left">{t(($) => $.shell.settings)}</span>
-                {!!uploadState.batches.length && (
-                  <span
-                    aria-label={t(($) => $.shell.uploadStatus, {
-                      count: uploadState.batches.length,
-                    })}
-                    className={
-                      uploadState.batches.some((batch) => {
-                        const summary = uploadSummary(batch);
-
-                        return summary.failed + summary.unknown > 0;
-                      })
-                        ? "text-xs text-destructive"
-                        : "text-xs text-primary"
-                    }
-                  >
-                    {uploadState.batches.length}
-                  </span>
-                )}
               </MenuTrigger>
               <MenuContent>
                 {!(workspace && route.tool === "terminal") &&
@@ -1076,66 +1063,6 @@ function SignedInWorkbench({
                 <div className="my-1 border-t border-border" />
                 <AppearanceOptions />
                 <div className="my-1 border-t border-border" />
-                {uploadState.batches.map((item) => {
-                  const summary = uploadSummary(item);
-                  const failed = summary.failed + summary.unknown > 0;
-
-                  const destination =
-                    item.source.purpose === "attachment"
-                      ? t(($) => $.files.attachDestination, { target: item.label })
-                      : t(($) => $.files.uploadDestination, { target: item.label });
-
-                  let status: string;
-
-                  const attachmentLabel =
-                    item.source.purpose === "attachment"
-                      ? attachmentResultLabel(t, summary)
-                      : undefined;
-
-                  if (attachmentLabel) {
-                    status = attachmentLabel;
-                  } else if (item.busy) {
-                    status = t(($) => $.files.batchInProgress);
-                  } else if (summary.failed && summary.unknown) {
-                    status = t(($) => $.files.batchMixedResults, {
-                      failed: summary.failed,
-                      unknown: summary.unknown,
-                    });
-                  } else if (summary.unknown) {
-                    status = t(($) => $.files.resultUnconfirmed);
-                  } else if (summary.failed) {
-                    status = t(($) => $.files.attachFailed, { count: summary.failed });
-                  } else if (item.cancelled) {
-                    status = t(($) => $.common.cancelled);
-                  } else {
-                    status = t(($) => $.files.notUploaded);
-                  }
-
-                  return (
-                    <MenuItem key={item.id} onClick={() => uploads.show(item.id)}>
-                      {failed ? <CircleAlert className="text-destructive" /> : <Upload />}
-                      <span
-                        className="block min-w-0 max-w-[min(20rem,calc(100vw_-_5rem))] text-xs"
-                        title={item.label}
-                      >
-                        <span className="block truncate">{destination}</span>
-                        <span className="block truncate">
-                          {t(($) => $.files.batchFiles, {
-                            name: item.files[0]?.name ?? "",
-                            count: item.files.length,
-                          })}
-                        </span>
-                        <span
-                          className={
-                            failed ? "block text-destructive" : "block text-muted-foreground"
-                          }
-                        >
-                          {status}
-                        </span>
-                      </span>
-                    </MenuItem>
-                  );
-                })}
                 <MenuItem onClick={() => void onSignOut()}>
                   <LogOut />
                   {t(($) => $.shell.logout)}
@@ -1156,7 +1083,7 @@ function SignedInWorkbench({
           <header
             hidden={terminalFocus.active && mobile}
             data-terminal-focus={terminalFocus.active || undefined}
-            className="workbench-title hide-on-keyboard flex min-h-[var(--workbench-row-height)] shrink-0 items-center gap-2 border-b border-border bg-background px-1 max-desk:min-h-11"
+            className={`workbench-title hide-on-keyboard flex min-h-[var(--workbench-row-height)] shrink-0 items-center gap-2 border-b border-border bg-background px-1 max-desk:min-h-11 ${uploadMenu ? "max-desk:gap-0" : ""}`}
           >
             {!terminalFocus.active && navigationButton}
             {workspace && (
@@ -1184,12 +1111,16 @@ function SignedInWorkbench({
                 <TooltipContent>{t(($) => $.common.eventDisconnected)}</TooltipContent>
               </Tooltip>
             )}
+            {!workspace && !mobileNavigationOpen && uploadMenu}
             <TerminalRoster
               terminals={terminals}
               navigation={rosterNavigation}
               unknownDevices={devices.filter((entry) => !deviceSessions[entry.id]?.loaded)}
             />
-            <div ref={setWorkspaceControls} className="flex shrink-0 items-center gap-1" />
+            <div
+              ref={setWorkspaceControls}
+              className={`flex shrink-0 items-center gap-1 ${uploadMenu ? "max-desk:gap-0" : ""}`}
+            />
           </header>
           <div className="relative flex min-h-0 flex-1 flex-col">
             {route.valid && !route.tasks && device && (!route.workspaceId || workspace) && (

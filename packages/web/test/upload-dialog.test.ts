@@ -2,7 +2,7 @@ import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, test, vi } from "vitest";
 import { formatBytes } from "../src/files/format";
-import { UploadDialog } from "../src/files/upload-dialog";
+import { UploadDialog, UploadMenu } from "../src/files/upload-dialog";
 import { Uploads, type UploadBatch, type UploadRow } from "../src/files/uploads";
 import { setLanguagePreference, type Language } from "../src/i18n";
 import { ApiError } from "../src/lib/api";
@@ -23,7 +23,18 @@ afterEach(async (): Promise<void> => {
   await setLanguagePreference("auto");
 });
 
-type AttachmentResult = Pick<UploadRow, "file" | "status" | "error">;
+type UploadResult = Pick<UploadRow, "file" | "status" | "error">;
+
+function uploadRows(results: UploadResult[]): UploadRow[] {
+  return results.map(
+    (result: UploadResult, id: number): UploadRow => ({
+      ...result,
+      id,
+      path: result.file.name,
+      sent: result.status === "failed" || result.status === "pending" ? 0 : result.file.size,
+    }),
+  );
+}
 
 function renderAttachmentResults({
   prompt,
@@ -32,27 +43,19 @@ function renderAttachmentResults({
 }: {
   prompt: boolean;
   cancelled?: boolean;
-  results: AttachmentResult[];
+  results: UploadResult[];
 }): string {
   const batch: UploadBatch = {
     id: "attachment-batch",
     deviceId: "device",
     workspaceId: "workspace",
-    files: results.map((result: AttachmentResult): File => result.file),
     label: "Shell",
     source: {
       purpose: "attachment",
       compose: { sessionId: "terminal", isComposeVisible: () => true, onComplete() {} },
     },
-    rows: results.map(
-      (result: AttachmentResult, id: number): UploadRow => ({
-        ...result,
-        id,
-        path: result.file.name,
-        sent: result.status === "failed" || result.status === "pending" ? 0 : result.file.size,
-      }),
-    ),
-    busy: results.some((result: AttachmentResult): boolean => result.status === "sending"),
+    rows: uploadRows(results),
+    busy: results.some((result: UploadResult): boolean => result.status === "sending"),
     cancelled,
     prompt,
   };
@@ -312,3 +315,77 @@ test.each(feedback)(
     expect(markup).toContain("Channel cancelled");
   },
 );
+
+test("the upload menu counts both failures and missing receipts, but only retries failures", async (): Promise<void> => {
+  await setLanguagePreference("en");
+
+  const uploads: Uploads = new Uploads(() => {});
+
+  const blocked: ApiError = new ApiError("busy", "Git had reserved this location", "failed", {
+    waitingFor: "git.stage",
+  });
+
+  const batch: UploadBatch = {
+    id: "reports",
+    deviceId: "device",
+    workspaceId: "workspace",
+    label: "Reports",
+    source: { purpose: "upload", folder: "." },
+    busy: false,
+    cancelled: false,
+    prompt: false,
+    rows: uploadRows([
+      { file: new File(["report"], "report.txt"), status: "succeeded" },
+      { file: new File(["notes"], "notes.txt"), status: "failed", error: blocked },
+      { file: new File(["cover"], "cover.png"), status: "failed", error: blocked },
+      {
+        file: new File(["summary"], "summary.pdf"),
+        status: "unknown",
+        error: new ApiError("offline", "Lost connection", "unknown"),
+      },
+    ]),
+  };
+
+  function menuText(rows: UploadRow[]): string {
+    const menu: string = renderToStaticMarkup(
+      createElement(UploadMenu, { batches: [{ ...batch, rows }], uploads }),
+    );
+
+    return visibleUploadText(menu);
+  }
+
+  const markup: string = renderToStaticMarkup(
+    createElement(UploadDialog, { batch, uploads, open: true }),
+  );
+
+  expect(menuText(batch.rows)).toBe("3 issues");
+  expect(menuText(batch.rows.filter((row) => row.status !== "unknown"))).toBe("2 failed");
+  expect(menuText(batch.rows.filter((row) => row.status !== "failed"))).toBe("1 unknown");
+  expect(hasButton(markup, "Retry failed uploads")).toBe(true);
+  expect(visibleUploadText(markup)).toContain("Git had reserved this path for “Stage”.");
+  expect(visibleUploadText(markup)).toContain("Check the destination on the device.");
+});
+
+test("a missing attachment receipt keeps the Git cause but cannot be retried", async (): Promise<void> => {
+  await setLanguagePreference("en");
+
+  const markup: string = renderAttachmentResults({
+    prompt: false,
+    results: [
+      {
+        file: new File(["notes"], "notes.txt"),
+        status: "unknown",
+        error: new ApiError("busy", "Git had reserved this location", "unknown", {
+          waitingFor: "git.pull",
+        }),
+      },
+    ],
+  });
+
+  const text: string = visibleUploadText(markup);
+
+  expect(text).toContain("Git had reserved this path for “Pull”. Result unknown.");
+  expect(text).toContain("Check that folder first.");
+  expect(text).not.toContain("Try again once it finishes.");
+  expect(hasButton(markup, "Retry")).toBe(false);
+});

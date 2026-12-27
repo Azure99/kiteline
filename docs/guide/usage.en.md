@@ -131,7 +131,7 @@ Closing the editor keeps its draft so you can continue in the original terminal,
 
 Attachments are saved in the source workspace's [attachment directory](reference.en.md#workspace-attachments). They are not deleted automatically and may contain sensitive information; delete them yourself when needed. When a paste into the terminal or draft contains both text and files, only the text is pasted. Files without text are uploaded as attachments. A drop containing folders is rejected in full, including any regular files in the same drop. Use the file panel's [upload dialog](#upload-and-download) to set a normal file's destination. When a batch finishes, the absolute paths of its successful attachments are inserted together, separated by spaces. With the editor open, paths are inserted at the caret or at the end of its selection. With the editor closed or sending, paths are appended. Paths are inserted as plain text; quote them according to your shell's rules when using them in a shell command.
 
-Retrying a batch skips attachments with unconfirmed results. They may already be on disk, so check the attachment directory before adding them again.
+If an attachment has an unconfirmed result, check the attachment directory before following the [upload retry instructions](#upload-and-download).
 
 ### Open files from terminal output
 
@@ -288,7 +288,7 @@ Results match case-sensitive name text as complete words, without resolving whic
 
 Choose files from the toolbar or a folder's context menu, or drop them onto Files to upload. Before confirming, you can change the destination paths, which are relative to the workspace root. A drop containing any directory is rejected in full. To upload to another workspace, start a new upload from that workspace. When leaving or refreshing during an upload, choose to stay in the browser's confirmation to continue; after leaving, select the files again.
 
-A reported disconnection stops the remaining uploads, including attachments. Resume them manually after reconnecting. If an upload failed because the disk filled up, free some space and retry. Files with unconfirmed results are skipped. Check for copies on the device before adding them again.
+A reported disconnection stops the remaining uploads, including attachments. Files that never started count as failed. Retry failed uploads manually after reconnecting. If an upload failed because the disk filled up, free some space and retry. Retries skip successful files and files with unknown results. If a result is unknown, check the copy on the device before adding the file again.
 
 Downloads use the browser's download manager; directories cannot be downloaded. Batch downloads start one at a time: keep the page open until all have started, and allow multiple downloads in the browser. If blocked, enable them in the browser's site settings. Error notices include the device, workspace and path, so you can retry individual files from their menus. See [Limits](reference.en.md#limits) for size limits.
 

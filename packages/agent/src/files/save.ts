@@ -277,5 +277,5 @@ async function rejectIndexLock(lock: string): Promise<void> {
     throw error;
   }
 
-  throw new AppError("index_locked", `Git index lock exists: ${lock}`);
+  throw new AppError("index_locked", `Found a Git index lock at ${lock}`);
 }

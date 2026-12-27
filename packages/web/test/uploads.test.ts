@@ -1,7 +1,13 @@
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, assert, expect, test, vi } from "vitest";
 import { ApiError } from "../src/lib/api";
 import { uploadFile } from "../src/files/content";
-import { Uploads, type ComposeUpload, type UploadRequest } from "../src/files/uploads";
+import {
+  uploadSummary,
+  Uploads,
+  type ComposeUpload,
+  type UploadRequest,
+  type UploadRow,
+} from "../src/files/uploads";
 import type { UploadedFile } from "@kiteline/shared/protocol";
 import { TabDrafts } from "../src/workspace/tab-drafts";
 import { startComposeUpload } from "../src/terminal/compose-files";
@@ -144,21 +150,31 @@ test.each([
       .mockRejectedValueOnce(new ApiError("offline", "Device disconnected", outcome))
       .mockImplementation(async ({ file }) => ({ path: file.name, size: file.size }));
 
+    expect(uploadSummary(uploads.snapshot().batches).failed).toBe(0);
     await uploads.run(id);
     expect(uploadFile).toHaveBeenCalledOnce();
     expect(written).toEqual([]);
 
     expect(uploads.snapshot().batches[0]).toMatchObject({
       busy: false,
-      rows: [{ status: outcome }, { status: "pending" }],
+      rows: [{ status: outcome }, { status: "failed" }],
     });
 
-    expect(uploads.attachmentSummary(request).pending).toBe(0);
+    const unknown: number = outcome === "unknown" ? 1 : 0;
+
+    expect(uploadSummary(uploads.snapshot().batches)).toMatchObject({
+      pending: 0,
+      failed: request.files.length - unknown,
+      unknown,
+    });
+
     await uploads.run(id);
 
     const retried = outcome === "unknown" ? [pending] : [first, pending];
 
     expect(written).toEqual(retried);
+    expect(uploadSummary(uploads.snapshot().batches)).toMatchObject({ failed: 0, unknown });
+
     if (purpose === "attachment") {
       expect(request.onComplete).toHaveBeenLastCalledWith(
         retried.map((path) => ({ path, size: path.length })),
@@ -166,6 +182,46 @@ test.each([
     }
   },
 );
+
+test("skipping the failed transfer leaves the unstarted files available for retry", async (): Promise<void> => {
+  const uploaded: string[] = [];
+
+  const request: UploadRequest = composeRequest({
+    visible: false,
+    names: ["notes.txt", "cover.png", "summary.pdf", "charts.csv"],
+  });
+
+  const uploads: Uploads = new Uploads((_batch, result) => {
+    uploaded.push(result.path);
+  });
+
+  const id: string = uploads.add(request, { purpose: "upload", folder: "." });
+
+  vi.mocked(uploadFile).mockImplementation(async ({ file }) => {
+    if (file.name === "cover.png") {
+      throw new ApiError("offline", "Device disconnected", "failed");
+    }
+
+    return { path: file.name, size: file.size };
+  });
+
+  await uploads.run(id);
+
+  const { batch } = uploadSummary(uploads.snapshot().batches);
+
+  const interrupted: UploadRow | undefined = batch?.rows.find(
+    (row) => row.file.name === "cover.png",
+  );
+
+  assert.isDefined(interrupted);
+  uploads.updateRow(id, interrupted.id, { status: "skipped" });
+  expect(uploadSummary(uploads.snapshot().batches).failed).toBe(2);
+
+  await uploads.run(id);
+  expect(uploaded).toEqual(["notes.txt", "summary.pdf", "charts.csv"]);
+  expect(uploadFile).toHaveBeenCalledTimes(request.files.length);
+  expect(uploads.snapshot().batches).toEqual([]);
+});
 
 test("unknown results cannot be retried", async () => {
   vi.mocked(uploadFile).mockRejectedValue(new ApiError("io_error", "unknown", "unknown"));
@@ -423,6 +479,7 @@ test("a file-panel cancellation retains uploaded rows, marks the interrupted row
   await running;
   expect(uploads.snapshot().activeId).toBe(id);
   expect(uploads.snapshot().batches[0]).toMatchObject({ busy: false, cancelled: true });
+  expect(uploadSummary(uploads.snapshot().batches).failed).toBe(0);
 
   expect(uploads.snapshot().batches[0]?.rows.map((row) => [row.status, row.error])).toEqual([
     ["succeeded", undefined],

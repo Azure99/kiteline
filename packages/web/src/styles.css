@@ -792,7 +792,7 @@ body {
 :root[data-can-hover] {
   .reminder-bell,
   .workspace-tool-tabs,
-  .workspace-tool-tabs > button {
+  .workspace-tool-tabs [role="tab"] {
     height: var(--workbench-row-height);
   }
   .sidebar-item {

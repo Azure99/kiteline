@@ -101,6 +101,7 @@ export function Workspace({
   toolsHost,
   navigationOpen,
   uploadDialogOpen,
+  uploadMenu,
 }: {
   device: Device;
   workspace: WorkspaceInfo;
@@ -122,6 +123,7 @@ export function Workspace({
   toolsHost: HTMLDivElement | null;
   navigationOpen: boolean;
   uploadDialogOpen: boolean;
+  uploadMenu: ReactNode;
 }): ReactNode {
   const { t } = useTranslation();
   const route = useRoute();
@@ -547,8 +549,11 @@ export function Workspace({
     });
   }
 
+  const uploadInTools: boolean = mobile && rightToolsVisible;
+
   const controls = (
     <>
+      {!navigationOpen && !uploadInTools && uploadMenu}
       {(!workPagesVisible || !pages.activePage || pages.activePage.kind === "file") && (
         <ReviewDraft draft={composeDrafts.review(target)} />
       )}
@@ -770,31 +775,34 @@ export function Workspace({
             label={t(($) => $.shell.workspaceTools)}
             className="workbench-tools flex min-h-0 shrink-0 flex-col border-l border-border bg-muted"
           >
-            <div
-              className="workspace-tool-tabs flex h-11 shrink-0 items-center gap-1 border-b border-border px-2"
-              role="tablist"
-              aria-label={t(($) => $.shell.tools)}
-            >
-              {mobile && (
-                <IconButton
-                  label={t(($) => $.shell.returnToContent)}
-                  onClick={() => setMobileTools(false)}
-                >
-                  <ArrowLeft />
-                </IconButton>
-              )}
-              {(["files", "git"] as const).map((rightTool) => (
-                <button
-                  key={rightTool}
-                  role="tab"
-                  aria-selected={presentation.rightTool === rightTool}
-                  className={`flex h-11 items-center gap-2 rounded px-3 text-sm ${presentation.rightTool === rightTool ? "bg-primary-soft text-primary" : "hover:bg-background"}`}
-                  onClick={() => setPresentation((previous) => ({ ...previous, rightTool }))}
-                >
-                  {rightTool === "files" ? <FilesIcon size={15} /> : <GitBranch size={15} />}
-                  {t(($) => $.common[rightTool])}
-                </button>
-              ))}
+            <div className="workspace-tool-tabs flex h-11 shrink-0 items-center border-b border-border">
+              <div
+                className="flex flex-1 items-center gap-1 px-2"
+                role="tablist"
+                aria-label={t(($) => $.shell.tools)}
+              >
+                {mobile && (
+                  <IconButton
+                    label={t(($) => $.shell.returnToContent)}
+                    onClick={() => setMobileTools(false)}
+                  >
+                    <ArrowLeft />
+                  </IconButton>
+                )}
+                {(["files", "git"] as const).map((rightTool) => (
+                  <button
+                    key={rightTool}
+                    role="tab"
+                    aria-selected={presentation.rightTool === rightTool}
+                    className={`flex h-11 items-center gap-2 rounded px-3 text-sm ${presentation.rightTool === rightTool ? "bg-primary-soft text-primary" : "hover:bg-background"}`}
+                    onClick={() => setPresentation((previous) => ({ ...previous, rightTool }))}
+                  >
+                    {rightTool === "files" ? <FilesIcon size={15} /> : <GitBranch size={15} />}
+                    {t(($) => $.common[rightTool])}
+                  </button>
+                ))}
+              </div>
+              {uploadInTools && uploadMenu}
             </div>
             <div
               ref={setFileHeader}

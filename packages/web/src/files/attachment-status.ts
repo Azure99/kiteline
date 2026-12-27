@@ -1,12 +1,7 @@
-import {
-  attachmentDirectoryName,
-  errorCodes,
-  gitBlocker,
-  type ErrorCode,
-} from "@kiteline/shared/protocol";
+import { attachmentDirectoryName, type ErrorCode } from "@kiteline/shared/protocol";
 import type { TFunction } from "i18next";
 import { gitBlockedLabel } from "../i18n/git";
-import { ApiError } from "../lib/api";
+import { errorReason } from "../lib/api";
 import type { UploadRow, UploadSummary } from "./uploads";
 
 export function attachmentResultLabel(
@@ -23,7 +18,7 @@ export function attachmentResultLabel(
   } else if (summary.failed) {
     result = translate(($) => $.files.attachFailed, { count: summary.failed });
   } else if (summary.unknown) {
-    result = translate(($) => $.files.attachUnconfirmed, { count: summary.unknown });
+    result = translate(($) => $.files.unconfirmedCount, { count: summary.unknown });
   } else {
     return undefined;
   }
@@ -53,14 +48,16 @@ export function attachmentErrorMessage(
 ): string | undefined {
   const { status, error }: UploadRow = row;
 
-  const code: ErrorCode | undefined =
-    error instanceof ApiError
-      ? errorCodes.find((candidate: ErrorCode): boolean => candidate === error.code)
-      : undefined;
+  const { code, waitingFor } = errorReason(error);
 
   if (status === "unknown") {
-    const reason: string =
-      code === "offline" || code === "timeout" ? attachmentReason(translate, code) : "";
+    let reason: string = "";
+
+    if (waitingFor) {
+      reason = gitBlockedLabel(translate, waitingFor, "check");
+    } else if (code === "offline" || code === "timeout") {
+      reason = attachmentReason(translate, code);
+    }
 
     const retry: string = showRetry
       ? translate(($) => $.files.attachmentRetrySkips)
@@ -84,8 +81,6 @@ export function attachmentErrorMessage(
   if (!code || code === "io_error") {
     return translate(($) => $.files.attachmentNotAdded);
   }
-
-  const waitingFor = error instanceof ApiError ? gitBlocker(error) : undefined;
 
   return translate(($) => $.files.attachmentNotAddedWithReason, {
     reason: waitingFor ? gitBlockedLabel(translate, waitingFor) : attachmentReason(translate, code),

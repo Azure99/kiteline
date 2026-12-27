@@ -1,7 +1,7 @@
 import { readController, type ReadIO } from "../lib/read-controller";
 import { useRead } from "../lib/use-read";
 import { newId } from "../lib/id";
-import { ErrorDetails, ErrorNotice } from "../components/error-notice";
+import { ErrorNotice } from "../components/error-notice";
 import { useTranslation } from "react-i18next";
 import { useEffect, useRef, useState, type ReactNode, type ReactElement } from "react";
 import { ArrowUp, Copy, Folder, FolderInput, FolderOpen, Trash2 } from "lucide-react";
@@ -536,24 +536,19 @@ function FileResult({
   const { t } = useTranslation();
   const diagnostic = result.error ? apiError(result.error, result.outcome) : undefined;
 
-  if (result.outcome === "unknown") {
-    return (
-      <div className="text-xs text-destructive">
-        {t(($) => $.files.operationUnconfirmed)}
-        {diagnostic && <ErrorDetails error={diagnostic} />}
-      </div>
-    );
-  }
+  if (result.outcome === "unknown" || result.outcome === "partial") {
+    let hint: string | undefined;
 
-  if (result.outcome === "partial") {
+    if (result.outcome === "unknown") {
+      hint = t(($) => $.files.checkOperation);
+    } else if (diagnostic?.code !== "directory_not_empty") {
+      hint = kind === "delete" ? t(($) => $.files.checkRemaining) : t(($) => $.files.checkCopy);
+    }
+
     return (
       <div className="text-xs text-destructive">
-        {diagnostic ? <ErrorNotice error={diagnostic} /> : t(($) => $.files.partial)}
-        {diagnostic?.code !== "directory_not_empty" && (
-          <p>
-            {kind === "delete" ? t(($) => $.files.checkRemaining) : t(($) => $.files.checkCopy)}
-          </p>
-        )}
+        {diagnostic ? <ErrorNotice error={diagnostic} /> : t(($) => $.files[result.outcome])}
+        {hint && <p>{hint}</p>}
       </div>
     );
   }

@@ -205,7 +205,7 @@ export function useDraftDiskCheck({
               )}
               {!!dialog.error && (
                 <div role="alert" className="text-sm text-destructive">
-                  <ErrorNotice error={dialog.error} />
+                  <ErrorNotice error={dialog.error} context="save" />
                 </div>
               )}
             </div>
