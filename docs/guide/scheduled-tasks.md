@@ -129,6 +129,6 @@ kiteline-agent schedule output RUN_ID --stream stdout --offset 0 --json
 
 创建任务时可用 `--task-id`，手动运行时可用 `--run-id` 指定编号。任务和运行 ID 在各自记录的生命周期内不变。保留结果中的 ID，用于查询、停止和核查。
 
-部分失败或结果未确认时，先执行输出的核查命令，确认是否生效后再决定要不要重试。见[命令行结果、退出码与核查](reference.md#终端与工作区)。
+部分失败或结果未确认时，先执行输出的核查命令，确认是否生效后再决定要不要重试。见[命令行结果、退出码与核查](reference.md#命令行结果退出码与核查)。
 
 Windows 上的调用方式见 [kiteline-agent 命令](reference.md#kiteline-agent-命令)。

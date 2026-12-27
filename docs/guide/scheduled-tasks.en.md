@@ -129,6 +129,6 @@ kiteline-agent schedule output RUN_ID --stream stdout --offset 0 --json
 
 Use `--task-id` during creation or `--run-id` for a manual run to specify an ID. Task and run IDs stay unchanged throughout their records' lifetimes. Keep IDs from results for queries, stopping and review.
 
-For a partial or unconfirmed outcome, run the printed verification command to check whether the operation took effect before deciding whether to retry. See [Command results, exit codes and verification](reference.en.md#terminals-and-workspaces).
+For a partial or unconfirmed outcome, run the printed verification command to check whether the operation took effect before deciding whether to retry. See [Command results, exit codes and verification](reference.en.md#command-results-exit-codes-and-verification).
 
 See [kiteline-agent commands](reference.en.md#kiteline-agent-commands) for Windows invocation forms.

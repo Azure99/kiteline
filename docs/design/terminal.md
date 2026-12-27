@@ -229,7 +229,7 @@ send、resize、wait 在全部值解析成功后按 timeoutMs 建立一次绝对
 
 本机与远程 CLI 共用观察层。每次调用只有一个总期限，单次读取超时后只能在剩余时间内重试。设备在动作期限才生成超时画面，因此等待回执有单独的传输宽限，所有分段共用。等待新动静跨段时保留原始位置，否则跨过分段边界的安静期可能永远不会满足条件。多终端等待在 CLI 端为每个会话发起独立的 `sessions.wait`，首个结果或错误到达就取消其余请求，不推进其他会话的位置。使用方法见[用短命令操作终端](../guide/cli.md#用短命令操作终端)。
 
-创建确认后才开始观察，观察失败不会重发创建请求。退出等待的每一段都携带终屏选项，拿到结束回执直接交付。记录不可用时等本段结束后再观察，总期限末仍不可用才报告错误。文本匹配的首次读取也受调用方的总期限约束。实现见 [CLI 观察](../../packages/shared/src/node/cli/terminal-observe.ts)，默认时限见 `kiteline terminal wait --help`，核查方法见[参考](../guide/reference.md#终端与工作区)。
+创建确认后才开始观察，观察失败不会重发创建请求。退出等待的每一段都携带终屏选项，拿到结束回执直接交付。记录不可用时等本段结束后再观察，总期限末仍不可用才报告错误。文本匹配的首次读取也受调用方的总期限约束。实现见 [CLI 观察](../../packages/shared/src/node/cli/terminal-observe.ts)，默认时限见 `kiteline terminal wait --help`，核查方法见[参考](../guide/reference.md#命令行结果退出码与核查)。
 
 活会话观察结果超过 `controlMessageBytes` 时返回 `failed/limit_exceeded`，保留终端运行；不截屏、不自动调整尺寸。录制中断时，观察可能收到 `recording_unavailable`。自动恢复或显式 `sessions.recover` 重建录制连接都会更换 `epoch`，仅网页重新附着时不换。等待携带旧 `epoch` 时返回 `reset` 和当前画面，快照直接返回当前画面。
 

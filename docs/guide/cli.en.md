@@ -2,22 +2,7 @@
 
 [中文](cli.md)
 
-This guide is for owners operating workbench devices from a terminal on their own computer. `kiteline` connects to selected devices through the server, using credentials issued in the workbench. Use `kiteline-agent` to run and maintain the device agent, and `kiteline-server` for server administration.
-
-## Working with coding agents
-
-To point an agent to the built-in workflow, copy this into its instructions or a Skill. Kiteline leaves that configuration to you.
-
-Once you allow collaboration, the guide lets the coordinator answer in-task approval prompts with clear targets and effects, choose permissions within your limits and merge the task's own branches. State any limits up front. The coordinator should leave persistent grants in approval dialogs to you and report approvals it answered and any environment or permission changes, even temporary ones, with their actual scope and reasons. If a device goes offline, ask its owner to reconnect it. Use each credential only with the server that issued it. These are instructions for the agent. The CLI does not enforce them.
-
-Programs running as the same user can read saved credentials and may send them to a model before opening the guide. Grant access only to the devices needed. Use a separate account or isolated environment for untrusted programs.
-
-```text
-Kiteline terminals: to run, watch or coordinate other programs or coding agents on this
-or another device, run `kiteline-agent guide` on the device itself or `kiteline guide`
-remotely, and follow it. Check remote login with `kiteline auth status`. Do not print
-credentials, configuration or the full environment. If the command is missing or signed out, ask me.
-```
+Use `kiteline` with a [workbench credential](#connect) to operate devices through the server. You can [start in the current local directory](#start-in-the-current-local-directory), [attach to an existing terminal](#attach-to-an-existing-terminal) or [transfer files](#transfer-files). For scripts, see [Command results, exit codes and verification](reference.en.md#command-results-exit-codes-and-verification).
 
 ## Download
 
@@ -25,10 +10,12 @@ From [GitHub Releases](https://github.com/Azure99/kiteline/releases), download t
 
 ### Linux and macOS
 
+Replace `X.Y.Z` with the server version. Change `linux` to `macos` on macOS, and `amd64` to `arm64` on ARM64 or Apple Silicon.
+
 ```sh
-KITELINE_VERSION=X.Y.Z  # Replace with the server version
-KITELINE_PLATFORM=linux # Use macos for macOS
-KITELINE_ARCH=amd64     # Use arm64 for ARM64 and Apple Silicon
+KITELINE_VERSION=X.Y.Z
+KITELINE_PLATFORM=linux
+KITELINE_ARCH=amd64
 name="kiteline-cli-$KITELINE_VERSION-$KITELINE_PLATFORM-$KITELINE_ARCH"
 url="https://github.com/Azure99/kiteline/releases/download/v$KITELINE_VERSION"
 curl -fLO "$url/$name.tar.gz" &&
@@ -88,11 +75,13 @@ To upgrade the standalone CLI, verify and extract a new archive, switch to its l
 
 ### Issue a credential
 
-In the workbench, open **Settings → CLI setup → CLI credentials**. Enter a name, select one or more devices, and choose the number of days or **No expiry**. The token is shown only once; the server retains only its digest.
+If devices share a name, verify and rename them first so you can tell them apart. In the workbench, open **Settings → CLI setup → CLI credentials**. Name the credential, select one or more devices, and choose the number of days or **No expiry**. The token is shown only once; the server retains only its digest.
 
 The credential can operate the selected devices with the agent OS user's permissions; a workspace is not a sandbox. It cannot manage device registrations, binding codes or other credentials. The device agent's binding code is a different credential.
 
 ### Log in
+
+Interactive login displays the token you paste. Use a private terminal without screen sharing or recording.
 
 ```sh
 kiteline auth login --server https://desk.example
@@ -101,10 +90,10 @@ kiteline auth login --server https://desk.example --token-stdin < credential.txt
 kiteline auth status
 ```
 
-- The first command prompts to paste a token only on a TTY; without one it fails immediately. It verifies the credential before saving it.
-- Credentials are saved to `~/.kiteline/credentials.json`; `KITELINE_CLI_HOME` selects another directory. New Linux/macOS directories use 0700 and files use 0600; Windows inherits access from the user's directory. Keep credentials outside shared directories and repositories.
+- The first command requires a TTY. Login verifies the credential before saving it.
+- Credentials are saved to `~/.kiteline/credentials.json`. `KITELINE_CLI_HOME` selects another directory. New Linux/macOS directories use 0700 and files use 0600; Windows inherits access from the user's directory. Keep credentials outside shared directories and repositories.
 - You can also set both `KITELINE_URL` and `KITELINE_TOKEN`. They override saved credentials; setting only one fails instead of combining it with the file.
-- The CLI uses `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` (and their lowercase forms), and `NODE_EXTRA_CA_CERTS`. It does not follow redirects; supply the exact workbench address in `--server`.
+- The CLI uses `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` (and their lowercase forms), and `NODE_EXTRA_CA_CERTS`. It does not follow redirects; supply the exact workbench address without a path in `--server`.
 
 ### Log out and revoke
 
@@ -112,9 +101,24 @@ kiteline auth status
 - You can revoke any credential in the dialog used to issue it. Revocation closes that credential's connections but keeps shared terminals running and does not undo input already sent. Other credentials keep working.
 - [Resetting the owner password](server.en.md#reset-the-setup-token-or-password) invalidates all CLI credentials.
 
+## Working with coding agents
+
+To point an agent to the built-in workflow, copy this into its instructions or a Skill. Kiteline leaves that configuration to you.
+
+Once you allow collaboration, the guide lets the coordinator answer in-task approval prompts with clear targets and effects, choose permissions within your limits (including session-only “always allow”) and merge the task's own branches. State any limits up front. The coordinator should leave persistent grants in approval dialogs to you and report approvals it answered and any environment or permission changes, even temporary ones, with their actual scope and reasons. If a device goes offline, ask its owner to reconnect it. Use each credential only with the server that issued it. These are instructions for the agent. The CLI does not enforce them.
+
+Programs running as the same user can read saved credentials and may send them to a model before opening the guide. Grant access only to the devices needed. Use a separate account or isolated environment for untrusted programs.
+
+```text
+Kiteline terminals: to run, watch or coordinate other programs or coding agents on this
+or another device, run `kiteline-agent guide` on the device itself or `kiteline guide`
+remotely, and follow it. Check remote login with `kiteline auth status`. Do not print
+credentials, configuration or the full environment. If the command is missing or signed out, ask me.
+```
+
 ## Start in the current local directory
 
-Run this in an interactive terminal in the project directory as the same OS user as the online agent. [Log in](#log-in) to the same server with a credential that permits access to this device. The standalone CLI uses the matching agent release in the standard installation directory. For a manual extraction, [use the CLI in the agent package](#use-the-cli-in-an-agent-package). Match any custom `KITELINE_AGENT_HOME` or `KITELINE_AGENT_RUN_DIR` settings used by the agent. The `here` command ignores `.kiteline.json`.
+Run this in an interactive terminal in the project directory as the same OS user as the online agent. [Log in](#log-in) using the same scheme, host and port the local agent is bound to. The credential must allow access to this device. The standalone CLI uses the matching agent release in the standard installation directory. For a manual extraction, [use the CLI in the agent package](#use-the-cli-in-an-agent-package). Match any custom `KITELINE_AGENT_HOME` or `KITELINE_AGENT_RUN_DIR` settings used by the agent. The `here` command ignores `.kiteline.json`.
 
 ```sh
 kiteline here
@@ -123,8 +127,8 @@ kiteline here --name checkout -- claude --resume
 
 - With no arguments, enter a number to resume a live terminal or choose **New Shell** to start in the current directory. If multiple workspaces contain the directory, choose one first. If none does, confirm before registering the current directory as a workspace.
 - Passing a program and arguments after `--` starts a new terminal. Its name defaults to the program name. Use `--name` to change it. The program runs in the agent environment. Specify a path or use an executable on the agent's `PATH`. Shell aliases do not apply. On Windows, run `kiteline.ps1 here --name checkout '--' claude.exe --resume`. For a script, specify the interpreter, for example `pwsh.exe -File .\build.ps1`.
-- Press `Ctrl+B d` to leave the program running. Use the printed URL in the workbench or run `kiteline here` again in the same workspace. Resuming with `here` marks reminders from your selection as visited if they are still current. Opening the URL follows the [workbench rules for visits](usage.en.md#reminders-and-system-notifications).
-- If the launch subdirectory was removed or recreated, resume from another directory in the same workspace. If `here` detects that the workspace root moved or was replaced, it refuses to reconnect. Verify the original working tree and terminal before using the suggested `terminal attach` command to connect by ID.
+- Press `Ctrl+B d` to leave the program running. Use the printed workbench URL or run `kiteline here` again in the same workspace. Resuming with `here` marks [reminders](usage.en.md#reminders-and-system-notifications) from your selection as visited if still current.
+- If the launch directory disappeared, resume from another directory in the same workspace. If the workspace root changed, verify the original working tree and terminal before using the suggested `terminal attach` command.
 - Press Enter to cancel a selection. Cancelling or detaching normally returns 0. When the program exits, the CLI prints and returns its exit code. If that code is unknown, the CLI reports `unknown` and returns 3. Both stdin and stdout must be TTYs. This command does not accept `--json`.
 
 ## Attach to an existing terminal
@@ -153,7 +157,7 @@ kiteline terminal list --device DEVICE_ID --workspace WORKSPACE_ID
 
 `targets` lists full device and workspace IDs, names, online status and paths. Workspace paths for offline devices come from the last snapshot. `workspace list` lists one device's workspace metadata; `terminal list` requires an online device. Distinguish identical names by full IDs; the CLI does not guess by name.
 
-When taking over existing work, start with `terminal list --json` to see current reports and recent exits. See [fields and retention](reference.en.md#terminals-and-workspaces). If there was recent input or output, check the screen with `terminal snapshot`. Timestamps alone cannot tell you who was typing or whether a task is complete.
+Before taking over, use `terminal list` to check reports and recent exits. Questions from ended terminals no longer need answers. Timestamps alone cannot tell you who was typing or whether a task is complete. Use `terminal snapshot` to read the screen.
 
 Put `.kiteline.json` in the current directory to avoid repeating targets:
 
@@ -167,61 +171,25 @@ The CLI reads this file only in the current directory, without searching parents
 
 ## Operate terminals with short commands
 
+Each command exits after one operation. The terminal and shell state stay on the device. These examples use the [targets in the current directory](#select-targets). Set the device and workspace IDs first, then put the session ID returned by `create` in `session`.
+
+Read the screen before sending. Line breaks in text you send or paste can run commands even without `--enter`. Replace `SESSION_ID` with the target session ID and `EPOCH:INPUTSEQ` with the snapshot’s `input=` value. Leave unfinished input for its author. Omitting `--if-input` can append text to that line. The check detects intervening input, but the program can change its prompt on its own. After a conflict, look again before deciding what to send.
+
 ```sh
 kiteline terminal create --name work
-# Put the returned session ID in cwd .kiteline.json, then:
 kiteline terminal snapshot
-kiteline terminal send --session SESSION_ID --text 'pwd; git status --short' --enter
-kiteline terminal wait --after EPOCH:SEQ
+kiteline terminal send --session SESSION_ID --if-input EPOCH:INPUTSEQ --text 'pwd' --enter
 kiteline terminal snapshot --tail 40
 kiteline web url
 ```
 
-Each call is a separate short command; terminal and shell state remain on the device. Target rules are in the [reference](reference.en.md#terminals-and-workspaces).
+- A successful `send` means input was queued. Text and Enter may still arrive after a timeout. Check before sending again. `terminal resize` changes the size for everyone.
+- `kiteline web url` prints the workbench link for this terminal. If you see `recording_unavailable`, the program is usually still running. You can [attach to the terminal](#attach-to-an-existing-terminal). Recording recovers automatically. Run the remote command `kiteline terminal recover` to request an immediate check.
+- A live screen result over 1 MiB returns `limit_exceeded`. Reduce `--tail`, omit `--attrs` or shrink the terminal and try again.
 
-For a finite command, use `kiteline terminal create --command './ci-check.sh' --wait --json`. The CLI also exits 0 if the command fails or the wait times out with a screen. Check that `result.reason` is `ended` before reading `result.exitCode`. See the [reference](reference.en.md#terminals-and-workspaces) for management call exit codes. If observation fails after creation but before confirmed exit, keep the `partial` result's session ID and observe it instead of starting another command.
+**Running tests in a script?** See [Command results, exit codes and verification](reference.en.md#command-results-exit-codes-and-verification). `terminal create --wait` also exits 0 if the test fails or the wait times out with a screen. For full output, have the command write to a file. See `kiteline terminal wait --help` for wait modes and fields.
 
-- A successful `terminal send` queues the input. Use `snapshot` or `wait` to check the result. If a timeout returns `unknown`, even a single character and an appended Enter can still arrive later. The CLI does not resend input automatically. Check the screen and the actual result before sending anything again.
-- `terminal wait` waits for process exit by default. On timeout, execute the printed verification command unchanged until ended. For a long-lived program, use `--after` or `--any` to check for new activity.
-- `terminal resize` changes the shared terminal size for every client.
-- Remote `kiteline` has no Git or scheduled-task commands. Use Git and `kiteline-agent schedule` in a terminal on the device.
-- `kiteline web url` returns the same terminal's workbench link. `web url --path PATH` returns a file link without checking existence.
-
-Before sending to a shared terminal, inspect the screen and leave any unfinished draft for its author. Pass `--if-input EPOCH:INPUTSEQ` from the latest snapshot’s `input` field for that session. The entire request is rejected if a web, CLI or attached client has written since then, or if recording has restarted. On conflict, inspect the screen again. A single answer can advance the prompt. A brief pause between keystrokes is no invitation to take over. An unconditional send does not check for drafts.
-
-For conditional input (`--if-input`), style intervals (`--attrs`) and deadlines, see `kiteline terminal <command> --help`. The mechanisms are described in [Remote observation (Chinese)](../design/terminal.md#远程观察).
-
-For a long-lived program, wait for the next reason to check its screen. Build `EPOCH:SEQ` from `result.before` in the last `terminal send --json` reply or `result.position` from `terminal snapshot --json`.
-
-```sh
-kiteline terminal wait --session SESSION_ID --after EPOCH:SEQ --json
-kiteline terminal wait --any FIRST_ID=FIRST_EPOCH:SEQ,SECOND_ID=SECOND_EPOCH:SEQ --json
-```
-
-Use each session’s own position. Check `result.sessionId` and `result.reason`. For the next wait, advance only the session that returned to `result.snapshot.position`. Keep the other positions unchanged.
-
-- `report` or `notice` signals a new program report or ordinary notice. Look at `result.record` and `result.notice`. Both can appear in one output batch. Check the returned screen and current `programStatus` to see what the program needs now.
-- `quiet` means output followed by a quiet period since the supplied position. Neither silence nor a done report proves success.
-- `ended` means the session ended. Check `exitCode` and the [exit result](reference.en.md#terminals-and-workspaces). Remove this session from the next wait.
-- For `timeout`, you can repeat the printed verification command. For `reset`, inspect the screen before deciding whether to continue from the new position.
-
-### Local terminal commands
-
-Use the running local agent on the device without remote credentials. This example sends a command to a target at a POSIX shell prompt, then waits for the marker it prints:
-
-```sh
-kiteline-agent terminal snapshot --workspace WORKSPACE_ID --session SESSION_ID --json
-kiteline-agent terminal send --workspace WORKSPACE_ID --session SESSION_ID --text 'printf "%s%s\n" kiteline- ready' --enter
-kiteline-agent terminal wait --workspace WORKSPACE_ID --session SESSION_ID --contains 'kiteline-ready' --timeout-ms 30000 --json
-```
-
-All three commands select the same workspace and session. `kiteline-agent terminal --help` does not need a running agent. Target defaults, output and timeout limits are listed in [the reference](reference.en.md#terminals-and-workspaces). Use `terminal create --shortcut ID` with either entry to start a shortcut.
-
-### When recording is unavailable
-
-The default exit wait keeps waiting while recording is unavailable. See the [reference](reference.en.md#terminals-and-workspaces). When another observation command returns `recording_unavailable`, the terminal program is usually still running and attach remains available. The device automatically restores recording and retains device scrollback. To start recovery immediately, run the remote `kiteline terminal recover` command. Use `kiteline terminal snapshot` to check availability afterward. There is no local `recover` command.
-
-Live-session observations over 1 MiB return `limit_exceeded` while the terminal keeps running. Retry with less `--tail`, without `--attrs`, or with a smaller terminal size. For retained results of ended sessions, see the [reference](reference.en.md#terminals-and-workspaces).
+On the device, run `kiteline-agent terminal` as the agent’s OS user without logging in. Inside a Kiteline terminal, `snapshot` and `wait` default to that terminal via `KITELINE_WORKSPACE_ID` and `KITELINE_SESSION_ID`. Specify `--workspace` for `create` and `workspace remove`, and both `--workspace` and `--session` for `send` and `end`. Both CLIs run `terminal end` to [close the session](usage.en.md#create-use-and-resume-terminals) without confirmation. To use Git or [manage scheduled tasks](scheduled-tasks.en.md#command-line), run Git or `kiteline-agent schedule` in a terminal on the device.
 
 ## Transfer files
 
@@ -231,12 +199,8 @@ kiteline files upload 'notes/design copy.md' --file ./design.md
 kiteline web url --path 'notes/design copy.md'
 ```
 
-- Remote paths are relative to the selected workspace, use `/` separators, and cannot be absolute or contain `..` segments. Specify the local path with `--output` or `--file`.
+- File links do not check whether the file exists. Remote paths are relative to the selected workspace, use `/` separators, and cannot be absolute or contain `..` segments. Specify the local path with `--output` or `--file`.
 - Downloads do not overwrite existing local files. Failure may leave an empty or partial file; do not treat it as complete.
-- Upload creates a new file by default. An existing target returns a conflict, with a replacement version in the diagnostic. After deciding to replace it, run `kiteline files upload 'notes/design copy.md' --file ./design.md --replace-version VERSION`. This version is used to check the replacement target; it does not prove that no one changed the file since you downloaded it.
+- Create the parent directory before uploading. Upload creates a new file by default. An existing target returns a conflict, with a replacement version in the diagnostic. After deciding to replace it, run `kiteline files upload 'notes/design copy.md' --file ./design.md --replace-version VERSION`. This version is used to check the replacement target; it does not prove that no one changed the file since you downloaded it.
 - Upload replaces a symlink itself; download follows it.
 - An unknown upload result may have written the file. Download or check through the terminal first; the CLI does not resend automatically.
-
-## Output and exit codes
-
-See the [terminal and workspace reference](reference.en.md#terminals-and-workspaces) for management call exit codes, explicit targets, ended results, and verification command fields. File transfers end after 120 consecutive seconds without progress. Help and version checks do not require a server connection.
