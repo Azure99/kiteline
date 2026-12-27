@@ -35,6 +35,8 @@ import { rpc } from "../lib/api";
 import { ToolHeader, ToolSidebar } from "../components/tool-layout";
 import { Button } from "../components/ui/button";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../components/ui/menu";
+import { useCanHover } from "../lib/use-can-hover";
+import { useListSelection, SelectionBar } from "../components/list-selection";
 import { useMobile } from "../lib/use-mobile";
 import {
   currentRoute,
@@ -44,7 +46,7 @@ import {
   type WorkspaceQuery,
   type NavigationOptions,
 } from "../lib/navigation";
-import { FileExplorer, explorerPaths, type FileExplorerActions } from "./explorer";
+import { FileExplorer, explorerRows, type FileExplorerActions } from "./explorer";
 import { FileDetails } from "./file-details";
 import { FileNameDialog, type NameAction } from "./name-dialog";
 import { isWithin, movedPath, parentPath } from "./paths";
@@ -106,7 +108,8 @@ export function FileBrowser({
 }): ReactElement {
   const displayState = useDeviceDisplayStates();
   const deviceState = displayState(device);
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
+  const hover = useCanHover();
 
   const route = useRoute();
   const searching = route.query.search === true;
@@ -116,17 +119,21 @@ export function FileBrowser({
   const reveal = route.query.reveal;
   const rootTree = !mobile && !reveal;
   const [expanded, setExpanded] = useState(new Set(["."]));
+
   // A paged refresh can move selected entries outside the currently loaded window.
-  const [selected, setSelected] = useState(new Map<string, SelectedEntry>());
-  const [selecting, setSelecting] = useState(false);
+  const [{ selected, removed }, setSelection] = useState({
+    selected: new Map<string, SelectedEntry>(),
+    removed: 0,
+  });
+
+  const [touchMode, setTouchMode] = useState(false);
+  const selecting = !hover && (touchMode || selected.size > 1);
   const [action, setAction] = useState<NameAction>();
   const [details, setDetails] = useState<Entry>();
   const [directoryDrop, setDirectoryDrop] = useState(false);
   const [notice, setNotice] = useState<"renamed" | "created">();
   const fileInput = useRef<HTMLInputElement>(null);
   const uploadFolder = useRef(folder);
-  const searchRegion = useRef<HTMLElement>(null);
-  const moreMenu = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLElement>(null);
   const previousFolder = useRef(folder);
   const enabled = deviceState.operable;
@@ -137,7 +144,21 @@ export function FileBrowser({
   }
 
   const onListed = useCallback((listing: FileListing) => {
-    setSelected((current) => reconcileFileSelection(current, listing));
+    setSelection((state) => {
+      const next = reconcileFileSelection(state.selected, listing);
+
+      if (next === state.selected) {
+        return state;
+      }
+
+      const before = topLevelSelection([...state.selected.values()]);
+      const lost = before.filter((item) => !next.has(item.path));
+
+      return {
+        selected: next,
+        removed: state.removed + (before.length > 1 ? lost.length : 0),
+      };
+    });
   }, []);
 
   const onResolved = useCallback(
@@ -168,8 +189,8 @@ export function FileBrowser({
 
   const explorerPath = rootTree ? "." : folder;
 
-  const shownPaths = useMemo(
-    () => explorerPaths(explorerPath, pages, expanded, mobile),
+  const { directories: shownPaths, items } = useMemo(
+    () => explorerRows(explorerPath, pages, expanded, mobile),
     [explorerPath, pages, expanded, mobile],
   );
 
@@ -185,6 +206,10 @@ export function FileBrowser({
 
     if (previous === folder) {
       return;
+    }
+
+    if (mobile) {
+      clearSelection();
     }
 
     const returning = mobile && parentPath(previous) === folder;
@@ -277,10 +302,6 @@ export function FileBrowser({
   }
 
   function enter(path: string): void {
-    if (mobile) {
-      setSelected(new Map());
-    }
-
     updateQuery({
       folder: path,
     });
@@ -296,7 +317,7 @@ export function FileBrowser({
     setExpanded(next);
     const nextRoot = rootTree ? "." : path;
 
-    if (explorerPaths(nextRoot, pages, next, mobile).includes(path)) {
+    if (explorerRows(nextRoot, pages, next, mobile).directories.includes(path)) {
       void load(path, "refresh");
     }
   }
@@ -311,8 +332,15 @@ export function FileBrowser({
     onOpenFile({ kind: "file", path: entry.path!, focusContent });
   }
 
-  function download(path: string) {
-    downloadFile({ deviceId: device.id, workspaceId: workspace.id, path });
+  async function download(entries: SelectedEntry[]): Promise<void> {
+    // Blink drops excess downloads in its per-frame burst window.
+    for (const [index, entry] of entries.entries()) {
+      if (index) {
+        await new Promise((resolve) => setTimeout(resolve, downloadSpacingMs));
+      }
+
+      downloadFile({ deviceId: device.id, workspaceId: workspace.id, path: entry.path });
+    }
   }
 
   function moveViewPaths(moves: { from: string; to: string }[]): void {
@@ -374,7 +402,7 @@ export function FileBrowser({
       updateQuery({ folder }, { replace: true });
     }
 
-    setSelected(new Map());
+    clearSelection();
   });
 
   useEffect(() => {
@@ -383,42 +411,48 @@ export function FileBrowser({
     return () => window.removeEventListener("kiteline:files-operated", operated);
   }, []);
 
-  const selectedEntries = [...selected.values()];
+  const selectedEntries = topLevelSelection([...selected.values()]);
+  const showSelection = selecting || selectedEntries.length > 1 || removed > 0;
 
-  const selectedFilesAndLinks = selectedEntries.filter(
+  const canDownload = selectedEntries.every(
     (entry) => entry.kind === "file" || entry.kind === "symlink",
   );
 
-  function operateOnSelection(kind: FileAction["kind"]): void {
-    onOperation({ kind, entries: topLevelSelection(selectedEntries) }, folder);
+  const savingWithin = (path: string) => store.savingWithin(device.id, workspace.id, path);
+  const saving = selectedEntries.some((item) => savingWithin(item.path));
+
+  function clearSelection(): void {
+    setSelection({ selected: new Map(), removed: 0 });
+    setTouchMode(false);
   }
 
-  const savingWithin = (path: string) => store.savingWithin(device.id, workspace.id, path);
+  function select(entries: SelectedEntry[]): void {
+    setSelection({ selected: new Map(entries.map((item) => [item.path, item])), removed: 0 });
+  }
+
+  const selection = useListSelection({
+    items,
+    selected: [...selected.values()],
+    actionTargets: selectedEntries,
+    selecting,
+    onSelect: select,
+    onCancel: clearSelection,
+  });
 
   const explorerActions: FileExplorerActions = {
     savingWithin,
     openFolder: enter,
     openFile: open,
-    select(entry) {
-      const path = entry.path!;
-
-      setSelected((old) => {
-        const next = new Map(old);
-
-        if (next.has(path)) {
-          next.delete(path);
-        } else {
-          next.set(path, entry);
-        }
-
-        return next;
-      });
+    selection,
+    startSelection(entry) {
+      select([entry]);
+      setTouchMode(true);
     },
     rename: (entry) => setAction({ kind: "rename", entry }),
     upload: chooseUpload,
     newDirectory: (parent) => setAction({ kind: "directory", parent }),
-    operate: (kind, entry) => onOperation({ kind, entries: [entry] }, folder),
-    download: (entry) => download(entry.path!),
+    operate: (kind, entries) => onOperation({ kind, entries }, folder),
+    download,
     loadMore: (path) => void load(path, "append"),
     details: setDetails,
   };
@@ -461,7 +495,6 @@ export function FileBrowser({
       <ToolSidebar visible={searching}>
         <FileSearch
           memory={memory}
-          ref={searchRegion}
           actionRef={searchActionRef}
           navigationHost={navigationHost}
           store={store}
@@ -507,9 +540,9 @@ export function FileBrowser({
       <ToolHeader>
         <div
           className={
-            searching
+            searching || showSelection
               ? "hidden"
-              : "flex min-h-10 shrink-0 items-center gap-1 border-b border-border px-2"
+              : "list-toolbar hide-on-keyboard flex items-center gap-1 border-b border-border px-1"
           }
         >
           <IconButton
@@ -525,18 +558,16 @@ export function FileBrowser({
           >
             {folderLabel(folder)}
           </span>
-          {!mobile && (
-            <IconButton
-              label={t(($) => $.files.searchFiles)}
-              disabled={!enabled}
-              onClick={() => {
-                searchActionRef.current?.showSearch();
-                updateQuery({ search: true });
-              }}
-            >
-              <Search />
-            </IconButton>
-          )}
+          <IconButton
+            label={t(($) => $.files.searchFiles)}
+            disabled={!enabled}
+            onClick={() => {
+              searchActionRef.current?.showSearch();
+              updateQuery({ search: true });
+            }}
+          >
+            <Search />
+          </IconButton>
           <IconButton
             label={t(($) => $.files.newFile)}
             disabled={!enabled}
@@ -580,45 +611,7 @@ export function FileBrowser({
             >
               <MoreHorizontal />
             </MenuTrigger>
-            <MenuContent
-              ref={moreMenu}
-              finalFocus={
-                searching
-                  ? () => {
-                      // Base UI refocuses a function target even after focus left the menu,
-                      // so return false then to keep the user's new focus.
-                      const region = searchRegion.current;
-
-                      if (!region) {
-                        return false;
-                      }
-
-                      const activeElement = region.ownerDocument.activeElement;
-
-                      if (
-                        activeElement !== region.ownerDocument.body &&
-                        !moreMenu.current?.contains(activeElement)
-                      ) {
-                        return false;
-                      }
-
-                      return region;
-                    }
-                  : undefined
-              }
-            >
-              {mobile && (
-                <MenuItem
-                  disabled={!enabled}
-                  onClick={() => {
-                    searchActionRef.current?.showSearch();
-                    updateQuery({ search: true });
-                  }}
-                >
-                  <Search />
-                  {t(($) => $.files.searchFiles)}
-                </MenuItem>
-              )}
+            <MenuContent>
               <MenuItem disabled={!enabled} onClick={() => chooseUpload(folder)}>
                 <Upload />
                 {t(($) => $.files.uploadFiles)}
@@ -630,15 +623,17 @@ export function FileBrowser({
                 <FolderPlus />
                 {t(($) => $.files.newDirectory)}
               </MenuItem>
-              <MenuItem
-                onClick={() => {
-                  setSelecting((value) => !value);
-                  setSelected(new Map());
-                }}
-              >
-                <ListChecks />
-                {selecting ? t(($) => $.files.finishSelection) : t(($) => $.files.selectFiles)}
-              </MenuItem>
+              {!hover && (
+                <MenuItem
+                  onClick={() => {
+                    select([]);
+                    setTouchMode(true);
+                  }}
+                >
+                  <ListChecks />
+                  {t(($) => $.common.multiSelect)}
+                </MenuItem>
+              )}
               <MenuItem disabled={!enabled} onClick={source.refresh}>
                 <RefreshCw />
                 {t(($) => $.common.refresh)}
@@ -651,50 +646,46 @@ export function FileBrowser({
             {t(($) => $.files.directoryFile, { path: reveal })}
           </p>
         )}
-        {!searching && !!selected.size && (
-          <div className="flex min-h-10 shrink-0 items-center gap-2 border-b border-border px-3">
-            <span className="mr-auto text-xs">
-              {selected.size.toLocaleString(i18n.resolvedLanguage)}
-            </span>
-            <IconButton
-              label={t(($) => $.files.downloadSelected)}
-              disabled={!enabled || !selectedFilesAndLinks.length}
-              onClick={async () => {
-                // Blink drops excess downloads in its per-frame burst window. Await each gap
-                // so delayed timers cannot release the whole batch together.
-                for (const [index, entry] of selectedFilesAndLinks.entries()) {
-                  if (index) {
-                    await new Promise((resolve) => setTimeout(resolve, downloadSpacingMs));
+        {!searching && showSelection && (
+          <SelectionBar count={selectedEntries.length} removed={removed} onCancel={clearSelection}>
+            {selectedEntries.length > 0 && (
+              <>
+                <IconButton
+                  label={
+                    canDownload
+                      ? t(($) => $.files.downloadSelected)
+                      : t(($) => $.common.downloadUnsupported)
                   }
-
-                  download(entry.path!);
-                }
-              }}
-            >
-              <Download />
-            </IconButton>
-            <IconButton
-              label={t(($) => $.files.copySelected)}
-              disabled={!enabled}
-              onClick={() => operateOnSelection("copy")}
-            >
-              <Copy />
-            </IconButton>
-            <IconButton
-              label={t(($) => $.files.moveSelected)}
-              disabled={!enabled || [...selected.keys()].some(savingWithin)}
-              onClick={() => operateOnSelection("move")}
-            >
-              <FolderInput />
-            </IconButton>
-            <IconButton
-              label={t(($) => $.common.delete)}
-              disabled={!enabled || [...selected.keys()].some(savingWithin)}
-              onClick={() => operateOnSelection("delete")}
-            >
-              <Trash2 />
-            </IconButton>
-          </div>
+                  disabled={!enabled || !canDownload}
+                  focusableWhenDisabled
+                  onClick={() => void download(selectedEntries)}
+                >
+                  <Download />
+                </IconButton>
+                <IconButton
+                  label={t(($) => $.files.copySelected)}
+                  disabled={!enabled || selectedEntries.some((entry) => entry.kind === "other")}
+                  onClick={() => explorerActions.operate("copy", selectedEntries)}
+                >
+                  <Copy />
+                </IconButton>
+                <IconButton
+                  label={t(($) => $.files.moveSelected)}
+                  disabled={!enabled || saving}
+                  onClick={() => explorerActions.operate("move", selectedEntries)}
+                >
+                  <FolderInput />
+                </IconButton>
+                <IconButton
+                  label={t(($) => $.common.delete)}
+                  disabled={!enabled || saving}
+                  onClick={() => explorerActions.operate("delete", selectedEntries)}
+                >
+                  <Trash2 />
+                </IconButton>
+              </>
+            )}
+          </SelectionBar>
         )}
         {!searching && notice && (
           <p
@@ -741,6 +732,7 @@ export function FileBrowser({
           )}
           <aside
             ref={list}
+            data-select-list
             key={mobile ? folder : undefined}
             className="scroll-area min-h-0 w-full flex-1 overflow-auto bg-muted"
             aria-label={t(($) => $.files.list)}
@@ -755,7 +747,8 @@ export function FileBrowser({
                 rootPath={workspace.path}
                 gitMarkers={gitMarkers}
                 active={directoryActive}
-                {...{ pages, expanded, selected, mobile, selecting }}
+                selectedCount={selectedEntries.length}
+                {...{ pages, expanded, selected, mobile, selecting, hover }}
                 currentFile={currentFile ?? reveal ?? undefined}
                 disabled={!enabled}
                 actions={explorerActions}
@@ -786,7 +779,7 @@ export function FileBrowser({
               moveViewPaths([{ from: result.from, to: result.to }]);
             }
 
-            setSelected(new Map());
+            clearSelection();
           }}
         />
       )}

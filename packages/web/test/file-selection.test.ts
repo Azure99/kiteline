@@ -67,7 +67,7 @@ test("pagination retains selected source objects outside the refreshed loaded wi
   }
 });
 
-test("a partial refresh drops a changed file and retains selections outside the loaded page", () => {
+test("a partial refresh retains the chosen file versions, even after an edit", () => {
   const before = entry("notes/alpha.txt");
   const after = { ...before, version: "replaced" };
   const beta = entry("notes/beta.txt");
@@ -76,7 +76,10 @@ test("a partial refresh drops a changed file and retains selections outside the 
   listing.entries.truncated = true;
   listing.entries.nextCursor = "next-page";
 
-  expect([...reconcileFileSelection(select(before, beta), listing).values()]).toEqual([beta]);
+  expect([...reconcileFileSelection(select(before, beta), listing).values()]).toEqual([
+    before,
+    beta,
+  ]);
 });
 
 test("a directory refresh preserves its selected parent and sources in other directories", () => {

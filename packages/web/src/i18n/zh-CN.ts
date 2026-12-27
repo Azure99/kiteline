@@ -152,6 +152,11 @@ export const zhCN = {
     reloadDrafts: "刷新会丢失未保存的内容。",
   },
   common: {
+    selectedCount: "已选 {{count, number}} 项",
+    selectionCleared: "已取消 {{count, number}} 项",
+    clearSelection: "取消选择",
+    multiSelect: "多选",
+    downloadUnsupported: "所选项中包含目录或特殊文件，无法下载",
     appearance: "外观",
     systemAppearance: "跟随系统",
     lightAppearance: "浅色",

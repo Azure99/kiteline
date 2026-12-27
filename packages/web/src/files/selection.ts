@@ -34,7 +34,10 @@ export function reconcileFileSelection(
     const current = children.get(path);
 
     if (current) {
-      if (current.version !== entry.version) {
+      // Keep the chosen source version. A later write still has to match it.
+      const sameFile = current.kind === "file" && entry.kind === "file";
+
+      if (!hasSourceVersion(current) || (!sameFile && current.version !== entry.version)) {
         if (next === selected) {
           next = new Map(selected);
         }

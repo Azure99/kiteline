@@ -9,7 +9,7 @@
 
 升级 `@base-ui/react` 时复查应用依赖的以下行为：
 
-- `finalFocus` 的行为取决于传入值的类型：传布尔值时，若关闭时焦点已移到弹层外就不回焦；传函数（即使返回 `true`）或 ref 时不做这项检查，照常回焦；函数返回 `false` 或不返回值时不回焦。`file-browser.tsx` 和 `edge-panel.tsx` 因此传函数，自行判断焦点位置。
+- `finalFocus` 的行为取决于传入值的类型：传布尔值时，若关闭时焦点已移到弹层外就不回焦；传函数（即使返回 `true`）或 ref 时不做这项检查，照常回焦；函数返回 `false` 或不返回值时不回焦。`upload-dialog.tsx` 和 `edge-panel.tsx` 因此传函数，自行判断焦点位置。
 - `finalFocus` 函数在弹层卸载的清理阶段求值，此时弹层仍在 DOM 中，上面两处用 `contains` 判断焦点是否还在弹层内；`terminal-view.tsx` 也依赖这个时机：先挂载撰写框再卸载菜单。
 - 若父组件在关闭完成前直接卸载菜单，收不到 `onOpenChangeComplete(false)`（见 `terminal-area.tsx` 的中央会话选择器）。
 - Base UI 1.8.0 的非模态 portal 仅在 `focusin.relatedTarget` 非空时恢复侧栏按钮的 Tab 顺序；对话框关闭时该值为 `null`，导致焦点回到侧栏后 Tab 仍跳过其按钮。

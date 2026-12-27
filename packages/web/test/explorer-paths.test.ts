@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vitest";
 import type { Entry } from "@kiteline/shared/protocol";
-import { FileExplorer, explorerPaths, type FileExplorerActions } from "../src/files/explorer";
+import { FileExplorer, explorerRows, type FileExplorerActions } from "../src/files/explorer";
 import type { DirectoryPage } from "../src/files/directory-pages";
 
 const directory = (path: string): Entry => ({
@@ -31,7 +31,19 @@ const actions: FileExplorerActions = {
   savingWithin: () => false,
   openFolder() {},
   openFile() {},
-  select() {},
+  selection: {
+    row(entry) {
+      return {
+        "data-select-path": entry.path,
+        "aria-pressed": false,
+        onClick() {},
+        onKeyDown() {},
+      };
+    },
+    targets: (entry) => [entry],
+    toggle() {},
+  },
+  startSelection() {},
   rename() {},
   upload() {},
   newDirectory() {},
@@ -63,6 +75,8 @@ function render(
       mobile,
       actions,
       selected: new Map(),
+      hover: !mobile,
+      selectedCount: 0,
       selecting: false,
       disabled: false,
     }),
@@ -72,23 +86,34 @@ function render(
 test("collapsing a parent stops reading its remembered descendants until they are rendered again", () => {
   const expanded = new Set([".", "A", "A/B"]);
 
-  expect(explorerPaths(".", pages, expanded, desktopOptions.mobile)).toEqual([".", "A", "A/B"]);
+  expect(explorerRows(".", pages, expanded, desktopOptions.mobile).directories).toEqual([
+    ".",
+    "A",
+    "A/B",
+  ]);
+
   expect(render(expanded)).toContain('data-entry-path="A/B/file.txt"');
   expanded.delete("A");
-  expect(explorerPaths(".", pages, expanded, desktopOptions.mobile)).toEqual(["."]);
+  expect(explorerRows(".", pages, expanded, desktopOptions.mobile).directories).toEqual(["."]);
   expect(render(expanded)).not.toContain('data-entry-path="A/B"');
   expect(expanded.has("A/B")).toBe(true);
   expanded.add("A");
-  expect(explorerPaths(".", pages, expanded, desktopOptions.mobile)).toEqual([".", "A", "A/B"]);
+
+  expect(explorerRows(".", pages, expanded, desktopOptions.mobile).directories).toEqual([
+    ".",
+    "A",
+    "A/B",
+  ]);
+
   expect(render(expanded)).toContain('data-entry-path="A/B/file.txt"');
 });
 
 test("mobile and reveal roots always include their displayed directory", () => {
   const expanded = new Set([".", "A", "A/B"]);
 
-  expect(explorerPaths(".", {}, expanded, mobileOptions.mobile)).toEqual(["."]);
-  expect(explorerPaths(".", {}, expanded, desktopOptions.mobile)).toEqual(["."]);
-  expect(explorerPaths("A/B", pages, expanded, mobileOptions.mobile)).toEqual(["A/B"]);
+  expect(explorerRows(".", {}, expanded, mobileOptions.mobile).directories).toEqual(["."]);
+  expect(explorerRows(".", {}, expanded, desktopOptions.mobile).directories).toEqual(["."]);
+  expect(explorerRows("A/B", pages, expanded, mobileOptions.mobile).directories).toEqual(["A/B"]);
 
   expect(render(expanded, { mobile: true, path: "A/B" })).toContain(
     'data-entry-path="A/B/file.txt"',
@@ -98,7 +123,7 @@ test("mobile and reveal roots always include their displayed directory", () => {
 test("an expanded directory outside the current loaded window is not rendered or enabled", () => {
   const expanded = new Set([".", "missing"]);
 
-  expect(explorerPaths(".", pages, expanded, desktopOptions.mobile)).toEqual(["."]);
+  expect(explorerRows(".", pages, expanded, desktopOptions.mobile).directories).toEqual(["."]);
   expect(render(expanded)).not.toContain('data-entry-path="missing"');
 });
 

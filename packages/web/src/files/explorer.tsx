@@ -1,8 +1,10 @@
 import { memo, useEffect, useMemo, useState, type ReactElement, type ReactNode } from "react";
 import type { TFunction } from "i18next";
+import type { ListSelection } from "../components/list-selection";
 import { useTranslation } from "react-i18next";
 import { FileIcon } from "../components/file-icon";
 import {
+  ListChecks,
   ChevronDown,
   ChevronRight,
   File,
@@ -33,39 +35,46 @@ export interface FileExplorerActions {
   savingWithin(path: string): boolean;
   openFolder(path: string): void;
   openFile(entry: Entry, focusContent?: boolean): void;
-  select(entry: SelectedEntry): void;
+  selection: ListSelection<SelectedEntry>;
+  startSelection(entry: SelectedEntry): void;
   rename(entry: SelectedEntry): void;
   upload(path: string): void;
   newDirectory(path: string): void;
-  operate(kind: "copy" | "move" | "delete", entry: SelectedEntry): void;
-  download(entry: Entry): void;
+  operate(kind: "copy" | "move" | "delete", entries: SelectedEntry[]): void;
+  download(entries: SelectedEntry[]): void;
   loadMore(path: string): void;
   details(entry: Entry): void;
 }
 
-export function explorerPaths(
+export function explorerRows(
   path: string,
   pages: Record<string, DirectoryPage>,
   expanded: ReadonlySet<string>,
   mobile: boolean,
-): string[] {
-  const paths = [path];
+): { directories: string[]; items: SelectedEntry[] } {
+  const directories: string[] = [];
+  const items: SelectedEntry[] = [];
 
-  if (mobile) {
-    return paths;
-  }
+  function visit(directory: string): void {
+    directories.push(directory);
+    for (const entry of pages[directory]?.listing?.entries.items ?? []) {
+      if (hasSourceVersion(entry)) {
+        items.push(entry);
+      }
 
-  for (const entry of pages[path]?.listing?.entries.items ?? []) {
-    if (
-      entry.path &&
-      (entry.kind === "directory" || entry.kind === "symlink") &&
-      expanded.has(entry.path)
-    ) {
-      paths.push(...explorerPaths(entry.path, pages, expanded, mobile));
+      if (mobile || !entry.path || !expanded.has(entry.path)) {
+        continue;
+      }
+
+      if (entry.kind === "directory" || entry.kind === "symlink") {
+        visit(entry.path);
+      }
     }
   }
 
-  return paths;
+  visit(path);
+
+  return { directories, items };
 }
 
 export function FileExplorer({
@@ -75,9 +84,11 @@ export function FileExplorer({
   pages,
   expanded,
   selected,
+  selectedCount,
   currentFile,
   mobile,
   selecting,
+  hover,
   disabled,
   actions,
   rootPath,
@@ -89,17 +100,19 @@ export function FileExplorer({
   depth?: number;
   pages: Record<string, DirectoryPage>;
   expanded: Set<string>;
-  selected: ReadonlyMap<string, Entry>;
+  selected: ReadonlyMap<string, SelectedEntry>;
+  selectedCount: number;
   currentFile?: string;
   mobile: boolean;
   selecting: boolean;
+  hover: boolean;
   disabled: boolean;
   actions: FileExplorerActions;
   rootPath?: string;
   gitMarkers?: FileGitMarkers;
   throughSymlink?: boolean;
 }): ReactElement {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
 
   const [menuHandle] = useState(() => createMenuHandle<string>());
   const page = pages[path];
@@ -118,60 +131,70 @@ export function FileExplorer({
     );
 
   const busy = page?.busy ?? active;
-  const rowStyle = useMemo(() => ({ paddingLeft: 8 + depth * 14 }), [depth]);
+  const indent = 14;
+  const rowStyle = useMemo(() => ({ paddingLeft: 4 + depth * indent }), [depth]);
 
   function menuItems(entry: SelectedEntry): ReactElement {
+    const targets = actions.selection.targets(entry);
+    const single = targets.length === 1 ? targets[0] : undefined;
+    const saving = targets.some((item) => actions.savingWithin(item.path));
+    const canDownload = targets.every((item) => item.kind === "file" || item.kind === "symlink");
+
     return (
       <>
-        <p className="max-w-72 break-all px-2 py-1 text-xs text-muted-foreground">{entry.path}</p>
-        {entry.kind === "directory" && (
+        <p className="max-w-72 break-all px-2 py-1 text-xs text-muted-foreground">
+          {single?.path ?? t(($) => $.common.selectedCount, { count: targets.length })}
+        </p>
+        {!hover && !selecting && (
+          <MenuItem onClick={() => actions.startSelection(entry)}>
+            <ListChecks />
+            {t(($) => $.common.multiSelect)}
+          </MenuItem>
+        )}
+        {single?.kind === "directory" && (
           <>
-            <MenuItem onClick={() => actions.upload(entry.path)}>
+            <MenuItem onClick={() => actions.upload(single.path)}>
               <Upload />
               {t(($) => $.files.uploadFiles)}
             </MenuItem>
-            <MenuItem onClick={() => actions.newDirectory(entry.path)}>
+            <MenuItem onClick={() => actions.newDirectory(single.path)}>
               <FolderPlus />
               {t(($) => $.files.newDirectory)}
             </MenuItem>
           </>
         )}
-        <MenuItem onClick={() => actions.details(entry)}>
-          <Info />
-          {t(($) => $.files.details)}
-        </MenuItem>
-        {(entry.kind === "file" || entry.kind === "symlink") && (
-          <MenuItem onClick={() => actions.download(entry)}>
-            <Download />
-            {t(($) => $.common.download)}
+        {single && (
+          <MenuItem onClick={() => actions.details(single)}>
+            <Info />
+            {t(($) => $.files.details)}
           </MenuItem>
         )}
-        {entry.kind !== "other" && (
-          <MenuItem onClick={() => actions.operate("copy", entry)}>
+        <MenuItem disabled={!canDownload} onClick={() => actions.download(targets)}>
+          <Download />
+          {canDownload ? t(($) => $.common.download) : t(($) => $.common.downloadUnsupported)}
+        </MenuItem>
+        {targets.every((item) => item.kind !== "other") && (
+          <MenuItem onClick={() => actions.operate("copy", targets)}>
             <Copy />
             {t(($) => $.common.copy)}
           </MenuItem>
         )}
-        <MenuItem disabled={actions.savingWithin(entry.path)} onClick={() => actions.rename(entry)}>
-          <Pencil />
-          {t(($) => $.common.rename)}
-        </MenuItem>
-        <MenuItem
-          disabled={actions.savingWithin(entry.path)}
-          onClick={() => actions.operate("move", entry)}
-        >
+        {single && (
+          <MenuItem disabled={saving} onClick={() => actions.rename(single)}>
+            <Pencil />
+            {t(($) => $.common.rename)}
+          </MenuItem>
+        )}
+        <MenuItem disabled={saving} onClick={() => actions.operate("move", targets)}>
           <FolderInput />
           {t(($) => $.common.move)}
         </MenuItem>
-        <MenuItem
-          disabled={actions.savingWithin(entry.path)}
-          onClick={() => actions.operate("delete", entry)}
-        >
+        <MenuItem disabled={saving} onClick={() => actions.operate("delete", targets)}>
           <Trash2 />
           {t(($) => $.common.delete)}
         </MenuItem>
-        {entry.kind === "symlink" && (
-          <MenuItem onClick={() => actions.openFolder(entry.path)}>
+        {single?.kind === "symlink" && (
+          <MenuItem onClick={() => actions.openFolder(single.path)}>
             <Folder />
             {t(($) => $.files.openLinkDirectory)}
           </MenuItem>
@@ -189,7 +212,21 @@ export function FileExplorer({
       return t(($) => $.files.specialFile);
     }
 
-    return formatBytes(entry.size);
+    const details = [entry.path ?? entry.name];
+
+    if (entry.linkTarget) {
+      details.push(entry.linkTarget);
+    }
+
+    if (entry.kind === "file") {
+      details.push(formatBytes(entry.size));
+    }
+
+    if (entry.mtime) {
+      details.push(new Date(entry.mtime).toLocaleString(i18n.resolvedLanguage));
+    }
+
+    return details.join(" · ");
   }
 
   return (
@@ -209,58 +246,58 @@ export function FileExplorer({
 
         const open = !!entry.path && expanded.has(entry.path);
 
+        const chosen = selectable && selected.has(entry.path);
+        const highlighted = chosen || (!selected.size && currentFile === entry.path);
+
         return (
           <div key={entry.path ?? `invalid-${index}`}>
             <div
               data-entry-path={entry.path}
-              className={`group flex min-h-8 items-center pr-1 max-desk:min-h-11 ${currentFile === entry.path ? "bg-primary-soft" : "hover:bg-muted"}`}
+              className={`list-row group flex items-center pr-1 ${highlighted ? "bg-primary-soft shadow-[inset_2px_0_var(--primary)]" : "hover:bg-muted"}`}
               style={rowStyle}
             >
               {selecting && (
-                <label className="flex size-8 shrink-0 cursor-pointer items-center justify-center max-desk:size-11">
+                <label className="flex h-full w-11 shrink-0 cursor-pointer items-center justify-center">
                   <input
                     type="checkbox"
                     aria-label={t(($) => $.files.selectNamed, { name: entry.name })}
-                    checked={!!entry.path && selected.has(entry.path)}
+                    checked={chosen}
                     disabled={!selectable || disabled}
-                    onChange={() => selectable && actions.select(entry)}
+                    onChange={() => selectable && actions.selection.toggle(entry)}
                     className="size-4 accent-primary"
                   />
                 </label>
+              )}
+              {!mobile && folder && (
+                <button
+                  aria-expanded={open}
+                  aria-label={t(($) => (open ? $.common.collapseNamed : $.common.expandNamed), {
+                    name: entry.name,
+                  })}
+                  disabled={disabled || !entry.path}
+                  onClick={() => entry.path && actions.openFolder(entry.path)}
+                  className="flex h-full w-11 shrink-0 items-center justify-center can-hover:w-4"
+                >
+                  {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                </button>
               )}
               <EntryContextMenu version={entry.version} disabled={!selectable || disabled}>
                 <ContextMenuTrigger
                   render={
                     <button
-                      className="flex min-h-8 min-w-0 flex-1 items-center gap-2 text-left disabled:opacity-50 max-desk:min-h-11"
+                      className="flex h-full min-w-0 flex-1 items-center gap-1.5 text-left disabled:opacity-50"
                       disabled={!entry.path || disabled}
-                      title={entry.linkTarget ? `${entry.name} -> ${entry.linkTarget}` : entry.name}
-                      onClick={() =>
-                        folder ? actions.openFolder(entry.path!) : actions.openFile(entry)
-                      }
-                      onKeyDown={(event) => {
-                        if (
-                          event.key !== "Enter" ||
-                          event.ctrlKey ||
-                          event.altKey ||
-                          event.metaKey ||
-                          event.shiftKey ||
-                          folder
-                        ) {
-                          return;
-                        }
-
-                        event.preventDefault();
-                        actions.openFile(entry, true);
-                      }}
+                      title={entryDescription(entry)}
+                      {...(selectable
+                        ? actions.selection.row(entry, (method) => {
+                            if (folder) {
+                              actions.openFolder(entry.path);
+                            } else {
+                              actions.openFile(entry, method === "keyboard");
+                            }
+                          })
+                        : {})}
                     >
-                      {!mobile &&
-                        folder &&
-                        (open ? (
-                          <ChevronDown size={13} className="shrink-0" />
-                        ) : (
-                          <ChevronRight size={13} className="shrink-0" />
-                        ))}
                       {entry.kind === "file" ? (
                         <FileIcon path={entry.name} />
                       ) : (
@@ -283,10 +320,8 @@ export function FileExplorer({
                             : undefined
                         }
                       />
-                      {(entry.unavailableReason ||
-                        entry.kind === "file" ||
-                        entry.kind === "other") && (
-                        <span className="shrink-0 text-[11px] text-muted-foreground">
+                      {entry.unavailableReason && (
+                        <span className="text-xs text-muted-foreground">
                           {entryDescription(entry)}
                         </span>
                       )}
@@ -299,11 +334,12 @@ export function FileExplorer({
                 <ContextMenuContent>{selectable && menuItems(entry)}</ContextMenuContent>
               </EntryContextMenu>
 
-              {selectable && (
+              {selectable && !selecting && (
                 <EntryMenuTrigger
                   handle={menuHandle}
                   version={entry.version}
                   name={entry.name}
+                  selectedCount={chosen ? selectedCount : 0}
                   t={t}
                   disabled={disabled}
                 />
@@ -316,9 +352,11 @@ export function FileExplorer({
                   active,
                   expanded,
                   selected,
+                  selectedCount,
                   currentFile,
                   mobile,
                   selecting,
+                  hover,
                   disabled,
                   actions,
                   rootPath,
@@ -398,15 +436,22 @@ const EntryMenuTrigger = memo(function EntryMenuTrigger({
   handle,
   version,
   name,
+  selectedCount,
   t,
   disabled,
 }: {
   handle: ReturnType<typeof createMenuHandle<string>>;
   version: string;
   name: string;
+  selectedCount: number;
   t: TFunction;
   disabled: boolean;
 }) {
+  const label =
+    selectedCount > 1
+      ? t(($) => $.common.selectedCount, { count: selectedCount })
+      : t(($) => $.files.actionsNamed, { name });
+
   return (
     <MenuTrigger
       handle={handle}
@@ -415,8 +460,9 @@ const EntryMenuTrigger = memo(function EntryMenuTrigger({
         <Button
           variant="ghost"
           size="icon"
-          className="row-more"
-          aria-label={t(($) => $.files.actionsNamed, { name })}
+          className="list-actions"
+          aria-label={label}
+          title={label}
           disabled={disabled}
         />
       }

@@ -152,6 +152,11 @@ export const en = {
     reloadDrafts: "Reloading will discard unsaved changes.",
   },
   common: {
+    selectedCount: "{{count, number}} selected",
+    selectionCleared: "{{count, number}} deselected",
+    clearSelection: "Clear selection",
+    multiSelect: "Select multiple",
+    downloadUnsupported: "Cannot download directories or special files",
     appearance: "Appearance",
     systemAppearance: "System appearance",
     lightAppearance: "Light appearance",

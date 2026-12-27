@@ -554,18 +554,16 @@ body {
 .terminal-divider[data-separator="active"]::after {
   background: #5c7596;
 }
-:root[data-can-hover] {
-  .workspace-navigation-more {
-    display: none;
-  }
-  .row-more {
-    opacity: 0;
-  }
-  .group:hover .row-more,
-  .group:focus-within .row-more,
-  .row-more[data-popup-open] {
-    opacity: 1;
-  }
+:root[data-can-hover] .workspace-navigation-more {
+  display: none;
+}
+:root[data-can-hover] .row-more {
+  opacity: 0;
+}
+:root[data-can-hover] .group:hover .row-more,
+:root[data-can-hover] .group:focus-within .row-more,
+:root[data-can-hover] .row-more[data-popup-open] {
+  opacity: 1;
 }
 @variant desk {
   .terminal-aux {
@@ -1121,6 +1119,37 @@ body {
 }
 .terminal-surface:has(.terminal-notices > :not(:empty)) .terminal-program-copy {
   max-width: calc(50% - 0.5rem);
+}
+
+.list-toolbar,
+.list-row {
+  --control-width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+}
+.list-row {
+  height: 40px;
+}
+[data-can-hover] .list-toolbar {
+  --control-width: 26px;
+  height: 28px;
+}
+[data-can-hover] .list-row {
+  --control-width: 22px;
+  height: 22px;
+}
+:is(.list-toolbar, .list-row) button[data-slot="button"] {
+  min-height: 0;
+  width: var(--control-width);
+  height: 100%;
+  padding: 0;
+}
+[data-can-hover] .list-row button[data-slot="button"] svg {
+  width: 14px;
+  height: 14px;
+}
+[data-can-hover] .list-row:not(:hover, :focus-within) .list-actions:not([data-popup-open]) {
+  display: none;
 }
 
 .commit-form {

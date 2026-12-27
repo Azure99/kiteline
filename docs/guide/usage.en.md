@@ -22,7 +22,7 @@ After a server upgrade, an already open page shows the Web and Server versions a
 
 Wide layouts switch between Work pages, Together and Terminal, and Together shows work pages and a terminal at the same time; narrow layouts show only work pages or a terminal.
 
-Device names, workspaces, files and folders, Git changes and work page tabs support context menus for the pointed object. On a phone, long-press an object or use its More button.
+Device names, workspaces, files and folders, Git changes and work page tabs support context menus. In the file and Git changes lists, acting on a selected row affects the entire selection. Acting on an unselected row affects that row alone. On a phone, long-press an object or use its More button.
 
 ### If a write loses its connection
 
@@ -294,7 +294,9 @@ Downloads use the browser's download manager; directories cannot be downloaded. 
 
 ### Organize files
 
-If a selected entry is replaced or its attributes change, check it and select it again. A directory selection includes its entire contents, including files added or changed later.
+A file can remain selected after an edit. If the workbench reports a change, check the file and select it again. If you select both a directory and one of its entries, only the directory is processed. Directory operations act on the entries they encounter. **Deletion can include files added or changed after selection.** A copy may miss files added while it runs. A file changing mid-copy or new files appearing during deletion can leave the operation partially complete.
+
+Select the directory again if another takes its place. If the file system reuses directory IDs and provides no creation time, Kiteline may miss a deletion and recreation under the same name. On Linux systems that block `statx`, writes inside a directory can also invalidate its selection.
 
 - Copies include subdirectories and mounted contents. Symbolic links are copied as links. Hard links become independent files. Check permissions on the copy.
 - Moves require a direct rename. Use a terminal if a move across mount points fails. Directories are never overwritten or merged. See [Name conflicts](#name-conflicts).
