@@ -1,128 +1,75 @@
 # 开发服务访问
 
-server 用路径代理把浏览器请求转给设备上监听本机端口的开发服务，支持普通 HTTP、WebSocket 和 SSE。使用方法和 Vite 配置见[访问开发服务与配置 Vite](../guide/usage.md#访问开发服务与配置-vite)。
+server 把普通 HTTP、WebSocket 和 SSE 经 agent 转发到设备本机。使用方法见[访问开发服务与配置 Vite](../guide/usage.md#访问开发服务与配置-vite)。
 
 ## 地址与路径模式
 
-| 路径                                 | 本地服务收到的请求目标            | 界面名称   |
-| ------------------------------------ | --------------------------------- | ---------- |
-| `/proxy/<deviceId>/<port>/<rest>`    | `/<rest>`，去掉前缀               | “普通路径” |
-| `/absproxy/<deviceId>/<port>/<rest>` | 完整路径，保留 `/absproxy/…` 前缀 | “保留路径” |
+| 入口                                          | 上游收到的请求目标     |
+| --------------------------------------------- | ---------------------- |
+| 普通路径 `/proxy/<deviceId>/<port>/<rest>`    | `/<rest>`              |
+| 保留路径 `/absproxy/<deviceId>/<port>/<rest>` | 原请求目标，含代理前缀 |
 
-- `<deviceId>` 是设备 ID（server 生成的 UUID），`<port>` 是 1 到 65535 的十进制端口。路径格式不符或端口越界时返回 400。
-- 端口段后必须是 `/`。请求只写到端口（`/proxy/<deviceId>/3000`）或端口后直接跟查询串（`/proxy/<deviceId>/3000?x=1`）时，server 返回 308，`Location` 是补上 `/` 的地址（`/proxy/<deviceId>/3000/?x=1`）。308 在登录、Origin 和设备检查通过之后才发出。
-- server 只解析前缀这一段。之后的路径和查询串按浏览器发出的原始请求目标转发：不解码，不合并重复的 `/`，不处理 `.` 和 `..` 段，末尾空的 `?` 也保留。
-- 两种模式只差是否去掉前缀。server 不保存服务配置，也不按 Referer 或最近打开的页面推测目标。没有前缀的请求（例如普通路径模式下页面里写死的 `/script.js`）由工作台自身处理：对 `/assets/` 之外不存在路径的 GET 请求得到状态 200 的工作台 `index.html`，而不是 404，脚本和样式因此报 MIME 类型错误。
+[server](../../packages/server/src/http-proxy.ts) 只解析设备和端口前缀，端口用 1 到 65535 的十进制数。其余路径与查询串不解码、不合并斜杠、不处理 `.` 和 `..`，保留空的 `?`。端口后缺少斜杠时，通过登录、权限、Origin 和设备检查后返回 308，补上斜杠并保留查询串。
 
-工作台的端口入口和终端本地 HTTP 链接由 `packages/web/src/lib/device-service.ts` 转换为设备代理链接；接受的本地主机形式及前缀处理以 `deviceServiceLink()` 为准。
+工作台和终端的本地链接共用[地址转换](../../packages/web/src/lib/device-service.ts)。server 不按 Referer 或当前页面猜测目标。没有代理前缀的 `/script.js` 等绝对路径由工作台处理，可能得到状态 200 的工作台 HTML，导致 MIME 类型错误。
 
-agent 只连接自己网络命名空间里的回环地址：先连 `127.0.0.1:<port>`，这次连接在建立前失败时再试一次 `[::1]:<port>`，不查询 DNS（`packages/agent/src/http/channels.ts`）。同一端口上 IPv4 和 IPv6 是两个不同程序时，代理总是到达 IPv4 那一个。监听 `0.0.0.0` 或 `::` 的服务可以通过回环地址到达；只监听其他网卡地址的服务到达不了。容器内 agent 能到达的范围见[在容器中运行](../guide/devices-advanced.md#在容器中运行)。
+[agent](../../packages/agent/src/http/channels.ts) 只连接自己网络命名空间的回环地址。先连 `127.0.0.1`，仅在建立连接前失败时改试 `::1`，不查 DNS。两者分别有服务时优先到达 IPv4。只在其他网卡地址监听的服务无法访问。[容器内运行](../guide/devices-advanced.md#在容器中运行)时也遵守这一边界。
 
 ## 请求转发
 
-一次代理请求按以下顺序处理（[请求流程](architecture.md#请求流程)有全局视图）：
-
-1. server 依次检查：方法是否为 CONNECT、路径格式、入口的 Host 与 `X-Forwarded-Proto`（规则见[请求入口与认证](protocol.md#请求入口与认证)）、登录 Cookie 或 CLI Bearer 凭据、设备授权范围、写请求和所有 WebSocket 升级请求的 Origin、设备是否存在、是否需要 308、Upgrade 是否为 `websocket`。不升级的 GET 和 HEAD 请求不要求 Origin。代理入口不检查浏览器的 `appVersion` 参数，版本不一致通过设备状态反映为 426（见[错误响应](#错误响应)）。
-2. server 为这次请求创建一个 `http.proxy` 类型的内部数据通道，绑定当前登录会话、设备和设备当前的控制连接，向 agent 发送 `channel.open`。浏览器不参与配对，公开的通道接口也不能创建或加入这种通道。
-3. agent 先建立到 `/api/agent/channels/<channelId>` 的数据 WebSocket，再连接本地端口。连接成功后发送文本帧 `ready`，失败时发送 `error` 后关闭。
-4. server 发送 `start`。之后数据 WebSocket 只传二进制帧，server 用 Node 的 `http.request()` 发出请求，`createConnection` 直接返回这条字节流；agent 在字节流和本地 TCP 连接之间双向复制。帧大小、文本帧拒绝和关闭码规则见[数据通道](protocol.md#数据通道)。
-
-每个上游请求使用一个新通道，不复用、不池化连接。到本地服务的协议固定为明文 HTTP/1.1，不使用 TLS 或 HTTP/2。
+1. server 拒绝 CONNECT。其余请求先解析路径、端口和[入口 origin](protocol.md#请求入口)，再检查登录、设备权限和 Origin。只有普通 GET、HEAD 免查 Origin。确认设备存在后才处理补斜杠和升级协议检查。代理不检查浏览器的 `appVersion`。
+2. server 为每个请求单独创建内部 `http.proxy` [数据通道](protocol.md#数据通道)，绑定登录、设备和当前控制连接。公开通道接口不能预约或加入。agent 建立数据连接，连上回环端口后才发 `ready`。
+3. server 发 `start` 后，双方只传二进制块。到本地服务使用明文 HTTP/1.1，不复用连接。
 
 ### 请求头
 
-| 头                                            | 处理                                                                                  |
-| --------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `Host`、`X-Forwarded-Host`                    | 设为浏览器访问工作台用的 host，含非默认端口                                           |
-| `X-Forwarded-Proto`                           | 设为入口的 scheme，`http` 或 `https`                                                  |
-| `Forwarded`、浏览器发来的其他 `X-Forwarded-*` | 删除；代理不添加 `X-Forwarded-For` 和 `X-Forwarded-Prefix`                            |
-| `Cookie`                                      | 删除 `kiteline_session` 和 `kiteline_session_http`，其他 Cookie 原样保留              |
-| 逐跳头（见表下）                              | 删除；WebSocket 升级时重建 `Connection: Upgrade` 和 `Upgrade: websocket`              |
-| `Content-Length`                              | 保留；没有 `Content-Length` 的分块请求重新以 `Transfer-Encoding: chunked` 发送        |
-| `Authorization`                               | 由 CLI 凭据认证的请求删除；由登录 Cookie 认证的请求原样转发，供开发服务自己的认证使用 |
-| `Origin`、`Referer` 及其他头                  | 原样转发                                                                              |
+[头部过滤](../../packages/server/src/proxy-headers.ts)先移除两方向的逐跳头，包括 `Connection` 点名的字段。下列规则适用于其余头及需要重建的字段。
 
-逐跳头指 `Connection`、`Proxy-Connection`、`Keep-Alive`、`Proxy-Authenticate`、`Proxy-Authorization`、`TE`、`Trailer`、`Transfer-Encoding`、`Upgrade`，以及 `Connection` 列出的头。入口 host 与 scheme 的确定方式见[请求入口与认证](protocol.md#请求入口与认证)。
+| 头                                   | 转发规则                                                                                                            |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
+| `Cookie`                             | 删除 `kiteline_session` 和 `kiteline_session_http`，保留项目 Cookie                                                 |
+| `Authorization`                      | 按[实际认证方式](protocol.md#设备操作凭据)决定。CLI Bearer 认证时删除，拥有者 Cookie 认证时保留，供开发服务自己认证 |
+| `Host`、`Forwarded`、`X-Forwarded-*` | 清除传入的转发信息，按入口重建 `Host`、`X-Forwarded-Host`（含非默认端口）和 `X-Forwarded-Proto`                     |
+| 正文长度                             | 保留原 `Content-Length`，没有长度的分块请求重建分块传输                                                             |
+| `Origin`、`Referer` 等               | 原样转发                                                                                                            |
 
 ### 响应头与正文
 
-| 头                                                           | 处理                                                                                            |
-| ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
-| `Set-Cookie`                                                 | 删除名为 `kiteline_session`、`kiteline_session_http` 的条目，其余保留                           |
-| `Location`                                                   | 普通路径模式下，以单个 `/` 开头的值（不含 `//` 开头）前面加上代理前缀；其他值和保留路径模式原样 |
-| 逐跳头（同请求）                                             | 删除                                                                                            |
-| 状态码、`Service-Worker-Allowed`、`Clear-Site-Data` 及其他头 | 原样                                                                                            |
+| 头                                             | 转发规则                                                           |
+| ---------------------------------------------- | ------------------------------------------------------------------ |
+| `Set-Cookie`                                   | 删除与两个登录 Cookie 同名的条目                                   |
+| `Location`                                     | 仅普通路径模式给以单个 `/` 开头的值补回代理前缀，`//` 开头的值不变 |
+| `Service-Worker-Allowed`、`Clear-Site-Data` 等 | 原样转发                                                           |
 
-代理不改写 HTML、JavaScript、CSS 或 JSON 正文，也不注入 `<base>`。请求正文直接从浏览器连接流向上游，不经过管理接口的 JSON 正文限制，也不受文件上传限额约束。server 收到上游响应头后立即发给浏览器（`flushHeaders()`），正文按到达顺序以数据块转发，SSE 和流式 fetch 因此不需要等待完整响应。背压沿 Node 流和 WebSocket 传递，server 和 agent 都不缓存完整正文。
+代理不改写正文。请求不受管理 API 的 JSON 限额或文件上传限额约束。响应头立即发出，正文按序流式转发，背压沿数据通道传递，避免缓存整个响应或让 SSE 等到响应结束。
 
 ### WebSocket 升级
 
-升级请求按普通请求转发。上游返回 101 且 `Upgrade` 为 `websocket` 时，server 先把过滤后的 101 头写给浏览器 socket，再依次写入随握手一起到达的两侧字节，然后双向连接两个 socket。`Sec-WebSocket-Protocol` 等端到端头原样通过，WebSocket 消息不受内部数据块大小限制。上游对升级请求返回非 101 状态时，server 把该响应原样写回浏览器并加 `Connection: close`。上游返回其他协议的 101 时按 502 处理。
+客户端要求升级到 `websocket` 以外的协议时返回 501。成功时两方向重建升级头，先向浏览器发送过滤后的 101 响应头，再转发两端随握手到达的字节，最后双向接通。上游拒绝升级时转回过滤后的 HTTP 响应并关闭连接。上游返回其他协议的 101 时按 502 处理。
 
 ## 连接寿命
 
-- server 的 `requestTimeout` 为 0，代理请求没有总时长限制。唯一的时限在准备阶段：从创建通道到 agent 发出 `ready`，超过 `interactionTimeout`（`packages/shared/src/protocol/limits.ts`）返回 504。
-- 进入字节流阶段后，代理不设空闲超时，文件通道的空闲时限和终端的确认规则都不适用于它。没有数据往来的 WebSocket 和 SSE 可以一直保持。
-- server 对经过 Upgrade 的浏览器 socket、agent 对数据 WebSocket 和本地 TCP 连接开启 TCP keepalive，间隔为 `tcpKeepAliveDelayMs`（`packages/shared/src/protocol/limits.ts`）。keepalive 只用于发现已经断开的对端，不会关闭安静但存活的连接。
-- 每个代理请求从创建通道到结束都占用设备的一个数据通道名额（`serverLimits.channelsPerDevice`，`packages/server/src/limits.ts`），终端显示和文件读写的数据通道共用这个上限，长时间打开的 WebSocket 和 SSE 一直占用。名额用满时新请求返回 429，已有连接不受影响。数值见[限额](../guide/reference.md#限额)。
+配对超时返回 504。代理没有总时限，进入字节流阶段后也没有空闲超时。[TCP keepalive](protocol.md#心跳与背压)用来发现断开的对端。安静的 WebSocket 和 SSE 仍占用与终端、文件共用的[设备通道名额](../guide/reference.md#限额)，满额只对新请求返回 429。
 
-连接在以下情况结束：
-
-| 事件                                        | 结果                                                                         |
-| ------------------------------------------- | ---------------------------------------------------------------------------- |
-| 普通 HTTP 的下游响应完成（finish）          | server 释放通道                                                              |
-| 浏览器关闭连接或取消请求                    | server 中止上游请求并取消通道，agent 关闭本地连接                            |
-| 本地服务提前关闭，或数据 WebSocket 异常关闭 | 尚未发出响应头时返回错误页；已发出响应头时直接断开浏览器连接，不追加错误内容 |
-| 登录会话结束（退出登录或到期）              | 该登录会话的所有代理连接被关闭，其他登录会话不受影响                         |
-| 设备控制连接断开或被替换、设备被删除        | 该连接上的所有代理通道被关闭                                                 |
-| agent 停止                                  | agent 关闭所有代理通道                                                       |
-
-关闭代理连接不会停止开发服务进程，也不会撤销上游已经完成的操作；WebSocket 和 SSE 断开后由项目自己的客户端决定是否重连。代理不自动重发请求，原因见[结果语义](protocol.md#结果语义)。
+普通 HTTP 等下游响应完成才释放通道。浏览器取消、登录失效、设备控制连接中断或被替换、agent 停止都会关闭相应通道。断开不会停止开发服务或撤回已完成的操作。代理[不重放请求](protocol.md#结果语义)，长连接由项目客户端决定是否重连。
 
 ## 端口建议
 
-“访问端口”对话框通过 RPC `ports.list` 按需读取设备的 TCP 监听快照（`packages/web/src/devices/port-dialog.tsx`）。工作台不保存端口列表，agent 不持续扫描，也不向端口发送 HTTP 探测。
-
-| 系统    | 来源                                                                        | 计入的监听地址                      |
-| ------- | --------------------------------------------------------------------------- | ----------------------------------- |
-| Linux   | `/proc/net/tcp` 和 `/proc/net/tcp6` 中状态为 LISTEN 的行                    | `0.0.0.0`、`127.0.0.1`、`::`、`::1` |
-| macOS   | 系统 `/usr/sbin/netstat` 的 TCP 监听信息                                    | `*`、`127.0.0.1`、`::1`             |
-| Windows | 原生模块调用 `GetTcpTable` 和 `GetTcp6Table`（`native/windows/network.cc`） | `0.0.0.0`、`127.0.0.1`、`::`、`::1` |
-
-实现位于 `packages/agent/src/http/ports.ts`。其他 `127.x` 地址和具体网卡地址上的监听不计入。结果按端口去重、升序排列，最多返回 `agentLimits.listPageEntries` 项（`packages/agent/src/limits.ts`），超出时 `truncated` 为 true。
-
-候选只反映 agent 所在网络命名空间里的监听 socket。通过 NAT 发布、在本命名空间没有监听 socket 的端口不会出现；手工输入端口始终可用。
+`ports.list` 按需读取[本机 TCP 监听快照](../../packages/agent/src/http/ports.ts)，只列通配地址和上述两个回环地址，结果可能截断。agent 不向端口发 HTTP 探测。仅经 NAT 发布、在本网络命名空间没有监听的端口不会出现。名单不限制手工输入。
 
 ## 错误响应
 
-server 在向浏览器发出响应头之前遇到的错误按下表返回（映射表在 `packages/server/src/http-proxy.ts` 的 `failure()`）。检查顺序与[请求转发](#请求转发)第 1 步一致，因此格式错误的路径和无效的入口即使未登录也返回 400。
+发送响应头前，[代理的 failure](../../packages/server/src/http-proxy.ts) 按错误码选择状态，默认 502。代理错误响应不缓存，发送后关闭连接。
 
-| 情况                                                              | 状态                                  | 错误码             |
-| ----------------------------------------------------------------- | ------------------------------------- | ------------------ |
-| 方法为 CONNECT（任何路径），或 Upgrade 不是 `websocket`           | 501                                   | `unsupported`      |
-| 路径格式不符、端口越界，或 Host、`X-Forwarded-Proto` 无效         | 400                                   | `invalid_argument` |
-| 未登录或登录已过期，且普通 HTTP 请求是页面导航                    | 302 到 `/login?returnTo=<原请求目标>` | `unauthenticated`  |
-| 未登录或登录已过期，其他请求                                      | 401                                   | `unauthenticated`  |
-| 无设备权限，或写请求或 WebSocket 升级的 Origin 与入口不符         | 403                                   | `forbidden`        |
-| 设备 ID 不存在                                                    | 404                                   | `not_found`        |
-| 设备未连接，且它最近一次连接尝试报告的 agent 版本与 server 不一致 | 426                                   | `version_mismatch` |
-| 设备未连接，或控制连接在准备期间断开                              | 503                                   | `offline`          |
-| 设备的数据通道名额已满                                            | 429                                   | `busy`             |
-| 准备阶段超时                                                      | 504                                   | `timeout`          |
-| 连接失败、上游异常或其他错误                                      | 502                                   | 其他               |
-
-- 502 包括本地端口拒绝连接、本地服务在请求前关闭连接、返回非 HTTP 数据或无效状态码。
-- 页面导航指带 `Sec-Fetch-Mode: navigate` 或 `Sec-Fetch-Dest: document` 的 GET 请求。登录成功后，工作台只在 `returnTo` 是同源的 `/proxy/…` 或 `/absproxy/…` 路径时跳回原地址（`packages/web/src/lib/login-return.ts`），其他情况见[导航与上下文](interaction.md#导航与上下文)。
-- 426 依据的版本记录只在 server 内存中（`Connections.releases`）。server 重启后，在 agent 再次尝试连接之前，未连接的设备返回 503。版本一致规则见[契约来源](protocol.md#契约来源)。
-- 页面导航得到英文 HTML 错误页，显示实际错误和已解析出的端口；只有登录、设备权限及适用的 Origin 检查通过且找到设备后，才显示该设备的名称。其他请求得到 `text/plain` 消息。所有错误响应带 `Cache-Control: no-store` 和 `Connection: close`；升级请求的错误响应直接写在原始 socket 上。
-- 响应头已经发出或 WebSocket 已经升级后，任何失败都只能断开连接。
-- 上游自己返回的状态码和正文（包括应用自己的 401 和 5xx）原样转发，不属于上表。
+- 路径或入口格式错误先于登录检查，即使未登录也返回 400。设备名只有在登录、授权、适用的 Origin 检查通过且找到设备后，才能出现在英文导航错误页中。其他请求用纯文本。
+- 未登录的普通页面导航跳到 `/login?returnTo=…`，其他未认证请求返回 401。[登录后跳回](../../packages/web/src/lib/login-return.ts)只接受同源的 `/proxy/…` 或 `/absproxy/…` 设备端口路径。
+- 离线设备最近一次连接的 agent [版本不一致](protocol.md#版本匹配)时返回 426。记录只在 server 内存中，重启后再次连接前返回 503。
+- 响应头已发出或升级成功后只能断开。上游应用自己的状态码和正文原样转发，包括 401 和 5xx。
 
 ## 安全边界
 
-- **项目页面与工作台同源。** 代理页面和工作台共用浏览器访问的同一个 origin。项目页面里的脚本可以像工作台一样调用 `/api/…`，浏览器会附带登录 Cookie，同源请求的 Origin 也能通过检查，所以这些脚本具有拥有者在工作台中的全部能力，包括操作其他设备。代理从转发请求中删除登录 Cookie，只是不让开发服务本身拿到登录凭据，不隔离页面脚本。
-- **路径不是隔离边界。** 所有设备、所有端口的代理页面共用一个 origin。`Path=/` 的 Cookie、localStorage、IndexedDB 和 Service Worker 在项目之间、项目与工作台之间互相可见。`Service-Worker-Allowed` 和 `Clear-Site-Data` 原样转发，项目可以注册作用于整个 origin 的 Service Worker，也可以清除包括登录 Cookie 在内的全部 Cookie，使拥有者退出登录。
-- **访问需要登录。** 复制出的地址仍要求登录会话，不是公开分享链接。退出登录、登录会话到期和删除设备都会关闭相关的代理连接；设备上的开发服务进程继续运行。
-- **目标只在设备本机。** 代理只连接 agent 所在网络命名空间的回环地址，不接受其他主机。agent 只主动发起出站连接，不监听 TCP 端口。
+**代理页面与工作台同源，路径不能隔离项目。** 页面脚本可以像工作台一样调用 `/api/…`，浏览器会附带登录 Cookie，同源请求也能通过 Origin 检查。因此脚本拥有当前用户在工作台中的全部能力，包括在其他设备上修改文件或执行命令。过滤登录 Cookie 只能防止它们被直接转给开发服务。
 
-修改代理时必须保持：登录 Cookie 既不转给上游，也不接受上游设置同名 Cookie；由 CLI 凭据认证的请求不向上游转发 `Authorization`；写请求和升级请求检查 Origin；代理请求必须登录，只通过设备当前控制连接创建的通道到达设备回环地址。
+所有项目和端口共用同一 origin 的 `Path=/` Cookie、localStorage、IndexedDB 和 Service Worker。项目可借 `Service-Worker-Allowed` 注册作用于整个 origin 的 Service Worker，也能用 `Clear-Site-Data` 清除包括登录 Cookie 在内的全部 Cookie。
+
+修改代理时须保持登录和设备授权检查。复制出的地址仍需登录。登录 Cookie 既不转给上游，也不接受上游设置同名 Cookie。用 CLI 凭据认证时必须移除 `Authorization`。非 GET、非 HEAD 请求和所有升级都检查 Origin。只经当前设备控制连接建立的通道访问回环地址。agent 不监听 TCP 端口。

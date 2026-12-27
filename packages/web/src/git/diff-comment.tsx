@@ -384,6 +384,8 @@ export function DiffCommentEditor({
   editorRef?(element: HTMLTextAreaElement | null): void;
 }): ReactNode {
   const { t } = useTranslation();
+
+  // Subscribe here so each keystroke updates the editor without rerendering the diff.
   const { text } = useSyncExternalStore(draft.subscribe, draft.snapshot, draft.snapshot);
   const canAdd: boolean = text.trim().length > 0;
 
