@@ -41,12 +41,12 @@ RPC、文件写入和本机 IPC 返回 `Reply`，字段定义见 `packages/share
 - recorder 请求超时，或 recorder 退出时仍在等待操作结果。退出时未完成的 `activity`、`snapshot` 和 `wait` 以 `failed` 结束。创建请求由 agent 按[启动事实](terminal.md#创建)查证后答复。
 - [启动检查](terminal.md#启动检查)拒绝创建时，程序可能已经执行。`sessions.create` 的 `unknown`、`unsupported` 和 `result.sessionId` 三者同时出现，专指 agent 收到这类拒绝并直接答复创建方。
 - agent 或 recorder 发出的终止命令超时或被信号中断时，tmux 仍可能执行排队中的命令。如果无法确认终止结果，报告 `unknown`，并保留超时或信号诊断。
-- HTTP RPC 没有收到可解析的响应（网络中断、反向代理返回非 JSON 错误页）时，`rpcTraits.responseLoss` 为 `unknown` 的方法记为 `io_error` 和 `unknown`。其他非 GET、非 HEAD 请求也按此处理；打开数据通道的 POST 仅预约通道，不按此处理。本机命令行提交请求后，连接一旦建立，丢失写入回执就按结果未确认处理。设备可能在客户端触发 `finish` 前已收到请求并断开。没有连上时仍按失败处理。命令行错误分类见[终端与工作区参考](../guide/reference.md#终端与工作区)。
+- HTTP RPC 没有收到可解析的响应（网络中断、反向代理返回非 JSON 错误页）时，`rpcTraits.responseLoss` 为 `unknown` 的方法记为 `io_error` 和 `unknown`。其他非 GET、非 HEAD 请求也按此处理；打开数据通道的 POST 仅预约通道，不按此处理。本机命令行提交请求后，连接一旦建立，丢失写入回执就按结果未确认处理。设备可能在客户端触发 `finish` 前已收到请求并断开。没有连上时仍按失败处理。命令行错误分类见[命令行结果、退出码与核查](../guide/reference.md#终端与工作区)。
 - 文件写入收到 2xx 但回执不完整时，记为 `io_error` 和 `unknown`；HTTP RPC 收到的回复信封不完整时，`rpcTraits.responseLoss` 为 `unknown` 的方法记为 `io_error` 和 `unknown`，其他方法记为 `io_error` 和 `failed`。判定见 [`client.ts`](../../packages/shared/src/protocol/client.ts)。
 
 **不自动重放。** server、agent、工作台和命令行都不会自动重发写请求：结果为 `failed` 或 `unknown` 时不重发，连接恢复后也不补发。结果未确认时，先重新读取实际状态，再由拥有者决定是否重试。客户端用失败来源决定读取是否可以重试，写入是否已确认仍由 `outcome` 表达；判定见 [`client.ts`](../../packages/shared/src/protocol/client.ts)。
 
-工作台在写 RPC 或提交设备改名之前生成 `id`。设备改名的 PATCH 由 server 直接处理，使用 `devices.rename` 回查。完整文件的 PUT 以一次性 `channelId` 为编号。server 的[回执表](../../packages/server/src/write-receipts.ts)以登录、设备、方法和编号认领同一笔写入，重发只等原操作或取原回执，不收第二份正文。原页面在传输中断后通过 `GET /api/devices/:deviceId/requests/:id?method=…` 回查，文件用 `file.write`。查询和写入均检查当前登录、设备权限和版本，不匹配的编号不会交付原结果。登录结束或设备删除时丢弃相关回执。没有原件就返回 `unknown`。回执的保护期和容量见[限额](../guide/reference.md#限额)。
+工作台在写 RPC 或提交设备改名之前生成 `id`。设备改名的 PATCH 由 server 直接处理，使用 `devices.rename` 回查。完整文件的 PUT 以一次性 `channelId` 为编号。server 的[回执表](../../packages/server/src/write-receipts.ts)以登录、设备、方法和编号认领同一笔写入，重发只等原操作或取原回执，不收第二份正文。原页面在传输中断后通过 `GET /api/devices/:deviceId/requests/:id?method=…` 回查，文件用 `file.write`。查询和写入均检查当前登录、设备权限和版本，不匹配的编号不会交付原结果。登录结束或设备删除时丢弃相关回执。没有原件就返回 `unknown`。编号的保护期见[共用限额](../../packages/shared/src/protocol/limits.ts)，回执容量见 [server 限额](../../packages/server/src/limits.ts)。容量不足时可先淘汰回执正文，保留编号。
 
 这项保护只在同一 server 进程内有效。代理和客户端不能主动重试写请求。终端实时字节流不分配请求号，远程 CLI 不自动回查。
 
@@ -208,7 +208,7 @@ Web owner 在 `POST /api/credentials` 提交 `{id, name, deviceIds, expiresAt}`�
 
 程序通过 OSC 7501 更新[当前记录](#程序当前记录)。等待只随名单里的程序报告变化。recorder 用 `terminal.notice` 通路传递两种消息。OSC 9 和 `OSC 777;notify;title;body` 是普通通知，不带 `state`。主程序新报告完成或出错时，另发带 `done` 或 `error` 的实时事件，只供已连接的浏览器弹卡，不保留或补发。两种消息都独立于终端显示和工作区 watch。
 
-recorder 给每次新出现的报告分配独立身份和设备收到时的 Unix 毫秒时间。一次输出可能包含多条报告，不能用屏幕位置、时刻或文案作为身份。主程序事件复用程序报告的身份和时间。恢复 capture 不产生新报告。发出通知前去除 Unicode 方向控制字符，按[通知限额](../guide/reference.md#限额)保留完整 UTF-8 前缀。agent 从会话记录补工作区和会话名称，server 按已认证的连接补设备 ID，按设备权限分发。不能用程序提供的 app、id 或路径作为来源。通知超限时丢弃并记录原因，不中断终端记录。
+recorder 给每次新出现的报告分配独立身份和设备收到时的 Unix 毫秒时间。一次输出可能包含多条报告，不能用屏幕位置、时刻或文案作为身份。主程序事件复用程序报告的身份和时间。恢复 capture 不产生新报告。发出通知前去除 Unicode 方向控制字符，按[通知限额](../../packages/shared/src/protocol/terminal-notice.ts)保留完整 UTF-8 前缀。agent 从会话记录补工作区和会话名称，server 按已认证的连接补设备 ID，按设备权限分发。不能用程序提供的 app、id 或路径作为来源。通知超限时丢弃并记录原因，不中断终端记录。
 
 server 在内存中按设备、工作区和会话保留最新一条待处理的普通通知。通知可能先于首份名单到达，也可能在会话结束或设备断线后仍待处理。设备淘汰终端或结束结果、删除设备和 server 重启都会移除相应通知。
 
@@ -314,7 +314,7 @@ Agent 根据 `rpcTraits.deadline` 选择 `rpcTimeout`、`searchTimeout` 或 `git
 ### 流控与期限
 
 - **文件**：接收端处理完一帧才读取下一帧，未处理的帧最多 `filePendingFrames` 帧、`filePendingBytes`，超过时以 `limit_exceeded` 结束；HTTP 一侧的写入背压同样传到数据通道。传输开始后，在 `fileIdleTimeout` 内没有进展时以 `timeout` 结束。
-- **终端**的 Web 二进制输出与有序 JSON 共用累计信用，浏览器完成处理后用 `consumed` 推进。TTY 的 `consumed.bytes` 是从零开始、已写入本机终端的累计二进制字节数，必须单调且不超过已发送量。Web 待发输出达到[上限](../guide/reference.md#终端)时在同一连接中重取画面和历史。TTY 只计尚未消费的输出，超限只结束该附着。TTY 不因等待 ACK 暂停 PTY 读取。录制进程跟不上输出时，tmux 的控制连接可对原 pane 施加背压。server 和 agent 每条 socket 的发送积压超过 `terminalPendingBytes` 时，以 `limit_exceeded` 关闭异常附着。计量和暂停规则见[附着与恢复](terminal.md#附着与恢复)。
+- **终端**的 Web 二进制输出与有序 JSON 共用累计信用，浏览器完成处理后用 `consumed` 推进。TTY 的 `consumed.bytes` 是从零开始、已写入本机终端的累计二进制字节数，必须单调且不超过已发送量。Web 待发输出超过[显示上限](../../packages/shared/src/protocol/limits.ts)时在同一连接中重取画面和历史。TTY 只计尚未消费的输出，超限只结束该附着。TTY 不因等待 ACK 暂停 PTY 读取。录制进程跟不上输出时，tmux 的控制连接可对原 pane 施加背压。server 和 agent 每条 socket 的发送积压超过 `terminalPendingBytes` 时，以 `limit_exceeded` 关闭异常附着。计量和暂停规则见[附着与恢复](terminal.md#附着与恢复)。
 - **开发服务**：使用 WebSocket 流的背压，按 `dataChunkBytes` 分块；内部数据块上限不限制代理业务的 HTTP 正文或完整 WebSocket 消息，见[请求转发](http-access.md#请求转发)和[WebSocket 升级](http-access.md#websocket-升级)。不设空闲期限，见[连接寿命](http-access.md#连接寿命)。
 
 ### 结束与取消

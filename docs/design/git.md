@@ -1,6 +1,6 @@
 # Git
 
-本文说明 Git 工具的机制和必须保持的不变量。agent 调用设备上的原生 Git（最低版本由 `packages/agent/src/prerequisites.ts` 的 `gitRequirement` 检查）。界面操作见[使用工作台](../guide/usage.md#git)，限额数值见[限额](../guide/reference.md#限额)。
+本文说明 Git 工具的机制和必须保持的不变量。agent 调用设备上的原生 Git（最低版本由 `packages/agent/src/prerequisites.ts` 的 `gitRequirement` 检查）。界面操作见[使用工作台](../guide/usage.md#暂存提交和丢弃修改)，限额数值见[限额](../guide/reference.md#限额)。
 
 ## 仓库发现
 
@@ -86,7 +86,7 @@
 
 ### 分支对比
 
-- `git.compare` 返回分支菜单、选中两端的提交号及共同起点。端点只接受本地分支和远端跟踪分支的完整 ref 或完整的 40 或 64 位十六进制提交号。符号引用和超出[参数限制](../guide/reference.md#git)的引用不进入菜单。当前分支可以选择，不作为自动基准。
+- `git.compare` 返回分支菜单、选中两端的提交号及共同起点。端点只接受本地分支和远端跟踪分支的完整 ref 或完整的 40 或 64 位十六进制提交号。符号引用和超出[参数限制](../../packages/agent/src/git/compare.ts)的引用不进入菜单。当前分支可以选择，不作为自动基准。
 - 远端 HEAD 指向的合格分支可以作为默认值。默认顺序为 origin 的远端 HEAD、origin 的 main/master、其他远端的 HEAD、其他远端的 main/master、本地 main/master。同级优先 main，再选 master，同名按远端名排序。仅按 main/master 推导远端默认值时需要核实远端已配置。
 - 未传终点时比较到工作树，按当时的 HEAD 求共同起点。返回的 `headOid` 是这次读取的 HEAD，审阅页检查最新提交时沿用它，避免再次读整个工作树的状态。没有默认基准且未指定基准时不返回起点。两端没有共同祖先时省略 `mergeBaseOid`，仍可直接比较两个已知提交。超过菜单限额时保留默认和已选分支，返回 `basesTruncated: true`。
 - 网页保存已解析的两端，根据比较方式把选中起点或共同起点作为 `baseOid`。核对分支时也核对所选的共同起点。明确更新后才换用新提交号。设备不保存审阅会话或工作树快照。
@@ -161,7 +161,7 @@ Git 主进程自行退出后，设备不等钩子的后台程序、凭据助手�
 
 - 打开同步菜单时，工作台通过 `git.remotes` 读取 `git remote` 列出的名称。指定 remote 的 fetch 在队列内重新核对名称是否存在。名称相同不保证 URL 相同。
 - 默认 fetch、pull 和 push 按执行时的 Git 配置运行。工作台显示的 upstream 来自 `git.status`，本地跟踪分支名可能与远端分支名不同，不能据此推断推送目标。agent 不传入 `--rebase`、`--ff-only` 或 `--force`。
-- [首次推送条件](../guide/usage.md#同步与认证)满足时，[agent](../../packages/agent/src/git/remotes.ts) 只为本次推送传入 `-c push.autoSetupRemote=true`。由 Git 选择目标、设置上游和分支拉取策略。读取配置时排除只对 `git config` 生效的 `GIT_CONFIG`，以免漏掉推送实际使用的设置。
+- [首次推送条件](../guide/usage.md#分支拉取推送和冲突处理)满足时，[agent](../../packages/agent/src/git/remotes.ts) 只为本次推送传入 `-c push.autoSetupRemote=true`。由 Git 选择目标、设置上游和分支拉取策略。读取配置时排除只对 `git config` 生效的 `GIT_CONFIG`，以免漏掉推送实际使用的设置。
 - pull 和 push 带 `expectedHead`（`symbolicRef` 和 `oid`）。agent 在队列内执行同步前与当前 HEAD 完整比较，不同时返回 `conflict`。首次推送的查询放在这次核对之前。匹配到当前分支但没有显式指定推送远端时，Git 仍可使用唯一远端。未匹配到分支或查询失败时，原样推送。
 - pull 在[整棵工作树受保护](files.md#发布锁)期间只执行一次原生 `git pull`，设置 `GIT_EDITOR=true` 和 `GIT_SEQUENCE_EDITOR=false`。产生合并提交时接受默认说明，启动交互式 rebase 编辑器时失败，快进不受影响。
 - 执行身份、`HOME`、`PATH`、Git 配置、SSH 和 HTTPS 凭据 helper、代理都来自 agent 进程的环境，由前台运行的终端、服务管理器或容器提供。Windows 上直接启动原生 Git。
@@ -182,7 +182,7 @@ Git 主进程自行退出后，设备不等钩子的后台程序、凭据助手�
 - 继续要求没有未解决的冲突。rebase-merge 还要求 `git-rebase-todo` 和 `done` 中除空行和注释外的命令都是 `pick` 或 `p`；出现其他命令（如 reword、edit、squash、fixup、exec、break、drop 或保留合并结构的步骤）时不能在网页中继续，需要在终端完成。apply 后端的 rebase 和 am 不检查 todo。
 - 仅当主要阻挡原因是未解决的冲突时，操作携带 `blocked: "conflicts"`，浏览器据此显示本地化提示。特殊 rebase 步骤、注释前缀探测失败和 unknown 使用自身 reason，不带该字段。
 - 继续和中止先读取操作目录和合并消息。为避免长队列延长检查后的竞争窗口，索引核对和变基中止特有的工作树检查都放在这次读取之后。过期请求返回 `details.reason: "operation_changed"`，浏览器只为这类错误提示重新核对操作和暂存内容。其他错误保留各自的原因。
-- 中止对所有已识别的操作提供入口。原生 rebase 中止可能清除与冲突无关的工作树编辑，因此 `git.abort` 仅在中止 rebase 前在队列内重读全仓状态。操作仍然相符且 Git 报告非冲突的已跟踪项有未暂存改动时，沿用[丢弃更改](#discard)的占用路径反馈，拒绝整次中止。原分支的同名文件可能替换整个子模块目录，因此保留对子模块的检查。冲突项的编辑仍属于主动放弃的解决进度。其他风险见[冲突与继续](../guide/usage.md#冲突与继续)。
+- 中止对所有已识别的操作提供入口。原生 rebase 中止可能清除与冲突无关的工作树编辑，因此 `git.abort` 仅在中止 rebase 前在队列内重读全仓状态。操作仍然相符且 Git 报告非冲突的已跟踪项有未暂存改动时，沿用[丢弃更改](#discard)的占用路径反馈，拒绝整次中止。原分支的同名文件可能替换整个子模块目录，因此保留对子模块的检查。冲突项的编辑仍属于主动放弃的解决进度。其他风险见[冲突与继续](../guide/usage.md#分支拉取推送和冲突处理)。
 - `git.continue` 和 `git.abort` 带确认时的 `expectedOperation`（类型和 token）。agent 在队列内重新识别并比较，不同时返回 `conflict`，不执行命令；一致时执行 `git <操作> --continue` 或 `git <操作> --abort`，并设置 `GIT_EDITOR=true` 以接受已有的提交说明，hooks 和签名照常生效。
 - 继续可能进入下一个冲突。命令报错后，设备重读操作和索引以判断是否[部分完成](#结果)。命令成功后的状态由浏览器[刷新](#自动刷新)。
 - 冲突的解决方式是在文件工具中编辑并保存，再在 Git 中 stage 该路径，或以删除作为解决。agent 不根据文件中是否还有冲突标记自动 stage。gitlink 冲突在子仓库或终端中处理。

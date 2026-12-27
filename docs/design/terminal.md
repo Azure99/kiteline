@@ -1,6 +1,6 @@
 # 终端
 
-本文说明终端会话的机制和必须保持的不变量。界面操作见[使用工作台](../guide/usage.md#终端)，帧格式见[数据通道](protocol.md#数据通道)。
+本文说明终端会话的机制和必须保持的不变量。界面操作见[使用工作台](../guide/usage.md#创建使用和接续终端)，帧格式见[数据通道](protocol.md#数据通道)。
 
 ## 组件
 
@@ -74,11 +74,11 @@ Windows 预先启动的私有 tmux server 既可能还未创建窗格，也可�
 
 agent 正常停止（包括停止或重启服务）会结束设备上的全部终端和正在运行的定时任务。`Agent.close()` 通过各会话的私有 socket 请求结束 tmux server。若清理失败，原 server 可能仍在运行。新启动的 agent 会话表为空，不导入旧会话。停止顺序见[启动与停止](agent-lifecycle.md#启动与停止)，异常退出见[资源与清理](#资源与清理)。
 
-程序退出后，`remain-on-exit on` 让 pane 保留到 recorder 读取末屏并由 agent 查证退出码。受管 pane 必须同时得到子进程退出状态、PTY 读取 EOF 并排空原始输出后才变为 dead，避免慢消费期间提前关闭 PTY 丢失尾部。recorder 订阅 `#{pane_dead}`，在控制流中排在之前的输出之后处理结束：先把结束帧（含退出码）排入每个显示的有序输出，再通知 agent；显示仍受消费信用限制，agent 删除登记可以早于尾部输出和结束帧的实际交付。若 recorder 在交付前退出，agent 会以录制故障关闭仍待交付的网页显示，不影响已保存的结束结果。agent 在私有 socket 上执行 `kill-server`（Windows 还要结束 tmux server 的进程集合并等它清空），删除登记后推送 `sessions.changed`，再删除会话目录。明确结束会话时，agent 先等进行中的创建或恢复，再让 recorder 读取仍在运行的屏幕，关闭控制客户端并执行 `kill-server`。退出信息与录制空档诊断的含义见[参考](../guide/reference.md#终端与工作区)。
+程序退出后，`remain-on-exit on` 让 pane 保留到 recorder 读取末屏并由 agent 查证退出码。受管 pane 必须同时得到子进程退出状态、PTY 读取 EOF 并排空原始输出后才变为 dead，避免慢消费期间提前关闭 PTY 丢失尾部。recorder 订阅 `#{pane_dead}`，在控制流中排在之前的输出之后处理结束：先把结束帧（含退出码）排入每个显示的有序输出，再通知 agent；显示仍受消费信用限制，agent 删除登记可以早于尾部输出和结束帧的实际交付。若 recorder 在交付前退出，agent 会以录制故障关闭仍待交付的网页显示，不影响已保存的结束结果。agent 在私有 socket 上执行 `kill-server`（Windows 还要结束 tmux server 的进程集合并等它清空），删除登记后推送 `sessions.changed`，再删除会话目录。明确结束会话时，agent 先等进行中的创建或恢复，再让 recorder 读取仍在运行的屏幕，关闭控制客户端并执行 `kill-server`。结束结果和诊断见[远程观察](#远程观察)。
 
 不变量：
 
-- 会话表只在 agent 内存中。[名单](protocol.md#会话名单)中的登记状态由启动阶段和已有的退出结果决定。程序退出后，agent 仍须确认 tmux server 已停止才能删除登记。录制中断、网页断线或已建立的 socket 路径消失都不能证明 server 已停止。保留登记时的操作限制见[终端与工作区](../guide/reference.md#终端与工作区)。
+- 会话表只在 agent 内存中。[名单](protocol.md#会话名单)中的登记状态由启动阶段和已有的退出结果决定。程序退出后，agent 仍须确认 tmux server 已停止才能删除登记。录制中断、网页断线或已建立的 socket 路径消失都不能证明 server 已停止。已确认退出但清理失败时保留登记。此时可以查询结果、重试结束，不能再附着、输入或恢复。
 - 有会话的工作区不能移除（`workspaces.remove` 返回 `busy`）。
 - 网页收到 `ended` 或 `error` 帧，或显示通道断开时，立即停止该显示的新输入和尺寸上报，包括从这个终端视图发送的[多行撰写](#本地多行撰写)。只有当前显示在恢复就绪后接受输入；重连期间保留为只读的旧画面和尚未就绪的候选附着（见[恢复动作](#恢复动作)中的“重新连接”）都不接受。粘贴、辅助键和撰写在实际发送前再次确认目标仍是同一个可输入显示。
 - 已收到的输出按顺序写完后，显示才转为结束或出错状态；正常结束时关闭程序的鼠标模式，显示变为只读（`freezeMouse`、`retainReadonlyViewport`），仍可滚动、选择和复制，直到用户关闭它。
@@ -99,7 +99,7 @@ tmux 在按键或粘贴真正向程序排入字节时记下最近输入时刻，
 
 tmux 3.4 的 `capture-pane -e` 可以输出已有文字的样式，但即使和模式查询写在同一条命令里，也取不到程序为后续输出设置的样式和保存的光标状态。私有 [tmux 补丁](../../native/tmux/capture.patch)把活动屏、隐藏普通屏、光标、模式、标题、未完成的控制序列或 UTF-8 字符及所需滚屏放在一个控制命令应答内。该应答在前一批原始输出之后、下一批之前。程序报告也按这一顺序送达，recorder 在应答结束处同时读取观察位置和程序状态，或订阅之后的实时输出。转换和压缩不得推迟这个分界点。
 
-`historyLines`（范围见[限额](../guide/reference.md#终端)）在创建时确定，修改设置只影响新会话。tmux 一次淘汰约一成滚屏，私有 `history-limit` 为此预留容量。网页和短命令最多读取最近的配置行数。重接取屏时，优先保留完整画面，再从近到远取整行。历史过密时先尝试 gzip，超出[恢复上限](../guide/reference.md#终端)只缩短本次恢复的历史，标记 `historyLimited`。仅画面已超限则返回 `limit_exceeded`，不修改 tmux。
+`historyLines`（范围见[限额](../guide/reference.md#终端)）在创建时确定，修改设置只影响新会话。tmux 一次淘汰约一成滚屏，私有 `history-limit` 为此预留容量。网页和短命令最多读取最近的配置行数。重接取屏时，优先保留完整画面，再从近到远取整行。历史过密时先尝试 gzip，超出[恢复上限](../../packages/shared/src/protocol/limits.ts)只缩短本次恢复的历史，标记 `historyLimited`。仅画面已超限则返回 `limit_exceeded`，不修改 tmux。
 
 ## 附着与恢复
 
@@ -229,7 +229,7 @@ send、resize、wait 在全部值解析成功后按 timeoutMs 建立一次绝对
 
 本机与远程 CLI 共用观察层。每次调用只有一个总期限，单次读取超时后只能在剩余时间内重试。设备在动作期限才生成超时画面，因此等待回执有单独的传输宽限，所有分段共用。等待新动静跨段时保留原始位置，否则跨过分段边界的安静期可能永远不会满足条件。多终端等待在 CLI 端为每个会话发起独立的 `sessions.wait`，首个结果或错误到达就取消其余请求，不推进其他会话的位置。使用方法见[用短命令操作终端](../guide/cli.md#用短命令操作终端)。
 
-创建确认后才开始观察，观察失败不会重发创建请求。退出等待的每一段都携带终屏选项，拿到结束回执直接交付。记录不可用时等本段结束后再观察，总期限末仍不可用才报告错误。文本匹配的首次读取也受调用方的总期限约束。实现见 [CLI 观察](../../packages/shared/src/node/cli/terminal-observe.ts)，默认时限与核查命令见[参考](../guide/reference.md#终端与工作区)。
+创建确认后才开始观察，观察失败不会重发创建请求。退出等待的每一段都携带终屏选项，拿到结束回执直接交付。记录不可用时等本段结束后再观察，总期限末仍不可用才报告错误。文本匹配的首次读取也受调用方的总期限约束。实现见 [CLI 观察](../../packages/shared/src/node/cli/terminal-observe.ts)，默认时限见 `kiteline terminal wait --help`，核查方法见[参考](../guide/reference.md#终端与工作区)。
 
 活会话观察结果超过 `controlMessageBytes` 时返回 `failed/limit_exceeded`，保留终端运行；不截屏、不自动调整尺寸。录制中断时，观察可能收到 `recording_unavailable`。自动恢复或显式 `sessions.recover` 重建录制连接都会更换 `epoch`，仅网页重新附着时不换。等待携带旧 `epoch` 时返回 `reset` 和当前画面，快照直接返回当前画面。
 
@@ -241,13 +241,13 @@ Sessions 为每个会话持有唯一结束结果和唯一结算入口：首个�
 
 Windows 上 kill 失败且没有终止证明时，成功停止 Job 本身才构成终止证明；kill 已成功后或已有完整结束结果时，Job 释放与诊断流排空只是资源处理，不延迟已可结算的结果。
 
-agent 在实际删除登记处为同一结束对象建立按工作区和会话查询的保留索引，索引只按删除顺序淘汰，不另存一份结果。移入保留索引后不再占用会话名额，也不能再对其输入、结束或恢复。agent 重启后保留索引丢失。退出信息的含义见[参考](../guide/reference.md#终端与工作区)。启动失败清理不算显式结束。agent 事后查到程序已结束，不能据此把未确认的创建改为成功。
+agent 在实际删除登记处为同一结束对象建立按工作区和会话查询的保留索引，索引只按删除顺序淘汰，不另存一份结果。移入保留索引后不再占用会话名额，也不能再对其输入、结束或恢复。agent 重启后保留索引丢失。`explicit` 表示明确结束会话时确认 pane 仍存活。Linux 和 macOS 只核实 tmux server 退出，忽略挂断信号的程序可能继续运行。显式结束前取得的画面可能缺少此后写出的输出，不能用空退出码推断结束原因。启动失败清理不算显式结束。agent 事后查到程序已结束，不能据此把未确认的创建改为成功。
 
 ## 程序报告状态
 
 不改写各 agent 程序的 hook 配置来取得状态：这需要逐家维护适配，用户打断时结束回合的 hook 还可能不触发，留下过期的工作状态。
 
-recorder 持续解析程序主动发送的 OSC 7501，不依赖网页附着。shared 的 `program-status.ts` 实现 [Program Status Protocol rev 0.4](https://www.superlogical.com/rex/docs/build/program-status) 的原子报告解析与记录集合：根与 child 可并存，同 id 的新报告完整替换旧记录，clear 删除所指子树；非法 id 不回落根，未知 state 忽略，文本和尺寸超限拒绝整条报告。新记录、state 变化，或 blocked／done／error 状态下 kind／title／msg 变化视为一次新的状态出现，移到记录顺序的末尾；重复上报、working 的文本与进度和 idle 的文本更新保持原位。超过[当前记录容量](../guide/reference.md#终端)时淘汰最早出现的子任务记录，保留主程序报告，避免把仍在运行的主程序误报为完成。
+recorder 持续解析程序主动发送的 OSC 7501，不依赖网页附着。shared 的 `program-status.ts` 实现 [Program Status Protocol rev 0.4](https://www.superlogical.com/rex/docs/build/program-status) 的原子报告解析与记录集合：根与 child 可并存，同 id 的新报告完整替换旧记录，clear 删除所指子树；非法 id 不回落根，未知 state 忽略，文本和尺寸超限拒绝整条报告。新记录、state 变化，或 blocked／done／error 状态下 kind／title／msg 变化视为一次新的状态出现，移到记录顺序的末尾；重复上报、working 的文本与进度和 idle 的文本更新保持原位。超过[当前记录容量](../../packages/shared/src/protocol/program-status.ts)时淘汰最早出现的子任务记录，保留主程序报告，避免把仍在运行的主程序误报为完成。
 
 私有 tmux preset 开启默认 off 的 `program-status` 选项。tmux 解析 `OSC 7501;?` 后在同 pane 输入流中固定回复 `OSC 7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth ST`，同时支持 ST/BEL 终止符；随后 DA1 的应答仍按原顺序到达。应答不包含报告内容，不依赖网页或 recorder 附着；headless 和网页不代答，普通报告不产生应答。
 

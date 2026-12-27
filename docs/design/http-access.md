@@ -1,6 +1,6 @@
 # 开发服务访问
 
-server 用路径代理把浏览器请求转给设备上监听本机端口的开发服务，支持普通 HTTP、WebSocket 和 SSE。使用方法和 Vite 配置见[使用工作台](../guide/usage.md#访问开发服务)。
+server 用路径代理把浏览器请求转给设备上监听本机端口的开发服务，支持普通 HTTP、WebSocket 和 SSE。使用方法和 Vite 配置见[访问开发服务与配置 Vite](../guide/usage.md#访问开发服务与配置-vite)。
 
 ## 地址与路径模式
 

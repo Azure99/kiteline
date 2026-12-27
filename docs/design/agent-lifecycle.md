@@ -125,7 +125,7 @@ agent 用设备令牌连接 `/api/agent/control`，握手期限 30 秒。重连�
 ### agent 数据目录和运行目录
 
 - 目录的确定顺序和 `/etc/kiteline-agent.env` 的格式见 [agent 环境变量](../guide/reference.md#agent-环境变量)。已安装时，Linux 和 macOS 的默认目录基于安装记录中项目用户的主目录，Windows 的默认目录取自安装记录。从解包目录运行时不读安装记录，默认数据目录在 Linux 和 macOS 上基于当前用户的主目录，在 Windows 上基于当前用户的 LocalAppData。
-- `<运行目录>/<会话 ID>/tmux.sock` 的字节长度有上限，因此运行目录路径也有上限（见[限额](../guide/reference.md#限额)）；超出时 `run` 和 `check` 报告 `KITELINE_AGENT_RUN_DIR is too long`。
+- `<运行目录>/<会话 ID>/tmux.sock` 的字节长度有上限，因此[运行目录路径](../../packages/agent/src/terminal/paths.ts)也有长度上限；超出时 `run` 和 `check` 报告 `KITELINE_AGENT_RUN_DIR is too long`。
 - 卸载时列出的路径只取自安装记录和目录配置，不取执行命令的管理员环境中的变量，也不扫描其他自定义目录。
 
 ### 权限

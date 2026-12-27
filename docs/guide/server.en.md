@@ -110,7 +110,7 @@ The workbench has one account, the owner. Open any origin in a browser and use t
 
 The setup token is printed only once, on the server's first startup, and expires after a limited time (see [Limits](reference.en.md#limits)). Restarting the server does not print it again. If it expires or is lost, generate another as described in [Reset the setup token or password](#reset-the-setup-token-or-password).
 
-See [Limits](reference.en.md#limits) for the allowed password length and login lifetime, and [Sign in, devices and workspaces](usage.en.md#devices-and-workspaces) for login scope.
+See [Limits](reference.en.md#limits) for the allowed password length and login lifetime, and [Sign in, devices and workspaces](usage.en.md#sign-in-devices-and-workspaces) for login scope.
 
 If the server is on a remote host and listens only on `127.0.0.1`, you can use SSH port forwarding for initial setup: run `ssh -L 8080:127.0.0.1:8080 USER@SERVER_HOST` on your computer, then open `http://127.0.0.1:8080`. This address is accessible only from your computer. When connecting devices, open the workbench through an origin those devices can also reach; see [Connect using the web command](devices.en.md#connect-using-the-web-command).
 
@@ -230,7 +230,7 @@ This example requires an official Caddy release of 2.7.4 or later. Caddy 2.6.2 f
 
 ### Multiple origins
 
-One server can have several origins at once, such as `http://192.168.1.10:8080` on a LAN and `https://kiteline.example.com` publicly. Add sites to the reverse proxy; origins do not need to be registered with the server. See [Sign in, devices and workspaces](usage.en.md#devices-and-workspaces) for login scope. A device connects only to the origin used when binding it. HTTP-to-HTTPS redirects work only for browsers; use the `https://` address directly when binding a device.
+One server can have several origins at once, such as `http://192.168.1.10:8080` on a LAN and `https://kiteline.example.com` publicly. Add sites to the reverse proxy; origins do not need to be registered with the server. See [Sign in, devices and workspaces](usage.en.md#sign-in-devices-and-workspaces) for login scope. A device connects only to the origin used when binding it. HTTP-to-HTTPS redirects work only for browsers; use the `https://` address directly when binding a device.
 
 ### Common errors
 

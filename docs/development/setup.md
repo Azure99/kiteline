@@ -151,4 +151,4 @@ CI 的检查范围见[GitHub Actions](release.md#github-actions)。
 | Windows 上的文件操作与安装流程         | Windows 11，工作区位于本地 NTFS 卷，使用最终发布包                                            |
 | 安装、升级、卸载、原生组件或构建输入   | 每个受影响的平台，使用最终发布包                                                              |
 
-最终发布包指 `pnpm package` 或 CI 完整构建产生的压缩包，构建方法见[构建与发布](release.md)。支持的浏览器见[浏览器与界面](../guide/usage.md#浏览器与界面)，Chromium 111 兼容的实现见[浏览器兼容](../design/architecture.md#浏览器兼容)；各平台支持的系统版本见[支持的系统与准备](../guide/devices.md#支持的系统与准备)。
+最终发布包指 `pnpm package` 或 CI 完整构建产生的压缩包，构建方法见[构建与发布](release.md)。支持的浏览器见[使用工作台](../guide/usage.md#登录设备与工作区)，Chromium 111 兼容的实现见[浏览器兼容](../design/architecture.md#浏览器兼容)；各平台支持的系统版本见[支持的系统与准备](../guide/devices.md#支持的系统与准备)。

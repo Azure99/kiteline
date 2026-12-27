@@ -1,6 +1,6 @@
 # 文件
 
-本文说明文件工具的机制和必须保持的不变量。界面操作见[使用工作台](../guide/usage.md#文件)，可配置限额见[限额](../guide/reference.md#限额)，内部阈值见 `packages/agent/src/limits.ts` 和 `packages/shared/src/protocol/limits.ts`。
+本文说明文件工具的机制和必须保持的不变量。界面操作见[使用工作台](../guide/usage.md#浏览编辑和保存文件)，可配置限额见[限额](../guide/reference.md#限额)，内部阈值见 `packages/agent/src/limits.ts` 和 `packages/shared/src/protocol/limits.ts`。
 
 文件操作由 agent 以项目用户的权限在设备上执行；server 只转发 RPC 和数据通道，不保存文件内容。写操作的成功、失败和结果未确认按[结果语义](protocol.md#结果语义)处理。
 
@@ -58,7 +58,7 @@
 
 ### 草稿
 
-草稿保存在当前页面的内存中（`packages/web/src/files/drafts.ts`），以 ID 标识并归属设备和工作区；重新打开具名路径时复用已有稿。未命名稿的 path 为空，首次保存前不读写磁盘，创建时的目录只用于预填保存路径。草稿记录基准文本（打开或上次保存时的磁盘文本）、revision、编辑器状态和保存状态；显式退出登录时清空全部草稿。关闭草稿会释放正文、编辑器和撤销历史，迟到的请求结果只属于发出请求的那个打开实例，不会重新创建已关闭的草稿。草稿的用户可见寿命见[使用工作台](../guide/usage.md#文件)。
+草稿保存在当前页面的内存中（`packages/web/src/files/drafts.ts`），以 ID 标识并归属设备和工作区；重新打开具名路径时复用已有稿。未命名稿的 path 为空，首次保存前不读写磁盘，创建时的目录只用于预填保存路径。草稿记录基准文本（打开或上次保存时的磁盘文本）、revision、编辑器状态和保存状态；显式退出登录时清空全部草稿。关闭草稿会释放正文、编辑器和撤销历史，迟到的请求结果只属于发出请求的那个打开实例，不会重新创建已关闭的草稿。草稿的用户可见寿命见[使用工作台](../guide/usage.md#刷新关闭页面和退出登录会失去什么)。
 
 后台读到新的磁盘版本时，浏览器以读取完成时的草稿为准。没有未保存修改就采用磁盘正文和基准，保留选区和查找条件。有未保存修改时只标记磁盘变化，保留正文、基准文本和 revision。保存结果未确认或文件已消失的草稿也受此保护。文件重新出现时，这次读取会清除缺失标记。保存或核对开始后，此前发出的后台读取失效。
 
@@ -174,7 +174,7 @@ agent 在发布锁内重新核对源，普通文件和链接只用 `unlink`。�
 
 `files.search`（`packages/agent/src/files/search.ts`）在工作区根目录运行随包的 ripgrep（程序目录下的 `dist/native/bin/rg`），不使用 `PATH` 中的 `rg`。
 
-- 命令不带 `--follow`，符号链接不进入结果。忽略文件的语义（包括 Git 全局的 `core.excludesFile`）和二进制文件的处理都由 rg 决定。用户可见的规则见[使用工作台](../guide/usage.md#文件)。
+- 命令不带 `--follow`，符号链接不进入结果。忽略文件的语义（包括 Git 全局的 `core.excludesFile`）和二进制文件的处理都由 rg 决定。用户可见的规则见[使用工作台](../guide/usage.md#浏览编辑和保存文件)。
 - 结果最多 `searchMatches` 条，总量约为 `resultBytes`，运行时间受 `searchTimeout` 限制。达到任一上限时 agent 停止 rg，返回已得到的结果并标记 `truncated`。用户取消返回 `cancelled`，与无匹配和超时都可区分。
 - 正文结果的行号沿用 rg 的 LF 行号；每条只返回该行开头不超过 `searchLineBytes` 的片段和最多 `searchRanges` 个高亮区间，区间是片段内的 UTF-16 索引。`byteColumn` 是原始行中首个命中的 UTF-8 字节偏移，即使命中超出片段也保留；超出片段的结果标记 `truncated`。
 - 路径不是合法 UTF-8 或超过 `searchPathBytes` 的结果被省略，整个结果标记 `truncated`。
@@ -183,7 +183,7 @@ agent 在发布锁内重新核对源，普通文件和链接只用 `unlink`。�
 
 ### 名称查阅
 
-名称查阅复用 `files.search` 的正文检索，固定 `wholeWord: true`，与普通搜索分别保存条件、结果和在途请求。匹配单位是名称文本，不解析符号绑定。见[按名称查阅](../guide/usage.md#按名称查阅)。
+名称查阅复用 `files.search` 的正文检索，固定 `wholeWord: true`，与普通搜索分别保存条件、结果和在途请求。匹配单位是名称文本，不解析符号绑定。见[按名称查阅](../guide/usage.md#浏览编辑和保存文件)。
 
 ## 图片预览
 

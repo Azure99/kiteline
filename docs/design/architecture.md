@@ -135,7 +135,7 @@ agent 的出站代理规则见[出站代理与证书](../guide/devices-advanced.
 
 ## 浏览器兼容
 
-支持的浏览器见[浏览器与界面](../guide/usage.md#浏览器与界面)。实现方式如下：
+支持的浏览器见[登录、设备与工作区](../guide/usage.md#登录设备与工作区)。实现方式如下：
 
 - **构建目标**：`packages/web/vite.config.ts` 把 `build.target` 和 `build.cssTarget` 设为 `chrome111`，JavaScript 语法和 CSS 都转换到 Chromium 111 可用的形式。
 - **运行时补充**：`eslint.config.mjs` 对 Web 和可供浏览器使用的 shared 源码检查既定的不兼容 API，排除仅能在 Node 运行的 shared 模块，并限制 Web 导入这些模块。
