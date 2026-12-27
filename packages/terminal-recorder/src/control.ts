@@ -524,6 +524,7 @@ export class Control {
       throw new AppError("busy", "Terminal is still being created");
     }
 
+    // resize-window would switch to manual sizing and prevent other clients from taking over.
     await this.command(`select-window -t ${this.identity.windowId}`);
     signal?.throwIfAborted();
     await this.command(`refresh-client -C ${cols}x${rows}`);

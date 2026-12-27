@@ -30,6 +30,7 @@ Kiteline 的文档分为三组：使用与部署、开发与发布、架构与�
 | 新增 RPC、事件、数据通道或页面，划分各端的责任 | [架构](design/architecture.md)                |
 | 请求、授权、取消、结果未确认和连接恢复         | [通信契约](design/protocol.md)                |
 | 会话创建、录制、附着、输入、尺寸和重连         | [终端](design/terminal.md)                    |
+| 程序状态、提醒身份、到访和系统通知             | [程序报告与提醒](design/reminders.md)         |
 | 编辑草稿、保存冲突、文件操作、传输和变化通知   | [文件](design/files.md)                       |
 | 工作树写入、提交、同步和审阅                   | [Git](design/git.md)                          |
 | 端口建议、开发服务代理及其安全边界             | [开发服务访问](design/http-access.md)         |

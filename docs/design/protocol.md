@@ -240,7 +240,7 @@ server 按等待、出错、未到访的完成、未到访的普通通知依次�
 
 ### 程序当前记录
 
-`sessions.list` 的 `Session.programStatus` 包含按各类别最近一次出现从新到旧排列的去重 `states` 和记录总数 `records`，保留同终端同时存在的状态，不解释为 agent 数量。摘要变化会触发 `sessions.changed`；同类别记录之间的次序、正文或进度变化可能不改变摘要，不保证广播。缺少摘要或空记录表示没有可用报告，不能推断 idle、unsupported 或任务完成。`sessions.snapshot` 的完整结果及 `sessions.wait` 的完整 screen 带按状态出现顺序从早到晚排列的 `programStatus` 记录数组。出现的判定、记录字段和生命周期见[程序报告状态](terminal.md#程序报告状态)。
+`sessions.list` 的 `Session.programStatus` 包含按各类别最近一次出现从新到旧排列的去重 `states` 和记录总数 `records`，保留同终端同时存在的状态，不解释为 agent 数量。摘要变化会触发 `sessions.changed`；同类别记录之间的次序、正文或进度变化可能不改变摘要，不保证广播。缺少摘要或空记录表示没有可用报告，不能推断 idle、unsupported 或任务完成。`sessions.snapshot` 的完整结果及 `sessions.wait` 的完整 screen 带按状态出现顺序从早到晚排列的 `programStatus` 记录数组。出现的判定、记录字段和生命周期见[程序报告状态](terminal.md#程序报告与提醒)。
 
 设备只选一条程序报告 `status`，网页与两种命令行共用它的正文、来源、`reportId` 和 `receivedAt`。优先取最近出现的等待。没有等待时，在主程序的运行、完成和所有程序的出错中取最近出现的一条。都没有时，先取最近出现的子任务运行，再取最近出现的子任务完成。网页名单和远程 `sessions.list` 的登记另带待处理普通通知 `pendingNotice`。本机命令无须连接 server。工作台用 `sessions.snapshot` 按需读取全部当前记录，见[工作区程序状态](interaction.md#工作区程序状态)。
 
