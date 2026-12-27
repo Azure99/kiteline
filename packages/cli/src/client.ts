@@ -45,14 +45,27 @@ export function client(credentials: Credentials) {
   });
 }
 
-export async function remote<T>(pending: Promise<T>): Promise<T> {
+export async function remote<T>(
+  pending: Promise<T>,
+  responseLoss?: "read-error" | "unknown",
+): Promise<T> {
   try {
     return await pending;
   } catch (error) {
-    if (error instanceof ApiError) {
+    if (!(error instanceof ApiError)) {
+      throw new ApiError("io_error", error instanceof Error ? error.message : String(error));
+    }
+
+    if (error.code !== "offline") {
       throw error;
     }
 
-    throw new ApiError("io_error", error instanceof Error ? error.message : String(error));
+    throw new ApiError(
+      "offline",
+      "Device connection unavailable. Check kiteline targets on this server. If the device is offline, ask its owner to reconnect it. Never send credentials to another server. Verify pending operations after reconnection.",
+      responseLoss === "read-error" ? "failed" : error.outcome,
+      error.details,
+      error.result,
+    );
   }
 }

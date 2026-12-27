@@ -205,7 +205,7 @@ export async function localRequest<T>(
     endpoint = await localEndpoint(config.runDir);
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-      throw localConnectionFailure(error, method);
+      throw localConnectionFailure(error);
     }
 
     throw error;
@@ -218,24 +218,28 @@ export async function localRequest<T>(
             throw error;
           }
 
-          throw localConnectionFailure(error, method);
+          throw localConnectionFailure(error);
         })
       : undefined;
 
   return new Promise<T>((resolve, reject) => {
-    let sent = false;
+    let responseLoss: "unknown" | undefined;
 
-    const fail = (error: unknown) => {
-      const detail = asError(error);
+    function recordConnection(): void {
+      if (isWriteRpc(method)) {
+        responseLoss = "unknown";
+      }
+    }
 
-      reject(sent && isWriteRpc(method) ? OperationError.from(detail, "unknown") : error);
+    const fail = (error: unknown): void => {
+      reject(responseLoss ? OperationError.from(asError(error), responseLoss) : error);
     };
 
     const disconnected = (error: Error): void => {
       if (signal.aborted) {
         fail(error);
       } else {
-        reject(localConnectionFailure(error, method, { sent }));
+        reject(localConnectionFailure(error, responseLoss));
       }
     };
 
@@ -274,7 +278,7 @@ export async function localRequest<T>(
                 throw new OperationError(
                   "io_error",
                   "The RPC reply is incomplete",
-                  isWriteRpc(method) ? "unknown" : "failed",
+                  responseLoss ?? "failed",
                 );
               }
 
@@ -289,8 +293,13 @@ export async function localRequest<T>(
       },
     );
 
-    client.on("finish", () => {
-      sent = true;
+    // The agent can receive the write and disconnect before Node emits finish.
+    client.once("socket", (connection: Socket) => {
+      if (connection.pending) {
+        connection.once("connect", recordConnection);
+      } else {
+        recordConnection();
+      }
     });
 
     client.on("error", disconnected);
@@ -298,15 +307,11 @@ export async function localRequest<T>(
   });
 }
 
-function localConnectionFailure(
-  error: unknown,
-  method: string,
-  { sent = false }: { sent?: boolean } = {},
-): ApiError {
+function localConnectionFailure(error: unknown, outcome?: "unknown"): ApiError {
   const failure = new ApiError(
     "offline",
     "Local agent connection is unavailable. Start the agent.",
-    sent && isWriteRpc(method) ? "unknown" : undefined,
+    outcome,
   );
 
   failure.category = "connection";

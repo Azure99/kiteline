@@ -3,7 +3,7 @@ import { ApiError } from "@kiteline/shared/protocol/client";
 import { workspacePath } from "@kiteline/shared/protocol/navigation";
 import { target } from "./config.js";
 import { client, remote } from "./client.js";
-import { writeResult, executeTerminalCommand, cliRequestFailure } from "@kiteline/shared/node/cli";
+import { writeResult, executeTerminalCommand } from "@kiteline/shared/node/cli";
 import type { TerminalPlan, WebUrlPlan } from "@kiteline/shared/node/cli";
 
 export async function terminal(plan: TerminalPlan, api: ReturnType<typeof client>): Promise<void> {
@@ -11,14 +11,13 @@ export async function terminal(plan: TerminalPlan, api: ReturnType<typeof client
     entry: "remote",
     workspace: target,
     session: target,
-    request: async (selected, ...args) => {
-      try {
-        return await remote(api.rpc<typeof args>(string(selected.deviceId, "device"), ...args));
-      } catch (error) {
-        const [method] = args;
+    request: (selected, ...args) => {
+      const [method] = args;
 
-        throw cliRequestFailure(error, rpcTraits[method].responseLoss);
-      }
+      return remote(
+        api.rpc<typeof args>(string(selected.deviceId, "device"), ...args),
+        rpcTraits[method].responseLoss,
+      );
     },
   });
 }

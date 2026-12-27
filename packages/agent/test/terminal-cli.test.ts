@@ -82,6 +82,8 @@ async function ipc(handler: ConstructorParameters<typeof LocalServer>[1]): Promi
 test.each([
   ["terminal", "snapshot", "--workspace", "w", "--session", "s"],
   ["terminal", "wait", "--workspace", "w", "--session", "s"],
+  ["terminal", "send", "--workspace", "w", "--session", "s", "--text", "x"],
+  ["terminal", "end", "--workspace", "w", "--session", "s"],
   ["terminal", "list", "--workspace", "w"],
   ["terminal", "create", "--workspace", "w"],
   ["targets"],

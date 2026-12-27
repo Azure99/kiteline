@@ -40,20 +40,6 @@ export class CliInputError extends AppError {
   }
 }
 
-export function cliRequestFailure(error: unknown, responseLoss: "read-error" | "unknown"): unknown {
-  if (!(error instanceof ApiError) || error.code !== "offline") {
-    return error;
-  }
-
-  return new ApiError(
-    "offline",
-    "Device connection is unavailable; reconnect and run the verification command.",
-    responseLoss === "read-error" ? "failed" : error.outcome,
-    error.details,
-    error.result,
-  );
-}
-
 function nextCommandLines(options: OutputOptions & { sessionVerification?: string }): string[] {
   if (!options.verification) {
     return [];
