@@ -456,6 +456,7 @@ export const en = {
     selectDirectory: "Select this directory",
     port: "Port",
     keepPrefixHelp: "The project must serve its pages under the base path below.",
+    configureVite: "Configure Vite",
     openURL: "URL to open",
     projectBase: "Project base",
     openDevicePort: "Open device port {{port}}",

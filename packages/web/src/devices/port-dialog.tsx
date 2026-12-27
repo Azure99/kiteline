@@ -3,7 +3,7 @@ import { ErrorNotice } from "../components/error-notice";
 import { useTranslation } from "react-i18next";
 import { useRef, useState, type ReactElement } from "react";
 import { Copy, ExternalLink, RefreshCw } from "lucide-react";
-import type { Device, ListeningPorts } from "@kiteline/shared/protocol";
+import { appVersion, type Device, type ListeningPorts } from "@kiteline/shared/protocol";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import {
@@ -19,6 +19,12 @@ import { serviceURL } from "../lib/device-service";
 import { useCopyFeedback } from "../lib/use-copy-feedback";
 import { useDeviceDisplayStates } from "./use-device-connection-status";
 
+export function viteGuide(language: string): string {
+  const section = language.startsWith("zh") ? ".md#配置-vite" : ".en.md#configure-vite";
+
+  return `https://github.com/Azure99/kiteline/blob/v${appVersion}/docs/guide/usage${section}`;
+}
+
 export function PortDialog({
   device,
   onClose,
@@ -26,7 +32,7 @@ export function PortDialog({
   device: Device;
   onClose: () => void;
 }): ReactElement {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const displayState = useDeviceDisplayStates()(device);
 
   const input = useRef<HTMLInputElement>(null);
@@ -135,6 +141,14 @@ export function PortDialog({
                 </span>
               </label>
             </fieldset>
+            <a
+              className="block w-fit text-sm text-primary underline"
+              href={viteGuide(i18n.language)}
+              target="_blank"
+              rel="noreferrer"
+            >
+              {t(($) => $.devices.configureVite)}
+            </a>
             {service && (
               <div className="space-y-1 text-xs">
                 <p className="text-muted-foreground">{t(($) => $.devices.openURL)}</p>

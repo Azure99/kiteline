@@ -447,6 +447,7 @@ export const zhCN = {
     selectDirectory: "选择此目录",
     port: "端口",
     keepPrefixHelp: "项目须在下方 base 路径下提供页面。",
+    configureVite: "配置 Vite",
     openURL: "将打开的 URL",
     projectBase: "项目 base",
     openDevicePort: "打开设备端口 {{port}}",

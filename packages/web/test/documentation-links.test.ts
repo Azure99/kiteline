@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { recoveryGuide } from "../src/lib/auth-request";
 import { cliGuide, cliTargets } from "../src/cli/commands";
+import { viteGuide } from "../src/devices/port-dialog";
 import { uninstallGuide } from "../src/devices/uninstall-instructions";
 import GithubSlugger from "github-slugger";
 import { expect, test } from "vitest";
@@ -26,6 +27,7 @@ test("web guide links resolve to existing headings", () => {
     const links = [
       recoveryGuide("test", language),
       uninstallGuide(language),
+      viteGuide(language),
       ...cliTargets.map((target) => cliGuide("test", target, language)),
     ];
 
