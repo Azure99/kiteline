@@ -707,6 +707,7 @@ export const zhCN = {
     partial: "部分完成",
     unknown: "结果未知",
     targetDirectory: "目标目录",
+    browseDirectories: "浏览目录",
     resolveConflict: "同名处理",
     replaceConfirmed: "将覆盖同名项",
     retryIncomplete: "重试未完成项",

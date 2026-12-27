@@ -7,7 +7,7 @@ export type { DirectoryPage, DirectoryReadMode } from "./directory-pages";
 export function useFileBrowser(
   deviceId: string,
   workspaceId: string,
-  onListed: (listing: FileListing) => void,
+  onListed: ((listing: FileListing) => void) | undefined,
   onResolved: (requested: string, actual: string) => void,
 ): {
   pages: Record<string, DirectoryPage>;
@@ -27,7 +27,7 @@ export function useFileBrowser(
       createDirectoryPages({
         deviceId,
         workspaceId,
-        onListed: (listing) => listed.current(listing),
+        onListed: (listing) => listed.current?.(listing),
         onResolved: (requested, actual) => resolved.current(requested, actual),
       }),
     [deviceId, workspaceId],

@@ -4,7 +4,7 @@ import { newId } from "../lib/id";
 import { ErrorDetails, ErrorNotice } from "../components/error-notice";
 import { useTranslation } from "react-i18next";
 import { useEffect, useRef, useState, type ReactNode, type ReactElement } from "react";
-import { Copy, FolderInput, Trash2 } from "lucide-react";
+import { ArrowUp, Copy, Folder, FolderInput, FolderOpen, Trash2 } from "lucide-react";
 import type {
   CopyItem,
   FileInspection,
@@ -12,6 +12,7 @@ import type {
   FileProgress,
 } from "@kiteline/shared/protocol";
 import { ApiError, apiError, cancelRequest, rpc } from "../lib/api";
+import { IconButton } from "../components/icon-button";
 import { Button } from "../components/ui/button";
 import { PathField } from "./path-field";
 import {
@@ -21,7 +22,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../components/ui/dialog";
-import { childPath } from "./paths";
+import { useFileBrowser } from "./use-browser";
+import { childPath, parentPath } from "./paths";
 import type { SelectedEntry } from "./selection";
 import { FileTargetActions, FileTargetConflictDialog } from "./conflict-dialog";
 import type { WorkspaceTarget } from "../lib/navigation";
@@ -80,6 +82,7 @@ export function FileOperationDialog({
   );
 
   const [directory, setDirectory] = useState(folder);
+  const [choosingDirectory, setChoosingDirectory] = useState(false);
   const [busy, setBusy] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [progress, setProgress] = useState<FileProgress>();
@@ -205,6 +208,27 @@ export function FileOperationDialog({
 
     setRows((old) =>
       old.map((item) => (item === row ? { ...item, ...values, result: undefined } : item)),
+    );
+  }
+
+  function changeDirectory(path: string): void {
+    edited.current = true;
+    suggestions.stop();
+    setDirectory(path);
+
+    setRows((old) =>
+      old.map((row) => {
+        if (!editable(row)) {
+          return row;
+        }
+
+        return {
+          ...row,
+          targetPath: childPath(path || ".", row.entry.name),
+          targetVersion: undefined,
+          result: undefined,
+        };
+      }),
     );
   }
 
@@ -365,35 +389,25 @@ export function FileOperationDialog({
             {action.kind === "delete" ? (
               !busy && pending.length > 0 && <p className="text-sm">{deleteQuestion}</p>
             ) : (
-              <label className="block space-y-1 text-sm">
-                <span>{t(($) => $.files.targetDirectory)}</span>
-                <PathField
-                  aria-label={t(($) => $.files.targetDirectory)}
-                  rows={1}
-                  value={directory}
+              <div className="flex items-end gap-1">
+                <label className="min-w-0 flex-1 space-y-1 text-sm">
+                  <span>{t(($) => $.files.targetDirectory)}</span>
+                  <PathField
+                    aria-label={t(($) => $.files.targetDirectory)}
+                    rows={1}
+                    value={directory}
+                    disabled={busy || conflictBusy || pending.length === 0}
+                    onChange={(event) => changeDirectory(event.target.value)}
+                  />
+                </label>
+                <IconButton
+                  label={t(($) => $.files.browseDirectories)}
                   disabled={busy || conflictBusy || pending.length === 0}
-                  onChange={(event) => {
-                    const path = event.target.value;
-
-                    edited.current = true;
-                    suggestions.stop();
-                    setDirectory(path);
-
-                    setRows((old) =>
-                      old.map((row) =>
-                        editable(row)
-                          ? {
-                              ...row,
-                              targetPath: childPath(path || ".", row.entry.name),
-                              targetVersion: undefined,
-                              result: undefined,
-                            }
-                          : row,
-                      ),
-                    );
-                  }}
-                />
-              </label>
+                  onClick={() => setChoosingDirectory(true)}
+                >
+                  <FolderOpen />
+                </IconButton>
+              </div>
             )}
             {rows.map((row) => (
               <div
@@ -480,6 +494,18 @@ export function FileOperationDialog({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      {choosingDirectory && (
+        <DestinationDialog
+          deviceId={deviceId}
+          workspaceId={workspaceId}
+          directory={directory || "."}
+          onChoose={(path) => {
+            changeDirectory(path);
+            setChoosingDirectory(false);
+          }}
+          onClose={() => setChoosingDirectory(false)}
+        />
+      )}
       {conflict && (
         <FileTargetConflictDialog
           target={conflict.row.targetPath}
@@ -539,5 +565,94 @@ function FileResult({
       </p>
       {diagnostic && <ErrorNotice error={diagnostic} />}
     </div>
+  );
+}
+
+function DestinationDialog({
+  deviceId,
+  workspaceId,
+  directory,
+  onChoose,
+  onClose,
+}: {
+  deviceId: string;
+  workspaceId: string;
+  directory: string;
+  onChoose(path: string): void;
+  onClose(): void;
+}): ReactElement {
+  const { t } = useTranslation();
+  const [path, setPath] = useState(directory);
+
+  const { pages, load, source } = useFileBrowser(
+    deviceId,
+    workspaceId,
+    undefined,
+    (_requested, actual) => setPath(actual),
+  );
+
+  useEffect(() => {
+    source.setActive(true, [path]);
+  }, [path, source]);
+
+  const page = pages[path];
+  const directories = page?.listing?.entries.items.filter((entry) => entry.kind === "directory");
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) {
+          onClose();
+        }
+      }}
+    >
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{t(($) => $.files.targetDirectory)}</DialogTitle>
+        </DialogHeader>
+        <div className="flex items-center gap-2 border-b border-border px-3 text-sm">
+          <IconButton
+            label={t(($) => $.files.parentDirectory)}
+            disabled={path === "."}
+            onClick={() => setPath(parentPath(path))}
+          >
+            <ArrowUp />
+          </IconButton>
+          <span className="truncate whitespace-pre" title={path}>
+            {path}
+          </span>
+        </div>
+        <div key={path} className="scroll-area min-h-0 overflow-auto p-2 text-sm">
+          {directories?.map((entry) => (
+            <Button
+              key={entry.path ?? entry.name}
+              variant="ghost"
+              className="flex min-h-11 w-full justify-start can-hover:min-h-7"
+              disabled={!entry.path}
+              onClick={() => entry.path && setPath(entry.path)}
+            >
+              <Folder />
+              <span className="truncate whitespace-pre">{entry.name}</span>
+            </Button>
+          ))}
+          {page?.busy && <p role="status">{t(($) => $.common.reading)}</p>}
+          {!!page?.error && <ErrorNotice error={page.error} />}
+          {page?.listing?.entries.truncated && (
+            <Button variant="ghost" disabled={page.busy} onClick={() => void load(path, "append")}>
+              {t(($) => $.common.more)}
+            </Button>
+          )}
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>
+            {t(($) => $.common.cancel)}
+          </Button>
+          <Button disabled={!page?.listing} onClick={() => onChoose(path)}>
+            {t(($) => $.devices.selectDirectory)}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

@@ -720,6 +720,7 @@ export const en = {
     partial: "Partially completed",
     unknown: "Result unknown",
     targetDirectory: "Destination directory",
+    browseDirectories: "Browse directories",
     resolveConflict: "Resolve name conflict",
     replaceConfirmed: "Will overwrite the existing item",
     retryIncomplete: "Retry incomplete items",
