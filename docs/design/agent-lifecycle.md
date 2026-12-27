@@ -8,7 +8,7 @@
 
 安装记录不保存密码和服务状态。程序目录的内容由 [`scripts/package.mjs`](../../scripts/package.mjs) 组装，示例服务配置在 `<程序目录>/deploy/` 下。
 
-Linux 和 macOS 上，解包目录中的 `bin/kiteline-agent` 用于检查、安装和升级，安装后的命令入口来自包内的 `bin/kiteline-agent-installed`。Windows 上，日常命令使用 `command/kiteline-agent.exe` 和同一包里的 `bin/kiteline-agent.ps1`。系统目录外的独立脚本入口来自 `bin/kiteline-agent-installed.ps1`，替换程序目录时仍可用于维护。入口负责取锁和准备运行环境，绕过入口启动的进程不受使用锁保护。直接用 Node 运行 `agent/dist/main.js` 做安装变更会被拒绝。
+Linux 和 macOS 上，解包目录中的 `bin/kiteline-agent` 用于检查、安装和升级，安装后的命令入口来自包内的 `bin/kiteline-agent-installed`。Windows 上，日常命令使用 `command/kiteline-agent.exe` 和同一包里的 `bin/kiteline-agent.ps1`。系统目录外的独立脚本入口来自 `bin/kiteline-agent-installed.ps1`，替换程序目录时仍可用于维护。上述入口负责取锁和准备运行环境。绕过入口的进程和随包的远程 CLI `kiteline` 不取使用锁，维护前需另等它们退出。直接用 Node 运行 `agent/dist/main.js` 做安装变更会被拒绝。
 
 Windows 的[脚本入口](../../installer/kiteline-agent.in.ps1)按所在目录判断是否需要使用锁。目录联接可能让脚本和 Node 看到不同的程序目录，因此入口拒绝经重解析点启动。[原生入口](../../native/windows/entry.cc)在启动 PowerShell 前暂存调用者的进程执行策略，供脚本在启动 Node 前还原。直接从脚本进程读取只会得到启动器临时指定的策略，写死当前生效值则会掩盖终端使用的另一版本 PowerShell 的设置。
 
@@ -16,12 +16,12 @@ Windows 的[脚本入口](../../installer/kiteline-agent.in.ps1)按所在目录�
 
 ## 锁
 
-| 锁         | 对象                                                   | 谁持有                                                         | 模式                         | 保护什么                                   |
-| ---------- | ------------------------------------------------------ | -------------------------------------------------------------- | ---------------------------- | ------------------------------------------ |
-| 管理锁     | 管理锁文件                                             | `install`、`upgrade`、`uninstall`                              | 排他                         | 同一时间只有一个维护操作                   |
-| 使用锁     | 使用锁文件                                             | 经已安装入口的每个普通命令（含长时间运行的 `run`）；升级和卸载 | 普通命令共享；升级和卸载排他 | 有任何命令在使用程序目录时不能替换或删除它 |
-| 状态锁     | `<agent 数据目录>/process.lock`                        | `run`、`bind`                                                  | 排他                         | 一个 agent 数据目录同时只有一个写者        |
-| 运行目录锁 | Linux、macOS：`agent.sock.lock`；Windows：`agent.lock` | `run`                                                          | 排他                         | 一个运行目录同时只有一个 agent             |
+| 锁         | 对象                                                   | 谁持有                                                         | 模式                         | 保护什么                               |
+| ---------- | ------------------------------------------------------ | -------------------------------------------------------------- | ---------------------------- | -------------------------------------- |
+| 管理锁     | 管理锁文件                                             | `install`、`upgrade`、`uninstall`                              | 排他                         | 同一时间只有一个维护操作               |
+| 使用锁     | 使用锁文件                                             | 经已安装入口的每个普通命令（含长时间运行的 `run`）；升级和卸载 | 普通命令共享；升级和卸载排他 | 有命令持共享锁时不能替换或删除程序目录 |
+| 状态锁     | `<agent 数据目录>/process.lock`                        | `run`、`bind`                                                  | 排他                         | 一个 agent 数据目录同时只有一个写者    |
+| 运行目录锁 | Linux、macOS：`agent.sock.lock`；Windows：`agent.lock` | `run`                                                          | 排他                         | 一个运行目录同时只有一个 agent         |
 
 四种文件锁都以非阻塞方式获取，遇到锁冲突立即失败。
 
@@ -51,7 +51,7 @@ Windows 的[脚本入口](../../installer/kiteline-agent.in.ps1)按所在目录�
 | 其他项目用户           | 拒绝（`Current installation belongs to <用户>`）         |
 | 空文件、损坏或结构不对 | 报告错误并停止，保留原文件                               |
 
-Linux 和 macOS 的新装写入 `/etc/kiteline-agent.env`（已存在时保留）。任一步失败时删除已写入的命令入口、安装记录和程序目录。Windows 的新装由 `installer/kiteline-agent.in.ps1` 在 PowerShell 中完成。
+Linux 和 macOS 的新装写入 `/etc/kiteline-agent.env`，已有文件保留内容，重新设置属主、属组和权限。发布程序失败时尝试删除本次写入的命令入口、安装记录和程序目录。Windows 的新装由 `installer/kiteline-agent.in.ps1` 在 PowerShell 中完成。
 
 ### 升级
 
@@ -68,7 +68,7 @@ Windows 没有第 1 步的预检：从已安装入口执行时在准备期间持
 
 命令入口的原子替换是切换的最后一步。Windows 也在这之前确认系统 PATH 和环境通知成功。若发布前失败，按相反顺序撤销已完成的目录移动，避免递归清理失败阻止旧版恢复。回退失败时保留备份。发布后再清理旧程序，此时清理失败也不撤销升级。
 
-两次目录移动与入口发布不能作为一个原子操作，强杀和断电可能留下不完整的程序和入口。安装记录仍有效时，可以[从完整包重跑升级](../guide/devices.md#中断恢复和回退)。若之前已移走旧程序目录，跳过对它的移动和恢复，只发布校验过的新程序与入口。维护命令只清理自己的暂存目录，不查找或改动先前的备份。升级不改写绑定、任务和服务配置，完成后不启动 agent。
+两次目录移动与入口发布不能作为一个原子操作，强杀和断电可能留下不完整的程序和入口。安装记录仍有效时，可以[从完整包重跑升级](../guide/devices.md#中断恢复和回退)。若之前已移走旧程序目录，跳过对它的移动和恢复，只发布校验过的新程序与入口。维护命令只清理自己的暂存目录，不查找或改动先前的备份。升级替换整个程序目录，不改写目录外的绑定、任务和服务配置，完成后不启动 agent。
 
 ### 卸载
 
@@ -100,7 +100,7 @@ Windows 没有第 1 步的预检：从已安装入口执行时在准备期间持
 - Linux 和 macOS：正常停止为 0，清理失败为 1；命令及配置错误按[参考](../guide/reference.md#终端与工作区)分类。
 - Windows 经命令入口：Ctrl-C 停止为 130，Ctrl-Break 为 131。未中断且入口无错误时，保留 Node 的命令退出码，分类见[参考](../guide/reference.md#终端与工作区)；入口或进程清理失败为 1。Node 退出后其进程集合中仍有进程时，入口结束这些进程并报告错误；入口自身无法管理进程集合时为 125。
 
-服务管理器必须用上述信号（Windows 为控制台 Ctrl 事件）停止 agent，并留出足够的停止时间（示例服务配置为 45 秒；agent 等 recorder 退出最多 30 秒）；强制结束会跳过清理，后果见[资源与清理](terminal.md#资源与清理)。配置方法见[接入设备](../guide/devices.md#后台运行)。
+服务管理器必须用上述信号（Windows 为控制台 Ctrl 事件）停止 agent，并留出足够的停止时间（示例服务配置为 45 秒；agent 请求 recorder 停止后，等 30 秒仍未退出会强制终止它）；强制结束会跳过清理，后果见[资源与清理](terminal.md#资源与清理)。配置方法见[接入设备](../guide/devices.md#后台运行)。
 
 ## 绑定与连接
 
@@ -109,22 +109,22 @@ Windows 没有第 1 步的预检：从已安装入口执行时在准备期间持
 `bind --server <地址>` 的处理：
 
 - 地址必须是 `http:` 或 `https:` URL，只保存其 origin。绑定码从终端提示读取，或从标准输入读取。
-- 整个命令持有状态锁，agent 正在运行时绑定会失败。
+- 读取绑定码前取得状态锁，直到绑定处理结束才释放。agent 正在运行时绑定会失败。
 - 带 `--if-unbound` 时，在状态锁内检查 `connection.json`；已存在则拒绝并保留原身份。网页生成的接入命令和仅绑定命令都使用这个选项。不带此选项时会覆盖原有身份。
-- 绑定请求 `POST /api/agent/bind` 经环境代理发送（见[接入设备](../guide/devices-advanced.md#出站代理与证书)）。网络失败或没有收到应答时报告绑定结果未知；server 返回错误时报告该错误。
+- 绑定请求 `POST /api/agent/bind` 经环境代理发送（见[接入设备](../guide/devices-advanced.md#出站代理与证书)）。网络失败、没有收到应答或无法解析应答时，绑定结果未知。收到 server 的有效错误应答时报告该错误。
 - 成功后以原子替换写入 `connection.json`（`deviceId`、`deviceToken`、`server`，权限 `0600`）。写入失败时提示该设备已登记但凭据未保存。两种情况的处理见[重新绑定](../guide/devices.md#重新绑定)。
 
 保存的 server 地址只由 `bind` 写入。升级、在其他入口打开网页或从其他地址下载发布包都不会改写它。
 
 ### 控制连接
 
-agent 用设备令牌连接 `/api/agent/control`，握手期限 30 秒。重连退避、停止重连的条件和同一身份的连接替换见 [WebSocket 连接](protocol.md#websocket-连接)。停止重连后，本机终端、定时任务和本机 IPC 继续工作，`doctor` 报告最近的连接错误；处理绑定问题后需要重启 agent。复制了数据目录的设备怎样处理见[重新绑定](../guide/devices.md#重新绑定)。
+agent 用设备令牌连接 `/api/agent/control`，握手期限 30 秒。重连退避、停止重连的条件和同一身份的连接替换见 [WebSocket 连接](protocol.md#websocket-连接)。停止重连后，本机终端、定时任务和本机 IPC 继续工作，`doctor` 报告最近的连接错误；处理绑定问题后需要重启 agent，这会结束设备上的全部终端和正在运行的定时任务。复制了数据目录的设备怎样处理见[重新绑定](../guide/devices.md#重新绑定)。
 
 ## 目录与权限
 
 ### agent 数据目录和运行目录
 
-- 目录的确定顺序和 `/etc/kiteline-agent.env` 的格式见 [agent 环境变量](../guide/reference.md#agent-环境变量)。已安装时，Linux 和 macOS 的默认目录基于安装记录中项目用户的主目录，Windows 的默认目录取自安装记录。从解包目录运行时不读安装记录，默认目录基于当前用户的主目录。
+- 目录的确定顺序和 `/etc/kiteline-agent.env` 的格式见 [agent 环境变量](../guide/reference.md#agent-环境变量)。已安装时，Linux 和 macOS 的默认目录基于安装记录中项目用户的主目录，Windows 的默认目录取自安装记录。从解包目录运行时不读安装记录，默认数据目录在 Linux 和 macOS 上基于当前用户的主目录，在 Windows 上基于当前用户的 LocalAppData。
 - `<运行目录>/<会话 ID>/tmux.sock` 的字节长度有上限，因此运行目录路径也有上限（见[限额](../guide/reference.md#限额)）；超出时 `run` 和 `check` 报告 `KITELINE_AGENT_RUN_DIR is too long`。
 - 卸载时列出的路径只取自安装记录和目录配置，不取执行命令的管理员环境中的变量，也不扫描其他自定义目录。
 

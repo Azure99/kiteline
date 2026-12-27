@@ -82,7 +82,7 @@ agent 和 recorder 在 Windows 上启动的每个进程（tmux server 和每次 
 - recorder 和每个 tmux server 分别使用隐藏的独立控制台。这样，停止 agent 的 Ctrl-C 或 Ctrl-Break 不会在录制器读取最后的退出通知、排空结束事件前中断它们。各自的 Job 仍负责强制终止和进程回收。见 [recorder 停止顺序](protocol.md#recorder-ipc)。
 - agent 先在独立 Job 中启动空的 tmux server，工作目录为终端的启动目录；确认 server 可以应答后才让 recorder 创建会话。
 - recorder 用私有的 `script` 提供 PTY，在原始模式下运行 tmux control 客户端。所有 tmux 客户端都带 `-N`，不启动新的 server。
-- pane 中运行原生 Node 的 `shared/dist/terminal/pane.js`，从会话目录的 `pane.json` 读取启动信息，以参数数组和继承的标准输入输出启动配置的 PowerShell 或 `here` 指定的原生程序。程序退出后将 32 位退出码发布到 tmux pane；启动失败、被信号结束或发布失败时退出码为空。启动脚本忽略 Ctrl-C 和 Ctrl-Break，由子程序处理。
+- pane 中运行原生 Node 的 `shared/dist/terminal/pane.js`，从会话目录的 `pane.json` 读取启动信息，以参数数组和继承的标准输入输出启动配置的 PowerShell 或 `here` 指定的原生程序。启动脚本把程序的 32 位退出码写入会话目录的 `pane.exit`。确认 pane 已结束后从文件读取，取不到完整退出码时返回空值。启动脚本忽略 Ctrl-C 和 Ctrl-Break，由子程序处理。
 - 远程 attach 使用与 Unix 同源的 PTY 桥，在 fork 前配置 slave 的原始模式，在独立 Job 中运行普通 tmux client；原 server Job 不属于这次连接。
 - Windows CLI 由 `kiteline.ps1` 入口保存和恢复控制台输入模式。Node 排空输出后把完整的 32 位退出码以小端序写入临时文件后直接退出。这样能避免退出清理被不读取输出的宿主卡住。入口只接受完整结果，排空超时时恢复控制台并以非 0 退出。宿主完全不读取输出时，入口可能一直等待，但 Node 和远端桥在期限内退出。
 - 定时任务的启动参数见 [agent 配置文件](../guide/reference.md#agent-配置文件)，进程管理见[定时任务契约](scheduled-tasks.md#执行与停止)。
@@ -120,5 +120,5 @@ agent 只通过控制台的 Ctrl-C（SIGINT）和 Ctrl-Break（SIGBREAK）进入
 - 设备上的绝对路径必须是带盘符的完整路径（`C:\…`）或 UNC 路径（`\\server\share\…`），不接受 `\\.\`、`\\?\` 设备路径。整个绝对路径（包括 UNC 主机和共享名）必须通过[无损 Unicode 校验](files.md#路径模型)。路径中的名称不能包含 `<>:"/\|?*` 和控制字符，不能以点或空格结尾，不能是 `CON`、`PRN`、`AUX`、`NUL`、`CONIN$`、`CONOUT$`、`COM1` 至 `COM9`、`LPT1` 至 `LPT9` 等保留名。工具协议中的工作区相对路径仍用 `/` 分隔。
 - 符号链接和目录联接（junction）按链接处理；其他重解析点在[目录列表](files.md#路径模型)中保留为不可操作条目，对它们执行文件操作仍返回 `unsupported`。
 - 目录列表中名称可用的子项使用枚举元数据，避免属性句柄的访问限制或共享占用阻断整个列表；不可表示为 UTF-8 的名称沿用不可操作条目。链接不展示大小；进入目录、读取正文和写入仍执行各自真实操作的权限检查。
-- 不覆盖的重命名用 `MoveFileExW`（不带替换标志）；覆盖用 `SetFileInformationByHandle` 的 POSIX 语义重命名，打开时不跟随重解析点。文件语义见[文件](files.md#整理操作)。
+- 不覆盖的重命名用 `MoveFileExW`（不带替换标志）；覆盖时打开源条目不跟随重解析点，先用 `SetFileInformationByHandle` 的 POSIX 语义重命名，遇到 `ERROR_INVALID_PARAMETER` 再用 `FileRenameInfo` 替换。文件语义见[文件](files.md#整理操作)。
 - 端口建议使用原生模块读取的一次 TCP 监听表快照，规则见[开发服务访问](http-access.md#端口建议)。

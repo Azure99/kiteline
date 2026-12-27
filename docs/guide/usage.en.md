@@ -106,7 +106,7 @@ Ordinary Shell sessions without an explicit name use the first available name Sh
 
 Shortcuts run one command in the login shell; the session ends when that command exits. Install the AI CLI programs used by the default shortcuts yourself.
 
-"Close display" keeps a running session active. Reopen it through "Select terminal session". When a session ends, copy any output you need before closing the display. After that, only the final screen is available, while the device still retains it. On desktop, split and arrange sessions from the terminal area menu; the phone shows one terminal at a time.
+"Close display" keeps a running session active. Reopen it through "Select terminal session". When a session ends, copy any output you need before closing the display. After that, only the final screen is available, while the device still retains it. On desktop, split and arrange sessions from the "Terminal area actions" menu; the phone shows one terminal at a time.
 
 ### Copy and paste
 
@@ -151,7 +151,7 @@ Supported forms are `/`-separated relative paths, POSIX absolute paths inside th
 
 ### Search and display
 
-Terminal search covers currently loaded display content, including history, without case sensitivity; choose Search terminal from the terminal area menu. You can still browse history loaded before a session ended. If the program exited before the browser connected, the saved final screen contains no history.
+Terminal search covers currently loaded display content, including history, without case sensitivity; choose Search terminal from the "Terminal area actions" menu. You can still browse history loaded before a session ended. If the program exited before the browser connected, the saved final screen contains no history.
 
 "Scrollback lines for new sessions" in "Terminal settings" controls the history retained per session (range in [Limits](reference.en.md#limits)). It affects only sessions created afterward. Increasing it makes terminal loading, reconnection, and heavy output processing slower and can pause other web terminals on the same device. If you need less history, lower it and create a new session.
 
@@ -178,7 +178,7 @@ On desktop, text typed immediately after opening a terminal from the list is sen
 - If the session cannot be found, the page checks the device for an end result. If the final screen is unavailable, the page keeps any previous display, which may be missing the last output. If that check fails or the session was still active, you can retry. A retry connects to the original session first and never reruns the command.
 - The device restores unavailable recording automatically. The page reconnects once recording resumes. The program keeps running and you can recover history still in device scrollback. You may miss notifications and program status changes during the interruption.
 - History restoration exceeds capacity or times out: click "Retry with less history" to restore only the current screen; history on the device is unchanged.
-- Connected but the display is garbled: use "Redraw program" in the terminal area menu. It briefly resizes the program to trigger a redraw, which can change other clients' displays and selections. If that does not help, use "Close display" and reopen it.
+- Connected but the display is garbled: use "Redraw program" in the "Terminal area actions" menu. It briefly resizes the program to trigger a redraw, which can change other clients' displays and selections. If that does not help, use "Close display" and reopen it.
 
 You may see "Older history was reduced" when restoring only the current screen or reaching the [size limit](reference.en.md#terminal). Device scrollback stays intact. Ended sessions are read-only and show their exit code.
 
