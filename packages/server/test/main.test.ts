@@ -24,7 +24,11 @@ async function directory(): Promise<string> {
   return root;
 }
 
-function cli(root: string, args: string[], input = "", address = "127.0.0.1:0") {
+function cli(
+  root: string,
+  args: string[],
+  { input = "", address = "127.0.0.1:0" }: { input?: string; address?: string } = {},
+) {
   const child = spawn(process.execPath, [resolve("packages/server/dist/main.js"), ...args], {
     env: { ...process.env, KITELINE_DATA_DIR: root, KITELINE_LISTEN_ADDR: address },
     stdio: ["pipe", "pipe", "pipe"],
@@ -72,14 +76,14 @@ test("server CLI preserves a listen failure and releases state for the next star
 
   cleanups.push(closeHolder);
   const address = `127.0.0.1:${(holder.address() as AddressInfo).port}`;
-  const failed = cli(root, [], "", address);
+  const failed = cli(root, [], { address });
 
   expect((await failed.closed)[0]).toBe(1);
   expect(failed.stderr()).toContain("EADDRINUSE");
   expect(failed.stderr()).toContain(address);
 
   await closeHolder();
-  const serving = cli(root, [], "", address);
+  const serving = cli(root, [], { address });
 
   await expect.poll(serving.stdout).toContain(`Kiteline listening on http://${address}`);
   // Windows terminates the process without invoking POSIX signal handlers.
@@ -121,6 +125,9 @@ test("server CLI validates arguments before accessing state and prints its versi
     ["--data-dir"],
     ["--data-dir", ""],
     ["--version", "serve"],
+    ["--help", "serve"],
+    ["--help", "--data-dir", data],
+    ["--help", "--version"],
     ["other"],
   ]) {
     const result = cli(data, args);
@@ -134,6 +141,29 @@ test("server CLI validates arguments before accessing state and prints its versi
 
   expect((await result.closed)[0]).toBe(0);
   expect(result.stdout().trim()).toBe(appVersion);
+  expect(await readdir(root)).toEqual([]);
+});
+
+test("server help skips configuration and a malformed listen address stays private", async () => {
+  const root = await directory();
+  const data = join(root, "unused");
+  const address = "private-host:invalid-port";
+  const help = cli(data, ["--help"], { address });
+
+  await help.closed;
+  expect(help.child.exitCode).toBe(0);
+  expect(help.stdout()).toContain("Usage: kiteline-server");
+  expect(help.stdout()).toContain("--data-dir DIR");
+  expect(help.stderr()).toBe("");
+  expect(await readdir(root)).toEqual([]);
+
+  const serve = cli(data, ["serve"], { address });
+
+  await serve.closed;
+  expect(serve.child.exitCode).toBe(1);
+  expect(serve.stderr()).toContain("KITELINE_LISTEN_ADDR");
+  expect(serve.stderr()).toContain("HOST:PORT");
+  expect(serve.stderr()).not.toContain("private-host");
   expect(await readdir(root)).toEqual([]);
 });
 
@@ -159,7 +189,7 @@ test("server recovery uses the selected state and retains devices through passwo
     await chmod(data, 0o755);
   }
 
-  const reset = cli(data, ["reset-password"], " replacement password \n");
+  const reset = cli(data, ["reset-password"], { input: " replacement password \n" });
 
   expect((await reset.closed)[0]).toBe(0);
   expect(reset.stdout()).toContain("Password updated");

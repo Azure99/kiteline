@@ -47,7 +47,14 @@ export function serverConfig(): ServerConfig {
     }
   }
 
-  const address = new URL(`http://${process.env.KITELINE_LISTEN_ADDR ?? "127.0.0.1:8080"}`);
+  const address = URL.parse(`http://${process.env.KITELINE_LISTEN_ADDR ?? "127.0.0.1:8080"}`);
+
+  if (!address) {
+    throw new AppError(
+      "invalid_argument",
+      "Invalid KITELINE_LISTEN_ADDR. Use HOST:PORT, for example 127.0.0.1:8080 or [::1]:8080.",
+    );
+  }
 
   return {
     dataDir,

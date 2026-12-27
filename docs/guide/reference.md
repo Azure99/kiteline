@@ -9,6 +9,7 @@
 ```text
 kiteline-server [serve | setup-token | reset-password] [--data-dir DIR]
 kiteline-server --version
+kiteline-server --help
 ```
 
 | 命令或选项       | 作用                                                   |
@@ -19,11 +20,11 @@ kiteline-server --version
 | `--data-dir DIR` | 本次使用的 server 数据目录，优先于 `KITELINE_DATA_DIR` |
 | `--version`      | 打印版本号，不能与子命令或 `--data-dir` 同时使用       |
 
-`kiteline-server` 没有 `--help`。未知参数或子命令会打印错误并以状态 1 退出。
+单独执行 `kiteline-server --help` 查看用法。未知参数或子命令会打印错误并以状态 1 退出。
 
 - `serve` 收到 `SIGINT` 或 `SIGTERM` 后停止。
 - `reset-password` 提示 `New password: `，在终端中输入不回显；也可以从标准输入传入一行密码。
-- 除 `--version` 外，每个命令都独占 SQLite 数据库。运行 `setup-token`、`reset-password` 或用外部工具直接读取数据库前先停止 server。使用条件和 Docker、原生部署的步骤见[重置初始化 token 与密码](server.md#重置初始化-token-与密码)。
+- 除 `--version` 和 `--help` 外，每个命令都独占 SQLite 数据库。运行 `setup-token`、`reset-password` 或用外部工具直接读取数据库前先停止 server。使用条件和 Docker、原生部署的步骤见[重置初始化 token 与密码](server.md#重置初始化-token-与密码)。
 
 Docker 镜像的 `ENTRYPOINT` 是 `kiteline-server`，默认参数是 `serve`，所以 `docker compose run` 之后直接写子命令。在 `compose.yaml` 所在目录执行，并使用与启动时相同的 `KITELINE_VERSION` 和 `KITELINE_IMAGE` 配置。
 

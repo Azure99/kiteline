@@ -4,38 +4,46 @@ import { Writable } from "node:stream";
 import { parseArgs } from "node:util";
 import { appVersion, string } from "@kiteline/shared/protocol";
 import { serverConfig } from "./config.js";
-import { Store } from "./store.js";
-import { createKitelineServer } from "./app.js";
+
+const usage =
+  "Usage: kiteline-server [serve | setup-token | reset-password] [--data-dir DIR] | --version | --help";
+
+const options = {
+  "data-dir": { type: "string" },
+  version: { type: "boolean" },
+  help: { type: "boolean" },
+} as const;
 
 async function main() {
-  const { positionals, values } = parseArgs({
-    allowPositionals: true,
-    options: { "data-dir": { type: "string" }, version: { type: "boolean" } },
-  });
+  const { positionals, values } = parseArgs({ allowPositionals: true, options });
+
+  if (values.help || values.version) {
+    const hasServiceArgs = positionals.length > 0 || values["data-dir"] !== undefined;
+
+    if (hasServiceArgs || (values.help && values.version)) {
+      throw new Error(usage);
+    }
+
+    console.log(values.help ? usage : appVersion);
+
+    return;
+  }
 
   const command = positionals[0] ?? "serve";
 
-  if (
-    positionals.length > 1 ||
-    !["serve", "setup-token", "reset-password"].includes(command) ||
-    (values.version && (positionals.length || values["data-dir"] !== undefined))
-  ) {
-    throw new Error(
-      "Usage: kiteline-server [serve | setup-token | reset-password] [--data-dir DIR] | --version",
-    );
+  if (positionals.length > 1 || !["serve", "setup-token", "reset-password"].includes(command)) {
+    throw new Error(usage);
   }
 
   if (values["data-dir"] !== undefined) {
     process.env.KITELINE_DATA_DIR = string(values["data-dir"], "data directory");
   }
 
-  if (values.version) {
-    console.log(appVersion);
-
-    return;
-  }
-
   const config = serverConfig();
+
+  // Loading either module prints Node's SQLite warning, even for --help.
+  const { Store } = await import("./store.js");
+  const { createKitelineServer } = await import("./app.js");
 
   await mkdir(config.dataDir, { recursive: true, mode: 0o700 });
   await chmod(config.dataDir, 0o700);

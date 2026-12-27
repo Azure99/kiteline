@@ -9,6 +9,7 @@ This reference covers `kiteline-server` and `kiteline-agent` commands, configura
 ```text
 kiteline-server [serve | setup-token | reset-password] [--data-dir DIR]
 kiteline-server --version
+kiteline-server --help
 ```
 
 | Command or option | Purpose                                                                        |
@@ -19,11 +20,11 @@ kiteline-server --version
 | `--data-dir DIR`  | Data directory for this invocation; overrides `KITELINE_DATA_DIR`              |
 | `--version`       | Print the version; cannot be combined with a subcommand or `--data-dir`        |
 
-`kiteline-server` has no `--help`. Unknown arguments or subcommands print an error and exit with status 1.
+Run `kiteline-server --help` on its own to see usage. Unknown arguments or subcommands print an error and exit with status 1.
 
 - `serve` stops on `SIGINT` or `SIGTERM`.
 - `reset-password` prompts `New password: `. Terminal input is not echoed; you can also pass one password line on stdin.
-- Every command except `--version` opens the SQLite database exclusively. Stop the server before direct reads or maintenance. See [Reset the setup token or password](server.en.md#reset-the-setup-token-or-password) for usage conditions and Docker and native procedures.
+- Every command except `--version` and `--help` opens the SQLite database exclusively. Stop the server before direct reads or maintenance. See [Reset the setup token or password](server.en.md#reset-the-setup-token-or-password) for usage conditions and Docker and native procedures.
 
 The Docker image's `ENTRYPOINT` is `kiteline-server`, with default argument `serve`, so pass the subcommand after the service name in `docker compose run`. Run in the directory containing `compose.yaml`, with the same `KITELINE_VERSION` and `KITELINE_IMAGE` settings used to start the server.
 
