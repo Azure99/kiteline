@@ -33,7 +33,7 @@ Use braces for every control statement body and declare one variable per stateme
 
 ## Testing Guidelines
 
-Vitest test locations are defined in [vitest.config.ts](vitest.config.ts); `packages/web/test/*.typecheck.ts` are checked by `pnpm typecheck`. Add focused behavior tests for changed contracts. Run `pnpm test` after `pnpm native:build` and `pnpm build`, with Git >=2.25; target files with `pnpm test packages/agent/test/git-read.test.ts`. See [GitHub Actions](docs/development/release.md#github-actions) for CI coverage. Check UI changes in current Chrome and Chromium 111 at desktop/mobile sizes; verify terminal input on Android Chrome. For installer/native changes, test final [release packages](docs/development/release.md) on affected platforms.
+Vitest test locations are defined in [vitest.config.ts](vitest.config.ts); `packages/web/test/*.typecheck.ts` are checked by `pnpm typecheck`. Add focused behavior tests for changed contracts. Run `pnpm test` after `pnpm native:build` and `pnpm build`, with Git >=2.25; target files with `pnpm test packages/agent/test/git-read.test.ts`. After changing workbench layout, focus, scrolling or a [covered flow](scripts/browser/workbench.test.ts), and before releases, also run [`pnpm test:browser`](docs/development/setup.md#检查与测试). See [GitHub Actions](docs/development/release.md#github-actions) for CI coverage. Check UI changes in current Chrome and Chromium 111 at desktop/mobile sizes; verify terminal input on Android Chrome. For installer/native changes, test final [release packages](docs/development/release.md) on affected platforms.
 
 ## Commit & Pull Request Guidelines
 

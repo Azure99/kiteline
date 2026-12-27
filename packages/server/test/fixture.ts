@@ -41,6 +41,7 @@ export async function serverFixture(
   options: {
     trustProxyProto?: boolean;
     hostname?: string;
+    webDir?: string;
     channelPolicy?: Partial<ChannelPolicy>;
   } = {},
 ): Promise<{
@@ -62,7 +63,7 @@ export async function serverFixture(
     trustedProxies: new BlockList(),
     hostname,
     port: 0,
-    webDir: dataDir,
+    webDir: options.webDir ?? dataDir,
     downloadsDir: dataDir,
   };
 

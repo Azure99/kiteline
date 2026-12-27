@@ -19,7 +19,7 @@ permissions:
 jobs:
   checks:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     env:
       TMPDIR: /var/tmp
     steps:
@@ -61,6 +61,9 @@ jobs:
             packages/agent/test/maintenance.test.ts \
             packages/agent/test/installation.test.ts \
             packages/agent/test/file-operations.test.ts
+      - name: Check the workbench in Chrome
+        if: inputs.full
+        run: pnpm test:browser
 
   agent:
     needs: checks
