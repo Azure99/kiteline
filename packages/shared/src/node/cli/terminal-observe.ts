@@ -335,7 +335,7 @@ export async function observeTerminalCommand(
 
     return writeResult(
       reply,
-      `Input handled.\nbefore=${reply.before.epoch}:${reply.before.seq}\ninput=${reply.input.epoch}:${reply.input.inputSeq}`,
+      `Input queued.\nbefore=${reply.before.epoch}:${reply.before.seq}\ninput=${reply.input.epoch}:${reply.input.inputSeq}`,
       { json: plan.json },
     );
   }

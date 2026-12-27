@@ -31,13 +31,16 @@ KITELINE_PLATFORM=linux # macOS 改为 macos
 KITELINE_ARCH=amd64     # ARM64 和 Apple 芯片改为 arm64
 name="kiteline-cli-$KITELINE_VERSION-$KITELINE_PLATFORM-$KITELINE_ARCH"
 url="https://github.com/Azure99/kiteline/releases/download/v$KITELINE_VERSION"
-curl -fLO "$url/$name.tar.gz"
-curl -fLO "$url/$name.tar.gz.sha256"
-sha256sum -c "$name.tar.gz.sha256"       # Linux
-# shasum -a 256 -c "$name.tar.gz.sha256" # macOS 用这一行代替上一行
-tar -xpzf "$name.tar.gz" --no-same-owner
-export PATH="$PWD/$name/bin:$PATH"
-kiteline --version
+curl -fLO "$url/$name.tar.gz" &&
+  curl -fLO "$url/$name.tar.gz.sha256" &&
+  if [ "$KITELINE_PLATFORM" = macos ]; then
+    shasum -a 256 -c "$name.tar.gz.sha256"
+  else
+    sha256sum -c "$name.tar.gz.sha256"
+  fi &&
+  tar -xpzf "$name.tar.gz" --no-same-owner &&
+  export PATH="$PWD/$name/bin:$PATH" &&
+  kiteline --version
 ```
 
 `PATH` 设置只对当前终端生效；新终端中重新设置，或使用解包目录中的完整路径。保留整个包目录，入口依赖包内的 runtime。macOS 上用浏览器下载的归档被系统隔离时，按[手工安装](devices-advanced.md#手工安装)中的方法移除隔离属性。
@@ -50,14 +53,17 @@ kiteline --version
 $version = 'X.Y.Z' # 替换为 server 版本
 $package = "kiteline-cli-$version-windows-amd64"
 $url = "https://github.com/Azure99/kiteline/releases/download/v$version"
-Invoke-WebRequest -UseBasicParsing "$url/$package.zip" -OutFile "$package.zip"
-Invoke-WebRequest -UseBasicParsing "$url/$package.zip.sha256" -OutFile "$package.zip.sha256"
-$expected = (Get-Content "$package.zip.sha256" -Raw).Trim().Split(' ')[0]
-if ((Get-FileHash "$package.zip" -Algorithm SHA256).Hash -ine $expected) { throw 'Checksum mismatch' }
-Expand-Archive -LiteralPath "$package.zip" -DestinationPath .
-Set-ExecutionPolicy -Scope Process Bypass -Force
-$env:Path = (Resolve-Path -LiteralPath ".\$package\bin").Path + ';' + $env:Path
-kiteline.ps1 --help
+& {
+  $ErrorActionPreference = 'Stop'
+  Invoke-WebRequest -UseBasicParsing "$url/$package.zip" -OutFile "$package.zip"
+  Invoke-WebRequest -UseBasicParsing "$url/$package.zip.sha256" -OutFile "$package.zip.sha256"
+  $expected = (Get-Content "$package.zip.sha256" -Raw).Trim().Split(' ')[0]
+  if ((Get-FileHash "$package.zip" -Algorithm SHA256).Hash -ine $expected) { throw 'Checksum mismatch' }
+  Expand-Archive -LiteralPath "$package.zip" -DestinationPath .
+  Set-ExecutionPolicy -Scope Process Bypass -Force
+  $env:Path = (Resolve-Path -LiteralPath ".\$package\bin").Path + ';' + $env:Path
+  kiteline.ps1 --help
+}
 ```
 
 当前 PowerShell 和它启动的进程都会继承这些设置。要让设备 agent 使用原有执行策略，请从开始菜单另开 PowerShell 窗口启动。下文的 `kiteline` 在 Windows 上换成 `kiteline.ps1`，不需要管理员权限；交互接续必须经 `.ps1` 入口，由它恢复本机终端状态。

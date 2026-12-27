@@ -77,6 +77,9 @@ async function ipc(handler: ConstructorParameters<typeof LocalServer>[1]): Promi
   return root;
 }
 
+const localConnectionMessage =
+  "Cannot reach the local agent. It may be stopped or using a different OS user or run directory. Check with the device owner.";
+
 test.each([
   ["terminal", "snapshot", "--workspace", "w", "--session", "s"],
   ["terminal", "wait", "--workspace", "w", "--session", "s"],
@@ -102,7 +105,7 @@ test.each([
 
   expect(reply.error).toMatchObject({
     code: "offline",
-    message: "Local agent connection is unavailable. Start the agent.",
+    message: localConnectionMessage,
   });
 
   expect(reply.verification).toContain("kiteline-agent");
@@ -157,7 +160,7 @@ test.each(["snapshot", "wait", "send", "end"])(
       outcome: writes ? "unknown" : "failed",
       error: {
         code: "offline",
-        message: "Local agent connection is unavailable. Start the agent.",
+        message: localConnectionMessage,
       },
       verification: expect.stringContaining("kiteline-agent terminal"),
     });
@@ -180,7 +183,7 @@ test("local maintenance commands report an offline connection and retain the doc
     outcome: "failed",
     error: {
       code: "offline",
-      message: "Local agent connection is unavailable. Start the agent.",
+      message: localConnectionMessage,
     },
   });
 
@@ -196,7 +199,7 @@ test("local maintenance commands report an offline connection and retain the doc
         {
           name: "Local connection",
           status: "warn",
-          detail: "Local agent connection is unavailable. Start the agent.",
+          detail: localConnectionMessage,
         },
         expect.objectContaining({ name: "Configuration" }),
       ]),
@@ -815,6 +818,10 @@ test("active agent checks workspace before ending, permits workspace registratio
   const list = JSON.parse((await cli(root, "terminal", "list", "--json")).stdout).result;
 
   expect(list.sessions[0].programStatus).toBeNull();
+
+  const sent = await cli(root, "terminal", "send", ...target, "--text", "echo ready");
+
+  expect(sent.stdout).toContain("Input queued.");
 
   await expect(
     cli(root, "terminal", "end", "--workspace", "wrong", "--session", created.id, "--json"),

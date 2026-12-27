@@ -31,13 +31,16 @@ KITELINE_PLATFORM=linux # Use macos for macOS
 KITELINE_ARCH=amd64     # Use arm64 for ARM64 and Apple Silicon
 name="kiteline-cli-$KITELINE_VERSION-$KITELINE_PLATFORM-$KITELINE_ARCH"
 url="https://github.com/Azure99/kiteline/releases/download/v$KITELINE_VERSION"
-curl -fLO "$url/$name.tar.gz"
-curl -fLO "$url/$name.tar.gz.sha256"
-sha256sum -c "$name.tar.gz.sha256"       # Linux
-# shasum -a 256 -c "$name.tar.gz.sha256" # Use this instead on macOS
-tar -xpzf "$name.tar.gz" --no-same-owner
-export PATH="$PWD/$name/bin:$PATH"
-kiteline --version
+curl -fLO "$url/$name.tar.gz" &&
+  curl -fLO "$url/$name.tar.gz.sha256" &&
+  if [ "$KITELINE_PLATFORM" = macos ]; then
+    shasum -a 256 -c "$name.tar.gz.sha256"
+  else
+    sha256sum -c "$name.tar.gz.sha256"
+  fi &&
+  tar -xpzf "$name.tar.gz" --no-same-owner &&
+  export PATH="$PWD/$name/bin:$PATH" &&
+  kiteline --version
 ```
 
 The PATH setting applies to this terminal. In a new terminal, set it again or use the full launcher path. Keep the whole package directory; the launcher uses its bundled runtime. For a macOS browser download blocked by quarantine, follow [manual installation](devices-advanced.en.md#manual-installation) to remove the quarantine attribute.
@@ -50,14 +53,17 @@ Run in PowerShell:
 $version = 'X.Y.Z' # Replace with the server version
 $package = "kiteline-cli-$version-windows-amd64"
 $url = "https://github.com/Azure99/kiteline/releases/download/v$version"
-Invoke-WebRequest -UseBasicParsing "$url/$package.zip" -OutFile "$package.zip"
-Invoke-WebRequest -UseBasicParsing "$url/$package.zip.sha256" -OutFile "$package.zip.sha256"
-$expected = (Get-Content "$package.zip.sha256" -Raw).Trim().Split(' ')[0]
-if ((Get-FileHash "$package.zip" -Algorithm SHA256).Hash -ine $expected) { throw 'Checksum mismatch' }
-Expand-Archive -LiteralPath "$package.zip" -DestinationPath .
-Set-ExecutionPolicy -Scope Process Bypass -Force
-$env:Path = (Resolve-Path -LiteralPath ".\$package\bin").Path + ';' + $env:Path
-kiteline.ps1 --help
+& {
+  $ErrorActionPreference = 'Stop'
+  Invoke-WebRequest -UseBasicParsing "$url/$package.zip" -OutFile "$package.zip"
+  Invoke-WebRequest -UseBasicParsing "$url/$package.zip.sha256" -OutFile "$package.zip.sha256"
+  $expected = (Get-Content "$package.zip.sha256" -Raw).Trim().Split(' ')[0]
+  if ((Get-FileHash "$package.zip" -Algorithm SHA256).Hash -ine $expected) { throw 'Checksum mismatch' }
+  Expand-Archive -LiteralPath "$package.zip" -DestinationPath .
+  Set-ExecutionPolicy -Scope Process Bypass -Force
+  $env:Path = (Resolve-Path -LiteralPath ".\$package\bin").Path + ';' + $env:Path
+  kiteline.ps1 --help
+}
 ```
 
 These settings apply to the current PowerShell session and its child processes. To keep the original execution policy for the device agent, start it in a new PowerShell window from the Start menu. Replace `kiteline` in the commands below with `kiteline.ps1` on Windows; no administrator privileges are needed. Interactive attach must use the `.ps1` entry, which restores local terminal state.

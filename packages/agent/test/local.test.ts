@@ -103,21 +103,20 @@ test("local HTTP returns results and closing preserves unknown writes until sock
   expect(connectionError).toBeInstanceOf(Error);
   expect(connectionError).toBeInstanceOf(ApiError);
 
-  expect(connectionError).toMatchObject({
+  const unavailable = {
     code: "offline",
     category: "connection",
-    message: "Local agent connection is unavailable. Start the agent.",
-  });
+    message: expect.stringContaining("Cannot reach the local agent."),
+  };
 
+  expect(connectionError).toMatchObject(unavailable);
   expect(connectionError).not.toBeInstanceOf(OperationError);
   expect(connectionError).toHaveProperty("outcome", undefined);
   await local.start();
   expect(await localRequest(config, "doctor", { value: "hello" })).toEqual({ value: "hello" });
 
   const result = expect(localRequest(config, "workspaces.add", {})).rejects.toMatchObject({
-    code: "offline",
-    category: "connection",
-    message: "Local agent connection is unavailable. Start the agent.",
+    ...unavailable,
     outcome: "unknown",
   });
 

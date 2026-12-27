@@ -114,27 +114,33 @@ Commands:
   schedule output        output RUN_ID [--stream stdout|stderr] [--offset N] [--limit BYTES]
 
 Use COMMAND --help for parameters. Management calls support --json.
+Read outcome and result on success, or outcome, error and any partial result
+on failure. Run any verification commands before repeating an unconfirmed write.
 Help and --version work offline. No command starts the agent except run.
 Terminal list includes all local terminals unless --workspace is given.
 Create and workspace removal require --workspace. Send and end require --workspace and --session.
 Snapshot and wait default to KITELINE_WORKSPACE_ID and KITELINE_SESSION_ID.
 Local IPC authenticates the OS user; environment IDs are not credentials.
 Exit: 0 management call success; 1 failed/partial; 2 usage/configuration error; 3 unknown.
-Results use stdout; prompts and diagnostics use stderr. No automatic retries.
+Management results go to stdout. Prompts and diagnostics go to stderr.
+The CLI never retries a write automatically.
 ",
   "localCommands": {
     "check": "check
-Check native prerequisites without starting the agent.
+Check prerequisites without starting the agent. Success returns passed=true.
 
 Use --json for structured results. Help works offline.
 ",
     "doctor": "doctor
-Diagnose the running agent, connection and terminal recorder.
+Check the installation and configuration. If the agent is reachable, check
+its runtime, connection and terminal recorder too. Each entry in result.items
+has a name, status (ok, warn or error) and detail. An item with status=error
+makes doctor exit 1.
 
 Use --json for structured results. Help works offline.
 ",
     "guide": "guide
-Read the workflow guide shipped with this binary.
+Read the workflow guide shipped with this binary. --json returns result.markdown.
 
 Use --json for structured results. Help works offline.
 ",
@@ -144,12 +150,13 @@ Run the device agent in the foreground.
 --json is not supported. Help works offline.
 ",
     "shortcuts list": "shortcuts list
-List shortcut IDs, names and commands from device metadata.
+List id, name and command for each entry in result.shortcuts.
 
 Use --json for structured results. Help works offline.
 ",
     "targets": "targets
-List this local device ID and its workspace metadata.
+List the local device in result.devices with its id and workspaces
+(id, name and path).
 
 Use --json for structured results. Help works offline.
 ",
@@ -186,7 +193,10 @@ Use --json for structured results. Help works offline.
 ",
     "terminal end": "terminal end --session S
 Requires explicit --workspace W --session S.
-End this terminal and its programs immediately, without confirmation.
+End the session immediately, without confirmation. On Linux and macOS,
+programs that ignore hangups can keep running. Check before restarting them.
+If the outcome is partial and result.ended is true, the session ended
+but tmux cleanup failed. Run terminal end again to retry cleanup.
 
 Use --json for structured results. Help works offline.
 ",
@@ -212,9 +222,10 @@ Use --json for structured results. Help works offline.
 terminal send --key KEY [--if-input EPOCH:INPUTSEQ] [--timeout-ms N]
 Requires explicit --workspace W --session S.
 Keys: Enter, Escape, CtrlC, Tab, Up, Down, PageUp, PageDown. --key cannot use --enter.
---text sends literal text. --paste uses terminal paste mode. --enter appends Enter
-to the same input. No stdin is read. For prompts in interactive editors, try
---paste with --enter and check that the program accepted the prompt.
+--text sends literal text. --paste uses bracketed paste when enabled. Line breaks
+can run commands even without --enter, which appends Enter to the same input.
+No stdin is read. For prompts in interactive editors, try --paste with --enter
+and check that the program accepted the prompt.
 Read the screen and leave other people's drafts alone. Use --if-input EPOCH:INPUTSEQ
 from this session's snapshot.input. Web, CLI and attached tmux input count. A stale
 condition rejects the entire request, including Enter. On conflict read the new
@@ -240,11 +251,15 @@ A program can report done even if the task failed, or be busy without a report.
 Text stdout contains only physical terminal lines, tail first. Metadata, positions,
 wrapped 0-based line indices and requested named attrs go to stderr. --json keeps
 all lines and metadata in one structured stdout result. Attributes use cell columns.
---tail N includes up to N normal-history lines; --attrs includes non-default styles.
-Ended results retain only the final screen, without scrollback; valid --tail is ignored.
-For full command output, write it to a workspace file. Ended exitCode/explicit
-meanings and management exit codes: docs/guide/reference.md#终端与工作区.
-A missing final screen is reported as snapshot=unavailable in text diagnostics.
+--tail N includes up to N lines of normal scrollback (0..50000).
+--attrs includes non-default styles.
+With reason=ended, exitCode is null if unknown. explicit=true means the pane was
+alive when the session was explicitly ended. It does not prove all processes
+exited. explicit=false includes unknown causes of exit.
+Only the final screen is retained. --tail has no effect. screenOmitted counts
+discarded rows at the top. Text diagnostics show snapshot=unavailable if missing.
+snapshotError warns of incomplete output. An explicit stop can also miss the
+last output without an error. Write full output to a workspace file if needed.
 
 Use --json for structured results. Help works offline.
 ",
@@ -289,27 +304,34 @@ A program can report done even if the task failed, or be busy without a report.
 Text stdout contains only physical terminal lines, tail first. Metadata, positions,
 wrapped 0-based line indices and requested named attrs go to stderr. --json keeps
 all lines and metadata in one structured stdout result. Attributes use cell columns.
---tail N includes up to N normal-history lines; --attrs includes non-default styles.
-Ended results retain only the final screen, without scrollback; valid --tail is ignored.
-For full command output, write it to a workspace file. Ended exitCode/explicit
-meanings and management exit codes: docs/guide/reference.md#终端与工作区.
-A missing final screen is reported as snapshot=unavailable in text diagnostics.
+--tail N includes up to N lines of normal scrollback (0..50000).
+--attrs includes non-default styles.
+With reason=ended, exitCode is null if unknown. explicit=true means the pane was
+alive when the session was explicitly ended. It does not prove all processes
+exited. explicit=false includes unknown causes of exit.
+Only the final screen is retained. --tail has no effect. screenOmitted counts
+discarded rows at the top. Text diagnostics show snapshot=unavailable if missing.
+snapshotError warns of incomplete output. An explicit stop can also miss the
+last output without an error. Write full output to a workspace file if needed.
 
 Use --json for structured results. Help works offline.
 ",
     "workspace add": "workspace add [PATH] [--name NAME]
-Register an existing directory, defaulting to the current directory. Does not create a worktree.
+Register an existing directory, defaulting to the current directory.
+Returns id, name and path. Does not create a worktree.
 
 Use --json for structured results. Help works offline.
 ",
     "workspace list": "workspace list
-List workspace metadata. Remote results come from the device snapshot, including offline devices.
+List id, name and path for each entry in result.workspaces. Remote results
+come from the device snapshot, including offline devices.
 
 Use --json for structured results. Help works offline.
 ",
     "workspace remove": "workspace remove --workspace W
 Requires explicit --workspace W.
-Remove only the registration and keep the files. Returns busy while the workspace has registered terminals.
+Remove the registration and keep the files. Returns result.removed on success or
+busy while the workspace has registered terminals.
 
 Use --json for structured results. Help works offline.
 ",
@@ -340,6 +362,8 @@ Commands:
   web url                Print a terminal or file Web URL
 
 Use COMMAND --help for parameters. Management calls support --json.
+Read outcome and result on success, or outcome, error and any partial result
+on failure. Run any verification commands before repeating an unconfirmed write.
 Help and --version work offline. Use targets to find authorized device and workspace IDs, including offline devices.
 Only cwd .kiteline.json supplies defaults: {"device":"D","workspace":"W","session":"S"}.
 Explicit options override them for one call. The here command ignores this file
@@ -348,23 +372,28 @@ Settings → CLI setup → CLI credentials issues tokens. KITELINE_URL and
 KITELINE_TOKEN must be supplied together; they override ~/.kiteline/credentials.json.
 KITELINE_CLI_HOME changes that directory. Logout revokes the active token.
 Exit: 0 management call success; 1 failed/partial; 2 usage/configuration error; 3 unknown.
-Results use stdout; prompts and diagnostics use stderr. No automatic retries.
+Management results go to stdout. Prompts and diagnostics go to stderr.
+The CLI never retries a write automatically.
 ",
   "remoteCommands": {
     "auth login": "auth login --server ORIGIN [--token-stdin]
-Import a token issued in Web: Settings → CLI setup → CLI credentials. Prompt requires a TTY;
---token-stdin explicitly reads a piped token. KITELINE_URL/KITELINE_TOKEN override saved credentials.
+Import a token from Settings → CLI setup → CLI credentials. Use a private TTY:
+the prompt displays your token. Use --token-stdin for a pipe.
+The result describes the saved credential (source=file). KITELINE_URL and
+KITELINE_TOKEN override it. Use auth status to check the active credential.
 
 Use --json for structured results. Help works offline.
 ",
     "auth logout": "auth logout
-Revoke the active credential. Environment credentials must also be removed from
-the calling environment; saved credentials are removed after revocation.
+Revoke the active credential. A successful result includes revoked=true and
+source. With source=file, the saved credential is removed. With source=environment,
+clear KITELINE_URL and KITELINE_TOKEN yourself. Any saved credential remains.
 
 Use --json for structured results. Help works offline.
 ",
     "auth status": "auth status
-Show current credential access, source and expiry.
+Show the active credential's server, source (file or environment), id, name,
+deviceIds and expiresAt (null for no expiry).
 
 Use --json for structured results. Help works offline.
 ",
@@ -382,17 +411,18 @@ Use --json for structured results. Help works offline.
 Use --device D --workspace W, or defaults in cwd .kiteline.json.
 Ignores a cwd default session; rejects explicit --session.
 PATH is workspace-relative, uses / separators and cannot contain .. segments.
-Stream a local regular file. By default, create only; an existing target conflicts.
+Stream a local regular file. The remote parent directory must exist.
+By default, create only. An existing target conflicts.
 To choose replacement after conflict, copy error.details.current.targetVersion
 from the error into --replace-version. VERSION is not a download revision.
-Replacement checks the current target; a leaf symlink is replaced, not followed.
-An unknown result may have published the file: observe through the terminal or
+Replacement checks the current target. A leaf symlink is replaced, not followed.
+An unknown result may have published the file. Check through the terminal or
 download before deciding to repeat. Success returns path and size.
 
 Use --json for structured results. Help works offline.
 ",
     "guide": "guide
-Read the workflow guide shipped with this binary.
+Read the workflow guide shipped with this binary. --json returns result.markdown.
 
 Use --json for structured results. Help works offline.
 ",
@@ -409,12 +439,14 @@ Run here again to reconnect.
 --json is not supported. Help works offline.
 ",
     "shortcuts list": "shortcuts list [--device D]
-List shortcut IDs, names and commands from device metadata.
+List id, name and command for each entry in result.shortcuts.
 
 Use --json for structured results. Help works offline.
 ",
     "targets": "targets
-List authorized devices and workspace metadata snapshots, including offline devices.
+List authorized devices, including offline devices. Each entry in result.devices
+has an id, name and status. Its workspaces (id, name and path) come from the
+last device snapshot.
 
 Use --json for structured results. Help works offline.
 ",
@@ -464,7 +496,10 @@ Use --json for structured results. Help works offline.
 Use --device D --workspace W --session S, or defaults in cwd .kiteline.json.
 Full IDs come from targets and terminal list. Explicit options override this call.
 Requires explicit --session; saved and environment session IDs cannot select this action.
-End this terminal and its programs immediately, without confirmation.
+End the session immediately, without confirmation. On Linux and macOS,
+programs that ignore hangups can keep running. Check before restarting them.
+If the outcome is partial and result.ended is true, the session ended
+but tmux cleanup failed. Run terminal end again to retry cleanup.
 
 Use --json for structured results. Help works offline.
 ",
@@ -500,9 +535,9 @@ Use --json for structured results. Help works offline.
     "terminal resize": "terminal resize --cols N --rows N [--timeout-ms N]
 Use --device D --workspace W --session S, or defaults in cwd .kiteline.json.
 Full IDs come from targets and terminal list. Explicit options override this call.
-Explicitly resize the same shared terminal.
-cols: 1..500; rows: 1..200. Timeout: 1..10000ms, default 5000ms.
-unknown requires observing the terminal before deciding to repeat.
+Resize the terminal for everyone. Returns cols (1..500) and rows (1..200).
+--timeout-ms accepts 1..10000ms, default 5000ms.
+If the outcome is unknown, check the terminal size before retrying.
 
 Use --json for structured results. Help works offline.
 ",
@@ -512,9 +547,10 @@ Use --device D --workspace W --session S, or defaults in cwd .kiteline.json.
 Full IDs come from targets and terminal list. Explicit options override this call.
 Requires explicit --session; saved and environment session IDs cannot select this action.
 Keys: Enter, Escape, CtrlC, Tab, Up, Down, PageUp, PageDown. --key cannot use --enter.
---text sends literal text. --paste uses terminal paste mode. --enter appends Enter
-to the same input. No stdin is read. For prompts in interactive editors, try
---paste with --enter and check that the program accepted the prompt.
+--text sends literal text. --paste uses bracketed paste when enabled. Line breaks
+can run commands even without --enter, which appends Enter to the same input.
+No stdin is read. For prompts in interactive editors, try --paste with --enter
+and check that the program accepted the prompt.
 Read the screen and leave other people's drafts alone. Use --if-input EPOCH:INPUTSEQ
 from this session's snapshot.input. Web, CLI and attached tmux input count. A stale
 condition rejects the entire request, including Enter. On conflict read the new
@@ -539,11 +575,15 @@ A program can report done even if the task failed, or be busy without a report.
 Text stdout contains only physical terminal lines, tail first. Metadata, positions,
 wrapped 0-based line indices and requested named attrs go to stderr. --json keeps
 all lines and metadata in one structured stdout result. Attributes use cell columns.
---tail N includes up to N normal-history lines; --attrs includes non-default styles.
-Ended results retain only the final screen, without scrollback; valid --tail is ignored.
-For full command output, write it to a workspace file. Ended exitCode/explicit
-meanings and management exit codes: docs/guide/reference.md#终端与工作区.
-A missing final screen is reported as snapshot=unavailable in text diagnostics.
+--tail N includes up to N lines of normal scrollback (0..50000).
+--attrs includes non-default styles.
+With reason=ended, exitCode is null if unknown. explicit=true means the pane was
+alive when the session was explicitly ended. It does not prove all processes
+exited. explicit=false includes unknown causes of exit.
+Only the final screen is retained. --tail has no effect. screenOmitted counts
+discarded rows at the top. Text diagnostics show snapshot=unavailable if missing.
+snapshotError warns of incomplete output. An explicit stop can also miss the
+last output without an error. Write full output to a workspace file if needed.
 
 Use --json for structured results. Help works offline.
 ",
@@ -587,28 +627,33 @@ A program can report done even if the task failed, or be busy without a report.
 Text stdout contains only physical terminal lines, tail first. Metadata, positions,
 wrapped 0-based line indices and requested named attrs go to stderr. --json keeps
 all lines and metadata in one structured stdout result. Attributes use cell columns.
---tail N includes up to N normal-history lines; --attrs includes non-default styles.
-Ended results retain only the final screen, without scrollback; valid --tail is ignored.
-For full command output, write it to a workspace file. Ended exitCode/explicit
-meanings and management exit codes: docs/guide/reference.md#终端与工作区.
-A missing final screen is reported as snapshot=unavailable in text diagnostics.
+--tail N includes up to N lines of normal scrollback (0..50000).
+--attrs includes non-default styles.
+With reason=ended, exitCode is null if unknown. explicit=true means the pane was
+alive when the session was explicitly ended. It does not prove all processes
+exited. explicit=false includes unknown causes of exit.
+Only the final screen is retained. --tail has no effect. screenOmitted counts
+discarded rows at the top. Text diagnostics show snapshot=unavailable if missing.
+snapshotError warns of incomplete output. An explicit stop can also miss the
+last output without an error. Write full output to a workspace file if needed.
 
 Use --json for structured results. Help works offline.
 ",
     "web url": "web url [--path PATH]
 Use --device D --workspace W --session S, or defaults in cwd .kiteline.json.
 Full IDs come from targets and terminal list. Explicit options override this call.
-Without --path, validate this workspace/session and print its Web terminal URL.
-Open it to use the same terminal. Focus terminal changes layout; click the actual
-terminal display to focus input. With --path, validate the workspace and print
-its Web file URL, without checking file existence or version. PATH is workspace-
-relative with / separators and no .. segments. --path ignores a default session
-and cannot use explicit --session. This command does not open a browser or change focus.
+Print the terminal's web address (result.url in JSON) after checking its workspace
+and session. Open it and click the terminal display to focus input.
+With --path, check the workspace and print a file link without checking file
+existence or version. Use a workspace-relative path with / separators and no ..
+segments. --path ignores a default session and rejects explicit --session.
+This command does not open a browser or change focus.
 
 Use --json for structured results. Help works offline.
 ",
     "workspace list": "workspace list [--device D]
-List workspace metadata. Remote results come from the device snapshot, including offline devices.
+List id, name and path for each entry in result.workspaces. Remote results
+come from the device snapshot, including offline devices.
 
 Use --json for structured results. Help works offline.
 ",

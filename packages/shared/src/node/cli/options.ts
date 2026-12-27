@@ -91,11 +91,15 @@ const observationHelp = `A program can report done even if the task failed, or b
 Text stdout contains only physical terminal lines, tail first. Metadata, positions,
 wrapped 0-based line indices and requested named attrs go to stderr. --json keeps
 all lines and metadata in one structured stdout result. Attributes use cell columns.
---tail N includes up to N normal-history lines; --attrs includes non-default styles.
-Ended results retain only the final screen, without scrollback; valid --tail is ignored.
-For full command output, write it to a workspace file. Ended exitCode/explicit
-meanings and management exit codes: docs/guide/reference.md#终端与工作区.
-A missing final screen is reported as snapshot=unavailable in text diagnostics.
+--tail N includes up to N lines of normal scrollback (0..${limits.terminalHistoryLines}).
+--attrs includes non-default styles.
+With reason=ended, exitCode is null if unknown. explicit=true means the pane was
+alive when the session was explicitly ended. It does not prove all processes
+exited. explicit=false includes unknown causes of exit.
+Only the final screen is retained. --tail has no effect. screenOmitted counts
+discarded rows at the top. Text diagnostics show snapshot=unavailable if missing.
+snapshotError warns of incomplete output. An explicit stop can also miss the
+last output without an error. Write full output to a workspace file if needed.
 `;
 
 const fileTargetHelp = `Use --device D --workspace W, or defaults in cwd .kiteline.json.
@@ -233,16 +237,15 @@ const fileTarget: TargetDefinition<WorkspaceSelection> = {
   help: { local: fileTargetHelp, remote: fileTargetHelp },
 };
 
-const maintenance = "bind --server HTTP_OR_HTTPS_ORIGIN [--if-unbound]";
-
 const localMaintenanceHelp =
   process.platform === "win32"
-    ? `Usage: kiteline-agent ${maintenance}
-Windows maintenance (PowerShell):
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -File NEW_PACKAGE\\bin\\kiteline-agent.ps1 install --user USER
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -File NEW_PACKAGE\\bin\\kiteline-agent.ps1 upgrade --archive RELEASE.zip
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'kiteline-agent/kiteline-agent.ps1') uninstall`
-    : `Usage: kiteline-agent install --user USER | upgrade --archive RELEASE.tar.gz | uninstall | ${maintenance}`;
+    ? `Windows maintenance (PowerShell, use absolute paths for both directories):
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File NEW_PACKAGE\\bin\\kiteline-agent.ps1 install --user USER [--data-dir PATH] [--run-dir PATH]
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File NEW_PACKAGE\\bin\\kiteline-agent.ps1 upgrade --archive RELEASE.zip [--yes]
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'kiteline-agent/kiteline-agent.ps1') uninstall [--yes]`
+    : `  NEW_PACKAGE/bin/kiteline-agent install --user USER
+  NEW_PACKAGE/bin/kiteline-agent upgrade --archive RELEASE.tar.gz [--yes]
+  kiteline-agent uninstall [--yes]`;
 
 export const cliEntries = {
   local: {
@@ -255,7 +258,12 @@ Terminal list includes all local terminals unless --workspace is given.
 Create and workspace removal require --workspace. Send and end require --workspace and --session.
 Snapshot and wait default to KITELINE_WORKSPACE_ID and KITELINE_SESSION_ID.
 Local IPC authenticates the OS user; environment IDs are not credentials.`,
-    footer: "\n" + localMaintenanceHelp + "\n",
+    footer: `
+These commands have no --help or --json option. --yes skips confirmation.
+For upgrade, keep the matching .sha256 file next to the archive.
+Usage: kiteline-agent bind --server HTTP_OR_HTTPS_ORIGIN [--if-unbound]
+${localMaintenanceHelp}
+`,
   },
   remote: {
     launcher: "kiteline",
@@ -356,7 +364,11 @@ export const commands = [
     description: "Import a Web-issued CLI credential",
 
     syntax: `auth login --server ORIGIN [--token-stdin]`,
-    details: `Import a token issued in Web: Settings → CLI setup → CLI credentials. Prompt requires a TTY;\n--token-stdin explicitly reads a piped token. KITELINE_URL/KITELINE_TOKEN override saved credentials.\n`,
+    details: `Import a token from Settings → CLI setup → CLI credentials. Use a private TTY:
+the prompt displays your token. Use --token-stdin for a pipe.
+The result describes the saved credential (source=file). KITELINE_URL and
+KITELINE_TOKEN override it. Use auth status to check the active credential.
+`,
     parameters: (raw) => ({ server: raw.server, tokenStdin: raw["token-stdin"] }),
   }),
   defineCommand("auth status", {
@@ -367,7 +379,9 @@ export const commands = [
     description: "Inspect current access",
 
     syntax: `auth status`,
-    details: `Show current credential access, source and expiry.\n`,
+    details: `Show the active credential's server, source (file or environment), id, name,
+deviceIds and expiresAt (null for no expiry).
+`,
     parameters: emptyParameters,
   }),
   defineCommand("auth logout", {
@@ -378,7 +392,10 @@ export const commands = [
     description: "Revoke current access",
 
     syntax: `auth logout`,
-    details: `Revoke the active credential. Environment credentials must also be removed from\nthe calling environment; saved credentials are removed after revocation.\n`,
+    details: `Revoke the active credential. A successful result includes revoked=true and
+source. With source=file, the saved credential is removed. With source=environment,
+clear KITELINE_URL and KITELINE_TOKEN yourself. Any saved credential remains.
+`,
     parameters: emptyParameters,
   }),
   defineCommand("targets", {
@@ -389,8 +406,13 @@ export const commands = [
     description: "List device and workspace IDs",
 
     syntax: `targets`,
-    details: `List authorized devices and workspace metadata snapshots, including offline devices.\n`,
-    localDetails: "List this local device ID and its workspace metadata.\n",
+    details: `List authorized devices, including offline devices. Each entry in result.devices
+has an id, name and status. Its workspaces (id, name and path) come from the
+last device snapshot.
+`,
+    localDetails: `List the local device in result.devices with its id and workspaces
+(id, name and path).
+`,
     parameters: emptyParameters,
   }),
   defineCommand("guide", {
@@ -401,7 +423,7 @@ export const commands = [
     description: "Read the agent workflow guide",
 
     syntax: "guide",
-    details: "Read the workflow guide shipped with this binary.\n",
+    details: "Read the workflow guide shipped with this binary. --json returns result.markdown.\n",
     parameters: emptyParameters,
   }),
   defineCommand("workspace list", {
@@ -412,8 +434,9 @@ export const commands = [
     description: "List workspaces",
 
     syntax: { local: "workspace list", remote: "workspace list [--device D]" },
-    details:
-      "List workspace metadata. Remote results come from the device snapshot, including offline devices.\n",
+    details: `List id, name and path for each entry in result.workspaces. Remote results
+come from the device snapshot, including offline devices.
+`,
     parameters: emptyParameters,
   }),
   defineCommand("workspace add", {
@@ -424,8 +447,9 @@ export const commands = [
     description: "Register an existing directory",
 
     syntax: "workspace add [PATH] [--name NAME]",
-    details:
-      "Register an existing directory, defaulting to the current directory. Does not create a worktree.\n",
+    details: `Register an existing directory, defaulting to the current directory.
+Returns id, name and path. Does not create a worktree.
+`,
     parameters: (raw, positionals) => ({ path: positionals[2], name: raw.name }),
     positional: "optional",
   }),
@@ -437,8 +461,9 @@ export const commands = [
     description: "Remove a workspace registration",
 
     syntax: "workspace remove --workspace W",
-    details:
-      "Remove only the registration and keep the files. Returns busy while the workspace has registered terminals.\n",
+    details: `Remove the registration and keep the files. Returns result.removed on success or
+busy while the workspace has registered terminals.
+`,
     parameters: emptyParameters,
   }),
   defineCommand("shortcuts list", {
@@ -449,7 +474,7 @@ export const commands = [
     description: "List terminal shortcuts",
 
     syntax: { local: "shortcuts list", remote: "shortcuts list [--device D]" },
-    details: "List shortcut IDs, names and commands from device metadata.\n",
+    details: "List id, name and command for each entry in result.shortcuts.\n",
     parameters: emptyParameters,
   }),
   defineCommand("terminal list", {
@@ -506,7 +531,10 @@ verificationNote at the top level.
     description: "End an explicitly selected terminal without confirmation",
 
     syntax: `terminal end --session S`,
-    details: `End this terminal and its programs immediately, without confirmation.
+    details: `End the session immediately, without confirmation. On Linux and macOS,
+programs that ignore hangups can keep running. Check before restarting them.
+If the outcome is partial and result.ended is true, the session ended
+but tmux cleanup failed. Run terminal end again to retry cleanup.
 `,
     parameters: emptyParameters,
   }),
@@ -582,9 +610,10 @@ ${observationHelp}`,
 
     syntax: `terminal send (--text TEXT | --paste TEXT) [--enter] [--if-input EPOCH:INPUTSEQ] [--timeout-ms N]\nterminal send --key KEY [--if-input EPOCH:INPUTSEQ] [--timeout-ms N]`,
     details: `Keys: ${terminalKeys.join(", ")}. --key cannot use --enter.
---text sends literal text. --paste uses terminal paste mode. --enter appends Enter
-to the same input. No stdin is read. For prompts in interactive editors, try
---paste with --enter and check that the program accepted the prompt.
+--text sends literal text. --paste uses bracketed paste when enabled. Line breaks
+can run commands even without --enter, which appends Enter to the same input.
+No stdin is read. For prompts in interactive editors, try --paste with --enter
+and check that the program accepted the prompt.
 Read the screen and leave other people's drafts alone. Use --if-input EPOCH:INPUTSEQ
 from this session's snapshot.input. Web, CLI and attached tmux input count. A stale
 condition rejects the entire request, including Enter. On conflict read the new
@@ -644,7 +673,10 @@ ${observationHelp}`,
     description: "Resize the shared terminal",
 
     syntax: `terminal resize --cols N --rows N [--timeout-ms N]`,
-    details: `Explicitly resize the same shared terminal.\ncols: 1..${limits.terminalMaxCols}; rows: 1..${limits.terminalMaxRows}. Timeout: 1..${maxTerminalTimeoutMs}ms, default ${defaultTerminalOperationTimeoutMs}ms.\nunknown requires observing the terminal before deciding to repeat.\n`,
+    details: `Resize the terminal for everyone. Returns cols (1..${limits.terminalMaxCols}) and rows (1..${limits.terminalMaxRows}).
+--timeout-ms accepts 1..${maxTerminalTimeoutMs}ms, default ${defaultTerminalOperationTimeoutMs}ms.
+If the outcome is unknown, check the terminal size before retrying.
+`,
     parameters: (raw) => ({ params: parseResize(raw) }),
   }),
   defineCommand("terminal recover", {
@@ -681,7 +713,14 @@ afterward. Rebuilding the recording changes epoch. Recovery never resends input.
     description: "Create or explicitly replace a remote file",
 
     syntax: `files upload PATH --file LOCAL [--replace-version VERSION]`,
-    details: `Stream a local regular file. By default, create only; an existing target conflicts.\nTo choose replacement after conflict, copy error.details.current.targetVersion\nfrom the error into --replace-version. VERSION is not a download revision.\nReplacement checks the current target; a leaf symlink is replaced, not followed.\nAn unknown result may have published the file: observe through the terminal or\ndownload before deciding to repeat. Success returns path and size.\n`,
+    details: `Stream a local regular file. The remote parent directory must exist.
+By default, create only. An existing target conflicts.
+To choose replacement after conflict, copy error.details.current.targetVersion
+from the error into --replace-version. VERSION is not a download revision.
+Replacement checks the current target. A leaf symlink is replaced, not followed.
+An unknown result may have published the file. Check through the terminal or
+download before deciding to repeat. Success returns path and size.
+`,
     parameters: parseUpload,
     positional: "required",
   }),
@@ -693,7 +732,13 @@ afterward. Rebuilding the recording changes epoch. Recovery never resends input.
     description: "Print a terminal or file Web URL",
 
     syntax: `web url [--path PATH]`,
-    details: `Without --path, validate this workspace/session and print its Web terminal URL.\nOpen it to use the same terminal. Focus terminal changes layout; click the actual\nterminal display to focus input. With --path, validate the workspace and print\nits Web file URL, without checking file existence or version. PATH is workspace-\nrelative with / separators and no .. segments. --path ignores a default session\nand cannot use explicit --session. This command does not open a browser or change focus.\n`,
+    details: `Print the terminal's web address (result.url in JSON) after checking its workspace
+and session. Open it and click the terminal display to focus input.
+With --path, check the workspace and print a file link without checking file
+existence or version. Use a workspace-relative path with / separators and no ..
+segments. --path ignores a default session and rejects explicit --session.
+This command does not open a browser or change focus.
+`,
     parameters: (raw) => ({ path: filePath(raw.path) }),
   }),
   defineCommand("check", {
@@ -703,7 +748,7 @@ afterward. Rebuilding the recording changes epoch. Recovery never resends input.
     options: [],
     description: "Check prerequisites",
     syntax: "check",
-    details: "Check native prerequisites without starting the agent.\n",
+    details: "Check prerequisites without starting the agent. Success returns passed=true.\n",
     parameters: emptyParameters,
   }),
   defineCommand("doctor", {
@@ -714,7 +759,11 @@ afterward. Rebuilding the recording changes epoch. Recovery never resends input.
     description: "Diagnose the running local agent",
 
     syntax: "doctor",
-    details: "Diagnose the running agent, connection and terminal recorder.\n",
+    details: `Check the installation and configuration. If the agent is reachable, check
+its runtime, connection and terminal recorder too. Each entry in result.items
+has a name, status (ok, warn or error) and detail. An item with status=error
+makes doctor exit 1.
+`,
     parameters: emptyParameters,
   }),
   defineCommand("run", {
@@ -1205,8 +1254,11 @@ Commands:
 ${lines.map(([name, definition]) => `  ${name.padEnd(22)} ${definition.description}`).join("\n")}
 
 Use COMMAND --help for parameters. Management calls support --json.
+Read outcome and result on success, or outcome, error and any partial result
+on failure. Run any verification commands before repeating an unconfirmed write.
 Help and --version work offline. ${entry.help}
 Exit: 0 management call success; 1 failed/partial; 2 usage/configuration error; 3 unknown.
-Results use stdout; prompts and diagnostics use stderr. No automatic retries.
+Management results go to stdout. Prompts and diagnostics go to stderr.
+The CLI never retries a write automatically.
 ${command ? "" : entry.footer}`;
 }

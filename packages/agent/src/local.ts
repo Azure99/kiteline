@@ -310,7 +310,7 @@ export async function localRequest<T>(
 function localConnectionFailure(error: unknown, outcome?: "unknown"): ApiError {
   const failure = new ApiError(
     "offline",
-    "Local agent connection is unavailable. Start the agent.",
+    "Cannot reach the local agent. It may be stopped or using a different OS user or run directory. Check with the device owner.",
     outcome,
   );
 

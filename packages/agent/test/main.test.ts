@@ -41,6 +41,14 @@ test("root help and version work without creating agent directories", async () =
   expect(help.stdout.split("\n")[0]).toBe("Agent workflows: run kiteline-agent guide.");
   expect(help.stdout).toContain("terminal create");
   expect(help.stdout).toContain("schedule create");
+  expect(help.stdout).toContain("uninstall [--yes]");
+  if (process.platform === "win32") {
+    expect(help.stdout).toContain("install --user USER [--data-dir PATH] [--run-dir PATH]");
+    expect(help.stdout).toContain("upgrade --archive RELEASE.zip [--yes]");
+  } else {
+    expect(help.stdout).toContain("upgrade --archive RELEASE.tar.gz [--yes]");
+  }
+
   expect(help.stderr).toBe("");
   for (const option of ["--help", "-h"]) {
     expect(await cli(root, [option])).toEqual(help);
