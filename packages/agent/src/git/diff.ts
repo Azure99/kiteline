@@ -1,146 +1,302 @@
-import { agentLimits } from "../limits.js";
-import { lstat } from "node:fs/promises";
-import { join } from "node:path";
+import { createHash, hash, type Hash } from "node:crypto";
 import {
   AppError,
-  indexRenameSource,
   isGitChangeOnSide,
-  isUntracked,
   type DiffSummary,
   type GitDiff,
-  type GitEntry,
+  type GitDiffFile,
+  type GitDiffFiles,
+  type GitDiffSource,
   type GitPath,
   type Repo,
 } from "@kiteline/shared/protocol";
 import { relativePath } from "../files/paths.js";
-import { gitRead } from "./process.js";
-import { gitPath, gitPathKey, leafPathspecs, literalPathspec, NulRecords } from "./format.js";
+import { agentLimits } from "../limits.js";
+import { checkUntrackedDiffFile } from "./changes.js";
+import { gitPath, gitPathKey, leafPathspecs, NulRecords, renamePathspecs } from "./format.js";
+import { resolveCommitOid, resolveCommitRange } from "./history.js";
 import { diffOptions } from "./observe.js";
-import { readStatus } from "./status.js";
+import { gitRead } from "./process.js";
+import { indexChangeKey, readStatus } from "./status.js";
 
-export type RawChange = GitPath & {
-  status: string;
-  oldMode: string;
-  newMode: string;
-};
-export function rawReader(each: (change: RawChange) => void) {
-  let header: { oldMode: string; newMode: string; status: string } | undefined;
-  let renameSource: Buffer | undefined;
+async function readDiffRevisions(
+  repo: Repo,
+  source: GitDiffSource,
+  signal: AbortSignal,
+): Promise<string[]> {
+  switch (source.side) {
+    case "staged":
+      return ["--cached", "--diff-filter=u"];
+    case "worktree":
+      return [];
+    case "commit": {
+      const { base, commit } = await resolveCommitRange(
+        repo,
+        source.commitOid,
+        source.parentOid,
+        signal,
+      );
 
-  const reader = new NulRecords((record) => {
-    if (!header) {
-      // :oldMode newMode oldOid newOid status, followed by NUL pathname records.
-      const [oldMode, newMode, , , status] = record.toString("ascii").slice(1).split(" ");
-
-      header = { oldMode: oldMode!, newMode: newMode!, status: status! };
-
-      return;
+      return [base, commit];
     }
 
-    if (header.status.startsWith("R") && renameSource === undefined) {
-      renameSource = record;
+    case "compare": {
+      const base: string = await resolveCommitOid(repo, source.baseOid, signal);
 
-      return;
+      if (source.tipOid === undefined) {
+        return [base];
+      }
+
+      const tipOid: string = await resolveCommitOid(repo, source.tipOid, signal);
+
+      return [base, tipOid];
     }
+  }
+}
 
-    each({
-      ...gitPath(record, renameSource),
-      status: header.status[0]!,
-      oldMode: header.oldMode,
-      newMode: header.newMode,
-    });
+type Statistics = Pick<DiffSummary, "binary" | "additions" | "deletions">;
 
-    header = undefined;
-    renameSource = undefined;
-  });
+type RawMetadata = Pick<GitDiffFile, "status" | "oldMode" | "newMode">;
+
+function rawMetadata(record: Buffer): RawMetadata {
+  // --raw --no-abbrev emits modes and object names before the status and optional similarity.
+  const [oldMode, newMode, oldOid, newOid, status] = record.toString("ascii").slice(1).split(" ");
+
+  if (!oldMode || !newMode || !oldOid || !newOid || !status) {
+    throw new AppError("io_error", "Git raw diff is incomplete");
+  }
 
   return {
-    data: reader.data,
-    end() {
-      reader.end();
-      if (header) {
-        throw new AppError("io_error", "Git raw diff is incomplete");
-      }
-    },
+    status: status.charAt(0),
+    oldMode: oldMode === "000000" ? undefined : oldMode,
+    newMode: newMode === "000000" ? undefined : newMode,
   };
 }
 
-export function numstatReader(
-  each: (path: GitPath, binary: boolean, lines?: { additions: number; deletions: number }) => void,
-) {
-  let renamePath: "source" | "target" | undefined;
-  let binary = false;
-  let lines: { additions: number; deletions: number } | undefined;
-  let renameSource: Buffer | undefined;
+// Git emits the full --raw section first, then --numstat. Both use NUL-delimited
+// source and target records for renames, even with tabs and line breaks in names.
+function diffMetadataReader(
+  onFile: (file: GitDiffFile) => void,
+  onStatistics: (path: GitPath, stats: Statistics) => void,
+): { data: (chunk: Buffer) => void; end(): void } {
+  let pending: RawMetadata | Statistics | undefined;
+  let needsSource: boolean = false;
+  let source: Buffer | undefined;
 
-  const reader = new NulRecords((record) => {
-    if (renamePath === "source") {
-      renameSource = record;
-      renamePath = "target";
-
-      return;
-    }
-
-    if (renamePath === "target") {
-      each(gitPath(record, renameSource), binary, lines);
-      renameSource = undefined;
-      renamePath = undefined;
+  const records = new NulRecords((record: Buffer): void => {
+    if (needsSource) {
+      source = record;
+      needsSource = false;
 
       return;
     }
 
-    const additionsEnd = record.indexOf(9);
-    const deletionsEnd = record.indexOf(9, additionsEnd + 1);
+    if (pending) {
+      const path: GitPath = gitPath(record, source);
+
+      if ("status" in pending) {
+        onFile({ ...path, ...pending });
+      } else {
+        onStatistics(path, pending);
+      }
+
+      pending = undefined;
+      source = undefined;
+
+      return;
+    }
+
+    if (record[0] === ":".charCodeAt(0)) {
+      pending = rawMetadata(record);
+      needsSource = pending.status === "R";
+
+      return;
+    }
+
+    const additionsEnd: number = record.indexOf("\t");
+    const deletionsEnd: number = record.indexOf("\t", additionsEnd + 1);
 
     if (additionsEnd < 0 || deletionsEnd < 0) {
       throw new AppError("io_error", "Git numstat is incomplete");
     }
 
-    binary = record[0] === 45;
+    const statistics: Statistics =
+      record[0] === "-".charCodeAt(0)
+        ? { binary: true }
+        : {
+            binary: false,
+            additions: Number(record.subarray(0, additionsEnd)),
+            deletions: Number(record.subarray(additionsEnd + 1, deletionsEnd)),
+          };
 
-    lines = binary
-      ? undefined
-      : {
-          additions: Number(record.subarray(0, additionsEnd).toString("ascii")),
-          deletions: Number(record.subarray(additionsEnd + 1, deletionsEnd).toString("ascii")),
-        };
-
-    // An empty pathname introduces separate source and target NUL records.
-    if (deletionsEnd === record.length - 1) {
-      renamePath = "source";
+    if (deletionsEnd + 1 === record.length) {
+      pending = statistics;
+      needsSource = true;
     } else {
-      each(gitPath(record.subarray(deletionsEnd + 1)), binary, lines);
+      onStatistics(gitPath(record.subarray(deletionsEnd + 1)), statistics);
     }
   });
 
   return {
-    data: reader.data,
-    end() {
-      reader.end();
-      if (renamePath) {
-        throw new AppError("io_error", "Git numstat rename record is incomplete");
+    data: records.data,
+    end(): void {
+      records.end();
+      if (pending) {
+        throw new AppError("io_error", "Git diff has an incomplete path");
       }
     },
   };
 }
 
-function binaryPaths(bytes: Buffer) {
-  const paths = new Set<string>();
+const metadataOptions = [...diffOptions, "--raw", "--no-abbrev", "--numstat", "-z"];
+const pageEnvelopeReserveBytes: number = 512;
 
-  const reader = numstatReader((path, binary) => {
-    if (binary) {
-      paths.add(gitPathKey(path));
-    }
-  });
+// Include the separator and the largest possible serialized numstat fields.
+const statisticsReserveBytes: number = Buffer.byteLength(
+  JSON.stringify({
+    binary: false,
+    additions: Number.MAX_SAFE_INTEGER,
+    deletions: Number.MAX_SAFE_INTEGER,
+  }),
+);
 
-  reader.data(bytes);
-  reader.end();
+// Do not ask Git to read the contents of every modified file on each save.
+async function readUncommittedChanges(
+  repo: Repo,
+  side: "staged" | "worktree",
+  signal: AbortSignal,
+  collect: (file: GitDiffFile) => void,
+  digest: Hash,
+): Promise<void> {
+  const { branch, headOid } = await readStatus(
+    repo,
+    signal,
+    (entry, version): void => {
+      if (side === "staged") {
+        const key = indexChangeKey(entry, version);
 
-  return paths;
+        if (key !== undefined) {
+          digest.update(key);
+        }
+      }
+
+      if (!isGitChangeOnSide(entry, side)) {
+        return;
+      }
+
+      const change: string = side === "staged" ? entry.indexStatus : entry.worktreeStatus;
+      // A copy adds an independent file. Reading its source too would include unrelated edits.
+      const status: string = change === "C" ? "A" : change;
+
+      const oldPath: string | undefined = status === "R" ? entry.oldPath : undefined;
+
+      const file: GitDiffFile =
+        entry.path === undefined
+          ? { pathError: entry.pathError, status }
+          : { path: entry.path, oldPath, status };
+
+      if (side === "worktree") {
+        // Upstream tracking and HEAD do not participate in the index-to-disk comparison.
+        digest.update(JSON.stringify([file, version.index, version.worktreeMode, entry.submodule]));
+      }
+
+      collect(file);
+    },
+    { untrackedFiles: side === "staged" ? "no" : "all" },
+  );
+
+  if (side === "staged") {
+    digest.update(JSON.stringify([branch, headOid]));
+  }
 }
 
-export function boundedDiff(patch: string, summary: DiffSummary, truncated: boolean): GitDiff {
-  return { summary, ...boundedPatch(patch, truncated, Buffer.byteLength(JSON.stringify(summary))) };
+export async function readDiffFiles(
+  repo: Repo,
+  source: GitDiffSource,
+  page: { offset: number; expectedListToken?: string },
+  signal: AbortSignal,
+): Promise<GitDiffFiles> {
+  const { offset, expectedListToken } = page;
+  const files: GitDiffFile[] = [];
+  const digest = createHash("sha256").update(JSON.stringify([repo.id, source]));
+  let totalCount: number = 0;
+  let bytes: number = pageEnvelopeReserveBytes;
+
+  const selected = new Map<string, GitDiffFile>();
+
+  const readRecords = async (
+    args: string[],
+    records: { data: (chunk: Buffer) => void; end(): void },
+  ): Promise<void> => {
+    await gitRead(repo.rootPath, args, signal, {
+      onData(chunk: Buffer): void {
+        digest.update(chunk);
+        records.data(chunk);
+      },
+    });
+
+    records.end();
+  };
+
+  const collect = (file: GitDiffFile): void => {
+    const size: number = Buffer.byteLength(JSON.stringify(file)) + statisticsReserveBytes;
+
+    if (size + pageEnvelopeReserveBytes > agentLimits.resultBytes) {
+      throw new AppError("limit_exceeded", "A diff file entry exceeds the size limit");
+    }
+
+    totalCount++;
+    if (totalCount <= offset || files.length === agentLimits.listPageEntries) {
+      return;
+    }
+
+    bytes += size;
+    if (bytes <= agentLimits.resultBytes) {
+      files.push(file);
+      selected.set(gitPathKey(file), file);
+    }
+  };
+
+  if (source.side === "worktree" || source.side === "staged") {
+    await readUncommittedChanges(repo, source.side, signal, collect, digest);
+  } else {
+    const revisions: string[] = await readDiffRevisions(repo, source, signal);
+
+    const reader = diffMetadataReader(collect, (path: GitPath, stats: Statistics): void => {
+      const file = selected.get(gitPathKey(path));
+
+      if (file) {
+        Object.assign(file, stats);
+      }
+    });
+
+    await readRecords(["diff", ...metadataOptions, "--find-renames", ...revisions, "--"], reader);
+
+    if (source.side === "compare" && !source.tipOid) {
+      const untracked = new NulRecords((path: Buffer): void => {
+        collect({ ...gitPath(path), status: "?" });
+      });
+
+      digest.update("\0untracked\0");
+
+      await readRecords(["ls-files", "--others", "--exclude-standard", "-z"], untracked);
+    }
+  }
+
+  const listToken: string = digest.digest("hex");
+
+  if (expectedListToken !== undefined && listToken !== expectedListToken) {
+    throw new AppError("conflict", "Diff list has changed; read again from the first page");
+  }
+
+  const end: number = offset + files.length;
+
+  return {
+    files,
+    totalCount,
+    listToken,
+    nextOffset: end < totalCount ? end : undefined,
+  };
 }
 
 export function boundedPatch(
@@ -175,162 +331,154 @@ export function boundedPatch(
 // The parser needs the context prefix even on blank lines to avoid silently losing them.
 const patchConfig = ["-c", "core.quotePath=true", "-c", "diff.suppressBlankEmpty=false"];
 
-export async function selectedPatch(
-  repo: Repo,
-  args: string[],
-  paths: string[],
-  signal: AbortSignal,
-) {
-  // An ancestor rename must use separate D/A blocks: its exclusion also hides the other end.
-  const overlapping = paths.some((path) => paths.some((other) => path.startsWith(`${other}/`)));
-  const groups = overlapping ? paths.map((path) => [path]) : [paths];
+type PatchTarget = Pick<DiffSummary, "path" | "oldPath" | "status">;
 
-  let patch = "";
-  let remaining = agentLimits.resultBytes;
-  let truncated = false;
+type FilePatch = Pick<GitDiff, "summary" | "patch" | "truncated">;
 
-  for (const group of groups) {
-    const result = await gitRead(
-      repo.rootPath,
-      [...patchConfig, ...args, "--patch", "--", ...leafPathspecs(group)],
-      signal,
-      { truncate: true, maxBytes: remaining },
-    );
-
-    patch += result.text;
-    remaining -= result.bytes.length;
-    truncated ||= result.truncated;
-    if (truncated) {
-      break;
-    }
-  }
-
-  return { text: patch, truncated };
+function unavailableChange(): AppError {
+  return new AppError("conflict", "Selected change no longer applies; refresh", {
+    reason: "change_unavailable",
+  });
 }
 
-export async function workingDiff(
+async function readFilePatch(
   repo: Repo,
-  path: string,
-  side: "worktree" | "staged",
+  revisions: string[],
+  target: PatchTarget,
   signal: AbortSignal,
-): Promise<GitDiff> {
-  path = relativePath(path);
-  let selected: GitEntry | undefined;
+): Promise<FilePatch> {
+  const { path, oldPath, status } = target;
+  const untracked: boolean = status === "?";
+  const args: string[] = [...patchConfig, "diff"];
 
-  await readStatus(repo, signal, (entry) => {
-    if (entry.path === path && isGitChangeOnSide(entry, side)) {
-      selected = entry;
-    }
-  });
+  const patchOptions: string[] = [...metadataOptions, "--full-index", "--patch"];
 
-  if (!selected) {
-    throw new AppError("conflict", "Selected change no longer applies; refresh", {
-      reason: "change_unavailable",
-    });
+  if (untracked) {
+    // Prefix a filename of "-" so Git never substitutes its standard input.
+    args.push("--no-index", ...patchOptions, "--", "/dev/null", `./${path}`);
+  } else {
+    const renameOption: string = oldPath ? "--find-renames" : "--no-renames";
+    const paths = oldPath ? renamePathspecs(oldPath, path) : leafPathspecs([path]);
+
+    args.push(...patchOptions, renameOption, ...revisions, "--", ...paths);
   }
 
-  if (isUntracked(selected)) {
-    const info = await lstat(join(repo.rootPath, path));
-
-    if (!info.isFile() && !info.isSymbolicLink()) {
-      throw new AppError(
-        "unsupported",
-        "Open the directory or use the terminal to inspect this item",
-      );
-    }
-
-    const args = ["diff", "--no-index", ...diffOptions];
-
-    const nums = await gitRead(
-      repo.rootPath,
-      [...args, "--numstat", "-z", "--", "/dev/null", `./${path}`],
-      signal,
-      { allowedCodes: [0, 1] },
-    );
-
-    const binary: boolean = binaryPaths(nums.bytes).size > 0;
-    const executePermissionBits: number = 0o111;
-    let newMode: string;
-
-    if (info.isSymbolicLink()) {
-      newMode = "120000";
-    } else if (info.mode & executePermissionBits) {
-      newMode = "100755";
-    } else {
-      newMode = "100644";
-    }
-
-    const summary: DiffSummary = { path, status: "?", binary, newMode };
-
-    const patch = await gitRead(
-      repo.rootPath,
-      [...patchConfig, ...args, "--patch", "--", "/dev/null", `./${path}`],
-      signal,
-      { allowedCodes: [0, 1], truncate: true },
-    );
-
-    return boundedDiff(patch.text, summary, patch.truncated);
-  }
-
-  const oldPath = side === "staged" ? indexRenameSource(selected) : undefined;
-  const paths = oldPath ? [oldPath, path] : [path];
-  const pathspecs = paths.map(literalPathspec);
-
-  const args = [
-    "diff",
-    ...(side === "staged" ? ["--cached"] : []),
-    "--find-renames",
-    ...diffOptions,
-  ];
-
-  let change: RawChange | undefined;
-
-  const raw = rawReader((item) => {
-    if (item.path === path) {
-      change = item;
-    }
+  const output = await gitRead(repo.rootPath, args, signal, {
+    allowedCodes: untracked ? [0, 1] : [0],
+    truncate: true,
   });
 
-  await gitRead(
-    repo.rootPath,
-    [...args, "--raw", "--no-abbrev", "-z", "--", ...pathspecs],
-    signal,
-    {
-      onData: raw.data,
+  // --raw --numstat -z -p terminates the machine-readable section with a second NUL.
+  const boundary: number = output.bytes.indexOf("\0\0");
+
+  if (boundary < 0 || output.bytes.subarray(0, 2).equals(Buffer.from("::"))) {
+    throw unavailableChange();
+  }
+
+  let change: GitDiffFile | undefined;
+  let statistics: Statistics | undefined;
+
+  const reader = diffMetadataReader(
+    (file: GitDiffFile): void => {
+      if (change) {
+        throw unavailableChange();
+      }
+
+      change = file;
+    },
+    (_path: GitPath, stats: Statistics): void => {
+      statistics = stats;
     },
   );
 
-  raw.end();
-  if (change?.path === undefined) {
-    throw new AppError("conflict", "Selected change no longer applies; refresh", {
-      reason: "change_unavailable",
-    });
+  reader.data(output.bytes.subarray(0, boundary + 1));
+  reader.end();
+  if (!change || !statistics) {
+    throw unavailableChange();
   }
 
-  let binary = false;
+  if (
+    !untracked &&
+    (change.path !== path || change.oldPath !== oldPath || change.status !== status)
+  ) {
+    throw unavailableChange();
+  }
 
-  const nums = numstatReader((item, isBinary) => {
-    if (item.path === path) {
-      binary = isBinary;
-    }
+  const patch: string = new TextDecoder().decode(output.bytes.subarray(boundary + 2), {
+    stream: output.truncated,
   });
-
-  await gitRead(repo.rootPath, [...args, "--numstat", "-z", "--", ...pathspecs], signal, {
-    onData: nums.data,
-  });
-
-  nums.end();
 
   const summary: DiffSummary = {
-    path: change.path,
-    oldPath: change.oldPath,
-    status: change.status,
-    binary,
-    ...(change.oldMode === "000000" ? {} : { oldMode: change.oldMode }),
-    ...(change.newMode === "000000" ? {} : { newMode: change.newMode }),
+    ...change,
+    ...statistics,
+    status,
+    path,
+    oldPath,
   };
 
-  const patch = await selectedPatch(repo, args, paths, signal);
+  return { summary, patch, truncated: output.truncated };
+}
 
-  return boundedDiff(patch.text, summary, patch.truncated);
+export async function readDiff(
+  repo: Repo,
+  source: GitDiffSource,
+  target: PatchTarget,
+  signal: AbortSignal,
+): Promise<GitDiff> {
+  const path: string = relativePath(target.path);
+
+  const oldPath: string | undefined =
+    target.oldPath === undefined ? undefined : relativePath(target.oldPath);
+
+  if (path === "." || oldPath === "." || path === oldPath) {
+    throw new AppError("invalid_argument", "Select a file change within the repository");
+  }
+
+  const { status } = target;
+
+  if ((status === "R") !== (oldPath !== undefined)) {
+    if (source.side === "commit") {
+      throw new AppError("not_found", "Select both paths of the renamed file");
+    }
+
+    throw unavailableChange();
+  }
+
+  const revisions: string[] = await readDiffRevisions(repo, source, signal);
+
+  if (status === "?") {
+    const includesUntracked =
+      source.side === "worktree" || (source.side === "compare" && !source.tipOid);
+
+    if (!includesUntracked) {
+      throw new AppError("invalid_argument", "Untracked files require a working tree comparison");
+    }
+
+    // A nested repository has a status entry, but a file-only pathspec excludes it.
+    if (!(await checkUntrackedDiffFile(repo, path, signal))) {
+      throw unavailableChange();
+    }
+
+    const untracked = await gitRead(
+      repo.rootPath,
+      ["ls-files", "--others", "--exclude-standard", "-z", "--", ...leafPathspecs([path])],
+      signal,
+    );
+
+    if (!untracked.bytes.equals(Buffer.from(path + "\0"))) {
+      throw unavailableChange();
+    }
+  }
+
+  const result: FilePatch = await readFilePatch(repo, revisions, { path, oldPath, status }, signal);
+
+  const { summary, patch, truncated } = result;
+
+  const version: string = hash("sha256", JSON.stringify([repo.id, source, summary, patch]));
+  const fields = { summary, version };
+
+  return {
+    ...fields,
+    ...boundedPatch(patch, truncated, Buffer.byteLength(JSON.stringify(fields))),
+  };
 }

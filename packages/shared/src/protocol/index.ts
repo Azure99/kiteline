@@ -294,19 +294,42 @@ export interface ListeningPorts {
   ports: number[];
   truncated: boolean;
 }
-export interface DiffSummary {
-  path: string;
-  oldPath?: string;
+export type GitDiffSource =
+  | { side: "worktree" | "staged" }
+  | { side: "commit"; commitOid: string; parentOid?: string }
+  | { side: "compare"; baseOid: string; tipOid?: string };
+
+interface GitChange {
   status: string;
-  binary: boolean;
   oldMode?: string;
   newMode?: string;
+  binary?: boolean;
+  additions?: number;
+  deletions?: number;
 }
+
+export type GitDiffFile = GitPath & GitChange;
+
+export interface GitDiffFiles {
+  files: GitDiffFile[];
+  totalCount: number;
+  nextOffset?: number;
+  listToken: string;
+}
+
+export interface DiffSummary extends GitChange {
+  path: string;
+  oldPath?: string;
+  binary: boolean;
+}
+
 export interface GitDiff {
   patch: string;
   summary: DiffSummary;
   truncated: boolean;
+  version: string;
 }
+
 export type DiscardScope = "worktree" | "all";
 export interface GitReview {
   paths: string[];
@@ -325,32 +348,25 @@ export interface GitHistory {
   anchorOid?: string;
   nextOffset?: number;
 }
-export type CommitFile = GitPath & {
-  status: string;
-  binary: boolean;
-  additions?: number;
-  deletions?: number;
-};
-export interface CommitFiles {
-  files: CommitFile[];
-  parentOid?: string;
-  nextOffset?: number;
-}
+
+export type GitEndpoint = { ref: string } | { oid: string };
+
 export interface GitComparisonBase {
   ref: string;
   name: string;
 }
-export type GitComparisonFile = GitPath & { status: string };
+
 export interface GitComparison {
   bases: GitComparisonBase[];
   basesTruncated: boolean;
   defaultBaseRef?: string;
+  headOid?: string;
   baseRef?: string;
+  baseOid?: string;
+  tipOid?: string;
   mergeBaseOid?: string;
-  files: GitComparisonFile[];
-  listToken?: string;
-  nextOffset?: number;
 }
+
 export interface Branch {
   name: string;
   oid: string;

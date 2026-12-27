@@ -2,9 +2,9 @@ import { createElement, type ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, test } from "vitest";
 import { TooltipProvider } from "../src/components/ui/tooltip";
-import type { DiffTarget } from "../src/git/diff-view";
+import type { DiffTarget } from "../src/workspace/pages";
 import { setLanguagePreference, type Language } from "../src/i18n";
-import { diffPageId, filePage, openPage, type WorkPagesState } from "../src/workspace/pages";
+import { diffPage, filePage, openPage, type WorkPagesState } from "../src/workspace/pages";
 import { WorkPages } from "../src/workspace/work-pages";
 
 afterEach(async () => {
@@ -20,6 +20,8 @@ function renderWorkPages(state: WorkPagesState): string {
     select() {},
     close() {},
     openDiff() {},
+    replaceReview() {},
+    openRevision() {},
     resolvePath() {},
     cancelCommentClose() {},
     discardCommentAndClose() {},
@@ -34,8 +36,7 @@ const languages: {
   language: Language;
   worktree: string;
   staged: string;
-  compareMain: string;
-  compareRelease: string;
+  commit: string;
   files: string;
   close: string;
 }[] = [
@@ -43,8 +44,7 @@ const languages: {
     language: "en",
     worktree: "Worktree",
     staged: "Index",
-    compareMain: "vs main",
-    compareRelease: "vs release",
+    commit: "Commit",
     files: "Files",
     close: "Close",
   },
@@ -52,8 +52,7 @@ const languages: {
     language: "zh-CN",
     worktree: "工作树",
     staged: "暂存区",
-    compareMain: "相对 main",
-    compareRelease: "相对 release",
+    commit: "提交",
     files: "文件",
     close: "关闭",
   },
@@ -68,41 +67,42 @@ test.each(languages)(
     const parentOid = "b9b5a92d901dac8d63923cdceb7fb0af3b416487";
 
     const comparisons: { target: DiffTarget; source: string }[] = [
-      { target: { side: "worktree", path }, source: labels.worktree },
+      { target: { side: "worktree" }, source: labels.worktree },
       {
-        target: { side: "compare", path, baseRef: "refs/heads/main", baseName: "main" },
-        source: labels.compareMain,
+        target: { side: "compare", baseRef: "refs/heads/main", baseOid: commitOid },
+        source: `main → ${labels.worktree}`,
       },
       {
-        target: { side: "compare", path, baseRef: "refs/heads/release", baseName: "release" },
-        source: labels.compareRelease,
+        target: { side: "compare", baseRef: "refs/heads/release", baseOid: commitOid },
+        source: `release → ${labels.worktree}`,
       },
-      { target: { side: "staged", path }, source: labels.staged },
+      { target: { side: "staged" }, source: labels.staged },
       {
-        target: { side: "commit", path, commitOid },
-        source: "6e8b0811",
+        target: { side: "commit", commitOid },
+        source: `${labels.commit} 6e8b0811`,
       },
       {
-        target: { side: "commit", path, commitOid, parentOid },
-        source: "6e8b0811 ← b9b5a92d",
+        target: { side: "commit", commitOid, parentOid },
+        source: `${labels.commit} 6e8b0811 ← b9b5a92d`,
       },
     ];
 
     let state: WorkPagesState = { items: [] };
 
     for (const { target } of comparisons) {
-      state = openPage(state, {
-        kind: "diff",
-        id: diffPageId("repository", target),
-        repoId: "repository",
-        repoPath: "project",
-        target,
-      });
+      state = openPage(
+        state,
+        {
+          ...diffPage("repository", target),
+          repoPath: "project",
+        },
+        { newTab: true },
+      );
     }
 
     state = openPage(state, filePage(path));
     const markup = renderWorkPages(state);
-    const titles = comparisons.map(({ source }) => `project/${path} · ${source}`);
+    const titles = comparisons.map(({ source }) => `project · ${source}`);
 
     titles.push(`${path} · ${labels.files}`);
 
@@ -121,7 +121,12 @@ test.each(languages)(
 
     expect(tabs.map((tab) => tab.title)).toEqual(titles);
     expect(tabs.map((tab) => tab.label)).toEqual(titles);
-    expect(tabs.map((tab) => tab.text)).toEqual(titles.map(() => "application.ts"));
+
+    expect(tabs.map((tab) => tab.text)).toEqual([
+      ...comparisons.map(({ source }) => source),
+      "application.ts",
+    ]);
+
     const closeButtons = buttons.filter((button) => button.title === undefined);
 
     expect(closeButtons.map((button) => button.label)).toEqual(

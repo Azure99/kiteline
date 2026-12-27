@@ -1,5 +1,7 @@
 import { useDeviceDisplayStates } from "../devices/use-device-connection-status";
-import { Group, Panel, Separator } from "react-resizable-panels";
+import { ToolRegion } from "../components/tool-layout";
+import { SelectionBar } from "../components/list-selection";
+import { useCanHover } from "../lib/use-can-hover";
 import { ErrorNotice } from "../components/error-notice";
 import { useTranslation } from "react-i18next";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -10,17 +12,16 @@ import {
   Copy,
   FolderGit2,
   GitBranch,
-  Plus,
   RefreshCw,
   Terminal,
 } from "lucide-react";
-import type {
-  Device,
-  DiscardScope,
-  GitChangeSide,
-  GitEntry,
-  Repo,
-  Workspace,
+import {
+  isGitChangeOnSide,
+  type Device,
+  type DiscardScope,
+  type GitEntry,
+  type Repo,
+  type Workspace,
 } from "@kiteline/shared/protocol";
 import { Button } from "../components/ui/button";
 import { IconButton } from "../components/icon-button";
@@ -33,18 +34,23 @@ import {
   DialogTitle,
 } from "../components/ui/dialog";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../components/ui/menu";
-import { useMobile } from "../lib/use-mobile";
 import { apiError } from "../lib/api";
 import { useCopyFeedback } from "../lib/use-copy-feedback";
 import { useDrafts, type DraftStore } from "../files/drafts";
 import { hasUnsavedDraft } from "./drafts";
 import { fileNavigationView, showFile } from "../files/navigation";
 import type { WorkspaceRecord } from "../workspace/memory";
-import { type DiffTarget } from "./diff-view";
-import { selectionOf } from "./selection";
+import {
+  clearReviewQuery,
+  type DiffTarget,
+  type ActiveDiff,
+  type DiffOpenOptions,
+} from "../workspace/pages";
+import type { ComparisonSelection } from "./use-comparison";
+import type { ChangeSelection } from "./selection";
 import { useGitStatus } from "./use-status";
-import { HistoryView, type HistorySelection, type HistoryViewHandle } from "./history-view";
-import { BranchesView, type BranchesViewHandle } from "./branches-view";
+import { HistoryView, type HistoryViewHandle } from "./history-view";
+import { BranchesView, useBranches } from "./branches-view";
 import { CompareView, type CompareViewHandle } from "./compare-view";
 import {
   currentRoute,
@@ -56,7 +62,7 @@ import {
 } from "../lib/navigation";
 import { childPath, parentPath } from "../files/paths";
 import { type GitActions, useGitActivity } from "./actions";
-import { DiscardDialog } from "./change-actions";
+import { DiscardDialog, SelectedChangeActions, type ChangeOperations } from "./change-actions";
 import { createChangeActions } from "./selection-actions";
 import { GitFeedback } from "./feedback";
 import { CommitBox } from "./commit-box";
@@ -70,12 +76,11 @@ import { PageFooter } from "./page-footer";
 import { createRepoLayout, useRepoLayout, type RepoLayout } from "./use-repo-layout";
 import type { RepoReadPrerequisite } from "./use-repos";
 import type { WorkspaceStatus } from "../devices/workspace-status";
-import { programWarningMessage, programWarningTerminalNames } from "./program-warning";
+import { activeProgramWarning } from "./program-warning";
 
 export interface GitBrowseState {
   layout: RepoLayout;
-  history: HistorySelection;
-  comparison?: { baseRef?: string };
+  comparison: ComparisonSelection;
 }
 
 export function GitTool({
@@ -102,11 +107,11 @@ export function GitTool({
   visible: boolean;
   store: DraftStore;
   actions: GitActions;
-  onDiff(repo: Repo, target: DiffTarget, focusContent?: boolean): void;
+  onDiff(repo: Repo, target: DiffTarget, options?: DiffOpenOptions): void;
   onTerminal(): void;
   onOpenWorkspace(target: WorkspaceTarget, origin: string): void;
   onOpenContent(focusContent?: boolean): void;
-  activeDiff?: { repoId: string; target: DiffTarget };
+  activeDiff?: ActiveDiff;
   saved: Map<string, GitBrowseState>;
   repositories: ReturnType<typeof useRepos>;
   programStatuses: ReadonlyMap<string, WorkspaceStatus>;
@@ -124,17 +129,7 @@ export function GitTool({
   const repo = repos.find((repo) => repo.id === selectedRepoId);
   const activeRepoId = repo?.id;
 
-  const programNames = repo
-    ? programWarningTerminalNames({
-        deviceId: device.id,
-        repoRootPath: repo.rootPath,
-        workspaces: device.snapshot?.workspaces ?? [],
-        statuses: programStatuses,
-        os: device.environment?.os,
-      })
-    : [];
-
-  const programWarning = programWarningMessage(t, programNames);
+  const programWarning = activeProgramWarning(t, device, repo, programStatuses);
 
   useEffect(() => {
     if (route.tool !== "git" || requestedRepo || !activeRepoId) {
@@ -150,9 +145,10 @@ export function GitTool({
   }, [route.tool, requestedRepo, activeRepoId, device.id, workspace.id]);
 
   function chooseRepo(id: string) {
-    updateWorkspaceQuery(
+    navigateWorkspace(
       { deviceId: device.id, workspaceId: workspace.id },
-      { repo: id },
+      "git",
+      { repo: id, ...clearReviewQuery },
       fileNavigationView(memory),
     );
   }
@@ -255,7 +251,7 @@ export function GitTool({
   );
 
   return (
-    <div className={selected ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+    <ToolRegion className={selected ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
       <div className="shrink-0">
         {!repo?.available && !deviceUnavailable && (
           <div className="flex min-h-10 shrink-0 items-center gap-2 border-b border-border px-2 max-desk:min-h-11">
@@ -312,7 +308,9 @@ export function GitTool({
             saved,
             programWarning,
           }}
-          target={activeDiff?.repoId === repo.id ? activeDiff.target : undefined}
+          activeDiff={activeDiff?.repoId === repo.id ? activeDiff : undefined}
+          singleRepository={repos.length === 1}
+          onRediscover={() => void discover()}
           onFile={openFile}
           onLocate={locateFile}
         />
@@ -333,7 +331,7 @@ export function GitTool({
           )}
         </div>
       )}
-    </div>
+    </ToolRegion>
   );
 }
 
@@ -350,7 +348,9 @@ function RepoView({
   actions,
   store,
   picker,
-  target,
+  singleRepository,
+  onRediscover,
+  activeDiff,
   onDiff,
   onTerminal,
   onOpenWorkspace,
@@ -369,8 +369,10 @@ function RepoView({
   actions: GitActions;
   store: DraftStore;
   picker: ReactNode;
-  target?: DiffTarget;
-  onDiff(repo: Repo, target: DiffTarget, focusContent?: boolean): void;
+  singleRepository: boolean;
+  onRediscover(): void;
+  activeDiff?: ActiveDiff;
+  onDiff(repo: Repo, target: DiffTarget, options?: DiffOpenOptions): void;
   onTerminal(): void;
   onOpenWorkspace(target: WorkspaceTarget, origin: string): void;
   saved: Map<string, GitBrowseState>;
@@ -378,7 +380,8 @@ function RepoView({
 }): ReactNode {
   const { t, i18n } = useTranslation();
 
-  const mobile = useMobile();
+  const hover = useCanHover();
+  const tabbed = !hover;
   const actionTarget = { deviceId: device.id, workspaceId: workspace.id, repoId: repo.id };
   const activity = useGitActivity(actions, actionTarget);
   const state = useGitStatus(repo.id, discovery);
@@ -386,7 +389,7 @@ function RepoView({
   const [browsing] = useState(() => {
     const value = saved.get(repo.id) ?? {
       layout: createRepoLayout(),
-      history: {},
+      comparison: {},
     };
 
     saved.set(repo.id, value);
@@ -396,11 +399,11 @@ function RepoView({
 
   const {
     layout,
-    split,
+    changeList,
+    changeRows,
+    maximumHeight,
     resizable,
-    collapsedHeight,
-    changesPanel,
-    readingPanel,
+    resize,
     changesVisible,
     historyVisible,
     branchesVisible,
@@ -408,16 +411,29 @@ function RepoView({
     selectView,
     toggleChanges,
     toggleReading,
-    onLayoutChanged,
-  } = useRepoLayout(browsing, mobile);
+  } = useRepoLayout(browsing, tabbed);
 
+  const panes = useRef<HTMLDivElement>(null);
   const historyReader = useRef<HistoryViewHandle>(null);
-  const branchesReader = useRef<BranchesViewHandle>(null);
-  const comparisonReader = useRef<CompareViewHandle>(null);
 
-  browsing.comparison ??= {};
-  const selectTarget = (next: DiffTarget, focusContent = false) => onDiff(repo, next, focusContent);
+  const branches = useBranches({
+    ...actionTarget,
+    active: visible && ready && (branchesVisible || historyVisible),
+    discovery,
+    resource: activity,
+  });
+
+  const comparisonReader = useRef<CompareViewHandle>(null);
+  const [comparison, setComparison] = useState(browsing.comparison);
+
+  const selectTarget = (next: DiffTarget, options?: DiffOpenOptions): void =>
+    onDiff(repo, next, options);
+
   const { value, selected, setSelected } = state;
+  const [touchMode, setTouchMode] = useState(false);
+  const selecting = !hover && (touchMode || selected.length > 1);
+  const selectedSide = selected[0]?.side;
+  const showSelection = selecting || selected.length > 1 || state.notice.length > 0;
   const [discarding, setDiscarding] = useState<{ paths: string[]; scope: DiscardScope }>();
   const [branchStart, setBranchStart] = useState<string>();
   const [terminalOpen, setTerminalOpen] = useState(false);
@@ -439,8 +455,8 @@ function RepoView({
       historyReader.current?.refresh();
     }
 
-    if (view === "branches") {
-      branchesReader.current?.refresh();
+    if (view === "branches" || view === "history") {
+      void branches.refresh();
     }
 
     if (view === "compare") {
@@ -451,73 +467,85 @@ function RepoView({
   const createBranch =
     value?.head.oid && !disabled ? () => setBranchStart(value.head.oid!) : undefined;
 
-  const select = (entry: GitEntry, side: GitChangeSide): void => {
-    if (entry.path === undefined) {
-      return;
-    }
+  function clearSelection(): void {
+    setSelected([]);
+    setTouchMode(false);
+  }
 
-    const item = selectionOf(entry, side);
+  function startSelection(next: ChangeSelection[]): void {
+    setSelected(next);
+    setTouchMode(true);
+  }
 
-    setSelected((old) =>
-      old.some((x) => x.path === item.path && x.side === side)
-        ? old.filter((x) => x.path !== item.path || x.side !== side)
-        : [...old, item],
+  const selectedPaths = new Set(selected.map((item) => item.path));
+
+  const chosen =
+    selectedSide &&
+    value?.entries.filter(
+      (entry): entry is GitEntry & { path: string } =>
+        entry.path !== undefined &&
+        selectedPaths.has(entry.path) &&
+        isGitChangeOnSide(entry, selectedSide),
     );
+
+  const operations: ChangeOperations = {
+    disabled,
+    onIndex(changes, method) {
+      if (hover && changeList.current) {
+        changeList.current.dataset.staged = "";
+      }
+
+      void changeActions.index(changes, method);
+    },
+    onDiscard: (paths, scope) => setDiscarding({ paths, scope }),
   };
 
   const branchLabel =
     value?.branch ?? (value?.head.oid ? value.head.oid.slice(0, 8) : t(($) => $.common.git));
 
-  const counts = (
-    <>
-      {!!value?.ahead && (
+  const branchButton: ReactNode = (
+    <button
+      className="flex h-full min-w-0 flex-1 items-center gap-1 pl-1 text-xs"
+      title={[value?.branch, value?.upstream, value?.head.oid].filter(Boolean).join(" · ")}
+      onClick={() => selectView("branches")}
+    >
+      <GitBranch size={14} className="shrink-0" />
+      <span className="min-w-0 truncate">{branchLabel}</span>
+      {!showSelection && !!value?.ahead && (
         <span className="shrink-0 text-xs">
           ↑{value.ahead.toLocaleString(i18n.resolvedLanguage)}
         </span>
       )}
-      {!!value?.behind && (
+      {!showSelection && !!value?.behind && (
         <span className="shrink-0 text-xs">
           ↓{value.behind.toLocaleString(i18n.resolvedLanguage)}
         </span>
       )}
-    </>
+    </button>
   );
 
   return (
     <>
       <div className="git-toolbar shrink-0">
-        <div className="flex min-h-10 shrink-0 items-center border-b border-border px-2 max-desk:min-h-11">
-          {picker}
-        </div>
-        <div className="grid min-h-10 shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-1 border-b border-border px-2 max-desk:min-h-11">
-          <button
-            className="flex min-h-8 min-w-0 flex-col items-start justify-center text-xs max-desk:min-h-11"
-            title={[value?.branch, value?.upstream, value?.head.oid].filter(Boolean).join(" · ")}
-            onClick={() => selectView("branches")}
+        {showSelection ? (
+          <SelectionBar
+            count={selected.length}
+            removed={state.notice.length}
+            onCancel={clearSelection}
           >
-            <>
-              <span className="flex w-full min-w-0 items-center gap-2 leading-4">
-                <GitBranch size={15} className="shrink-0" />
-                <span className="min-w-0 truncate">{branchLabel}</span>
-              </span>
-              {(value?.upstream || value?.ahead || value?.behind) && (
-                <span className="flex w-full min-w-0 items-center gap-2 leading-4">
-                  {value?.upstream && <span className="min-w-0 truncate">{value.upstream}</span>}
-                  {counts}
-                </span>
-              )}
-            </>
-          </button>
-          <div className="flex items-center gap-1">
-            {mobile && layout.view === "branches" && (
-              <IconButton
-                label={t(($) => $.git.createBranch)}
-                disabled={!ready}
-                onClick={createBranch}
-              >
-                <Plus />
-              </IconButton>
+            {branchButton}
+            {selectedSide && !!chosen?.length && (
+              <SelectedChangeActions {...operations} side={selectedSide} entries={chosen} />
             )}
+          </SelectionBar>
+        ) : (
+          <div className="list-toolbar hide-on-keyboard flex items-center gap-1 border-b border-border px-1 text-xs">
+            {!singleRepository && (
+              <div className="repo-picker flex h-full min-w-0 max-w-[36%] items-center">
+                {picker}
+              </div>
+            )}
+            {branchButton}
             <RemoteActions
               target={actionTarget}
               actions={actions}
@@ -525,28 +553,39 @@ function RepoView({
               head={value?.head}
               discovery={discovery}
               programWarning={programWarning}
-            />
+            >
+              {singleRepository && (
+                <MenuItem disabled={!enabled} onClick={onRediscover}>
+                  <RefreshCw />
+                  {t(($) => $.git.discover)}
+                </MenuItem>
+              )}
+              {!hover && (
+                <MenuItem
+                  onClick={() => {
+                    selectView("changes");
+                    startSelection([]);
+                  }}
+                >
+                  {t(($) => $.common.multiSelect)}
+                </MenuItem>
+              )}
+            </RemoteActions>
           </div>
-        </div>
-        {mobile && (
+        )}
+        {tabbed && (
           <GitViewHeader
             view={layout.view}
             count={value?.totalCount}
             disabled={!ready}
             onView={selectView}
             onRefresh={() => refreshView(layout.view)}
+            onCreateBranch={layout.view === "branches" ? createBranch : undefined}
           />
         )}
-        {!!(state.error || state.notice.length) && (
-          <div
-            role={state.error ? "alert" : "status"}
-            className={`border-b border-border px-4 py-2 text-xs ${state.error ? "text-destructive" : "text-muted-foreground"}`}
-          >
-            {state.error ? (
-              <ErrorNotice error={state.error} />
-            ) : (
-              t(($) => $.git.selectionCleared, { count: state.notice.length })
-            )}
+        {!!state.error && (
+          <div role="alert" className="border-b border-border px-4 py-2 text-xs text-destructive">
+            <ErrorNotice error={state.error} />
           </div>
         )}
         <GitFeedback
@@ -566,64 +605,63 @@ function RepoView({
           />
         )}
       </div>
-      <Group
-        groupRef={split}
-        orientation="vertical"
-        disabled={!resizable}
-        className="git-panes min-h-0 flex-1"
-        data-mobile={mobile}
-        style={
-          collapsedHeight === undefined ? undefined : { flex: "none", height: collapsedHeight }
-        }
-        onLayoutChanged={onLayoutChanged}
-      >
-        <Panel id="git-changes" {...changesPanel} className="flex min-h-0 flex-col">
-          <section
-            aria-label={t(($) => $.git.changes)}
-            className={mobile && !changesVisible ? "hidden" : "flex min-h-0 flex-1 flex-col"}
-          >
-            {!mobile && (
-              <div className="flex min-h-9 shrink-0 items-center border-b border-border bg-muted px-2 text-xs">
-                <button
-                  className="flex min-h-9 min-w-0 flex-1 items-center gap-1 text-left"
-                  aria-expanded={layout.changesOpen}
-                  aria-label={t(
-                    ($) => (layout.changesOpen ? $.common.collapseNamed : $.common.expandNamed),
-                    { name: t(($) => $.git.changes) },
-                  )}
-                  onClick={toggleChanges}
-                >
-                  <span className="flex size-8 shrink-0 items-center justify-center">
-                    {layout.changesOpen ? (
-                      <ChevronDown className="size-4" />
-                    ) : (
-                      <ChevronRight className="size-4" />
-                    )}
-                  </span>
-                  {t(($) => $.git.changes)}
-                  {value?.totalCount !== undefined && (
-                    <span className="text-muted-foreground">
-                      {value.totalCount.toLocaleString(i18n.resolvedLanguage)}
-                    </span>
-                  )}
-                </button>
-                {layout.changesOpen && (
-                  <IconButton
-                    label={t(($) => $.git.refresh)}
-                    disabled={!ready}
-                    onClick={() => refreshView("changes")}
-                  >
-                    <RefreshCw />
-                  </IconButton>
+      <div ref={panes} className="flex min-h-0 flex-1 flex-col">
+        <section
+          aria-label={t(($) => $.git.changes)}
+          className={tabbed && !changesVisible ? "hidden" : "flex min-h-0 flex-col"}
+          style={{ maxHeight: maximumHeight, flexGrow: changesVisible && !maximumHeight ? 1 : 0 }}
+        >
+          {!tabbed && (
+            <div className="list-toolbar hide-on-keyboard flex items-center border-b border-border bg-muted px-1 text-xs">
+              <button
+                className="flex h-full min-w-0 flex-1 items-center gap-1 text-left"
+                aria-expanded={layout.changesOpen}
+                aria-label={t(
+                  ($) => (layout.changesOpen ? $.common.collapseNamed : $.common.expandNamed),
+                  { name: t(($) => $.git.changes) },
                 )}
-              </div>
-            )}
-            <div className={changesVisible ? "flex min-h-0 flex-1" : "hidden"}>
-              <aside
-                className="flex min-h-0 w-full flex-1 flex-col"
-                aria-label={t(($) => $.git.changeList)}
+                onClick={toggleChanges}
               >
-                <div className="scroll-area min-h-0 flex-1 overflow-auto">
+                <span className="flex size-5 shrink-0 items-center justify-center">
+                  {layout.changesOpen ? (
+                    <ChevronDown className="size-4" />
+                  ) : (
+                    <ChevronRight className="size-4" />
+                  )}
+                </span>
+                {value?.totalCount === 0 ? t(($) => $.git.noChanges) : t(($) => $.git.changes)}
+                {!!value?.totalCount && (
+                  <span className="text-muted-foreground">
+                    {value.totalCount.toLocaleString(i18n.resolvedLanguage)}
+                  </span>
+                )}
+              </button>
+              {layout.changesOpen && (
+                <IconButton
+                  label={t(($) => $.git.refresh)}
+                  disabled={!ready}
+                  onClick={() => refreshView("changes")}
+                >
+                  <RefreshCw />
+                </IconButton>
+              )}
+            </div>
+          )}
+          <div className={changesVisible ? "flex min-h-0 grow" : "hidden"}>
+            <aside
+              className="flex min-h-0 w-full flex-1 flex-col"
+              aria-label={t(($) => $.git.changeList)}
+            >
+              <div
+                ref={changeList}
+                className="git-changes scroll-area min-h-0 grow overflow-auto"
+                onPointerMove={(event) => {
+                  if (event.movementX || event.movementY) {
+                    delete event.currentTarget.dataset.staged;
+                  }
+                }}
+              >
+                <div ref={changeRows}>
                   {!value && state.busy && (
                     <p role="status" className="px-4 py-3 text-xs text-muted-foreground">
                       {t(($) => $.common.reading)}
@@ -636,128 +674,167 @@ function RepoView({
                         status={value}
                         side={side}
                         selected={selected}
-                        target={target}
-                        disabled={disabled}
+                        activeDiff={visible && changesVisible ? activeDiff : undefined}
+                        {...operations}
+                        hover={hover}
+                        selecting={selecting}
                         hasUnsavedDraft={(path) =>
                           hasUnsavedDraft(drafts, actionTarget, repo.path, [path])
                         }
-                        onSelect={select}
-                        onIndex={changeActions.index}
-                        onDiscard={(paths, scope) => setDiscarding({ paths, scope })}
+                        onSelect={setSelected}
+                        onCancel={clearSelection}
+                        onStartSelection={startSelection}
                         onFile={onFile}
                         onTarget={selectTarget}
                       />
                     ))}
                 </div>
-                {(!!value?.offset || value?.nextOffset !== undefined) && (
-                  <PageFooter
-                    summary={
-                      value && (
-                        <>
-                          {value.entries.length
-                            ? `${(value.offset + 1).toLocaleString(i18n.resolvedLanguage)}–${(value.offset + value.entries.length).toLocaleString(i18n.resolvedLanguage)}`
-                            : "0"}{" "}
-                          / {value.totalCount.toLocaleString(i18n.resolvedLanguage)}
-                        </>
-                      )
-                    }
-                    previousLabel={t(($) => $.git.previousPage)}
-                    previousDisabled={!ready || !value?.offset || state.busy}
-                    onPrevious={state.previous}
-                    nextLabel={t(($) => $.git.nextPage)}
-                    nextDisabled={!ready || value?.nextOffset === undefined || state.busy}
-                    onNext={state.next}
-                  />
-                )}
-                <CommitBox
-                  draft={activity.message}
-                  status={value}
-                  branch={branchLabel}
-                  disabled={disabled || state.busy}
-                  onCommit={(params) => void actions.run(actionTarget, "git.commit", params)}
-                />
-              </aside>
-            </div>
-          </section>
-        </Panel>
-        <Separator
-          className="split-divider git-divider"
-          hidden={!resizable}
-          aria-label={t(($) => $.git.resizeViews)}
-        />
-        <Panel id="git-reading" {...readingPanel} className="flex min-h-0 flex-col">
-          <section
-            aria-label={t(($) => $.git.views)}
-            className={
-              mobile && layout.view === "changes" ? "hidden" : "flex min-h-0 flex-1 flex-col"
-            }
-          >
-            {!mobile && (
-              <GitViewHeader
-                views={["history", "branches", "compare"]}
-                view={layout.readingView}
-                disabled={!ready}
-                onView={selectView}
-                open={layout.readingOpen}
-                onToggle={toggleReading}
-                onRefresh={() => refreshView(layout.readingView)}
-                onCreateBranch={layout.readingView === "branches" ? createBranch : undefined}
-              />
-            )}
-            <div className={historyVisible ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
-              <HistoryView
-                ref={historyReader}
-                deviceId={device.id}
-                workspaceId={workspace.id}
-                repoId={repo.id}
-                active={visible && ready && historyVisible}
-                visible={visible && historyVisible && (ready || !enabled)}
-                discovery={discovery}
-                resource={activity}
-                headOid={value?.head.oid}
-                target={target}
-                onTarget={selectTarget}
-                selection={browsing.history}
-                onBranch={(oid) => {
-                  if (!disabled) {
-                    setBranchStart(oid);
+              </div>
+              {(!!value?.offset || value?.nextOffset !== undefined) && (
+                <PageFooter
+                  summary={
+                    value && (
+                      <>
+                        {value.entries.length
+                          ? `${(value.offset + 1).toLocaleString(i18n.resolvedLanguage)}–${(value.offset + value.entries.length).toLocaleString(i18n.resolvedLanguage)}`
+                          : "0"}{" "}
+                        / {value.totalCount.toLocaleString(i18n.resolvedLanguage)}
+                      </>
+                    )
                   }
-                }}
+                  previousLabel={t(($) => $.git.previousPage)}
+                  previousDisabled={!ready || !value?.offset || state.busy}
+                  onPrevious={state.previous}
+                  nextLabel={t(($) => $.git.nextPage)}
+                  nextDisabled={!ready || value?.nextOffset === undefined || state.busy}
+                  onNext={state.next}
+                />
+              )}
+              <CommitBox
+                draft={activity.message}
+                status={value}
+                branch={branchLabel}
+                disabled={disabled || state.busy}
+                onCommit={(params) => void actions.run(actionTarget, "git.commit", params)}
               />
-            </div>
-            <div className={branchesVisible ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
-              <BranchesView
-                ref={branchesReader}
-                deviceId={device.id}
-                workspaceId={workspace.id}
-                repoId={repo.id}
-                rootPath={repo.rootPath}
-                workspaces={device.snapshot?.workspaces ?? []}
-                onOpenWorkspace={onOpenWorkspace}
-                active={visible && ready && branchesVisible}
-                actions={actions}
-                discovery={discovery}
-                programWarning={programWarning}
-              />
-            </div>
-            <div className={compareVisible ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
-              <CompareView
-                ref={comparisonReader}
-                deviceId={device.id}
-                workspaceId={workspace.id}
-                repoId={repo.id}
-                active={visible && ready && compareVisible}
-                visible={visible && compareVisible}
-                discovery={discovery}
-                resource={activity}
-                selection={browsing.comparison}
-                target={target}
-                onTarget={selectTarget}
-              />
-            </div>
-          </section>
-        </Panel>
-      </Group>
+            </aside>
+          </div>
+        </section>
+        {resizable && (
+          <div
+            role="separator"
+            tabIndex={0}
+            aria-orientation="horizontal"
+            aria-label={t(($) => $.git.resizeViews)}
+            className="z-10 -my-0.5 h-1 shrink-0 cursor-row-resize touch-none bg-border hover:bg-primary focus-visible:bg-primary"
+            onPointerDown={(event) => {
+              if (event.button === 0) {
+                event.preventDefault();
+                event.currentTarget.setPointerCapture(event.pointerId);
+              }
+            }}
+            onPointerMove={(event) => {
+              const panel = panes.current;
+
+              if (panel && event.currentTarget.hasPointerCapture(event.pointerId)) {
+                resize(event.clientY - panel.getBoundingClientRect().top, panel.clientHeight);
+              }
+            }}
+            onKeyDown={(event) => {
+              const panel = panes.current;
+
+              if (!panel || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) {
+                return;
+              }
+
+              event.preventDefault();
+
+              const height =
+                event.currentTarget.getBoundingClientRect().top - panel.getBoundingClientRect().top;
+
+              const step = 10;
+
+              resize(height + (event.key === "ArrowDown" ? step : -step), panel.clientHeight);
+            }}
+          />
+        )}
+        <section
+          aria-label={t(($) => $.git.views)}
+          className={
+            tabbed && layout.view === "changes" ? "hidden" : "flex min-h-0 flex-1 flex-col"
+          }
+        >
+          {!tabbed && (
+            <GitViewHeader
+              views={["history", "branches", "compare"]}
+              view={layout.readingView}
+              disabled={!ready}
+              onView={selectView}
+              open={layout.readingOpen}
+              onToggle={toggleReading}
+              onRefresh={() => refreshView(layout.readingView)}
+              onCreateBranch={layout.readingView === "branches" ? createBranch : undefined}
+            />
+          )}
+          <div className={historyVisible ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+            {!!branches.error && (
+              <div role="alert" className="px-2 py-1 text-xs text-destructive">
+                <ErrorNotice error={branches.error} />
+              </div>
+            )}
+            <HistoryView
+              ref={historyReader}
+              deviceId={device.id}
+              workspaceId={workspace.id}
+              repoId={repo.id}
+              active={visible && ready && historyVisible}
+              branches={branches.items}
+              discovery={discovery}
+              resource={activity}
+              headOid={value?.head.oid}
+              activeDiff={activeDiff}
+              onTarget={selectTarget}
+              onBranch={(oid) => {
+                if (!disabled) {
+                  setBranchStart(oid);
+                }
+              }}
+            />
+          </div>
+          <div className={branchesVisible ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+            <BranchesView
+              branches={branches}
+              deviceId={device.id}
+              workspaceId={workspace.id}
+              repoId={repo.id}
+              rootPath={repo.rootPath}
+              workspaces={device.snapshot?.workspaces ?? []}
+              onOpenWorkspace={onOpenWorkspace}
+              active={visible && ready && branchesVisible}
+              actions={actions}
+              programWarning={programWarning}
+            />
+          </div>
+          <div className={compareVisible ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+            <CompareView
+              ref={comparisonReader}
+              deviceId={device.id}
+              workspaceId={workspace.id}
+              repoId={repo.id}
+              active={visible && ready && compareVisible}
+              discovery={discovery}
+              resource={activity}
+              selection={comparison}
+              onSelect={(next) => {
+                browsing.comparison = next;
+                setComparison(next);
+              }}
+              activeDiff={activeDiff}
+              onTarget={selectTarget}
+            />
+          </div>
+        </section>
+      </div>
       {discarding && (
         <DiscardDialog
           ready={ready}

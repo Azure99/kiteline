@@ -29,7 +29,7 @@ import { formatBytes, unavailableEntryLabel } from "./format";
 import { FileGitMarker } from "../git/file-git-marker";
 import { fileGitMarker, type FileGitMarkers } from "../git/file-tree-status";
 import { deviceAbsolutePath } from "./paths";
-import { hasSourceVersion, type SelectedEntry } from "./selection";
+import { canDownloadEntry, hasSourceVersion, type SelectedEntry } from "./selection";
 
 export interface FileExplorerActions {
   savingWithin(path: string): boolean;
@@ -138,7 +138,7 @@ export function FileExplorer({
     const targets = actions.selection.targets(entry);
     const single = targets.length === 1 ? targets[0] : undefined;
     const saving = targets.some((item) => actions.savingWithin(item.path));
-    const canDownload = targets.every((item) => item.kind === "file" || item.kind === "symlink");
+    const canDownload = targets.every(canDownloadEntry);
 
     return (
       <>

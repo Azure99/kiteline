@@ -372,8 +372,7 @@ body {
 .kiteline-diff .diff-gutter-omit::before {
   background: var(--border);
 }
-[data-theme="dark"] .kiteline-diff .diff-code-selected .inline-edit,
-[data-theme="dark"] .kiteline-diff .diff-code-selected .inline-edit * {
+.kiteline-diff .diff-code .inline-edit {
   color: var(--color-foreground);
 }
 .kiteline-diff .diff-code-insert .inline-edit {
@@ -739,11 +738,6 @@ body {
 .edge-width-handle:hover::after,
 .edge-width-handle:focus-visible::after {
   background: var(--primary);
-}
-
-.git-panes[data-mobile="true"] > [data-panel],
-.git-panes[data-mobile="true"] > [data-panel] > div {
-  display: contents !important;
 }
 
 /* Both entry points use the same status shapes and counts. */
@@ -1138,6 +1132,9 @@ body {
   --control-width: 22px;
   height: 22px;
 }
+.git-toolbar .selection-notice {
+  display: block;
+}
 :is(.list-toolbar, .list-row) button[data-slot="button"] {
   min-height: 0;
   width: var(--control-width);
@@ -1148,10 +1145,19 @@ body {
   width: 14px;
   height: 14px;
 }
-[data-can-hover] .list-row:not(:hover, :focus-within) .list-actions:not([data-popup-open]) {
-  display: none;
+/* Keep the next Tab target focusable between the row's blur and the button's focus. */
+[data-can-hover] .list-row:not(:hover, :has(:focus-visible)) .list-actions:not([data-popup-open]),
+[data-can-hover] .git-changes[data-staged] .list-row:not(:has(:focus-visible)) .list-actions {
+  max-width: 0;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0;
 }
 
+.list-toolbar .repo-picker button[data-slot="button"] {
+  width: auto;
+  gap: 2px;
+}
 .commit-form {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

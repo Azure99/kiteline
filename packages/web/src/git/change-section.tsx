@@ -1,20 +1,29 @@
-import type { ReactElement } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, type RefObject, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, Circle, Undo2 } from "lucide-react";
+import { Circle } from "lucide-react";
 import {
   isGitChangeOnSide,
-  type DiscardScope,
   type GitChangeSide,
   type GitEntry,
   type GitStatus,
 } from "@kiteline/shared/protocol";
 import { IconButton } from "../components/icon-button";
+import { useListSelection, type ListSelection } from "../components/list-selection";
+import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "../components/ui/context-menu";
+import { MenuItem } from "../components/ui/menu";
 import { useRevisionGuard } from "../lib/activation";
-import { discardable, indexActionIcon, RowActions, stageable } from "./change-actions";
+import {
+  indexActionIcon,
+  RowActions,
+  stageable,
+  type ChangeEntry,
+  type ChangeOperations,
+} from "./change-actions";
 import { indexChanges, selectionOf, type ChangeSelection } from "./selection";
-import type { DiffTarget } from "./diff-view";
-import { GitFilePath } from "./view-header";
-import { useGitStatusLabel } from "./status-label";
+import type { ActiveDiff, DiffLocation, DiffTarget, DiffOpenOptions } from "../workspace/pages";
+import { sameReviewFile } from "./review";
+import { GitFilePath, revealCurrentFile } from "./view-header";
+import { gitStatusColor, useGitStatusLabel } from "./status-label";
 
 function submoduleLabel(submodule: NonNullable<GitEntry["submodule"]>) {
   const dirty = submodule.trackedDirty || submodule.untrackedDirty;
@@ -30,29 +39,31 @@ export function ChangeSection({
   status,
   side,
   selected,
-  target,
-  disabled,
+  activeDiff,
   onSelect,
+  onCancel,
+  onStartSelection,
+  selecting,
+  hover,
   hasUnsavedDraft,
-  onIndex,
-  onDiscard,
   onFile,
   onTarget,
-}: {
+  ...operations
+}: ChangeOperations & {
   status: GitStatus;
   side: GitChangeSide;
   selected: ChangeSelection[];
-  target?: DiffTarget;
-  disabled: boolean;
-  onSelect: (entry: GitEntry, side: GitChangeSide) => void;
-  hasUnsavedDraft: (path: string) => boolean;
-  onIndex: (expectedChanges: Record<string, string>, method: "stage" | "unstage") => void;
-  onDiscard: (paths: string[], scope: DiscardScope) => void;
-  onFile: (path: string, focusContent?: boolean) => void;
-  onTarget: (target: DiffTarget, focusContent?: boolean) => void;
+  activeDiff?: ActiveDiff;
+  onSelect(next: ChangeSelection[]): void;
+  onCancel(): void;
+  onStartSelection(selection: ChangeSelection[]): void;
+  selecting: boolean;
+  hover: boolean;
+  hasUnsavedDraft(path: string): boolean;
+  onFile(path: string, focusContent?: boolean): void;
+  onTarget(target: DiffTarget, options?: DiffOpenOptions): void;
 }): ReactElement | null {
   const { t, i18n } = useTranslation();
-  const statusLabel = useGitStatusLabel();
 
   const label = t(($) => {
     if (side === "conflict") {
@@ -62,183 +73,266 @@ export function ChangeSection({
     return side === "staged" ? $.git.stagedChanges : $.git.worktreeChanges;
   });
 
-  const entries = status.entries.filter((entry) => isGitChangeOnSide(entry, side));
-
-  const chosen = entries.filter(
-    (entry): entry is GitEntry & { path: string } =>
-      entry.path !== undefined &&
-      selected.some((item) => item.path === entry.path && item.side === side),
+  const entries = useMemo(
+    () => status.entries.filter((entry) => isGitChangeOnSide(entry, side)),
+    [status.entries, side],
   );
 
-  const changes = indexChanges(chosen, side);
-  const selectionGuard = useRevisionGuard(JSON.stringify(changes));
+  const items = useMemo(
+    () => entries.filter((entry): entry is ChangeEntry => entry.path !== undefined),
+    [entries],
+  );
 
-  if (side === "conflict" && !entries.length) {
+  const targets = useMemo(() => {
+    const paths = new Set(selected.filter((item) => item.side === side).map((item) => item.path));
+
+    return items.filter((item) => paths.has(item.path));
+  }, [items, selected, side]);
+
+  const selection = useListSelection({
+    items,
+    selected: targets,
+    selecting,
+    onSelect: (chosen) => onSelect(chosen.map((item) => selectionOf(item, side))),
+    onCancel,
+  });
+
+  const events = { selection, onFile, onTarget, onStartSelection, ...operations };
+  const handlers = useRef(events);
+
+  // Row menus can stay mounted while a new review or draft changes the command handlers.
+  useLayoutEffect(() => {
+    handlers.current = events;
+  });
+
+  const indexable = side === "worktree" ? items.filter(stageable) : items;
+  const all = indexChanges(indexable, side);
+  const guard = useRevisionGuard(JSON.stringify(all));
+
+  if (!entries.length) {
     return null;
   }
 
-  return (
-    <div>
-      <div className="flex items-center gap-2 bg-muted px-3 py-2 text-xs">
-        <ChevronDown size={13} />
-        {label}
-        <span className="ml-auto">
-          {(side === "staged" ? status.stagedCount : entries.length).toLocaleString(
-            i18n.resolvedLanguage,
-          )}
-        </span>
-        {!!chosen.length && (
-          <>
-            <IconButton
-              {...selectionGuard}
-              label={t(($) => {
-                if (side === "staged") {
-                  return $.git.unstageSelected;
-                }
+  const reading: DiffLocation | undefined =
+    activeDiff?.target.side === side ? activeDiff.file : undefined;
 
-                return side === "conflict" ? $.git.resolveSelected : $.git.stageSelected;
-              })}
-              disabled={
-                disabled || (side !== "staged" && chosen.some((entry) => !stageable(entry)))
-              }
-              onClick={() => onIndex(changes, side === "staged" ? "unstage" : "stage")}
-            >
+  const staged = side === "staged";
+  const count = staged ? status.stagedCount : entries.length;
+  const allLabel = staged ? t(($) => $.git.unstageAll) : t(($) => $.git.stageAll);
+  const canIndexAll = side !== "conflict" && !selecting;
+
+  const unreadableStagedPath = staged && items.length !== entries.length;
+  const disabled = operations.disabled || indexable.length === 0 || unreadableStagedPath;
+
+  function indexAll(): void {
+    operations.onIndex(all, staged ? "unstage" : "stage");
+  }
+
+  return (
+    <div data-select-list>
+      <div className="list-row flex items-center bg-muted px-2 text-xs text-muted-foreground">
+        <ContextMenu disabled={!canIndexAll}>
+          <ContextMenuTrigger
+            render={
+              <div
+                tabIndex={canIndexAll ? 0 : undefined}
+                className="flex h-full min-w-0 flex-1 items-center truncate text-left"
+              />
+            }
+          >
+            {label} {count.toLocaleString(i18n.resolvedLanguage)}
+          </ContextMenuTrigger>
+          <ContextMenuContent>
+            <MenuItem disabled={disabled} onClick={indexAll}>
               {indexActionIcon(side)}
-            </IconButton>
-            <IconButton
-              label={
-                side !== "worktree"
-                  ? t(($) => $.git.discardSelectedAll)
-                  : t(($) => $.git.discardSelectedWorktree)
-              }
-              disabled={disabled || chosen.some((entry) => !discardable(entry))}
-              onClick={() =>
-                onDiscard(
-                  chosen.map((entry) => entry.path),
-                  side !== "worktree" ? "all" : "worktree",
-                )
-              }
-            >
-              <Undo2 />
-            </IconButton>
-          </>
+              {allLabel}
+            </MenuItem>
+          </ContextMenuContent>
+        </ContextMenu>
+        {canIndexAll && (
+          <IconButton
+            className="list-actions"
+            {...guard}
+            label={allLabel}
+            disabled={disabled}
+            onClick={indexAll}
+          >
+            {indexActionIcon(side)}
+          </IconButton>
         )}
       </div>
       {entries.map((entry) => {
+        const code = staged ? entry.indexStatus : entry.worktreeStatus;
+
         if (entry.path === undefined) {
           return (
             <div
               key={`invalid:${entry.pathError}`}
-              className="border-b border-border px-3 py-2 text-xs break-all text-muted-foreground"
+              className="px-3 py-2 text-xs break-all text-muted-foreground"
             >
-              <span className="mr-2 font-mono">
-                {side === "staged" ? entry.indexStatus : entry.worktreeStatus}
-              </span>
+              <span className={`mr-2 font-mono ${gitStatusColor(code, side)}`}>{code}</span>
               {t(($) => $.git.invalidPath, { path: entry.pathError })}
             </div>
           );
         }
 
-        const description = entry.submodule
-          ? t(($) => $.git[submoduleLabel(entry.submodule!)])
-          : undefined;
+        const chosen = targets.includes(entry);
 
-        const code = side === "staged" ? entry.indexStatus : entry.worktreeStatus;
-        const stateLabel = entry.conflict ? t(($) => $.git.conflicts) : statusLabel(code);
-        const missing = entry.types.worktree === "absent";
-        const unsaved = hasUnsavedDraft(entry.path);
-
-        const button = (
-          <button
-            title={description ? undefined : entry.path}
-            aria-label={[
-              entry.path,
-              label,
-              stateLabel,
-              description,
-              missing && t(($) => $.git.missingWorktreeVersion),
-              unsaved && t(($) => $.git.unsavedDraft),
-            ]
-              .filter(Boolean)
-              .join(" · ")}
-            disabled={side === "conflict" && missing}
-            onClick={() =>
-              side === "conflict"
-                ? onFile(entry.path)
-                : onTarget({ path: entry.path, side: side === "staged" ? "staged" : "worktree" })
-            }
-            onKeyDown={(event) => {
-              if (
-                event.key !== "Enter" ||
-                event.ctrlKey ||
-                event.altKey ||
-                event.metaKey ||
-                event.shiftKey
-              ) {
-                return;
-              }
-
-              event.preventDefault();
-              if (side === "conflict") {
-                onFile(entry.path!, true);
-              } else {
-                onTarget(
-                  { path: entry.path!, side: side === "staged" ? "staged" : "worktree" },
-                  true,
-                );
-              }
-            }}
-            className="flex min-h-8 min-w-0 flex-1 items-center gap-2 text-left text-sm max-desk:min-h-11"
-          >
-            <GitFilePath path={entry.path} stacked title={description ? "" : entry.path} />
-            {unsaved && (
-              <span
-                className="shrink-0"
-                aria-label={t(($) => $.git.unsavedDraft)}
-                title={t(($) => $.git.unsavedDraft)}
-              >
-                <Circle size={7} fill="currentColor" />
-              </span>
-            )}
-          </button>
-        );
+        const current = !!reading && sameReviewFile({ path: entry.path, status: code }, reading);
 
         return (
-          <div
-            key={selectionOf(entry, side).signature}
-            className={`group flex min-h-8 items-center gap-1 border-b border-border px-2 max-desk:min-h-11 ${target?.path === entry.path && (target.side === side || side === "conflict") ? "bg-primary-soft" : ""}`}
-          >
-            <label className="flex min-h-8 items-center justify-center max-desk:min-h-11 max-desk:min-w-11">
-              <input
-                type="checkbox"
-                aria-label={t(($) => $.git.selectNamed, { area: label, path: entry.path })}
-                checked={selected.some((item) => item.side === side && item.path === entry.path)}
-                onChange={() => onSelect(entry, side)}
-              />
-            </label>
-            <span
-              className={`w-3 shrink-0 font-mono text-xs ${side === "staged" ? "text-success" : "text-warning"}`}
-              title={stateLabel}
-              aria-label={stateLabel}
-            >
-              {side === "staged" ? entry.indexStatus : entry.worktreeStatus}
-            </span>
-            <RowActions
-              button={button}
-              entry={entry}
-              description={description}
-              side={side}
-              disabled={disabled}
-              onIndex={onIndex}
-              onDiscard={onDiscard}
-              onFile={() => onFile(entry.path)}
-            />
-          </div>
+          <ChangeRow
+            key={entry.path}
+            entry={entry}
+            code={code}
+            side={side}
+            label={label}
+            current={current}
+            selected={chosen ? targets : undefined}
+            unsaved={hasUnsavedDraft(entry.path)}
+            disabled={operations.disabled}
+            hover={hover}
+            selecting={selecting}
+            handlers={handlers}
+          />
         );
       })}
-      {!status.totalCount && side === "worktree" && (
-        <p className="px-8 py-3 text-xs text-muted-foreground">{t(($) => $.git.noChanges)}</p>
-      )}
     </div>
   );
 }
+
+interface RowHandlers extends ChangeOperations {
+  selection: ListSelection<ChangeEntry>;
+  onFile(path: string, focusContent?: boolean): void;
+  onTarget(target: DiffTarget, options?: DiffOpenOptions): void;
+  onStartSelection(selection: ChangeSelection[]): void;
+}
+
+const ChangeRow = memo(function ChangeRow({
+  entry,
+  code,
+  side,
+  label,
+  current,
+  selected,
+  unsaved,
+  disabled,
+  hover,
+  selecting,
+  handlers,
+}: {
+  entry: ChangeEntry;
+  code: string;
+  side: GitChangeSide;
+  label: string;
+  current: boolean;
+  selected?: ChangeEntry[];
+  unsaved: boolean;
+  disabled: boolean;
+  hover: boolean;
+  selecting: boolean;
+  handlers: RefObject<RowHandlers>;
+}): ReactElement {
+  const { t } = useTranslation();
+  const statusLabel = useGitStatusLabel();
+
+  const { submodule } = entry;
+  const description = submodule ? t(($) => $.git[submoduleLabel(submodule)]) : undefined;
+
+  const stateLabel = entry.conflict ? t(($) => $.git.conflicts) : statusLabel(code);
+  const missing = entry.types.worktree === "absent";
+  const chosen = !!selected;
+  const selectable: boolean = hover || selecting;
+  const highlighted: boolean = selectable ? chosen : current;
+
+  function open(method: "keyboard" | "pointer"): void {
+    const focusContent = method === "keyboard";
+
+    if (side === "conflict") {
+      if (!missing) {
+        handlers.current.onFile(entry.path, focusContent);
+      }
+
+      return;
+    }
+
+    handlers.current.onTarget({ side }, { file: { path: entry.path, status: code }, focusContent });
+  }
+
+  const statusCode = (
+    <span
+      className={`w-3 shrink-0 text-center font-mono text-xs ${gitStatusColor(code, side)}`}
+      title={stateLabel}
+      aria-label={stateLabel}
+    >
+      {code}
+    </span>
+  );
+
+  const button = (
+    <button
+      aria-label={[
+        entry.path,
+        label,
+        stateLabel,
+        description,
+        missing && t(($) => $.git.missingWorktreeVersion),
+        unsaved && t(($) => $.git.unsavedDraft),
+      ]
+        .filter(Boolean)
+        .join(" · ")}
+      data-select-path={entry.path}
+      aria-pressed={selectable ? chosen : undefined}
+      aria-current={current || undefined}
+      onClick={(event) => handlers.current.selection.row(entry, open).onClick(event)}
+      onKeyDown={(event) => handlers.current.selection.row(entry, open).onKeyDown(event)}
+      className="flex h-full min-w-0 flex-1 items-center gap-1 text-left"
+    >
+      <GitFilePath path={entry.path} oldPath={entry.oldPath} title={description ? "" : undefined} />
+      {unsaved && (
+        <span
+          className="shrink-0"
+          aria-label={t(($) => $.git.unsavedDraft)}
+          title={t(($) => $.git.unsavedDraft)}
+        >
+          <Circle size={7} fill="currentColor" />
+        </span>
+      )}
+      {selecting && statusCode}
+    </button>
+  );
+
+  return (
+    <div
+      ref={current ? revealCurrentFile : undefined}
+      className={`list-row flex items-center px-2 text-xs ${highlighted ? "bg-primary-soft shadow-[inset_2px_0_var(--primary)]" : "hover:bg-muted"}`}
+    >
+      {selecting && (
+        <label className="flex h-full w-11 shrink-0 items-center justify-center">
+          <input
+            type="checkbox"
+            aria-label={t(($) => $.git.selectNamed, { area: label, path: entry.path })}
+            checked={chosen}
+            onChange={() => handlers.current.selection.toggle(entry)}
+            className="size-4 accent-primary"
+          />
+        </label>
+      )}
+      <RowActions
+        disabled={disabled}
+        onIndex={(changes, method) => handlers.current.onIndex(changes, method)}
+        onDiscard={(paths, scope) => handlers.current.onDiscard(paths, scope)}
+        button={button}
+        entry={entry}
+        entries={selected ?? [entry]}
+        description={description}
+        side={side}
+        hover={hover}
+        selecting={selecting}
+        onStartSelection={() => handlers.current.onStartSelection([selectionOf(entry, side)])}
+        onFile={() => handlers.current.onFile(entry.path)}
+      />
+      {!selecting && statusCode}
+    </div>
+  );
+});

@@ -1,4 +1,4 @@
-import { useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import type { Repo } from "@kiteline/shared/protocol";
 import { useDrafts, type DraftStore, type Draft } from "../files/drafts";
 import { requestCloseDraft } from "../files/close-draft";
@@ -10,10 +10,20 @@ import {
   useRoute,
   type NavigationOptions,
 } from "../lib/navigation";
-import type { DiffTarget } from "../git/diff-view";
+
 import {
+  clearReviewQuery,
   closePage,
-  diffPageId,
+  reviewQuery,
+  reviewFromQuery,
+  revisionPage,
+  type DiffTarget,
+  type DiffOpenOptions,
+  type RevisionPage,
+  type DiffPage,
+  type ReplaceReview,
+  diffPage,
+  reviewPositionKey,
   filePage,
   openPage,
   requestClosePage,
@@ -32,7 +42,9 @@ export function useWorkPages(
   draftFor: (page: WorkPage) => Draft | undefined;
   select: (page: WorkPage, options?: NavigationOptions) => void;
   close: (page: WorkPage) => void;
-  openDiff: (repo: Repo, diff: DiffTarget) => void;
+  openDiff(repo: Repo, diff: DiffTarget, options?: DiffOpenOptions): void;
+  replaceReview: ReplaceReview;
+  openRevision(repo: Repo, revision: { commitOid: string; path: string; line?: number }): void;
   resolvePath: (pageId: string, from: string, to: string) => void;
   closingComment: WorkPage | undefined;
   cancelCommentClose(): void;
@@ -77,11 +89,11 @@ export function useWorkPages(
         );
       }
     } else if (page) {
-      navigateWorkspace(target, "git", { repo: page.repoId, search: undefined }, options);
+      navigateWorkspace(target, "git", reviewQuery(page), options);
     } else {
       updateWorkspaceQuery(
         target,
-        { file: undefined, draft: undefined },
+        { ...clearReviewQuery, file: undefined, draft: undefined },
         { replace: true, intent: "open" },
       );
     }
@@ -114,6 +126,21 @@ export function useWorkPages(
     return next;
   }
 
+  function rememberPosition(page: WorkPage): void {
+    if (page.kind === "file") {
+      return;
+    }
+
+    if (!page.position || (page.kind === "diff" && !page.position.file)) {
+      memory.reviewPositions?.delete(reviewPositionKey(page));
+
+      return;
+    }
+
+    memory.reviewPositions ??= new Map();
+    memory.reviewPositions.set(reviewPositionKey(page), page.position);
+  }
+
   const consumeWorkspacePages = useEffectEvent(() => {
     let next = reconcileDraftIdentities();
     let selectedByRoute = false;
@@ -121,6 +148,7 @@ export function useWorkPages(
     if (path !== previousPath.current) {
       previousPath.current = path;
       const historical = history.state?.workPage;
+      const review = route.tool === "git" ? reviewFromQuery(route.query) : undefined;
 
       if (route.tool === "files" && (route.query.file || route.query.draft)) {
         selectedByRoute = true;
@@ -132,6 +160,12 @@ export function useWorkPages(
         }
 
         next = openPage(next, filePage(draft?.path ?? route.query.file ?? "", draftId));
+      } else if (review) {
+        selectedByRoute = true;
+
+        next = openPage(next, review, {
+          initialPosition: memory.reviewPositions?.get(reviewPositionKey(review)),
+        });
       } else if (
         historical?.workspace === key &&
         next.items.some((page) => page.id === historical.id)
@@ -148,13 +182,35 @@ export function useWorkPages(
       );
     }
 
+    const previousPage = memory.pages?.items.find((item) => item.id === next.active);
+    const currentPage = next.items.find((item) => item.id === next.active);
+
+    if (
+      !selectedByRoute &&
+      route.tool === "git" &&
+      previousPage?.kind === "diff" &&
+      currentPage?.kind === "diff" &&
+      previousPage.target !== currentPage.target
+    ) {
+      navigateTo(currentPage, { replace: true, intent: "view" });
+    }
+
     if (next !== state) {
       setState(next);
     }
 
+    for (const previous of memory.pages?.items ?? []) {
+      if (!next.items.some((item) => item.id === previous.id)) {
+        rememberPosition(previous);
+      }
+    }
+
     memory.pages = next;
-    // History identifies only tabs still open in this page, not a persisted diff URL.
-    history.replaceState({ ...history.state, workPage: { workspace: key, id: next.active } }, "");
+    const recorded = history.state?.workPage;
+
+    if (recorded?.workspace !== key || recorded.id !== next.active) {
+      history.replaceState({ ...history.state, workPage: { workspace: key, id: next.active } }, "");
+    }
   });
 
   useLayoutEffect(() => {
@@ -188,20 +244,44 @@ export function useWorkPages(
     }
   }
 
-  function openDiff(repo: Repo, diff: DiffTarget): void {
-    const id = diffPageId(repo.id, diff);
+  function showReview(page: DiffPage | RevisionPage, options: DiffOpenOptions): void {
+    setState((current) => openPage(current, page, options));
+    navigateTo(page);
+  }
 
-    setState(
-      openPage(state, {
-        kind: "diff",
-        id,
-        repoId: repo.id,
-        repoPath: repo.path,
-        target: diff,
-      }),
-    );
+  function openDiff(repo: Repo, diff: DiffTarget, options: DiffOpenOptions = {}): void {
+    showReview({ ...diffPage(repo.id, diff), repoPath: repo.path }, options);
+  }
 
-    navigateWorkspace(target, "git", { repo: repo.id, search: undefined });
+  const replaceReview: ReplaceReview = useCallback((id, change) => {
+    setState((previous) => {
+      const page = previous.items.find((item) => item.id === id);
+
+      if (page?.kind !== "diff") {
+        return previous;
+      }
+
+      const next = change(page);
+
+      if (next === page) {
+        return previous;
+      }
+
+      return { ...previous, items: previous.items.map((item) => (item === page ? next : item)) };
+    });
+  }, []);
+
+  function openRevision(
+    repo: Repo,
+    revision: { commitOid: string; path: string; line?: number },
+  ): void {
+    const page = revisionPage(repo.id, revision.commitOid, revision.path);
+
+    if (revision.line !== undefined) {
+      page.position = { line: revision.line, offset: 0 };
+    }
+
+    showReview({ ...page, repoPath: repo.path }, {});
   }
 
   function resolvePath(pageId: string, from: string, to: string) {
@@ -222,6 +302,8 @@ export function useWorkPages(
     select,
     close,
     openDiff,
+    replaceReview,
+    openRevision,
     resolvePath,
     closingComment: state.items.find((page) => page.id === state.closingComment),
     cancelCommentClose(): void {

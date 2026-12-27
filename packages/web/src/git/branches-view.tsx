@@ -1,6 +1,6 @@
 import { ErrorNotice } from "../components/error-notice";
 import { useTranslation } from "react-i18next";
-import { useImperativeHandle, useState, type ReactElement, type Ref } from "react";
+import { useState, type ReactElement } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -19,12 +19,38 @@ import { useRepoRead, type RepoReadPrerequisite } from "./use-repos";
 import { type GitActions, useGitActivity } from "./actions";
 import { switchBranch } from "./branch-switch";
 
-export interface BranchesViewHandle {
-  refresh(): void;
+export function useBranches({
+  deviceId,
+  workspaceId,
+  repoId,
+  active,
+  discovery,
+  resource,
+}: {
+  deviceId: string;
+  workspaceId: string;
+  repoId: string;
+  active: boolean;
+  discovery: RepoReadPrerequisite;
+  resource: object;
+}): { items: Branch[]; busy: boolean; error: unknown; refresh(): Promise<void> } {
+  const [items, setItems] = useState<Branch[]>([]);
+
+  const { busy, error, handle } = useRepoRead(repoId, discovery, {
+    enabled: active,
+    dependencies: [deviceId, workspaceId, repoId],
+    resource,
+    read: ({ signal }) => rpc(deviceId, "git.branches", { workspaceId, repoId }, signal),
+    receive: (result) => setItems(result.branches),
+  });
+
+  useWorkspaceChanges({ deviceId, workspaceId, repoId, active, handle });
+
+  return { items, busy, error, refresh: handle.refresh };
 }
 
 export function BranchesView({
-  ref,
+  branches,
   deviceId,
   workspaceId,
   repoId,
@@ -33,10 +59,9 @@ export function BranchesView({
   onOpenWorkspace,
   active,
   actions,
-  discovery,
   programWarning,
 }: {
-  ref?: Ref<BranchesViewHandle>;
+  branches: ReturnType<typeof useBranches>;
   deviceId: string;
   workspaceId: string;
   repoId: string;
@@ -45,34 +70,15 @@ export function BranchesView({
   onOpenWorkspace(target: WorkspaceTarget, origin: string): void;
   active: boolean;
   actions: GitActions;
-  discovery: RepoReadPrerequisite;
   programWarning?: string;
 }): ReactElement {
   const { t } = useTranslation();
 
   const [expanded, setExpanded] = useState<string>();
-  const [items, setItems] = useState<Branch[]>([]);
+  const { items, busy, error } = branches;
   const target = { deviceId, workspaceId, repoId };
   const activity = useGitActivity(actions, target);
   const disabled = !active || !!activity.request;
-
-  const { busy, error, handle } = useRepoRead(repoId, discovery, {
-    enabled: active,
-    dependencies: [deviceId, workspaceId, repoId],
-    resource: actions.get(target),
-    read: ({ signal }) => rpc(deviceId, "git.branches", { workspaceId, repoId }, signal),
-    receive: (result) => {
-      setItems(result.branches);
-    },
-  });
-
-  useImperativeHandle(ref, () => ({
-    refresh() {
-      void handle.refresh();
-    },
-  }));
-
-  useWorkspaceChanges({ deviceId, workspaceId, repoId, active, handle });
 
   function emptyBranchMessage(): string {
     if (busy) {
@@ -91,11 +97,11 @@ export function BranchesView({
       )}
       <div className="scroll-area min-h-0 flex-1 overflow-auto">
         {items.map((branch) => (
-          <div key={branch.name} className="border-b border-border">
-            <div className="flex min-h-9 items-center gap-2 px-2">
+          <div key={branch.name} className="hover:bg-muted">
+            <div className="list-row flex items-center gap-1 px-2">
               <GitBranch className="size-3.5 shrink-0 text-muted-foreground" />
               <button
-                className="flex min-h-9 min-w-0 flex-1 items-center gap-2 text-left text-xs max-desk:min-h-11"
+                className="flex h-full min-w-0 flex-1 items-center gap-1 text-left text-xs"
                 title={[branch.name, branch.oid, branch.worktreePath].filter(Boolean).join(" · ")}
                 aria-expanded={expanded === branch.name}
                 onClick={() => setExpanded(expanded === branch.name ? undefined : branch.name)}
@@ -117,7 +123,7 @@ export function BranchesView({
                 <span className="text-xs text-primary">{t(($) => $.git.current)}</span>
               )}
               {!branch.current && (
-                <div className="flex shrink-0">
+                <div className="flex h-full shrink-0">
                   <IconButton
                     label={t(($) => $.git.switchNamed, { name: branch.name })}
                     disabled={disabled || !!branch.worktreePath}

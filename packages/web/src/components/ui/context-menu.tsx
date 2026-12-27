@@ -1,5 +1,6 @@
 import { ContextMenu as Primitive } from "@base-ui/react/context-menu";
-import { MenuPopup } from "./menu";
+import { useContext } from "react";
+import { MenuContainer, MenuPopup } from "./menu";
 
 export const ContextMenu = Primitive.Root;
 export function ContextMenuTrigger(props: Primitive.Trigger.Props) {
@@ -14,7 +15,7 @@ export function ContextMenuContent({
   finalFocus?: Primitive.Popup.Props["finalFocus"];
 }) {
   return (
-    <Primitive.Portal>
+    <Primitive.Portal container={useContext(MenuContainer)}>
       <Primitive.Positioner className="z-50">
         <MenuPopup finalFocus={finalFocus}>{children}</MenuPopup>
       </Primitive.Positioner>

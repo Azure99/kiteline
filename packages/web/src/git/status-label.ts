@@ -1,4 +1,13 @@
 import { useTranslation } from "react-i18next";
+import type { GitChangeSide } from "@kiteline/shared/protocol";
+
+export function gitStatusColor(status: string, side?: GitChangeSide): string {
+  if (side === "conflict" || status === "U" || status === "D") {
+    return "text-destructive";
+  }
+
+  return status === "A" ? "text-success" : "text-warning";
+}
 
 export function useGitStatusLabel() {
   const { t } = useTranslation();

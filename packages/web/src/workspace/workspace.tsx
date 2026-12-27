@@ -1,3 +1,4 @@
+import type { CodeNavigationRequest } from "../files/code-navigation";
 import { DeviceOfflineNotice } from "../devices/agent-release-notice";
 import type { DeviceSessions, WorkspaceStatus } from "../devices/workspace-status";
 import {
@@ -52,12 +53,18 @@ import type {
   WorkspacePresentation,
   WorkspaceRecord,
 } from "./memory";
+import type { ActiveDiff } from "./pages";
 import { useWorkPages } from "./use-work-pages";
 import { WorkPages } from "./work-pages";
 import { DiffPageView } from "./diff-page";
+import { RevisionPageView } from "./revision-page";
+import type { FileSearchHandle } from "../files/file-search";
+import { navigationQuery } from "../files/navigation-query";
+import { inspectNavigation } from "../files/navigation-candidates";
+import type { EditorState } from "@codemirror/state";
 
 const Files = deferredView(async () => ({ default: (await import("../files/files")).Files }), {
-  active: (props) => props.browsing || props.contentVisible,
+  active: (props) => props.browsing || props.contentVisible || props.reviewing,
 });
 
 const GitTool = deferredView(async () => ({ default: (await import("../git/git")).GitTool }), {
@@ -190,8 +197,32 @@ export function Workspace({
   });
 
   const [diffView, setDiffView] = useState<"unified" | "split">("unified");
+  const [activeDiff, setActiveDiff] = useState<ActiveDiff>();
   const composeDrafts = useComposeDrafts();
   const pages = useWorkPages(store, memory, device.id, workspace.id);
+
+  const search = useRef<FileSearchHandle>(null);
+
+  function lookupReviewedName(
+    path: string,
+    state: EditorState,
+    initialGroup: CodeNavigationRequest["initialGroup"],
+  ): void {
+    const query = navigationQuery(state);
+
+    if (!query) {
+      return;
+    }
+
+    const context = inspectNavigation(state, query);
+    const { line, column } = context.queryRange;
+
+    search.current?.navigateName({
+      initialGroup,
+      context,
+      origin: { path, line, column },
+    });
+  }
 
   function revealWorkPages(focusContent = false) {
     if (focusContent) {
@@ -294,6 +325,12 @@ export function Workspace({
       return false;
     }
 
+    if (before?.tool === "terminal" && route.tool === "git" && route.query.review) {
+      revealWorkPages();
+
+      return true;
+    }
+
     if (terminalSelectionChanged || terminalActivationRequested) {
       setMobileTools(false);
 
@@ -384,7 +421,7 @@ export function Workspace({
     {
       files: rightToolsVisible && presentation.rightTool === "files" && !route.query.search,
       git: rightToolsVisible && presentation.rightTool === "git",
-      diff: workPagesVisible && pages.activePage?.kind === "diff",
+      diff: workPagesVisible && !!pages.activePage && pages.activePage.kind !== "file",
     },
     route.query.repo,
     (repoId) => actions.get({ deviceId: device.id, workspaceId: workspace.id, repoId }),
@@ -512,7 +549,9 @@ export function Workspace({
 
   const controls = (
     <>
-      <ReviewDraft draft={composeDrafts.review(target)} />
+      {(!workPagesVisible || !pages.activePage || pages.activePage.kind === "file") && (
+        <ReviewDraft draft={composeDrafts.review(target)} />
+      )}
       {mobile ? (
         <IconButton
           label={
@@ -589,6 +628,8 @@ export function Workspace({
         <WorkPages pages={pages} hidden={focusMode.active} />
         {!terminalVisible && <DeviceOfflineNotice device={device} />}
         <Files
+          search={search}
+          reviewing={workPagesVisible && !!pages.activePage && pages.activePage.kind !== "file"}
           memory={memory}
           device={device}
           workspace={workspace}
@@ -609,40 +650,29 @@ export function Workspace({
             key={pages.activePage.id}
             store={store}
             page={pages.activePage}
-            deviceId={device.id}
+            device={device}
             workspaceId={workspace.id}
-            actions={actions}
             repositories={repositories}
             onOpenContent={revealWorkPages}
-            onDiff={(repo, diff) => {
-              pages.openDiff(repo, diff);
-              revealWorkPages();
-            }}
-            onChanges={() => {
-              if (focusMode.active) {
-                focusMode.exit();
-              }
-
-              setPresentation((previous) => ({
-                ...previous,
-                rightTool: "git",
-                rightToolsOpen: true,
-              }));
-
-              if (mobile) {
-                setMobileTools(true);
-              }
-
-              navigateWorkspace(
-                target,
-                "git",
-                { repo: pages.activePage?.kind === "diff" ? pages.activePage.repoId : undefined },
-                fileNavigationView(memory),
-              );
-            }}
+            onLookup={lookupReviewedName}
+            onDiff={pages.openDiff}
+            onReplace={pages.replaceReview}
+            onRevision={pages.openRevision}
+            onActiveDiff={setActiveDiff}
             view={diffView}
             onView={setDiffView}
             active={workPagesVisible && device.status === "online"}
+          />
+        )}
+        {pages.activePage?.kind === "revision" && (
+          <RevisionPageView
+            key={pages.activePage.id}
+            page={pages.activePage}
+            workspaceId={workspace.id}
+            deviceId={device.id}
+            repositories={repositories}
+            active={workPagesVisible && device.status === "online"}
+            onLookup={lookupReviewedName}
           />
         )}
         {!pages.activePage && (
@@ -788,15 +818,19 @@ export function Workspace({
               onOpenWorkspace={onOpenWorkspace}
               selected={presentation.rightTool === "git"}
               visible={rightToolsVisible && presentation.rightTool === "git"}
-              activeDiff={pages.activePage?.kind === "diff" ? pages.activePage : undefined}
+              activeDiff={
+                pages.activePage?.kind === "diff" && pages.activePage.target === activeDiff?.target
+                  ? activeDiff
+                  : undefined
+              }
               onTerminal={() => {
                 setMobileTools(false);
                 selectContent("terminal");
               }}
               onOpenContent={revealWorkPages}
-              onDiff={(repo, diff, focusContent) => {
-                pages.openDiff(repo, diff);
-                revealWorkPages(focusContent);
+              onDiff={(repo, diff, options) => {
+                pages.openDiff(repo, diff, options);
+                revealWorkPages(options?.focusContent);
               }}
             />
           </EdgePanel>,

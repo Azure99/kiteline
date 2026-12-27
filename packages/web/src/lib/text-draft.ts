@@ -10,7 +10,7 @@ export class TextDraft<State extends TextDraftState = TextDraftState> {
 
   constructor(
     protected state: State,
-    private save: SaveText,
+    private save?: SaveText,
   ) {}
 
   subscribe = (listener: () => void): (() => void) => {
@@ -29,7 +29,7 @@ export class TextDraft<State extends TextDraftState = TextDraftState> {
   }
 
   setText(text: string): void {
-    this.publish({ ...this.state, text, storageError: !this.save(text) });
+    this.publish({ ...this.state, text, storageError: this.save?.(text) === false });
   }
 
   append(text: string): void {

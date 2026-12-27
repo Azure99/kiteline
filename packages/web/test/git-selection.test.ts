@@ -1,5 +1,9 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vitest";
 import { isGitChangeOnSide, type GitEntry, type GitStatus } from "@kiteline/shared/protocol";
+import { TooltipProvider } from "../src/components/ui/tooltip";
+import { ChangeSection } from "../src/git/change-section";
 import {
   indexChanges,
   reconcileSelection,
@@ -132,3 +136,56 @@ test("intent-to-add stays in worktree and conflicts stay outside the ordinary ch
   expect(isGitChangeOnSide(conflict, "staged")).toBe(false);
   expect(isGitChangeOnSide(conflict, "worktree")).toBe(false);
 });
+
+test.each([
+  { hover: true, selecting: false, mode: "desktop", pressed: ["cart.ts"] },
+  { hover: false, selecting: false, mode: "touch", pressed: [] },
+  { hover: false, selecting: true, mode: "touch selection", pressed: ["cart.ts"] },
+])(
+  "the current review file is independent of the $mode selection",
+  ({ hover, selecting, pressed }): void => {
+    const cart: GitEntry = { ...entry, indexStatus: ".", oldPath: undefined, path: "cart.ts" };
+    const price: GitEntry = { ...cart, path: "price.ts" };
+    const entries: GitEntry[] = [cart, price];
+
+    const markup: string = renderToStaticMarkup(
+      createElement(
+        TooltipProvider,
+        null,
+        createElement(ChangeSection, {
+          status: { ...initial, entries, totalCount: entries.length, stagedCount: 0 },
+          side: "worktree",
+          selected: [selectionOf(cart, "worktree")],
+          activeDiff: {
+            repoId: "shop",
+            target: { side: "worktree" },
+            file: { path: "price.ts", status: "M" },
+          },
+          selecting,
+          hover,
+          disabled: false,
+          hasUnsavedDraft: () => false,
+          onSelect() {},
+          onCancel() {},
+          onStartSelection() {},
+          onFile() {},
+          onTarget() {},
+          onIndex() {},
+          onDiscard() {},
+        }),
+      ),
+    );
+
+    const buttons: string[] = markup.match(/<button\b[^>]*>/g) ?? [];
+
+    function buttonsWith(attribute: "aria-current" | "aria-pressed"): string[] {
+      return buttons.filter((button) => button.includes(`${attribute}="true"`));
+    }
+
+    expect(buttonsWith("aria-current")).toEqual([expect.stringContaining("price.ts")]);
+
+    expect(buttonsWith("aria-pressed")).toEqual(
+      pressed.map((path) => expect.stringContaining(path)),
+    );
+  },
+);

@@ -6,6 +6,7 @@ import { codeLanguage } from "../src/lib/code-language";
 import { inspectNavigation } from "../src/files/navigation-candidates";
 import {
   navigationSearchEntries as searchEntries,
+  navigationShortcut,
   type CodeNavigationRequest,
 } from "../src/files/code-navigation";
 
@@ -20,6 +21,17 @@ vi.mock("../src/files/text-diff", () => ({
     return diff(before, after);
   },
 }));
+
+test("F12 selects definitions and Shift+F12 selects occurrences", () => {
+  const key = { key: "F12", altKey: false, ctrlKey: false, metaKey: false, shiftKey: false };
+
+  expect(navigationShortcut(key)).toBe("definitions");
+  expect(navigationShortcut({ ...key, shiftKey: true })).toBe("occurrences");
+  expect(navigationShortcut({ ...key, ctrlKey: true })).toBeUndefined();
+  expect(navigationShortcut({ ...key, altKey: true })).toBeUndefined();
+  expect(navigationShortcut({ ...key, metaKey: true })).toBeUndefined();
+  expect(navigationShortcut({ ...key, key: "F11" })).toBeUndefined();
+});
 
 interface FixtureDraft {
   state: EditorState;

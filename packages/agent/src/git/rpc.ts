@@ -6,6 +6,8 @@ import {
   record,
   string,
   type FileProgress,
+  type GitDiffSource,
+  type GitEndpoint,
   type GitWriteMethod,
   type Repo,
   type RpcMethod,
@@ -15,16 +17,9 @@ import {
 import type { Repositories } from "./repos.js";
 import type { GitWriteQueue } from "./queue.js";
 import { status } from "./status.js";
-import { workingDiff } from "./diff.js";
-import { compare, compareDiff } from "./compare.js";
-import {
-  branches,
-  commitDiff,
-  commitFiles,
-  commitMessage,
-  history,
-  parseCommitOid,
-} from "./history.js";
+import { readDiff, readDiffFiles } from "./diff.js";
+import { compare } from "./compare.js";
+import { branches, commitMessage, history, parseCommitOid, readCommitFile } from "./history.js";
 import {
   checkedGitPaths,
   discard,
@@ -186,6 +181,48 @@ export function isGitMethod(method: RpcMethod): method is GitMethod {
   return method === "repos.discover" || method.startsWith("git.");
 }
 
+function comparisonEndpoint(value: unknown): GitEndpoint | undefined {
+  if (value === undefined) {
+    return;
+  }
+
+  const { oid, ref } = record(value);
+
+  if (oid !== undefined && ref === undefined) {
+    return { oid: string(oid) };
+  }
+
+  if (ref !== undefined && oid === undefined) {
+    return { ref: string(ref) };
+  }
+
+  throw new AppError("invalid_argument", "Choose a commit or branch");
+}
+
+function diffSource(params: Record<string, unknown>): GitDiffSource {
+  const side = params.side;
+
+  switch (side) {
+    case "worktree":
+    case "staged":
+      return { side };
+    case "commit":
+      return {
+        side,
+        commitOid: string(params.commitOid),
+        parentOid: optionalString(params.parentOid),
+      };
+    case "compare":
+      return { side, baseOid: string(params.baseOid), tipOid: optionalString(params.tipOid) };
+    default:
+      throw new AppError("invalid_argument", "Invalid diff side");
+  }
+}
+
+function listOffset(value: unknown): number {
+  return value === undefined ? 0 : integer(value, "offset", 0, Number.MAX_SAFE_INTEGER);
+}
+
 export async function gitRpc(
   method: GitMethod,
   params: Record<string, unknown>,
@@ -221,13 +258,9 @@ export async function gitRpc(
     case "git.compare":
       return (await compare({
         repo: await resolveRepository(),
-        offset:
-          params.offset === undefined
-            ? 0
-            : integer(params.offset, "offset", 0, Number.MAX_SAFE_INTEGER),
+        base: comparisonEndpoint(params.base),
+        tip: comparisonEndpoint(params.tip),
         signal,
-        baseRef: optionalString(params.baseRef),
-        expectedListToken: optionalString(params.expectedListToken),
       })) satisfies RpcResult<typeof method>;
     case "git.remotes": {
       const repo = await resolveRepository();
@@ -255,53 +288,36 @@ export async function gitRpc(
     case "git.status":
       return (await status(
         await resolveRepository(),
-        params.offset === undefined
-          ? 0
-          : integer(params.offset, "offset", 0, Number.MAX_SAFE_INTEGER),
+        listOffset(params.offset),
         optionalString(params.expectedListToken),
         signal,
       )) satisfies RpcResult<typeof method>;
-    case "git.diff": {
-      const repo = await resolveRepository();
-
-      if (params.side === "compare") {
-        return (await compareDiff(
-          repo,
-          string(params.baseRef),
-          string(params.path),
-          signal,
-        )) satisfies RpcResult<typeof method>;
-      }
-
-      if (params.side === "commit") {
-        return (await commitDiff(
-          repo,
-          string(params.commitOid),
-          optionalString(params.parentOid),
-          string(params.path),
-          signal,
-        )) satisfies RpcResult<typeof method>;
-      }
-
-      if (params.side !== "worktree" && params.side !== "staged") {
-        throw new AppError("invalid_argument", "Invalid diff side");
-      }
-
-      return (await workingDiff(
-        repo,
-        string(params.path),
-        params.side,
+    case "git.diffFiles":
+      return (await readDiffFiles(
+        await resolveRepository(),
+        diffSource(params),
+        {
+          offset: listOffset(params.offset),
+          expectedListToken: optionalString(params.expectedListToken),
+        },
         signal,
       )) satisfies RpcResult<typeof method>;
-    }
-
+    case "git.diff":
+      return (await readDiff(
+        await resolveRepository(),
+        diffSource(params),
+        {
+          path: string(params.path),
+          oldPath: optionalString(params.oldPath),
+          status: string(params.status),
+        },
+        signal,
+      )) satisfies RpcResult<typeof method>;
     case "git.history":
       return (await history(
         await resolveRepository(),
         optionalString(params.anchorOid),
-        params.offset === undefined
-          ? 0
-          : integer(params.offset, "offset", 0, Number.MAX_SAFE_INTEGER),
+        listOffset(params.offset),
         signal,
       )) satisfies RpcResult<typeof method>;
     case "git.commitMessage":
@@ -310,14 +326,11 @@ export async function gitRpc(
         string(params.commitOid),
         signal,
       )) satisfies RpcResult<typeof method>;
-    case "git.commitFiles":
-      return (await commitFiles(
+    case "git.commitFile":
+      return (await readCommitFile(
         await resolveRepository(),
         string(params.commitOid),
-        optionalString(params.parentOid),
-        params.offset === undefined
-          ? 0
-          : integer(params.offset, "offset", 0, Number.MAX_SAFE_INTEGER),
+        string(params.path),
         signal,
       )) satisfies RpcResult<typeof method>;
     case "git.branches":

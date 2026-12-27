@@ -14,7 +14,9 @@ import {
 } from "../components/ui/dialog";
 import { isDirty } from "../files/drafts";
 import { draftLabel } from "../files/draft-label";
-import { diffSourceLabel } from "../git/diff-source-label";
+import { diffSourceLabel, shortOidLength } from "../git/diff-source-label";
+import { isPointerClick } from "../lib/activation";
+import { hasUnfinishedComment } from "./pages";
 import type { useWorkPages } from "./use-work-pages";
 
 export function WorkPages({
@@ -35,8 +37,10 @@ export function WorkPages({
       return;
     }
 
+    const selected = element.querySelector<HTMLElement>('[aria-current="true"]');
+
     const reveal = () => {
-      const tab = element.querySelector('[aria-current="true"]')?.parentElement;
+      const tab = selected?.parentElement;
 
       if (!tab || !element.clientWidth) {
         return;
@@ -52,40 +56,59 @@ export function WorkPages({
       }
     };
 
+    if (document.activeElement === element) {
+      selected?.focus({ preventScroll: true });
+    }
+
     reveal();
     const observer = new ResizeObserver(reveal);
 
     observer.observe(element);
 
     return () => observer.disconnect();
-  }, [pages.active]);
+  }, [pages.active, pages.items.length]);
 
   return (
-    <div hidden={hidden} className="flex min-h-10 shrink-0 border-b border-border bg-muted">
+    <div
+      hidden={hidden}
+      className="hide-on-keyboard flex min-h-10 shrink-0 border-b border-border bg-muted"
+    >
       <div
         ref={strip}
-        className="flex min-w-0 flex-1 overflow-x-auto"
+        className="flex min-w-0 flex-1 overflow-x-auto focus-visible:ring-2"
+        tabIndex={-1}
         role="group"
         aria-label={t(($) => $.shell.openWorkPages)}
       >
         {pages.items.map((page) => {
           const draft = pages.draftFor(page);
 
-          let path: string;
-
-          if (page.kind === "file") {
-            path = draft ? draftLabel(draft) : page.path;
-          } else {
-            path = page.target.path;
+          function needsConfirmation(): boolean {
+            return page.kind === "file" ? !!draft && isDirty(draft) : hasUnfinishedComment(page);
           }
 
-          const source =
-            page.kind === "file" ? t(($) => $.common.files) : diffSourceLabel(t, page.target);
+          const unsaved: boolean =
+            (page.kind === "file" || page.id !== pages.active) && needsConfirmation();
 
-          const fullPath =
-            page.kind === "diff" && page.repoPath !== "." ? `${page.repoPath}/${path}` : path;
+          let label: string;
+          let title: string;
 
-          const title = `${fullPath} · ${source}`;
+          if (page.kind === "file") {
+            const path = draft ? draftLabel(draft) : page.path;
+
+            label = path.split("/").at(-1) ?? path;
+            title = `${path} · ${t(($) => $.common.files)}`;
+          } else {
+            const repository = page.repoPath ?? page.repoId;
+
+            if (page.kind === "revision") {
+              label = `${page.path.split("/").at(-1)} @ ${page.commitOid.slice(0, shortOidLength)}`;
+              title = `${repository}/${page.path} @ ${page.commitOid}`;
+            } else {
+              label = diffSourceLabel(t, page.target);
+              title = `${repository} · ${label}`;
+            }
+          }
 
           return (
             <div
@@ -97,9 +120,7 @@ export function WorkPages({
                   render={
                     <button
                       title={title}
-                      aria-label={
-                        draft && isDirty(draft) ? `${title} · ${t(($) => $.files.unsaved)}` : title
-                      }
+                      aria-label={unsaved ? `${title} · ${t(($) => $.files.unsaved)}` : title}
                       aria-current={pages.active === page.id ? "true" : undefined}
                       onClick={() => pages.select(page)}
                       className="flex min-h-9 min-w-0 items-center gap-2 px-3 text-sm max-desk:min-h-11"
@@ -109,8 +130,8 @@ export function WorkPages({
                       ) : (
                         <Files size={14} className="shrink-0" />
                       )}
-                      <span className="truncate">{path.split("/").at(-1)}</span>
-                      {draft && isDirty(draft) && (
+                      <span className="truncate">{label}</span>
+                      {unsaved && (
                         <Circle
                           size={7}
                           fill="currentColor"
@@ -135,7 +156,13 @@ export function WorkPages({
 
               <IconButton
                 label={t(($) => $.common.closeNamed, { name: title })}
-                onClick={() => pages.close(page)}
+                onClick={(event) => {
+                  if (!needsConfirmation() && !isPointerClick(event)) {
+                    strip.current?.focus({ preventScroll: true });
+                  }
+
+                  pages.close(page);
+                }}
               >
                 <X size={13} />
               </IconButton>

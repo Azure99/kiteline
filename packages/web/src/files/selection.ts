@@ -7,6 +7,10 @@ export function hasSourceVersion(entry: Entry): entry is SelectedEntry {
   return !!entry.path && !!entry.version;
 }
 
+export function canDownloadEntry(entry: Entry): boolean {
+  return entry.kind === "file" || entry.kind === "symlink";
+}
+
 export function topLevelSelection(selected: readonly SelectedEntry[]): SelectedEntry[] {
   const directories = selected.filter((entry) => entry.kind === "directory");
 

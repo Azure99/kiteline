@@ -1,6 +1,8 @@
+import { createContext, useContext, type RefObject } from "react";
 import { Menu as Primitive } from "@base-ui/react/menu";
 import { Check } from "lucide-react";
 
+export const MenuContainer = createContext<RefObject<HTMLElement | null> | undefined>(undefined);
 export const Menu = Primitive.Root;
 export const createMenuHandle = Primitive.createHandle;
 export const MenuTrigger = Primitive.Trigger;
@@ -39,7 +41,7 @@ export function MenuRadioItem({ children, ...props }: Primitive.RadioItem.Props)
 
 export function MenuContent({ children, ...props }: Primitive.Popup.Props) {
   return (
-    <Primitive.Portal>
+    <Primitive.Portal container={useContext(MenuContainer)}>
       <Primitive.Positioner sideOffset={4} align="end" className="z-50">
         <MenuPopup {...props}>{children}</MenuPopup>
       </Primitive.Positioner>

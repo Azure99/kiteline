@@ -31,7 +31,9 @@ vi.mock("../src/lib/navigation", async (original) => ({
   useRoute: () => ({ tool: "git", query: {} }),
 }));
 
-vi.mock("../src/lib/use-mobile", () => ({ useMobile: () => false, isMobile: () => false }));
+vi.hoisted(() => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+});
 
 afterEach(async () => {
   connection.status = "connected";

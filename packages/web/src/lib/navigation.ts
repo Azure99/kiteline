@@ -2,6 +2,7 @@ import { useMemo, useSyncExternalStore } from "react";
 
 import {
   workspacePath,
+  reviewQueryKeys,
   type WorkspaceTool,
   type WorkspaceQuery,
 } from "@kiteline/shared/protocol/navigation";
@@ -104,6 +105,12 @@ export function parseRoute(url: URL) {
     search: params.get("search") === "1" ? true : undefined,
   };
 
+  for (const field of reviewQueryKeys) {
+    if (params.has(field)) {
+      query[field] = params.get(field) ?? undefined;
+    }
+  }
+
   const match = /^\/devices(?:\/([^/]+)(?:\/workspaces\/([^/]+)\/(terminal|files|git))?)?\/?$/.exec(
     url.pathname,
   );
@@ -158,6 +165,12 @@ export function workspaceDestination(
 ) {
   const current = currentRoute();
   const query = { ...(isWorkspaceRoute(current, target) ? current.query : {}), ...changes };
+
+  if (tool !== "git") {
+    for (const field of reviewQueryKeys) {
+      delete query[field];
+    }
+  }
 
   return workspacePath(target.deviceId, target.workspaceId, tool, query);
 }

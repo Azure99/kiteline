@@ -33,7 +33,7 @@ import { mapSearchPosition, searchPosition } from "./search-position";
 import { diffText } from "./text-diff";
 import { navigationQuery } from "./navigation-query";
 import { inspectNavigation } from "./navigation-candidates";
-import type { CodeNavigationRequest } from "./code-navigation";
+import { navigationShortcut, type CodeNavigationRequest } from "./code-navigation";
 
 export interface TextLocation {
   line: number;
@@ -268,16 +268,11 @@ export function TextEditor({
     sourceVersion.current = draft.sourceVersion;
 
     const keydown = (event: KeyboardEvent) => {
-      if (
-        navigateName.current &&
-        event.key === "F12" &&
-        !event.ctrlKey &&
-        !event.metaKey &&
-        !event.altKey &&
-        editor.contentDOM.contains(event.target as Node)
-      ) {
+      const group = navigationShortcut(event);
+
+      if (navigateName.current && group && editor.contentDOM.contains(event.target as Node)) {
         event.preventDefault();
-        requestNavigation(editor, event.shiftKey ? "occurrences" : "definitions");
+        requestNavigation(editor, group);
       }
 
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {

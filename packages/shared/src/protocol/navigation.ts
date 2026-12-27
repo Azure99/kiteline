@@ -1,5 +1,18 @@
 export type WorkspaceTool = "terminal" | "files" | "git";
-export interface WorkspaceQuery {
+export const reviewQueryKeys = [
+  "review",
+  "commit",
+  "parent",
+  "blob",
+  "base",
+  "tip",
+  "baseRef",
+  "tipRef",
+  "ancestor",
+  "mode",
+] as const;
+
+export interface WorkspaceQuery extends Partial<Record<(typeof reviewQueryKeys)[number], string>> {
   session?: string;
   repo?: string;
   file?: string;

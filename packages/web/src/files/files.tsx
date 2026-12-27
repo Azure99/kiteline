@@ -1,6 +1,6 @@
 import { useDeviceDisplayStates } from "../devices/use-device-connection-status";
 import type { WorkspaceRecord } from "../workspace/memory";
-import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { useEffect, useMemo, useState, type ReactElement, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import type { Device, Workspace } from "@kiteline/shared/protocol";
 import {
@@ -42,6 +42,7 @@ export function Files({
   page,
   onOpenContent,
   onOpenSearch,
+  search,
   onResolvePath,
   store,
   onUpload,
@@ -59,6 +60,8 @@ export function Files({
   page?: FilePage;
   onOpenContent(focusContent?: boolean): void;
   onOpenSearch(): void;
+  search: RefObject<FileSearchHandle | null>;
+  reviewing: boolean;
   onResolvePath(pageId: string, from: string, to: string): void;
   store: DraftStore;
   onUpload(files: File[], folder: string): void;
@@ -93,7 +96,6 @@ export function Files({
     handle: diskReader.handle,
   });
 
-  const search = useRef<FileSearchHandle>(null);
   const [navigationHost, setNavigationHost] = useState<HTMLDivElement | null>(null);
   const historical = useHistoricalFileLocation();
 

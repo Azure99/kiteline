@@ -11,6 +11,7 @@ import {
   type DiffCommentSource,
 } from "../src/git/diff-comment";
 import { ApiError } from "../src/lib/api";
+import { TextDraft } from "../src/lib/text-draft";
 import { TooltipProvider } from "../src/components/ui/tooltip";
 import { SessionListError } from "../src/devices/session-list-error";
 import { setLanguagePreference } from "../src/i18n";
@@ -23,7 +24,7 @@ const sources: { source: DiffCommentSource; label: string }[] = [
   { source: { side: "worktree" }, label: "unstaged" },
   { source: { side: "staged" }, label: "staged" },
   { source: { side: "commit", commitOid: "1a2b3c4d5e6f7890" }, label: "commit 1a2b3c4d" },
-  { source: { side: "compare", baseName: "origin/main" }, label: "vs origin/main" },
+  { source: { side: "compare", baseOid: "1a2b3c4d5e6f7890" }, label: "1a2b3c4d → worktree" },
 ];
 
 test.each(sources)(
@@ -188,12 +189,15 @@ index 8baef1b..792b3b2 100644
 
   const context = file.hunks[0]!.changes.find((change) => change.type === "normal")!;
 
+  const draft = new TextDraft({ text: "" });
+
   const editor = createElement(DiffCommentEditor, {
-    text: "Please check this line.",
-    onText() {},
+    draft,
     onAdd() {},
     onCancel() {},
   });
+
+  draft.setText("Please check this line.");
 
   const markup = renderToStaticMarkup(
     createElement(Diff, {
@@ -206,6 +210,7 @@ index 8baef1b..792b3b2 100644
   );
 
   expect(markup.match(/<textarea\b/g)).toHaveLength(1);
+  expect(markup).toContain("Please check this line.");
   expect(markup).not.toContain("terminal");
   expect(markup).toContain("Add to review draft");
 });

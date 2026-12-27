@@ -87,6 +87,7 @@ export function useListSelection<Item extends Row>({
             toggle(item);
           } else if (event.shiftKey) {
             extend(item);
+            anchor.current = item.path;
           } else {
             activate("pointer");
           }
@@ -168,7 +169,7 @@ export function SelectionBar({
 
   return (
     <div
-      className="list-toolbar flex items-center border-b border-border bg-primary-soft px-1 text-xs"
+      className="list-toolbar hide-on-keyboard flex items-center border-b border-border bg-primary-soft px-1 text-xs"
       onKeyDown={(event) => {
         if (event.key === "Escape") {
           event.stopPropagation();
@@ -177,7 +178,7 @@ export function SelectionBar({
       }}
     >
       <span role="status" title={notice || label} className="mr-auto truncate pl-1">
-        {label} {notice}
+        {label} {notice && <span className="selection-notice">{notice}</span>}
       </span>
       {children}
       <IconButton label={t(($) => $.common.clearSelection)} onClick={onCancel}>

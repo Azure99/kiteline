@@ -22,7 +22,7 @@ After a server upgrade, an already open page shows the Web and Server versions a
 
 Wide layouts switch between Work pages, Together and Terminal, and Together shows work pages and a terminal at the same time; narrow layouts show only work pages or a terminal.
 
-Device names, workspaces, files and folders, Git changes and work page tabs support context menus. In the file and Git changes lists, acting on a selected row affects the entire selection. Acting on an unselected row affects that row alone. On a phone, long-press an object or use its More button.
+Device names, workspaces, files and folders, Git changes, history entries and work page tabs support context menus. In the file and Git changes lists, acting on a selected row affects the entire selection. Acting on an unselected row affects that row alone. Git selections stay within one group.
 
 ### If a write loses its connection
 
@@ -125,7 +125,7 @@ The phone shows two rows of terminal keys: a short tap sends a key once, and hol
 
 On desktop, press Ctrl/⌘+Shift+Enter to compose. Insert pastes without Enter. Send or Ctrl/⌘+Enter adds Enter. In a narrow window, insert the text, check it in the terminal, then press Enter yourself. If the terminal receives other input, check the terminal before trying again. Inserting multiple lines in a narrow window requires the program to enable bracketed paste. Wide windows skip this check. With bracketed paste off, line breaks in the draft can run commands immediately.
 
-You can append line comments from file diffs to the workspace review draft. Edit or copy it there, or insert the entire review at the caret in any terminal draft in that workspace. The review remains available until you clear it. Comments you haven't added are lost on reload. If the browser cannot save changes to either kind of draft, copy the text before leaving.
+Append line comments from a diff or a historical file to the workspace review draft in this browser tab. Edit or copy it there, or insert the entire review at the caret in any terminal draft in that workspace. The review remains available until you clear it. Comments you have not added are lost on reload. If the browser cannot save changes to either kind of draft, copy the text before leaving.
 
 Closing the editor keeps its draft so you can continue in the original terminal, including after reloading the same tab. Signing out or clearing browser data clears drafts. Closing the tab usually clears them, but restoring a closed tab may also restore its drafts. They do not sync to another device and may also be lost if a mobile system discards the entire browser. On success, if the draft still starts with the sent text, that prefix is removed and the following content remains; otherwise the entire draft is kept. Failure or an unconfirmed result keeps the draft and error with the original terminal. Check the program's actual input before deciding to resend. Success means tmux handled the input, not that the program finished processing it. A draft remains after its session ends and can be copied, but cannot be sent.
 
@@ -330,18 +330,26 @@ With several repositories, switch by path in the repository menu. If "Repository
 
 ### Status and diff
 
-The Git sidebar manages changes, history, branches and repository operations; work pages show individual diffs, and you can keep multiple files or comparison sources open to compare them. Diffs start in Unified view; on wide screens you can switch to Split.
+Read all files in a commit or comparison on one continuous page. Staged and unstaged changes have separate pages. Opening another commit replaces the current diff page unless it has an unfinished comment. Choose “Open in new tab” to keep both pages. The browser can only find text that has already loaded.
 
 Diffs exceeding the limit show only part of the raw patch. When the change list has previous or next pages, the Staged changes count covers the whole repository; other group counts cover the current page. An empty group on one page does not mean the whole repository is clean. Entries with non-UTF-8 paths cannot be operated on.
 
 A dot on a change row marks a related unsaved draft. Worktree comparisons read the device disk and index; staged comparisons read the index and HEAD. When a related unsaved draft exists, the diff explains this source and does not read the browser draft. A draft with an unconfirmed save may already be on disk; check it in Files.
 
-In a regular text file's worktree or branch comparison diff, click the new-side line number of an added or context line to open and locate it in the file; deleted lines, staged comparisons, historical versions and raw patches have no line-number navigation. If the target has an unsaved draft, the action only opens it and preserves its reading position because diff line numbers come from disk.
+Commit and comparison links keep the commit IDs you opened. Anyone with access to the workspace can use the link to read the same commits. A comparison against the worktree reads the current worktree on the device. To check revisions, compare the last reviewed commit to the latest commit. Direct comparison shows the net changes between the two endpoints. Comparing from the common ancestor shows changes on the target branch since the two branches diverged.
+
+Historical files open as read-only source. For a deletion, the file comes from the parent commit. On desktop, line numbers in a commit diff open the corresponding revision. For uncommitted changes they open the worktree file. If the target has an unsaved draft, it opens at its previous reading position.
+
+The review keeps the original file list and the content you are reading. The Git change list shows the current state, so the two lists may differ. Updating refreshes the whole review. Choosing a file that is missing from the open review also requests an update. If the file has disappeared from the new list, the original review stays open. Check the current change list and the confirmation details before discarding changes.
+
+Uncommitted files load as you reach them. If you scroll away and return, you may see newer content. You can finish a comment after updating. It keeps the quote and version you saw when you started writing.
 
 ### Stage and commit
 
-Staging reads the current disk contents, which can differ from the version you reviewed. If an index entry has changed, select it again. Wait for saves and uploads to finish before staging files to avoid including temporary content.
+Files you read earlier may have changed even if the diff shows no notice. Staging reads the current disk contents, which can differ from the version you reviewed. After staging all changes, check “Staged changes” before committing. If an index entry has changed, select it again. Wait for saves and uploads to finish before staging files to avoid including temporary content.
 
+- “Stage all listed changes” and “Unstage all listed changes” affect only the entries listed in that group on the current page when clicked, including entries out of view.
+- “Stage all listed changes” skips nested repository or worktree directories, submodules with only internal changes, and paths that are not valid UTF-8. These entries stay in the list. “Unstage all listed changes” is unavailable if any listed staged path is not valid UTF-8.
 - Staging reads disk files without saving browser drafts. If selected files have unsaved drafts, it first asks whether to stage the disk versions. Save first to include browser input; check any unconfirmed save result first.
 - An action that would also change unselected paths does not proceed. Those paths and the required preceding actions are listed.
 - Unstaging a rename affects both old and new paths. "Unstage the new path only" affects only the new path.

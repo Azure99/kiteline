@@ -4,25 +4,17 @@ import {
   AppError,
   type Branch,
   type Commit,
-  type CommitFile,
-  type CommitFiles,
-  type DiffSummary,
   type GitHistory,
-  type GitPath,
   type Repo,
   type RpcResult,
 } from "@kiteline/shared/protocol";
 import { relativePath } from "../files/paths.js";
-import { boundedDiff, numstatReader, selectedPatch, rawReader, type RawChange } from "./diff.js";
 import { gitRead } from "./process.js";
-import { commandLine, gitPathKey, NulRecords, utf8 } from "./format.js";
-import { diffOptions, emptyTree, headIdentity } from "./observe.js";
+import { commandLine, literalPathspec, NulRecords, utf8 } from "./format.js";
+import { emptyTree, headIdentity } from "./observe.js";
 
 // Conservative space for each page's fields outside its item array.
 const historyEnvelopeReserveBytes = 256;
-const commitFilesEnvelopeReserveBytes = 512;
-// Reserve the separator and both line counts populated by numstat after selection.
-const commitFileStatisticsReserveBytes = 65;
 
 const logFields: [oid: string, parents: string, author: string, time: string, subject: string] = [
   "%H",
@@ -42,7 +34,13 @@ export function parseCommitOid(oid: string) {
   return oid;
 }
 
-export async function resolveCommitOid(repo: Repo, oid: string, signal: AbortSignal) {
+export async function resolveCommitOid(
+  repo: Repo,
+  oid: string,
+  signal: AbortSignal,
+): Promise<string> {
+  parseCommitOid(oid);
+
   const actual = commandLine(
     (await gitRead(repo.rootPath, ["rev-parse", "--verify", `${oid}^{commit}`], signal)).bytes,
   );
@@ -55,7 +53,7 @@ export async function resolveCommitOid(repo: Repo, oid: string, signal: AbortSig
 }
 
 export async function commitMessage(repo: Repo, oid: string, signal: AbortSignal) {
-  const commit = await resolveCommitOid(repo, parseCommitOid(oid), signal);
+  const commit = await resolveCommitOid(repo, oid, signal);
 
   const output = await gitRead(
     repo.rootPath,
@@ -92,7 +90,7 @@ export async function history(
     return { commits: [] };
   }
 
-  const anchorOid = await resolveCommitOid(repo, parseCommitOid(anchor), signal);
+  const anchorOid = await resolveCommitOid(repo, anchor, signal);
   const commits: Commit[] = [];
   let fields: string[] = [];
   let count = 0;
@@ -160,13 +158,13 @@ export async function history(
   };
 }
 
-async function comparison(
+export async function resolveCommitRange(
   repo: Repo,
   oid: string,
   selectedParent: string | undefined,
   signal: AbortSignal,
-) {
-  const commit = await resolveCommitOid(repo, parseCommitOid(oid), signal);
+): Promise<{ commit: string; base: string }> {
+  const commit = await resolveCommitOid(repo, oid, signal);
 
   const value = commandLine(
     (
@@ -191,152 +189,53 @@ async function comparison(
   const parentOid = selectedParent ?? parents[0];
   const base = parentOid ?? (await emptyTree(repo.rootPath, signal));
 
-  return { commit, base, parentOid };
+  return { commit, base };
 }
 
-async function changes(
-  repo: Repo,
-  base: string,
-  commit: string,
-  signal: AbortSignal,
-  each: (change: RawChange) => void,
-) {
-  const reader = rawReader(each);
-
-  await gitRead(
-    repo.rootPath,
-    ["diff", ...diffOptions, "--find-renames", "--raw", "--no-abbrev", "-z", base, commit, "--"],
-    signal,
-    { onData: reader.data },
-  );
-
-  reader.end();
-}
-
-async function statistics(
-  repo: Repo,
-  base: string,
-  commit: string,
-  paths: GitPath[],
-  signal: AbortSignal,
-) {
-  const result = new Map<string, { binary: boolean; additions?: number; deletions?: number }>();
-  const wanted = new Set(paths.map(gitPathKey));
-
-  const reader = numstatReader((path, isBinary, lines) => {
-    const key = gitPathKey(path);
-
-    if (wanted.has(key)) {
-      result.set(key, { binary: isBinary, ...lines });
-    }
-  });
-
-  await gitRead(
-    repo.rootPath,
-    ["diff", ...diffOptions, "--find-renames", "--numstat", "-z", base, commit, "--"],
-    signal,
-    { onData: reader.data },
-  );
-
-  reader.end();
-
-  return result;
-}
-
-export async function commitFiles(
+export async function readCommitFile(
   repo: Repo,
   oid: string,
-  parent: string | undefined,
-  offset: number,
-  signal: AbortSignal,
-): Promise<CommitFiles> {
-  const { commit, base, parentOid } = await comparison(repo, oid, parent, signal);
-  const files: CommitFile[] = [];
-  let count = 0;
-  let bytes = commitFilesEnvelopeReserveBytes;
-  let full = false;
-
-  await changes(repo, base, commit, signal, (change) => {
-    const item: CommitFile = {
-      ...(change.path === undefined
-        ? { pathError: change.pathError }
-        : { path: change.path, oldPath: change.oldPath }),
-      status: change.status,
-      binary: false,
-    };
-
-    const size = Buffer.byteLength(JSON.stringify(item)) + commitFileStatisticsReserveBytes;
-
-    if (size + commitFilesEnvelopeReserveBytes > agentLimits.resultBytes) {
-      throw new AppError("limit_exceeded", "A commit file entry exceeds the size limit");
-    }
-
-    if (count++ < offset || full) {
-      return;
-    }
-
-    if (files.length >= agentLimits.listPageEntries || bytes + size > agentLimits.resultBytes) {
-      full = true;
-
-      return;
-    }
-
-    bytes += size;
-    files.push(item);
-  });
-
-  const stats = await statistics(repo, base, commit, files, signal);
-
-  for (const item of files) {
-    Object.assign(item, stats.get(gitPathKey(item)));
-  }
-
-  signal.throwIfAborted();
-  const nextOffset = offset + files.length;
-
-  return { parentOid, files, ...(nextOffset < count ? { nextOffset } : {}) };
-}
-
-export async function commitDiff(
-  repo: Repo,
-  oid: string,
-  parent: string | undefined,
   path: string,
   signal: AbortSignal,
-) {
+): Promise<RpcResult<"git.commitFile">> {
   path = relativePath(path);
-  const { commit, base } = await comparison(repo, oid, parent, signal);
-  let change: RawChange | undefined;
-
-  await changes(repo, base, commit, signal, (item) => {
-    if (item.path === path) {
-      change = item;
-    }
-  });
-
-  if (change?.path === undefined) {
-    throw new AppError("not_found", "Selected file change is not present in this commit");
+  if (path === ".") {
+    throw new AppError("invalid_argument", "Select a file within the repository");
   }
 
-  const stats = await statistics(repo, base, commit, [change], signal);
+  const commit: string = await resolveCommitOid(repo, oid, signal);
 
-  const summary: DiffSummary = {
-    path,
-    oldPath: change.oldPath,
-    status: change.status,
-    binary: stats.get(gitPathKey(change))?.binary ?? false,
-    ...(change.oldMode !== "000000" ? { oldMode: change.oldMode } : {}),
-    ...(change.newMode !== "000000" ? { newMode: change.newMode } : {}),
-  };
-
-  const patch = await selectedPatch(
-    repo,
-    ["diff", ...diffOptions, "--find-renames", base, commit],
-    change.oldPath ? [change.oldPath, path] : [path],
+  const entry = await gitRead(
+    repo.rootPath,
+    ["ls-tree", "-z", "--full-tree", commit, "--", literalPathspec(path)],
     signal,
   );
 
-  return boundedDiff(patch.text, summary, patch.truncated);
+  if (!entry.bytes.length) {
+    throw new AppError("not_found", "File not found in the selected commit");
+  }
+
+  // Read the blob itself, including symlink text. Never resolve it through the working tree.
+  const header: string = entry.bytes.subarray(0, entry.bytes.indexOf("\t")).toString("ascii");
+  const [, type, object] = header.split(" ");
+
+  if (type !== "blob" || !object) {
+    throw new AppError("unsupported", "Select a file in the selected commit");
+  }
+
+  const content = await gitRead(repo.rootPath, ["cat-file", "blob", object], signal);
+
+  if (content.bytes.includes(0)) {
+    throw new AppError("unsupported", "This version is a binary file");
+  }
+
+  const result = { text: utf8(content.bytes) };
+
+  if (Buffer.byteLength(JSON.stringify(result)) > agentLimits.resultBytes) {
+    throw new AppError("limit_exceeded", "File in this commit exceeds the size limit");
+  }
+
+  return result;
 }
 
 export async function branches(

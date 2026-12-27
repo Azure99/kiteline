@@ -80,11 +80,20 @@ export class GitStatusState {
     const retained = reconcileSelection(this.selected, this.current?.value, page.value);
     const removed = withoutSelection(this.selected, retained);
 
-    if (removed.length) {
+    if (removed.length && this.selected.length > 1) {
       this.notice = [...withoutSelection(this.notice, removed), ...removed];
     }
 
-    this.selected = retained;
+    if (removed.length) {
+      this.selected = retained;
+    }
+
+    // Identical status reads are common while editing a file that is already modified.
+    const previous = this.current?.value.entries;
+
+    if (previous && JSON.stringify(previous) === JSON.stringify(page.value.entries)) {
+      page.value.entries = previous;
+    }
 
     this.current = {
       value: page.value,
@@ -212,6 +221,7 @@ export class GitStatusState {
   };
 
   setSelected: Dispatch<SetStateAction<ChangeSelection[]>> = (next): void => {
+    this.notice = [];
     this.selected = typeof next === "function" ? next(this.selected) : next;
     this.notify();
   };

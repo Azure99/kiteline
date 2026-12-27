@@ -5,7 +5,16 @@ import { promisify } from "node:util";
 import { mkdtemp, mkdir, writeFile, readFile, rm, rename, chmod, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { AppError, type Repo, type RepoDiscovery, type Workspace } from "@kiteline/shared/protocol";
+import {
+  AppError,
+  type GitDiff,
+  type GitDiffFile,
+  type GitDiffFiles,
+  type GitDiffSource,
+  type Repo,
+  type RepoDiscovery,
+  type Workspace,
+} from "@kiteline/shared/protocol";
 import { MetadataStore } from "../src/metadata.js";
 import { CursorBudget } from "../src/cursor-budget.js";
 import { Repositories } from "../src/git/repos.js";
@@ -20,9 +29,9 @@ import {
 } from "./support/git.js";
 import { gitRead, gitWrite } from "../src/git/process.js";
 import { observeIndex, status } from "../src/git/status.js";
-import { workingDiff } from "../src/git/diff.js";
+import { readDiff, readDiffFiles } from "../src/git/diff.js";
 import { stagePaths, unstagePaths, reviewDiscard } from "../src/git/changes.js";
-import { branches, commitDiff, commitFiles, commitMessage, history } from "../src/git/history.js";
+import { branches, commitMessage, history } from "../src/git/history.js";
 
 const run = promisify(execFile);
 const roots: string[] = [];
@@ -394,13 +403,13 @@ test.each([
     await cli("commit", "-m", "module base");
     await cli("clone", "--no-checkout", "--", ".", path);
     await run("git", ["checkout", two], { cwd: join(root, path) });
-    const worktree = await workingDiff(repo, path, "worktree", signals());
+    const worktree = await readDiff(repo, { side: "worktree" }, { path, status: "M" }, signals());
 
     const initial = await status(repo, 0, undefined, signals());
     const selection = selectChanges(initial, [path], "stage");
 
     await stagePaths(repo, selection, signals());
-    const staged = await workingDiff(repo, path, "staged", signals());
+    const staged = await readDiff(repo, { side: "staged" }, { path, status: "M" }, signals());
     const updated = await status(repo, 0, undefined, signals());
 
     await unstagePaths(repo, selectChanges(updated, [path], "unstage"), signals());
@@ -413,7 +422,13 @@ test.each([
     await stagePaths(repo, selection, signals());
     await cli("commit", "-m", "module pointer");
     const oid = (await cli("rev-parse", "HEAD")).stdout.trim();
-    const historical = await commitDiff(repo, oid, undefined, path, signals());
+
+    const historical = await readDiff(
+      repo,
+      { side: "commit", commitOid: oid },
+      { path, status: "M" },
+      signals(),
+    );
 
     for (const result of [worktree, staged, historical]) {
       expect(result.patch).toContain(`-Subproject commit ${one}`);
@@ -426,7 +441,7 @@ test.each([
     await writeFile(join(root, path, "deep/child.txt"), "unselected deeper child\n");
     await cli("update-index", "--force-remove", "--", path);
     await cli("add", "-A");
-    const removed = await workingDiff(repo, path, "staged", signals());
+    const removed = await readDiff(repo, { side: "staged" }, { path, status: "D" }, signals());
 
     expect(removed.patch).toContain(`-Subproject commit ${two}`);
     expect(removed.patch).not.toContain("unselected");
@@ -444,11 +459,17 @@ test.each([
     await cli("clone", "--no-checkout", "--", ".", path);
     await run("git", ["checkout", two], { cwd: join(root, path) });
     await cli("update-index", "--add", "--cacheinfo", `160000,${two},${path}`);
-    const restored = await workingDiff(repo, path, "staged", signals());
+    const restored = await readDiff(repo, { side: "staged" }, { path, status: "A" }, signals());
 
     await cli("commit", "-m", "replace directory with module");
     const restoredOid = (await cli("rev-parse", "HEAD")).stdout.trim();
-    const restoredHistory = await commitDiff(repo, restoredOid, undefined, path, signals());
+
+    const restoredHistory = await readDiff(
+      repo,
+      { side: "commit", commitOid: restoredOid },
+      { path, status: "A" },
+      signals(),
+    );
 
     for (const result of [restored, restoredHistory]) {
       expect(result.patch).toContain(`+Subproject commit ${two}`);
@@ -463,7 +484,7 @@ test("untracked dash previews the file rather than standard input", async () => 
   const { root, repo, repos } = await setup();
 
   await writeFile(join(root, "-"), "actual file\n");
-  const result = await workingDiff(repo, "-", "worktree", signals());
+  const result = await readDiff(repo, { side: "worktree" }, { path: "-", status: "?" }, signals());
 
   expect(result.summary.path).toBe("-");
   expect(result.patch).toContain("+actual file");
@@ -512,18 +533,29 @@ test.skipIf(process.platform === "win32")(
     ).toEqual(["\\xe9", "\\xff"]);
 
     for (const path of ["good", "\uFFFD", "\\xff"]) {
-      expect((await workingDiff(repo, path, "staged", signals())).patch).toContain("+valid");
+      expect(
+        (await readDiff(repo, { side: "staged" }, { path, status: "A" }, signals())).patch,
+      ).toContain("+valid");
     }
 
     await cli("commit", "-m", "mixed names");
     const oid = (await cli("rev-parse", "HEAD")).stdout.trim();
-    const files = await commitFiles(repo, oid, undefined, 0, signals());
+
+    const files = await readDiffFiles(
+      repo,
+      { side: "commit", commitOid: oid },
+      { offset: 0 },
+      signals(),
+    );
 
     expect(files.files).toHaveLength(5);
     expect(files.files.find((item) => item.pathError === "\\xff")?.binary).toBe(true);
     expect(files.files.find((item) => item.path === "\\xff")?.binary).toBe(false);
     for (const path of ["good", "\uFFFD"]) {
-      expect((await commitDiff(repo, oid, undefined, path, signals())).patch).toContain("+valid");
+      expect(
+        (await readDiff(repo, { side: "commit", commitOid: oid }, { path, status: "A" }, signals()))
+          .patch,
+      ).toContain("+valid");
     }
 
     const before = await observeIndex(repo, signals());
@@ -531,9 +563,9 @@ test.skipIf(process.platform === "win32")(
     await writeFile(bad(0xe9), "invalid changed\n");
     await writeFile(join(root, "good"), "valid changed\n");
 
-    expect((await workingDiff(repo, "good", "worktree", signals())).patch).toContain(
-      "+valid changed",
-    );
+    expect(
+      (await readDiff(repo, { side: "worktree" }, { path: "good", status: "M" }, signals())).patch,
+    ).toContain("+valid changed");
 
     await cli("add", ".");
     expect((await observeIndex(repo, signals())).token).not.toBe(before.token);
@@ -568,20 +600,30 @@ test.skipIf(process.platform === "win32").each(["old", "new"])(
     expect(value.entries[0]?.path).toBeUndefined();
     expect(value.entries[0]?.oldPath).toBeUndefined();
 
-    await expect(workingDiff(repo, "good", "staged", signals())).rejects.toMatchObject({
+    await expect(
+      readDiff(repo, { side: "staged" }, { path: "good", status: "R" }, signals()),
+    ).rejects.toMatchObject({
       code: "conflict",
     });
 
     await cli("commit", "-m", "rename");
     const oid = (await cli("rev-parse", "HEAD")).stdout.trim();
-    const files = await commitFiles(repo, oid, undefined, 0, signals());
+
+    const files = await readDiffFiles(
+      repo,
+      { side: "commit", commitOid: oid },
+      { offset: 0 },
+      signals(),
+    );
 
     expect(files.files).toHaveLength(1);
     expect(files.files[0]?.path).toBeUndefined();
     expect(files.files[0]?.pathError).toBe(value.entries[0]?.pathError);
     expect(files.files[0]?.binary).toBe(end === "old");
 
-    await expect(commitDiff(repo, oid, undefined, "good", signals())).rejects.toMatchObject({
+    await expect(
+      readDiff(repo, { side: "commit", commitOid: oid }, { path: "good", status: "R" }, signals()),
+    ).rejects.toMatchObject({
       code: "not_found",
     });
 
@@ -697,7 +739,7 @@ test("status pages count the whole repo, reject stale pages, and use semantic in
 }, 15_000);
 
 // Windows filenames cannot contain the quotes that make this fixture expand during JSON escaping.
-test.skipIf(process.platform === "win32").each(["status", "commitFiles"] as const)(
+test.skipIf(process.platform === "win32").each(["status", "diffFiles"] as const)(
   "%s checks oversized JSON entries after a full page and before the requested offset",
   async (reader) => {
     const { root, cli, repo, repos } = await setup();
@@ -723,7 +765,7 @@ test.skipIf(process.platform === "win32").each(["status", "commitFiles"] as cons
       const read = (offset: number) =>
         reader === "status"
           ? status(repo, offset, undefined, signals())
-          : commitFiles(repo, oid, undefined, offset, signals());
+          : readDiffFiles(repo, { side: "commit", commitOid: oid }, { offset }, signals());
 
       const complete = await read(0);
       const items = "entries" in complete ? complete.entries : complete.files;
@@ -738,7 +780,7 @@ test.skipIf(process.platform === "win32").each(["status", "commitFiles"] as cons
           message:
             reader === "status"
               ? "A Git change exceeds the size limit"
-              : "A commit file entry exceeds the size limit",
+              : "A diff file entry exceeds the size limit",
         });
       }
     } finally {
@@ -802,6 +844,139 @@ test("status trims the complete envelope and derives continuation after every tr
   }
 });
 
+test("a working review follows its index and listed changes, independent of upstream metadata", async (): Promise<void> => {
+  const { root, cli, repo, repos } = await setup();
+  const path: string = "review.txt";
+  const file: string = join(root, path);
+  const signal: AbortSignal = signals();
+
+  const listToken = async (): Promise<string> => {
+    const list = await readDiffFiles(repo, { side: "worktree" }, { offset: 0 }, signal);
+
+    return list.listToken;
+  };
+
+  try {
+    await writeFile(file, "base\n");
+    await cli("add", path);
+    await cli("commit", "-m", "base");
+    await writeFile(file, "reviewed\n");
+    const initial: string = await listToken();
+
+    await cli("branch", "mirror");
+    await cli("branch", "--set-upstream-to=mirror");
+    await cli("commit", "--allow-empty", "-m", "advance HEAD without changing files");
+    expect(await listToken()).toBe(initial);
+
+    await cli("add", path);
+    await writeFile(file, "working\n");
+    expect(await listToken()).not.toBe(initial);
+  } finally {
+    await repos.close();
+  }
+});
+
+test("staged review pages ignore working edits but check the full index and HEAD", async (): Promise<void> => {
+  const { root, cli, repo, repos } = await setup();
+  const working = join(root, "working.txt");
+  const last = "last.txt";
+  const source = { side: "staged" } as const;
+
+  await writeFile(working, "base\n");
+  await cli("add", "working.txt");
+  await cli("commit", "-m", "base");
+
+  await Promise.all(
+    Array.from({ length: agentLimits.listPageEntries }, (_, index) =>
+      writeFile(join(root, `item-${index}`), "staged\n"),
+    ),
+  );
+
+  await writeFile(join(root, last), "staged\n");
+  await cli("add", ".");
+  const first = await readDiffFiles(repo, source, { offset: 0 }, signals());
+
+  expect(first.nextOffset).toBe(agentLimits.listPageEntries);
+
+  const next = { offset: agentLimits.listPageEntries, expectedListToken: first.listToken };
+
+  for (const content of ["working edit\n", "base\n"]) {
+    await writeFile(working, content);
+    const page = await readDiffFiles(repo, source, next, signals());
+
+    expect(page.files).toEqual([{ path: last, status: "A" }]);
+  }
+
+  await writeFile(join(root, last), "new version\n");
+  const unchanged = await readDiffFiles(repo, source, next, signals());
+
+  expect(unchanged.files).toEqual([{ path: last, status: "A" }]);
+  await cli("add", last);
+
+  await expect(readDiffFiles(repo, source, next, signals())).rejects.toMatchObject({
+    code: "conflict",
+  });
+
+  const updated = await readDiffFiles(repo, source, { offset: 0 }, signals());
+
+  await cli("branch", "-m", "renamed");
+
+  await expect(
+    readDiffFiles(repo, source, { ...next, expectedListToken: updated.listToken }, signals()),
+  ).rejects.toMatchObject({ code: "conflict" });
+
+  await repos.close();
+});
+
+test.each(["status.renames", "diff.renames"])(
+  "staged review follows the panel when %s disables rename detection",
+  async (setting): Promise<void> => {
+    const { root, cli, repo, repos } = await setup();
+    const oldPath = "chapter.txt";
+    const path = "introduction.txt";
+    const staged = { side: "staged" } as const;
+
+    await writeFile(join(root, oldPath), "chapter text\n");
+    await cli("add", oldPath);
+    await cli("commit", "-m", "base");
+    await cli("mv", oldPath, path);
+    await cli("config", setting, "false");
+
+    const panel = await status(repo, 0, undefined, signals());
+    const separate = await readDiffFiles(repo, staged, { offset: 0 }, signals());
+
+    expect(panel.entries).toMatchObject([
+      { path: oldPath, indexStatus: "D" },
+      { path, indexStatus: "A" },
+    ]);
+
+    expect(separate.files).toEqual([
+      { path: oldPath, status: "D" },
+      { path, status: "A" },
+    ]);
+
+    const deleted = await readDiff(repo, staged, { path: oldPath, status: "D" }, signals());
+    const added = await readDiff(repo, staged, { path, status: "A" }, signals());
+
+    expect(deleted.summary).toMatchObject({ status: "D", deletions: 1, additions: 0 });
+    expect(deleted.patch).toContain("-chapter text");
+    expect(added.summary).toMatchObject({ status: "A", additions: 1, deletions: 0 });
+    expect(added.patch).toContain("+chapter text");
+
+    await cli("config", "status.renames", "true");
+    const combined = await readDiffFiles(repo, staged, { offset: 0 }, signals());
+
+    expect(combined.files).toEqual([{ path, oldPath, status: "R" }]);
+
+    const renamed = await readDiff(repo, staged, { path, oldPath, status: "R" }, signals());
+
+    expect(renamed.summary).toMatchObject({ status: "R", deletions: 0, additions: 0 });
+    expect(renamed.patch).toContain("rename from chapter.txt");
+    expect(renamed.patch).toContain("rename to introduction.txt");
+    await repos.close();
+  },
+);
+
 test("diff preserves machine paths, rename, modes, binary and both sides without loading old untracked content", async () => {
   const { root, cli, repo, repos } = await setup();
 
@@ -814,12 +989,16 @@ test("diff preserves machine paths, rename, modes, binary and both sides without
   await cli("commit", "-m", "base");
   await cli("config", "diff.suppressBlankEmpty", "true");
 
-  await expect(workingDiff(repo, old, "worktree", signals())).rejects.toMatchObject({
+  await expect(
+    readDiff(repo, { side: "worktree" }, { path: old, status: "M" }, signals()),
+  ).rejects.toMatchObject({
     code: "conflict",
     details: { reason: "change_unavailable" },
   });
 
-  await expect(workingDiff(repo, "../outside", "worktree", signals())).rejects.not.toMatchObject({
+  await expect(
+    readDiff(repo, { side: "worktree" }, { path: "../outside", status: "M" }, signals()),
+  ).rejects.not.toMatchObject({
     details: { reason: "change_unavailable" },
   });
 
@@ -835,10 +1014,21 @@ test("diff preserves machine paths, rename, modes, binary and both sides without
     worktreeStatus: "M",
   });
 
-  const staged = await workingDiff(repo, next, "staged", signals());
+  const staged = await readDiff(
+    repo,
+    { side: "staged" },
+    { path: next, oldPath: old, status: "R" },
+    signals(),
+  );
 
   expect(staged.summary).toMatchObject({ path: next, oldPath: old, status: "R", binary: false });
-  const working = await workingDiff(repo, next, "worktree", signals());
+
+  const working = await readDiff(
+    repo,
+    { side: "worktree" },
+    { path: next, status: "M" },
+    signals(),
+  );
 
   expect(working.patch).not.toContain("\u001b");
   expect(working.patch).toContain("\n \n");
@@ -847,13 +1037,28 @@ test("diff preserves machine paths, rename, modes, binary and both sides without
   // Win32 chmod does not expose the POSIX executable-bit change.
   if (process.platform !== "win32") {
     await chmod(join(root, next), 0o755);
-    expect((await workingDiff(repo, next, "worktree", signals())).summary.newMode).toBe("100755");
+
+    expect(
+      (await readDiff(repo, { side: "worktree" }, { path: next, status: "M" }, signals())).summary
+        .newMode,
+    ).toBe("100755");
   }
 
   await writeFile(join(root, "binary"), Buffer.from([0, 1, 3]));
-  expect((await workingDiff(repo, "binary", "worktree", signals())).summary.binary).toBe(true);
+
+  expect(
+    (await readDiff(repo, { side: "worktree" }, { path: "binary", status: "M" }, signals())).summary
+      .binary,
+  ).toBe(true);
+
   await writeFile(join(root, "untracked"), "a".repeat(agentLimits.resultBytes + 100));
-  const large = await workingDiff(repo, "untracked", "worktree", signals());
+
+  const large = await readDiff(
+    repo,
+    { side: "worktree" },
+    { path: "untracked", status: "?" },
+    signals(),
+  );
 
   expect(large.truncated).toBe(true);
   expect(Buffer.byteLength(JSON.stringify(large))).toBeLessThan(agentLimits.resultBytes);
@@ -863,6 +1068,33 @@ test("diff preserves machine paths, rename, modes, binary and both sides without
   expect(links.entries.find((entry) => entry.path === "symlink")?.types.worktree).toBe("symlink");
   await repos.close();
 }, 15_000);
+
+test("untracked directories and links to directories cannot be compared as files", async (): Promise<void> => {
+  const { root, cli, repo, repos } = await setup();
+  const source: GitDiffSource = { side: "worktree" };
+
+  await cli("init", "nested");
+  await symlink("nested", join(root, "link"), "dir");
+  await writeFile(join(root, "nested", "null"), "must not read this through the link");
+  await symlink("missing", join(root, "broken"));
+
+  const list: GitDiffFiles = await readDiffFiles(repo, source, { offset: 0 }, signals());
+
+  for (const path of ["nested/", "link"]) {
+    const file: GitDiffFile = { path, status: "?" };
+
+    expect(list.files).toContainEqual(file);
+
+    await expect(readDiff(repo, source, file, signals())).rejects.toMatchObject({
+      code: "unsupported",
+    });
+  }
+
+  const broken: GitDiff = await readDiff(repo, source, { path: "broken", status: "?" }, signals());
+
+  expect(broken.patch).toContain("+missing");
+  await repos.close();
+});
 
 test("commit messages preserve the selected commit's full text independently of HEAD", async () => {
   const { home, cli, repo, repos } = await setup();
@@ -973,17 +1205,39 @@ test("history anchors pages and root commit files continue with exact paths and 
 
   const oid = original.anchorOid!;
   const controller = new AbortController();
-  const pending = commitFiles(repo, oid, undefined, 0, controller.signal);
+
+  const pending = readDiffFiles(
+    repo,
+    { side: "commit", commitOid: oid },
+    { offset: 0 },
+    controller.signal,
+  );
+
   const cancelled = expect(pending).rejects.toMatchObject({ code: "cancelled" });
 
   controller.abort(new AppError("cancelled", "Read cancelled"));
   await cancelled;
-  const first = await commitFiles(repo, oid, undefined, 0, signals());
+
+  const first = await readDiffFiles(
+    repo,
+    { side: "commit", commitOid: oid },
+    { offset: 0 },
+    signals(),
+  );
 
   expect(first.files.length).toBe(agentLimits.listPageEntries);
   expect(first.nextOffset).toBe(first.files.length);
-  expect(await commitFiles(repo, oid, undefined, 0, signals())).toEqual(first);
-  const second = await commitFiles(repo, oid, undefined, first.nextOffset!, signals());
+
+  expect(
+    await readDiffFiles(repo, { side: "commit", commitOid: oid }, { offset: 0 }, signals()),
+  ).toEqual(first);
+
+  const second = await readDiffFiles(
+    repo,
+    { side: "commit", commitOid: oid },
+    { offset: first.nextOffset! },
+    signals(),
+  );
 
   expect(second.nextOffset).toBeUndefined();
   const all = [...first.files, ...second.files];
@@ -992,7 +1246,7 @@ test("history anchors pages and root commit files continue with exact paths and 
   expect(all.length).toBe(totalFiles);
   expect(new Set(all.map((item) => item.path)).size).toBe(totalFiles);
 
-  expect(all.find((item) => item.path === "binary")).toEqual({
+  expect(all.find((item) => item.path === "binary")).toMatchObject({
     path: "binary",
     status: "A",
     binary: true,
@@ -1004,7 +1258,12 @@ test("history anchors pages and root commit files continue with exact paths and 
       .every((item) => item.additions === 1 && item.deletions === 0),
   ).toBe(true);
 
-  const patch = await commitDiff(repo, oid, undefined, special, signals());
+  const patch = await readDiff(
+    repo,
+    { side: "commit", commitOid: oid },
+    { path: special, status: "A" },
+    signals(),
+  );
 
   expect(patch.summary).toMatchObject({ path: special, status: "A", binary: false });
   expect(patch.patch).toContain("+root text");
@@ -1081,13 +1340,25 @@ test("commit file offsets continue at the actual byte-limited page length", asyn
   await cli("add", ".");
   await cli("commit", "-m", "long paths");
   const oid = (await history(repo, undefined, 0, signals())).anchorOid!;
-  const first = await commitFiles(repo, oid, undefined, 0, signals());
+
+  const first = await readDiffFiles(
+    repo,
+    { side: "commit", commitOid: oid },
+    { offset: 0 },
+    signals(),
+  );
 
   expect(first.files.length).toBeGreaterThan(0);
   expect(first.files.length).toBeLessThan(paths.length);
   expect(first.nextOffset).toBe(first.files.length);
   expect(Buffer.byteLength(JSON.stringify(first))).toBeLessThan(agentLimits.resultBytes);
-  const second = await commitFiles(repo, oid, undefined, first.nextOffset!, signals());
+
+  const second = await readDiffFiles(
+    repo,
+    { side: "commit", commitOid: oid },
+    { offset: first.nextOffset! },
+    signals(),
+  );
 
   expect([...first.files, ...second.files].map((file) => file.path)).toEqual(paths);
 
@@ -1127,7 +1398,10 @@ test("commit statistics preserve rename paths, zero counts, deletions and counts
 
   await cli("commit", "-m", "mixed statistics");
   const oid = (await history(repo, undefined, 0, signals())).anchorOid!;
-  const files = (await commitFiles(repo, oid, undefined, 0, signals())).files;
+
+  const files = (
+    await readDiffFiles(repo, { side: "commit", commitOid: oid }, { offset: 0 }, signals())
+  ).files;
 
   expect(files).toEqual(
     expect.arrayContaining([
@@ -1144,7 +1418,12 @@ test("commit statistics preserve rename paths, zero counts, deletions and counts
     ]),
   );
 
-  const diff = await commitDiff(repo, oid, undefined, "large.txt", signals());
+  const diff = await readDiff(
+    repo,
+    { side: "commit", commitOid: oid },
+    { path: "large.txt", status: "A" },
+    signals(),
+  );
 
   expect(diff.truncated).toBe(true);
   expect(Buffer.byteLength(JSON.stringify(diff))).toBeLessThan(agentLimits.resultBytes);
@@ -1170,17 +1449,33 @@ test("merge parents are explicit and branches expose linked worktree occupancy",
 
   expect(merge.parents.length).toBe(2);
 
-  await expect(commitFiles(repo, merge.oid, undefined, 0, signals())).rejects.toMatchObject({
+  await expect(
+    readDiffFiles(repo, { side: "commit", commitOid: merge.oid }, { offset: 0 }, signals()),
+  ).rejects.toMatchObject({
     code: "invalid_argument",
   });
 
-  expect((await commitFiles(repo, merge.oid, merge.parents[0], 0, signals())).files).toMatchObject([
-    { path: "feature", additions: 1, deletions: 0 },
-  ]);
+  expect(
+    (
+      await readDiffFiles(
+        repo,
+        { side: "commit", commitOid: merge.oid, parentOid: merge.parents[0] },
+        { offset: 0 },
+        signals(),
+      )
+    ).files,
+  ).toMatchObject([{ path: "feature", additions: 1, deletions: 0 }]);
 
-  expect((await commitFiles(repo, merge.oid, merge.parents[1], 0, signals())).files).toMatchObject([
-    { path: "main", additions: 1, deletions: 0 },
-  ]);
+  expect(
+    (
+      await readDiffFiles(
+        repo,
+        { side: "commit", commitOid: merge.oid, parentOid: merge.parents[1] },
+        { offset: 0 },
+        signals(),
+      )
+    ).files,
+  ).toMatchObject([{ path: "main", additions: 1, deletions: 0 }]);
 
   const linked = join(
     home,
@@ -1234,13 +1529,19 @@ test("single-file diffs exclude descendants when a file becomes a directory", as
   await mkdir(join(root, path));
   await writeFile(join(root, path, "child"), "unselected child\n");
   await cli("add", "-A");
-  const staged = await workingDiff(repo, path, "staged", signals());
+  const staged = await readDiff(repo, { side: "staged" }, { path, status: "D" }, signals());
 
   expect(staged.patch).toContain("-old item");
   expect(staged.patch).not.toContain("unselected child");
   await cli("commit", "-m", "file becomes directory");
   const oid = (await history(repo, undefined, 0, signals())).anchorOid!;
-  const committed = await commitDiff(repo, oid, undefined, path, signals());
+
+  const committed = await readDiff(
+    repo,
+    { side: "commit", commitOid: oid },
+    { path, status: "D" },
+    signals(),
+  );
 
   expect(committed.patch).toContain("-old item");
   expect(committed.patch).not.toContain("unselected child");
@@ -1248,12 +1549,27 @@ test("single-file diffs exclude descendants when a file becomes a directory", as
   await rename(join(root, path), join(root, "temporary"));
   await mkdir(join(root, path));
   await rename(join(root, "temporary"), join(root, path, "child"));
+  await writeFile(join(root, path, "sibling"), "unselected sibling\n");
   await cli("add", "-A");
-  const renamed = await workingDiff(repo, `${path}/child`, "staged", signals());
 
-  expect(renamed.summary).toMatchObject({ status: "R", oldPath: path });
-  expect(renamed.patch).toContain("-old item");
-  expect(renamed.patch).toContain("+old item");
+  const renamed = await readDiff(
+    repo,
+    { side: "staged" },
+    { path: `${path}/child`, oldPath: path, status: "R" },
+    signals(),
+  );
+
+  expect(renamed.summary).toMatchObject({
+    status: "R",
+    oldPath: path,
+    path: `${path}/child`,
+    additions: 0,
+    deletions: 0,
+  });
+
+  expect(renamed.patch).toContain("rename from ");
+  expect(renamed.patch).toContain("rename to ");
+  expect(renamed.patch).not.toContain("sibling");
   await repos.close();
 });
 
@@ -1366,8 +1682,8 @@ test("the staged deletion and its untracked replacement each open their own diff
   await cli("commit", "-m", "original");
   await cli("rm", "--cached", path);
   await writeFile(join(root, path), "replacement\n");
-  const staged = await workingDiff(repo, path, "staged", signals());
-  const disk = await workingDiff(repo, path, "worktree", signals());
+  const staged = await readDiff(repo, { side: "staged" }, { path, status: "D" }, signals());
+  const disk = await readDiff(repo, { side: "worktree" }, { path, status: "?" }, signals());
 
   expect(staged.patch).toContain("-original");
   expect(staged.patch).not.toContain("replacement");

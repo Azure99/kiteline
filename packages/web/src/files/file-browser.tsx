@@ -51,7 +51,12 @@ import { FileDetails } from "./file-details";
 import { FileNameDialog, type NameAction } from "./name-dialog";
 import { isWithin, movedPath, parentPath } from "./paths";
 import { useFileBrowser } from "./use-browser";
-import { reconcileFileSelection, topLevelSelection, type SelectedEntry } from "./selection";
+import {
+  canDownloadEntry,
+  reconcileFileSelection,
+  topLevelSelection,
+  type SelectedEntry,
+} from "./selection";
 import type { DraftStore } from "./drafts";
 import { renameFile } from "./actions";
 import { fileNavigationView, showDraft } from "./navigation";
@@ -412,11 +417,9 @@ export function FileBrowser({
   }, []);
 
   const selectedEntries = topLevelSelection([...selected.values()]);
-  const showSelection = selecting || selectedEntries.length > 1 || removed > 0;
+  const showSelection = selecting || selected.size > 1 || removed > 0;
 
-  const canDownload = selectedEntries.every(
-    (entry) => entry.kind === "file" || entry.kind === "symlink",
-  );
+  const canDownload = selectedEntries.every(canDownloadEntry);
 
   const savingWithin = (path: string) => store.savingWithin(device.id, workspace.id, path);
   const saving = selectedEntries.some((item) => savingWithin(item.path));

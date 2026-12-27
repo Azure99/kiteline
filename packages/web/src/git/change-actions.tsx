@@ -2,7 +2,16 @@ import { ErrorNotice } from "../components/error-notice";
 import { i18n } from "../i18n";
 import { useTranslation } from "react-i18next";
 import { useState, type ReactElement } from "react";
-import { Check, FolderOpen, Minus, MoreHorizontal, Plus, Trash2, Undo2 } from "lucide-react";
+import {
+  Check,
+  FolderOpen,
+  ListChecks,
+  Minus,
+  MoreHorizontal,
+  Plus,
+  Trash2,
+  Undo2,
+} from "lucide-react";
 import {
   indexRenameSource,
   isUntracked,
@@ -29,13 +38,18 @@ import type { ReadOptions, ReadResource } from "../lib/read-controller";
 import { cn } from "../lib/utils";
 import type { DraftStore } from "../files/drafts";
 import { hasUnsavedDraft } from "./drafts";
-import { indexChanges, selectionOf } from "./selection";
+import { indexChanges } from "./selection";
 import type { GitTarget } from "./actions";
 import { GitPathDetails } from "./feedback";
 import { useRepoRead, type RepoReadPrerequisite } from "./use-repos";
 
-export function stageable(entry: GitEntry) {
+export function stageable(entry: GitEntry): boolean {
   if (entry.conflict && Object.values(entry.types).includes("gitlink")) {
+    return false;
+  }
+
+  // With --untracked-files=all, Git lists nested repositories and worktrees as directories.
+  if (isUntracked(entry) && entry.types.worktree === "directory") {
     return false;
   }
 
@@ -58,93 +72,182 @@ export function indexActionIcon(side: GitChangeSide): ReactElement {
   return side === "conflict" ? <Check /> : <Plus />;
 }
 
-export function RowActions({
-  button,
-  entry,
-  description,
+export type ChangeEntry = GitEntry & { path: string };
+
+export interface ChangeOperations {
+  disabled: boolean;
+  onIndex(expectedChanges: Record<string, string>, method: "stage" | "unstage"): void;
+  onDiscard(paths: string[], scope: DiscardScope): void;
+}
+
+interface ChangeCommands {
+  index(): void;
+  indexLabel: string;
+  indexDisabled: boolean;
+  guard: ReturnType<typeof useRevisionGuard>;
+  discard(scope: DiscardScope): void;
+  discardDisabled: boolean;
+  buttons: ReactElement;
+}
+
+function useChangeCommands({
   side,
+  entries,
   disabled,
   onIndex,
   onDiscard,
+}: ChangeOperations & { side: GitChangeSide; entries: ChangeEntry[] }): ChangeCommands {
+  const { t } = useTranslation();
+  const staged = side === "staged";
+  const scope = side === "worktree" ? "worktree" : "all";
+  const changes = indexChanges(entries, side);
+  const guard = useRevisionGuard(JSON.stringify(changes));
+  const [entry] = entries;
+  const multiple = entries.length > 1;
+  const count = entries.length;
+  const path = entry?.path ?? "";
+  const indexDisabled = disabled || (!staged && !entries.every(stageable));
+  const discardDisabled = disabled || !entries.every(discardable);
+
+  let indexLabel: string;
+
+  if (staged) {
+    indexLabel = multiple
+      ? t(($) => $.git.unstageSelected, { count })
+      : t(($) => $.git.unstageNamed, { path });
+  } else if (side === "conflict") {
+    indexLabel = multiple
+      ? t(($) => $.git.resolveSelected, { count })
+      : t(($) => $.git.resolveNamed, { path });
+  } else {
+    indexLabel = multiple
+      ? t(($) => $.git.stageSelected, { count })
+      : t(($) => $.git.stageNamed, { path });
+  }
+
+  const discardLabel =
+    scope === "all"
+      ? t(($) => $.git.discardSelectedAll, { count })
+      : t(($) => $.git.discardSelectedWorktree, { count });
+
+  function index(): void {
+    onIndex(changes, staged ? "unstage" : "stage");
+  }
+
+  function discard(selectedScope: DiscardScope): void {
+    onDiscard(
+      entries.map((item) => item.path),
+      selectedScope,
+    );
+  }
+
+  return {
+    index,
+    indexLabel,
+    indexDisabled,
+    guard,
+    discard,
+    discardDisabled,
+    buttons: (
+      <>
+        <IconButton label={discardLabel} disabled={discardDisabled} onClick={() => discard(scope)}>
+          <Undo2 />
+        </IconButton>
+        <IconButton {...guard} label={indexLabel} disabled={indexDisabled} onClick={index}>
+          {indexActionIcon(side)}
+        </IconButton>
+      </>
+    ),
+  };
+}
+
+export function SelectedChangeActions(
+  props: ChangeOperations & { side: GitChangeSide; entries: ChangeEntry[] },
+): ReactElement {
+  return useChangeCommands(props).buttons;
+}
+
+export function RowActions({
+  button,
+  entry,
+  entries,
+  description,
+  side,
+  hover,
+  selecting,
+  onStartSelection,
   onFile,
-}: {
+  ...operations
+}: ChangeOperations & {
   button: ReactElement;
-  entry: GitEntry & { path: string };
+  entry: ChangeEntry;
+  entries: ChangeEntry[];
   description?: string;
   side: GitChangeSide;
-  disabled: boolean;
-  onIndex: (expectedChanges: Record<string, string>, kind: "stage" | "unstage") => void;
-  onDiscard: (paths: string[], scope: DiscardScope) => void;
-  onFile: () => void;
+  hover: boolean;
+  selecting: boolean;
+  onStartSelection(): void;
+  onFile(): void;
 }): ReactElement {
   const { t } = useTranslation();
+  const commands = useChangeCommands({ ...operations, side, entries });
+  const single = entries.length === 1;
+  const missing = entry.types.worktree === "absent";
 
-  const staged = side === "staged";
-  const indexGuard = useRevisionGuard(selectionOf(entry, side).signature);
-  const indexDisabled = disabled || (!staged && !stageable(entry));
+  const renameToken =
+    single && side === "staged" && indexRenameSource(entry) ? entry.unstageToken : undefined;
 
-  const indexLabel = t(
-    ($) => {
-      if (staged) {
-        return $.git.unstageNamed;
-      }
-
-      return side === "conflict" ? $.git.resolveNamed : $.git.stageNamed;
-    },
-    { path: entry.path },
-  );
-
-  const index = () => onIndex(indexChanges([entry], side), staged ? "unstage" : "stage");
-
-  const details = (
+  const items = (
     <>
-      <p className="max-w-72 px-2 py-1 text-xs break-all text-muted-foreground">{entry.path}</p>
-      {entry.oldPath && (
+      <p className="max-w-72 px-2 py-1 text-xs break-all text-muted-foreground">
+        {single ? entry.path : t(($) => $.common.selectedCount, { count: entries.length })}
+      </p>
+      {single && entry.oldPath && (
         <p className="max-w-72 px-2 py-1 text-xs break-all text-muted-foreground">
           {t(($) => $.git.previousPath, { path: entry.oldPath })}
         </p>
       )}
-      {entry.types.worktree === "absent" && (
+      {single && missing && (
         <p className="max-w-72 px-2 py-1 text-xs text-muted-foreground">
           {t(($) => $.git.missingWorktreeVersion)}
         </p>
       )}
-      {description && (
+      {single && description && (
         <p className="max-w-72 px-2 py-1 text-xs text-muted-foreground">{description}</p>
       )}
-    </>
-  );
-
-  const items = (
-    <>
-      <MenuItem disabled={entry.types.worktree === "absent"} onClick={onFile}>
-        <FolderOpen />
-        {t(($) => $.git.openFiles)}
+      {!hover && !selecting && (
+        <MenuItem onClick={onStartSelection}>
+          <ListChecks />
+          {t(($) => $.common.multiSelect)}
+        </MenuItem>
+      )}
+      {single && (
+        <MenuItem disabled={missing} onClick={onFile}>
+          <FolderOpen />
+          {t(($) => $.git.openFiles)}
+        </MenuItem>
+      )}
+      <MenuItem disabled={commands.indexDisabled} onClick={commands.index}>
+        {indexActionIcon(side)}
+        {commands.indexLabel}
       </MenuItem>
-      {staged && indexRenameSource(entry) && (
+      {renameToken && (
         <MenuItem
-          disabled={disabled}
-          onClick={() => onIndex({ [entry.path]: entry.unstageToken! }, "unstage")}
+          disabled={operations.disabled}
+          onClick={() => operations.onIndex({ [entry.path]: renameToken }, "unstage")}
         >
           <Minus />
           {t(($) => $.git.unstageNewPath)}
         </MenuItem>
       )}
       {side === "worktree" && (
-        <MenuItem
-          aria-label={t(($) => $.git.discardNamed, { path: entry.path })}
-          disabled={disabled || !discardable(entry)}
-          onClick={() => onDiscard([entry.path], "worktree")}
-        >
+        <MenuItem disabled={commands.discardDisabled} onClick={() => commands.discard("worktree")}>
           <Undo2 />
           {t(($) => $.git.discardWorktree)}
         </MenuItem>
       )}
-      {!isUntracked(entry) && (
-        <MenuItem
-          disabled={disabled || !discardable(entry)}
-          onClick={() => onDiscard([entry.path], "all")}
-        >
+      {!entries.every(isUntracked) && (
+        <MenuItem disabled={commands.discardDisabled} onClick={() => commands.discard("all")}>
           <Undo2 />
           {t(($) => $.git.discardAll)}
         </MenuItem>
@@ -168,44 +271,44 @@ export function RowActions({
         ) : (
           trigger
         )}
-        <ContextMenuContent>
-          {details}
-          <MenuItem aria-label={indexLabel} disabled={indexDisabled} onClick={index}>
-            {indexActionIcon(side)}
-            {t(($) => {
-              if (staged) {
-                return $.git.unstage;
-              }
-
-              return side === "conflict" ? $.git.resolve : $.git.stage;
-            })}
-          </MenuItem>
-          {items}
-        </ContextMenuContent>
+        <ContextMenuContent>{items}</ContextMenuContent>
       </ContextMenu>
-      <div className="flex shrink-0 items-center">
-        <IconButton {...indexGuard} label={indexLabel} disabled={indexDisabled} onClick={index}>
-          {indexActionIcon(side)}
-        </IconButton>
-        <Menu>
-          <MenuTrigger
-            render={
-              <Button
-                variant="ghost"
-                size="icon"
-                className="row-more"
-                aria-label={t(($) => $.git.actionsNamed, { path: entry.path })}
-              />
-            }
+      {hover && (
+        <div className="list-actions flex h-full shrink-0 items-center">
+          {single && (
+            <IconButton label={t(($) => $.git.openFiles)} disabled={missing} onClick={onFile}>
+              <FolderOpen />
+            </IconButton>
+          )}
+          {commands.buttons}
+        </div>
+      )}
+      {!hover && !selecting && (
+        <>
+          <IconButton
+            {...commands.guard}
+            label={commands.indexLabel}
+            disabled={commands.indexDisabled}
+            onClick={commands.index}
           >
-            <MoreHorizontal />
-          </MenuTrigger>
-          <MenuContent>
-            {details}
-            {items}
-          </MenuContent>
-        </Menu>
-      </div>
+            {indexActionIcon(side)}
+          </IconButton>
+          <Menu>
+            <MenuTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label={t(($) => $.git.actionsNamed, { path: entry.path })}
+                />
+              }
+            >
+              <MoreHorizontal />
+            </MenuTrigger>
+            <MenuContent>{items}</MenuContent>
+          </Menu>
+        </>
+      )}
     </>
   );
 }

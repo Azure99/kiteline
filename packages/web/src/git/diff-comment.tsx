@@ -1,26 +1,27 @@
 import { getChangeKey, type ChangeData, type FileData, type ViewType } from "react-diff-view";
 import {
   useCallback,
-  useEffect,
-  useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
-  type RefObject,
 } from "react";
 import { useTranslation } from "react-i18next";
 import { PenLine } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { IconButton } from "../components/icon-button";
 import { childPath } from "../files/paths";
+import { TextDraft } from "../lib/text-draft";
 import { useComposeDrafts } from "../terminal/compose";
-import { DraftSaveWarning, ReviewDraft } from "../workspace/review-draft";
+import type { GitDiffSource } from "@kiteline/shared/protocol";
+import type { DiffPage, ReplaceReview } from "../workspace/pages";
+import type { ReviewSection } from "./review";
+import { shortOidLength } from "./diff-source-label";
 
-export type DiffCommentSource =
-  | { side: "worktree" | "staged" }
-  | { side: "commit"; commitOid: string; parentOid?: string }
-  | { side: "compare"; baseName: string };
+export type DiffCommentSource = GitDiffSource & {
+  version?: string;
+};
 
 export interface DiffCommentReference {
   path: string;
@@ -37,12 +38,10 @@ export interface DiffCommentLine {
 
 export interface DiffCommentControls {
   selected?: DiffCommentLine;
-  chooseLine(line: DiffCommentLine, element: HTMLElement, options?: { toggle: boolean }): void;
-  clearSelection(options?: { returnFocus: boolean }): void;
-  openComment(line: DiffCommentLine, element?: HTMLElement): void;
-  updateAnchor(element: HTMLElement | undefined): void;
+  chooseLine(line: DiffCommentLine, options?: { toggle: boolean }): void;
+  openComment(line: DiffCommentLine): void;
   widget?: { line: DiffCommentLine; content: ReactNode };
-  button: ReactNode;
+  button?: ReactNode;
 }
 
 export function diffCommentLine(
@@ -148,69 +147,11 @@ export function diffCommentCell(
   return row.cellSide === "new" ? matching.at(-1) : matching.at(0);
 }
 
-export function diffCommentButtonTop({
-  selected,
-  viewport,
-  nextRowTop,
-  previousRowBottom,
-  buttonHeight,
-}: {
-  selected: { top: number; bottom: number };
-  viewport: { top: number; bottom: number };
-  nextRowTop?: number;
-  previousRowBottom?: number;
-  buttonHeight: number;
-}): number {
-  const below = nextRowTop ?? selected.bottom;
-  const above = (previousRowBottom ?? selected.top) - buttonHeight;
-
-  if (nextRowTop !== undefined && below + buttonHeight <= viewport.bottom) {
-    return below;
-  }
-
-  if (above >= viewport.top) {
-    return above;
-  }
-
-  return nextRowTop !== undefined ? below : above;
-}
-
-function adjacentDiffRow(row: Element | null, direction: "previous" | "next"): Element | undefined {
-  if (!row) {
-    return;
-  }
-
-  let adjacent = direction === "next" ? row.nextElementSibling : row.previousElementSibling;
-
-  if (!adjacent) {
-    const group = row.parentElement;
-
-    const adjacentGroup =
-      direction === "next" ? group?.nextElementSibling : group?.previousElementSibling;
-
-    if (!adjacentGroup) {
-      return;
-    }
-
-    if (adjacentGroup.matches(".diff-decoration")) {
-      return adjacentGroup;
-    }
-
-    adjacent =
-      direction === "next" ? adjacentGroup.firstElementChild : adjacentGroup.lastElementChild;
-  }
-
-  if (adjacent?.matches(".diff-widget")) {
-    return adjacentDiffRow(adjacent, direction);
-  }
-
-  return adjacent ?? undefined;
-}
-
 export interface EditingDiffComment {
+  sectionKey: string;
   line: DiffCommentLine;
   reference: DiffCommentReference;
-  text: string;
+  draft: TextDraft;
 }
 
 export function useDiffComments({
@@ -218,290 +159,163 @@ export function useDiffComments({
   workspaceId,
   repoPath,
   source,
-  initialComment,
-  onCommentChange,
-  scroll,
+  page,
+  sections,
+  onReplace,
+  onAdded,
 }: {
   deviceId: string;
   workspaceId: string;
   repoPath: string;
-  source: DiffCommentSource;
-  initialComment?: EditingDiffComment;
-  onCommentChange(comment: EditingDiffComment | undefined): void;
-  scroll: RefObject<HTMLDivElement | null>;
-}): DiffCommentControls {
+  source: GitDiffSource;
+  page: DiffPage;
+  sections: ReviewSection[];
+  onReplace: ReplaceReview;
+  onAdded(): void;
+}): {
+  controlsFor(section: ReviewSection): DiffCommentControls;
+  clearSelection(): void;
+  editingKey?: string;
+  detachedEditor?: ReactNode;
+} {
   const { t } = useTranslation();
   const review = useComposeDrafts().review({ deviceId, workspaceId });
-  const { storageError } = useSyncExternalStore(review.subscribe, review.snapshot);
 
-  const [selected, setSelected] = useState<DiffCommentLine | undefined>(initialComment?.line);
-  const [editing, setEditingState] = useState<EditingDiffComment | undefined>(initialComment);
-  const [added, setAdded] = useState<DiffCommentLine>();
-  const [position, setPosition] = useState<{ top: number; right: number }>();
-  const anchor = useRef<HTMLElement>(undefined);
-  const button = useRef<HTMLButtonElement>(null);
-  const [returnFocusRequested, setReturnFocusRequested] = useState(false);
+  const [selection, setSelection] = useState<
+    { sectionKey: string; line: DiffCommentLine } | undefined
+  >(page.comment);
+
+  const editing: EditingDiffComment | undefined = page.comment;
   const focusEditorRequested = useRef(false);
-  const activeEditor = useRef<HTMLTextAreaElement | null>(null);
+  const origin = useRef<HTMLElement | null>(null);
 
-  const revealEditor = useCallback((): void => {
-    const editor = activeEditor.current;
-
-    // Keep the action buttons with the editor when the on-screen keyboard shrinks the diff.
-    if (editor && editor === document.activeElement) {
-      editor.parentElement?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  const mountEditor = useCallback((element: HTMLTextAreaElement | null): void => {
+    if (element && focusEditorRequested.current) {
+      focusEditorRequested.current = false;
+      element.focus({ preventScroll: true });
+      element.parentElement?.scrollIntoView({ block: "nearest", inline: "nearest" });
     }
   }, []);
 
-  const mountEditor = useCallback(
-    (element: HTMLTextAreaElement | null): void => {
-      activeEditor.current = element;
-      if (!element || !focusEditorRequested.current) {
+  const setEditing = useCallback(
+    (comment: EditingDiffComment | undefined) => {
+      onReplace(page.id, (current) => ({ ...current, comment }));
+    },
+    [onReplace, page.id],
+  );
+
+  function clearSelection(): void {
+    if (!editing) {
+      setSelection(undefined);
+    }
+  }
+
+  const closeComment = useCallback(() => {
+    setEditing(undefined);
+    setSelection(undefined);
+    origin.current?.focus({ preventScroll: true });
+  }, [setEditing]);
+
+  const widget = useMemo(() => {
+    if (!editing) {
+      return;
+    }
+
+    return {
+      line: editing.line,
+      content: (
+        <DiffCommentEditor
+          draft={editing.draft}
+          editorRef={mountEditor}
+          onCancel={closeComment}
+          onAdd={() => {
+            review.append(formatDiffComment(editing.reference, editing.draft.snapshot().text));
+            closeComment();
+            onAdded();
+          }}
+        />
+      ),
+    };
+  }, [editing, mountEditor, closeComment, onAdded, review]);
+
+  const editingSection = editing && sections.find((section) => section.key === editing.sectionKey);
+
+  const attached =
+    editingSection?.shown && editingSection.shown.version === editing?.reference.source.version;
+
+  // Keep the original quotation when an update removed the patch we were editing.
+  const detachedEditor = editing && !attached && (
+    <div className="max-h-[45%] shrink-0 overflow-auto">
+      <pre className="max-h-16 overflow-auto px-2 text-xs whitespace-pre-wrap">
+        {formatDiffComment(editing.reference, "").trimEnd()}
+      </pre>
+      {widget?.content}
+    </div>
+  );
+
+  function controlsFor(section: ReviewSection): DiffCommentControls {
+    const sectionKey = section.key;
+    const detached: boolean = !!editing && !attached;
+    const selected = !detached && selection?.sectionKey === sectionKey ? selection.line : undefined;
+
+    function openComment(line: DiffCommentLine): void {
+      if (editing || !section.shown) {
         return;
       }
 
-      focusEditorRequested.current = false;
-      element.focus({ preventScroll: true });
-      revealEditor();
-    },
-    [revealEditor],
-  );
+      setSelection({ sectionKey, line });
+      focusEditorRequested.current = true;
+      origin.current = document.activeElement?.closest<HTMLElement>("[data-diff-block]") ?? null;
 
-  function setEditing(comment: EditingDiffComment | undefined): void {
-    onCommentChange(comment);
-    setEditingState(comment);
-  }
+      const version = section.shown.version;
 
-  const placeButton = useCallback(() => {
-    const row = anchor.current;
-    const container = scroll.current;
-
-    if (!row?.isConnected || !container) {
-      setPosition(undefined);
-
-      return;
+      setEditing({
+        sectionKey,
+        line,
+        reference: {
+          ...line,
+          path: childPath(repoPath, line.path),
+          source: { ...source, version },
+        },
+        draft: new TextDraft({ text: "" }),
+      });
     }
 
-    const bounds = container.getBoundingClientRect();
-    const tableRow = row.closest("tr");
-    const rowBounds = (tableRow ?? row).getBoundingClientRect();
+    return {
+      selected,
+      chooseLine(line, options) {
+        if (editing) {
+          return;
+        }
 
-    if (rowBounds.bottom <= bounds.top || rowBounds.top >= bounds.bottom) {
-      setPosition(undefined);
+        if (options?.toggle && selected && sameDiffCommentLine(selected, line)) {
+          clearSelection();
 
-      return;
-    }
+          return;
+        }
 
-    const nextRow = adjacentDiffRow(tableRow, "next");
-    const previousRow = adjacentDiffRow(tableRow, "previous");
-    const buttonHeight = button.current?.offsetHeight ?? commentButtonMaximumHeight;
-
-    const top =
-      diffCommentButtonTop({
-        selected: rowBounds,
-        viewport: { top: bounds.top, bottom: bounds.top + container.clientHeight },
-        nextRowTop: nextRow?.getBoundingClientRect().top,
-        previousRowBottom: previousRow?.getBoundingClientRect().bottom,
-        buttonHeight,
-      }) - bounds.top;
-
-    const right = bounds.right - Math.min(row.getBoundingClientRect().right, bounds.right);
-    const nextPosition = { top, right };
-
-    setPosition((previous) => {
-      if (previous?.top === top && previous.right === right) {
-        return previous;
-      }
-
-      return nextPosition;
-    });
-
-    return nextPosition;
-  }, [scroll]);
-
-  const updateAnchor = useCallback(
-    (element: HTMLElement | undefined) => {
-      anchor.current = element;
-      placeButton();
-    },
-    [placeButton],
-  );
-
-  useEffect(() => {
-    const container = scroll.current;
-
-    if (!container) {
-      return;
-    }
-
-    container.addEventListener("scroll", placeButton, { passive: true });
-
-    const resize = new ResizeObserver((): void => {
-      placeButton();
-      revealEditor();
-    });
-
-    resize.observe(container);
-
-    return () => {
-      container.removeEventListener("scroll", placeButton);
-      resize.disconnect();
-    };
-  }, [scroll, placeButton, revealEditor]);
-
-  useLayoutEffect(() => {
-    placeButton();
-  });
-
-  useLayoutEffect(() => {
-    if (!returnFocusRequested || editing) {
-      return;
-    }
-
-    const row = anchor.current;
-
-    if (!row?.isConnected) {
-      setReturnFocusRequested(false);
-      scroll.current?.focus({ preventScroll: true });
-
-      return;
-    }
-
-    row.scrollIntoView({ block: "nearest", inline: "nearest" });
-    const placement = placeButton();
-    const entry = button.current;
-    const container = scroll.current;
-
-    if (!entry || !container || !placement) {
-      return;
-    }
-
-    if (placement.top < 0) {
-      container.scrollTop += placement.top;
-    } else if (placement.top + entry.offsetHeight > container.clientHeight) {
-      container.scrollTop += placement.top + entry.offsetHeight - container.clientHeight;
-    }
-
-    placeButton();
-    setReturnFocusRequested(false);
-    entry.focus({ preventScroll: true });
-  }, [returnFocusRequested, editing, position, placeButton, scroll]);
-
-  const clearSelection = (options?: { returnFocus: boolean }): void => {
-    if (editing) {
-      return;
-    }
-
-    if (options?.returnFocus && document.activeElement === button.current) {
-      anchor.current?.closest<HTMLElement>("[data-diff-block]")?.focus({ preventScroll: true });
-    }
-
-    setSelected(undefined);
-    setAdded(undefined);
-    updateAnchor(undefined);
-  };
-
-  const chooseLine = (
-    line: DiffCommentLine,
-    element: HTMLElement,
-    options?: { toggle: boolean },
-  ): void => {
-    if (editing) {
-      return;
-    }
-
-    if (options?.toggle && selected && sameDiffCommentLine(selected, line)) {
-      clearSelection();
-
-      return;
-    }
-
-    setSelected(line);
-    setAdded(undefined);
-    updateAnchor(element);
-  };
-
-  const openComment = (line: DiffCommentLine, element?: HTMLElement): void => {
-    if (editing) {
-      return;
-    }
-
-    setSelected(line);
-    setAdded(undefined);
-    if (element) {
-      updateAnchor(element);
-    }
-
-    focusEditorRequested.current = true;
-
-    setEditing({
-      line,
-      reference: { ...line, path: childPath(repoPath, line.path), source },
-      text: "",
-    });
-  };
-
-  const closeComment = (): void => {
-    setEditing(undefined);
-  };
-
-  const editor = editing ? (
-    <DiffCommentEditor
-      text={editing.text}
-      editorRef={mountEditor}
-      onText={(text) => setEditing({ ...editing, text })}
-      onCancel={() => {
-        setReturnFocusRequested(true);
-        closeComment();
-      }}
-      onAdd={(method) => {
-        review.append(formatDiffComment(editing.reference, editing.text));
-        setAdded(editing.line);
-        setReturnFocusRequested(method === "keyboard");
-        closeComment();
-      }}
-    />
-  ) : undefined;
-
-  const feedback = added ? (
-    <div
-      role="status"
-      className="flex flex-wrap items-center gap-2 bg-background px-3 py-2 font-sans text-xs"
-    >
-      <span>{t(($) => $.git.addedToReview)}</span>
-      {storageError && <DraftSaveWarning />}
-      <ReviewDraft draft={review} label={t(($) => $.common.open)} />
-    </div>
-  ) : undefined;
-
-  let widget: { line: DiffCommentLine; content: ReactNode } | undefined;
-
-  if (editing) {
-    widget = { line: editing.line, content: editor };
-  } else if (added) {
-    widget = { line: added, content: feedback };
-  }
-
-  return {
-    selected,
-    chooseLine,
-    clearSelection,
-    openComment,
-    updateAnchor,
-    widget,
-    button:
-      selected && position && !editing ? (
-        <div className="pointer-events-none absolute z-10" style={position}>
+        setSelection({ sectionKey, line });
+      },
+      openComment,
+      widget: attached && editing?.sectionKey === sectionKey ? widget : undefined,
+      button:
+        selected && !editing ? (
           <IconButton
-            ref={button}
             label={t(($) => $.git.comment)}
-            className="pointer-events-auto border border-border bg-background shadow-sm"
+            className="absolute top-1/2 right-0 z-10 size-11 -translate-y-1/2 border border-border bg-primary text-primary-foreground shadow-sm hover:bg-primary can-hover:size-6"
             onClick={() => openComment(selected)}
           >
             <PenLine />
           </IconButton>
-        </div>
-      ) : undefined,
+        ) : undefined,
+    };
+  }
+
+  return {
+    controlsFor,
+    clearSelection,
+    editingKey: attached ? editing?.sectionKey : undefined,
+    detachedEditor,
   };
 }
 
@@ -526,15 +340,21 @@ export function formatDiffComment(reference: DiffCommentReference, comment: stri
       comparison = "staged";
       break;
     case "commit":
-      comparison = `commit ${source.commitOid.slice(0, 8)}`;
+      comparison = `commit ${source.commitOid.slice(0, shortOidLength)}`;
       if (source.parentOid) {
-        comparison += ` vs ${source.parentOid.slice(0, 8)}`;
+        comparison += ` vs ${source.parentOid.slice(0, shortOidLength)}`;
       }
 
       break;
     case "compare":
-      comparison = `vs ${source.baseName}`;
+      comparison = `${source.baseOid.slice(0, shortOidLength)} → ${source.tipOid?.slice(0, shortOidLength) ?? "worktree"}`;
       break;
+  }
+
+  if (source.version && source.side !== "commit") {
+    if (source.side !== "compare" || !source.tipOid) {
+      comparison += `, version ${source.version.slice(0, shortOidLength)}`;
+    }
   }
 
   if (old) {
@@ -553,24 +373,23 @@ export function formatDiffComment(reference: DiffCommentReference, comment: stri
 }
 
 export function DiffCommentEditor({
-  text,
-  onText,
+  draft,
   onAdd,
   onCancel,
   editorRef,
 }: {
-  text: string;
-  onText(text: string): void;
-  onAdd(method: "keyboard" | "pointer"): void;
+  draft: TextDraft;
+  onAdd(): void;
   onCancel(): void;
   editorRef?(element: HTMLTextAreaElement | null): void;
 }): ReactNode {
   const { t } = useTranslation();
-  const canAdd = text.trim().length > 0;
+  const { text } = useSyncExternalStore(draft.subscribe, draft.snapshot, draft.snapshot);
+  const canAdd: boolean = text.trim().length > 0;
 
   return (
     <div
-      className="scroll-mt-5 space-y-2 border-y border-border bg-background p-3 font-sans text-sm text-foreground"
+      className="scroll-mt-14 space-y-1 border-y border-border bg-background p-2 font-sans text-sm text-foreground"
       onKeyDown={(event) => {
         if (event.nativeEvent.isComposing) {
           return;
@@ -590,7 +409,7 @@ export function DiffCommentEditor({
           event.preventDefault();
           event.stopPropagation();
           if (canAdd) {
-            onAdd("keyboard");
+            onAdd();
           }
         }
       }}
@@ -599,16 +418,13 @@ export function DiffCommentEditor({
         ref={editorRef}
         aria-label={t(($) => $.git.comment)}
         placeholder={t(($) => $.git.commentPlaceholder)}
-        className="block min-h-24 w-full resize-y rounded border border-input bg-background px-3 py-2 outline-none focus-visible:ring-2 focus-visible:ring-ring max-desk:text-base"
-        rows={3}
+        className="block min-h-16 w-full resize-y rounded border border-input bg-background px-3 py-2 outline-none focus-visible:ring-2 focus-visible:ring-ring max-desk:text-base"
+        rows={2}
         value={text}
-        onChange={(event) => onText(event.target.value)}
+        onChange={(event) => draft.setText(event.currentTarget.value)}
       />
       <div className="flex flex-wrap gap-2">
-        <Button
-          disabled={!canAdd}
-          onClick={(event) => onAdd(event.detail === 0 ? "keyboard" : "pointer")}
-        >
+        <Button disabled={!canAdd} onClick={onAdd}>
           {t(($) => $.git.addToReview)}
         </Button>
         <Button variant="outline" onClick={onCancel}>
@@ -618,5 +434,3 @@ export function DiffCommentEditor({
     </div>
   );
 }
-
-const commentButtonMaximumHeight = 44;

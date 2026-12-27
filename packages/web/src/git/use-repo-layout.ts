@@ -1,5 +1,4 @@
-import { useLayoutEffect, useState } from "react";
-import { useGroupRef, type GroupProps, type PanelProps } from "react-resizable-panels";
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { GitView } from "./view-header";
 
 export interface RepoLayout {
@@ -7,12 +6,8 @@ export interface RepoLayout {
   changesOpen: boolean;
   readingView: "history" | "branches" | "compare";
   readingOpen: boolean;
-  ratio?: number;
+  maximumHeight?: number;
 }
-
-const defaultRatio = 60;
-const titleHeight = 37;
-const expandedMinHeight = 96;
 
 export function createRepoLayout(): RepoLayout {
   return {
@@ -23,16 +18,16 @@ export function createRepoLayout(): RepoLayout {
   };
 }
 
+const rowHeight = 22;
+const headerHeight = 28;
+const minimumHistory = headerHeight + 8 * rowHeight;
+const minimumChanges = headerHeight + 10 * rowHeight;
+
 export function useRepoLayout(
   browsing: { layout: RepoLayout },
-  mobile: boolean,
+  tabbed: boolean,
 ): {
   layout: RepoLayout;
-  split: ReturnType<typeof useGroupRef>;
-  resizable: boolean;
-  collapsedHeight: number | undefined;
-  changesPanel: Pick<PanelProps, "defaultSize" | "minSize" | "maxSize">;
-  readingPanel: Pick<PanelProps, "defaultSize" | "minSize" | "maxSize">;
   changesVisible: boolean;
   historyVisible: boolean;
   branchesVisible: boolean;
@@ -40,84 +35,72 @@ export function useRepoLayout(
   selectView(view: GitView): void;
   toggleChanges(): void;
   toggleReading(): void;
-  onLayoutChanged: NonNullable<GroupProps["onLayoutChanged"]>;
+  changeList: RefObject<HTMLDivElement | null>;
+  changeRows: RefObject<HTMLDivElement | null>;
+  maximumHeight: string | undefined;
+  resizable: boolean;
+  resize(height: number, available: number): void;
 } {
   const [layout, setLayout] = useState(browsing.layout);
-  const split = useGroupRef();
-  const ratio = layout.ratio ?? defaultRatio;
-  const resizable = !mobile && layout.changesOpen && layout.readingOpen;
+  const changeList = useRef<HTMLDivElement>(null);
+  const changeRows = useRef<HTMLDivElement>(null);
+  const [overflows, setOverflows] = useState(false);
+  const split = !tabbed && layout.changesOpen && layout.readingOpen;
+  const reading = layout.readingOpen ? layout.readingView : undefined;
+  const visible = tabbed ? layout.view : reading;
 
   useLayoutEffect(() => {
-    if (resizable) {
-      split.current?.setLayout({ "git-changes": ratio, "git-reading": 100 - ratio });
-    }
-  }, [resizable, ratio, split]);
+    const list = changeList.current;
+    const rows = changeRows.current;
 
-  function update(next: RepoLayout) {
+    if (!split || !list || !rows) {
+      return;
+    }
+
+    const observer = new ResizeObserver(() => {
+      setOverflows(rows.offsetHeight > list.clientHeight);
+    });
+
+    observer.observe(rows);
+    observer.observe(list);
+
+    return () => observer.disconnect();
+  }, [split]);
+
+  function update(next: RepoLayout): void {
     browsing.layout = next;
     setLayout(next);
   }
 
-  function selectView(view: GitView) {
-    update({
-      ...layout,
-      view,
-      ...(view === "changes" ? { changesOpen: true } : { readingView: view, readingOpen: true }),
-    });
-  }
-
-  function panelSize(
-    open: boolean,
-    percent: number,
-  ): Pick<PanelProps, "defaultSize" | "minSize" | "maxSize"> {
-    let minSize: number;
-    let maxSize: number | "100%";
-
-    if (mobile) {
-      minSize = 0;
-      maxSize = "100%";
-    } else if (open) {
-      minSize = expandedMinHeight;
-      maxSize = "100%";
+  function selectView(view: GitView): void {
+    if (view === "changes") {
+      update({ ...layout, view, changesOpen: true });
     } else {
-      minSize = titleHeight;
-      maxSize = titleHeight;
+      update({ ...layout, view, readingView: view, readingOpen: true });
     }
-
-    return {
-      defaultSize: `${percent}%`,
-      minSize,
-      maxSize,
-    };
   }
 
-  const onLayoutChanged: GroupProps["onLayoutChanged"] = (sizes, meta) => {
-    if (meta.isUserInteraction && resizable) {
-      update({ ...layout, ratio: sizes["git-changes"] });
-    }
-  };
+  const cap = layout.maximumHeight ? `${layout.maximumHeight}px` : "50%";
 
   return {
     layout,
-    split,
-    resizable,
-    collapsedHeight:
-      !mobile && !layout.changesOpen && !layout.readingOpen ? titleHeight * 2 : undefined,
-    changesPanel: panelSize(layout.changesOpen, ratio),
-    readingPanel: panelSize(layout.readingOpen, 100 - ratio),
-    changesVisible: mobile ? layout.view === "changes" : layout.changesOpen,
-    historyVisible: mobile
-      ? layout.view === "history"
-      : layout.readingOpen && layout.readingView === "history",
-    branchesVisible: mobile
-      ? layout.view === "branches"
-      : layout.readingOpen && layout.readingView === "branches",
-    compareVisible: mobile
-      ? layout.view === "compare"
-      : layout.readingOpen && layout.readingView === "compare",
+    changeList,
+    changeRows,
+    maximumHeight: split
+      ? `max(${minimumChanges}px, min(${cap}, 100% - ${minimumHistory}px))`
+      : undefined,
+    resizable: split && overflows,
+    changesVisible: tabbed ? layout.view === "changes" : layout.changesOpen,
+    historyVisible: visible === "history",
+    branchesVisible: visible === "branches",
+    compareVisible: visible === "compare",
     selectView,
     toggleChanges: () => update({ ...layout, view: "changes", changesOpen: !layout.changesOpen }),
     toggleReading: () => update({ ...layout, readingOpen: !layout.readingOpen }),
-    onLayoutChanged,
+    resize(height, available) {
+      const maximumHeight = Math.max(minimumChanges, Math.min(height, available - minimumHistory));
+
+      update({ ...layout, maximumHeight });
+    },
   };
 }

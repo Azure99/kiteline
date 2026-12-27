@@ -1,199 +1,117 @@
-import { createElement, Fragment, type ComponentProps, type ReactElement } from "react";
+import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, assert, expect, test, vi } from "vitest";
-import type { GitComparison } from "@kiteline/shared/protocol";
+import { afterEach, expect, test, vi } from "vitest";
+import type { GitComparison, GitDiffFile } from "@kiteline/shared/protocol";
 import type { ReadOptions } from "../src/lib/read-controller";
-import * as menu from "../src/components/ui/menu";
 import { CompareView } from "../src/git/compare-view";
 import { setLanguagePreference, type Language } from "../src/i18n";
 
-const reading = vi.hoisted(() => {
-  const value: { busy: boolean; comparison?: GitComparison } = { busy: true };
-
-  return value;
-});
-
-vi.mock("react", async (importOriginal) => {
-  const react = await importOriginal<typeof import("react")>();
-
-  return {
-    ...react,
-    useSyncExternalStore: (_subscribe: unknown, snapshot: () => unknown) => snapshot(),
-  };
-});
-
-vi.mock("../src/devices/use-device-connection-status", () => ({
-  useDeviceDisplayStates: () => () => ({ status: "online", text: "online" }),
-}));
+const reading = vi.hoisted((): { comparison?: GitComparison } => ({}));
 
 vi.mock("../src/git/use-repos", () => ({
-  useRepoRead: (
-    _repoId: string,
-    _discovery: unknown,
-    options: ReadOptions<{ comparison: GitComparison; pages: number }>,
-  ) => {
-    if (reading.comparison) {
-      options.receive?.({ comparison: reading.comparison, pages: 1 });
+  useRepoRead: (_repoId: string, _discovery: unknown, options: ReadOptions<GitComparison>) => {
+    const comparison = reading.comparison;
+
+    if (comparison) {
+      delete reading.comparison;
+      options.receive?.(comparison);
     }
 
-    return { busy: reading.busy };
+    return { busy: true };
   },
 }));
 
-afterEach(async (): Promise<void> => {
-  vi.restoreAllMocks();
-  reading.comparison = undefined;
+afterEach(async () => {
   await setLanguagePreference("auto");
 });
 
-function renderComparison(): string {
+const base = { ref: "refs/remotes/origin/main", name: "origin/main" };
+const baseOid = "a".repeat(40);
+
+function renderComparison(comparison?: GitComparison, files?: GitDiffFile[]): string {
+  reading.comparison = comparison;
+
   return renderToStaticMarkup(
     createElement(CompareView, {
       deviceId: "device",
       workspaceId: "workspace",
       repoId: "repository",
       active: true,
-      visible: true,
       discovery: {
         found: () => true,
         register: () => {
-          throw new Error("Mocked read registration");
+          throw new Error("Unexpected read registration");
         },
         update() {},
         forget() {},
         status: () => {
-          throw new Error("Mocked status reading");
+          throw new Error("Unexpected status reading");
         },
       },
       resource: {},
       selection: {},
+      activeDiff: files && {
+        repoId: "repository",
+        target: { side: "compare", baseOid, baseRef: base.ref },
+        files,
+      },
+      onSelect() {},
       onTarget() {},
     }),
   );
 }
 
-function comparisonMenuTrigger(markup: string): string {
-  const trigger: string | undefined = markup
-    .match(/<button\b[^>]*>/g)
-    ?.find((button: string): boolean => button.includes(' aria-haspopup="menu"'));
-
-  assert(trigger, "Expected the comparison menu trigger");
-
-  return trigger;
-}
-
-// Static rendering omits the popup portal. Keep the real trigger and menu items.
-function showMenuContent(): void {
-  vi.spyOn(menu, "MenuContent").mockImplementation(
-    ({ children }: ComponentProps<typeof menu.MenuContent>): ReactElement =>
-      createElement(Fragment, null, children),
-  );
-}
-
-test("a first comparison read shows reading while no result is available", async () => {
+test("a first comparison read reports progress before choices arrive", async () => {
   await setLanguagePreference("en");
   expect(renderComparison()).toContain("Reading");
 });
 
-interface ComparisonRefresh {
-  files: GitComparison["files"];
-  expected: string;
-}
-
-test.each<ComparisonRefresh>([
+test.each<{ files: GitDiffFile[]; expected: string }>([
   { files: [], expected: "No file changes" },
   { files: [{ status: "M", path: "application.ts" }], expected: "application.ts" },
-])(
-  "any refresh with an existing comparison keeps its result ($expected)",
-  async ({ files, expected }: ComparisonRefresh): Promise<void> => {
-    await setLanguagePreference("en");
-
-    reading.comparison = {
-      baseRef: "refs/remotes/origin/main",
-      mergeBaseOid: "a".repeat(40),
-      bases: [{ ref: "refs/remotes/origin/main", name: "origin/main" }],
-      basesTruncated: false,
-      files,
-      listToken: "comparison-list",
-    };
-
-    const markup: string = renderComparison();
-
-    expect(markup).toContain(expected);
-    expect(markup).not.toContain("Reading");
-    expect(comparisonMenuTrigger(markup)).not.toContain(' disabled=""');
-    expect(markup).not.toContain("Only some branches are shown");
-    showMenuContent();
-    expect(renderComparison()).not.toContain("Only some branches are shown");
-  },
-);
-
-test("an empty menu with nothing omitted cannot be opened", async (): Promise<void> => {
+])("refreshing choices keeps the open comparison ($expected)", async ({ files, expected }) => {
   await setLanguagePreference("en");
-  reading.comparison = { bases: [], basesTruncated: false, files: [] };
 
-  const markup: string = renderComparison();
+  const markup = renderComparison({ bases: [base], basesTruncated: false }, files);
 
-  expect(markup).toContain("No default base found");
-  expect(comparisonMenuTrigger(markup)).toContain(' disabled=""');
+  expect(markup).toContain(expected);
+  expect(markup).toContain("origin/main");
+  expect(markup).not.toContain("Reading");
+  expect(markup).not.toContain("Only some branches are shown");
 });
 
-interface ComparisonMenuText {
-  language: Language;
-  partial: string;
-  empty: string;
-}
+test("specific commits can be chosen even when the repository has no listed branches", async () => {
+  await setLanguagePreference("en");
 
-const menuText: ComparisonMenuText[] = [
+  const markup = renderComparison({ bases: [], basesTruncated: false });
+
+  expect(markup).toContain("Specific commit");
+  expect(markup).toContain("Choose base");
+  expect(markup).not.toContain("Only some branches are shown");
+});
+
+test.each<{ language: Language; partial: string; empty: string }>([
   {
     language: "en",
-    partial: "Only some branches are shown. Unlisted branches cannot be selected here.",
-    empty: "No branches are listed, so you cannot select a base here.",
+    partial: "Only some branches are shown.",
+    empty: "No branches are listed.",
   },
   {
     language: "zh-CN",
-    partial: "仅显示部分分支，未列出的分支无法在这里选择。",
-    empty: "未列出任何分支，无法在这里选择基准。",
+    partial: "仅显示部分分支",
+    empty: "没有列出分支",
   },
-];
-
-test.each(menuText)(
-  "only the open comparison menu explains omitted branches in $language",
-  async ({ language, partial }: ComparisonMenuText): Promise<void> => {
+])(
+  "the branch limit distinguishes a partial list and an empty list in $language",
+  async ({ language, partial, empty }) => {
     await setLanguagePreference(language);
 
-    reading.comparison = {
-      baseRef: "refs/remotes/origin/main",
-      mergeBaseOid: "a".repeat(40),
-      bases: [{ ref: "refs/remotes/origin/main", name: "origin/main" }],
-      basesTruncated: true,
-      files: [{ path: "application.ts", status: "M" }],
-    };
+    const partialList = renderComparison({ bases: [base], basesTruncated: true });
+    const omittedList = renderComparison({ bases: [], basesTruncated: true });
 
-    const markup: string = renderComparison();
-
-    expect(markup).toContain("application.ts");
-    expect(markup).not.toContain(partial);
-    showMenuContent();
-    expect(renderComparison()).toContain(partial);
-  },
-);
-
-test.each(menuText)(
-  "a menu that omitted all branches explains why no base can be selected in $language",
-  async ({ language, partial, empty }: ComparisonMenuText): Promise<void> => {
-    await setLanguagePreference(language);
-    reading.comparison = { bases: [], basesTruncated: true, files: [] };
-
-    const closed: string = renderComparison();
-
-    expect(comparisonMenuTrigger(closed)).not.toContain(' disabled=""');
-    expect(closed).not.toContain(empty);
-    showMenuContent();
-
-    const open: string = renderComparison();
-
-    expect(open).toContain(empty);
-    expect(open).not.toContain(partial);
+    expect(partialList).toContain(partial);
+    expect(partialList).not.toContain(empty);
+    expect(omittedList).toContain(empty);
+    expect(omittedList).not.toContain(partial);
   },
 );

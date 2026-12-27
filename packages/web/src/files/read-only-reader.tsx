@@ -1,3 +1,4 @@
+import { navigationShortcut, type CodeNavigationRequest } from "./code-navigation";
 import { useResourceRetry } from "../lib/use-resource-retry";
 import {
   useEffect,
@@ -16,13 +17,12 @@ import {
   EditorState,
   Text,
   type StateEffect,
-  type Transaction,
 } from "@codemirror/state";
 import { EditorView, drawSelection, keymap, lineNumbers } from "@codemirror/view";
 import { uncollapseUnchanged, unifiedMergeView } from "@codemirror/merge";
 import { standardKeymap } from "@codemirror/commands";
 import { syntaxHighlighting } from "@codemirror/language";
-import { openSearchPanel, SearchQuery, searchKeymap, setSearchQuery } from "@codemirror/search";
+import { openSearchPanel, searchKeymap } from "@codemirror/search";
 import { classHighlighter } from "@lezer/highlight";
 import { useTranslation } from "react-i18next";
 import { useTheme } from "../lib/appearance";
@@ -39,17 +39,14 @@ import {
 import { editorPhrases } from "./editor-locale";
 import { getFileFontSize, useFileFontSize } from "./font-size";
 
-export interface ReaderLocation {
-  line: number;
-  query: string;
-  column?: number;
-  unmapped?: boolean;
-  align?: "start" | "center";
-}
-
 export interface ReadOnlyReaderHandle {
   openSearch(): void;
-  applyTransactions(transactions: readonly Transaction[]): void;
+}
+
+export interface ReadingLocation {
+  offset: number;
+  left?: number;
+  line?: number;
 }
 
 // Expand matches in the search transaction so CodeMirror scrolls to the revealed text.
@@ -88,15 +85,19 @@ export function ReadOnlyReader({
   path,
   label,
   location,
-  locationRequestId,
+  onSelection,
+  onPosition,
+  onLookup,
   ref,
 }: {
   text: string | Text;
   originalText?: string;
   path: string;
   label: string;
-  location?: ReaderLocation;
-  locationRequestId?: string;
+  location?: ReadingLocation;
+  onSelection?(line: { number: number; text: string }): void;
+  onPosition?(position: ReadingLocation): void;
+  onLookup?(state: EditorState, initialGroup: CodeNavigationRequest["initialGroup"]): void;
   ref?: Ref<ReadOnlyReaderHandle>;
 }): ReactElement {
   const { t, i18n } = useTranslation();
@@ -117,7 +118,29 @@ export function ReadOnlyReader({
   const [language] = useState(() => new Compartment());
   const resourceRetry = useResourceRetry();
   const [languageError, setLanguageError] = useState<unknown>();
-  const [locationMissing, setLocationMissing] = useState(false);
+
+  const reportSelection = useEffectEvent((state: EditorState): void => {
+    const line = state.doc.lineAt(state.selection.main.from);
+
+    onSelection?.({ number: line.number, text: line.text });
+  });
+
+  const reportPosition = useEffectEvent((editor: EditorView): void => {
+    onPosition?.({ offset: editor.scrollDOM.scrollTop, left: editor.scrollDOM.scrollLeft });
+  });
+
+  const lookup = useEffectEvent(
+    (state: EditorState, group: CodeNavigationRequest["initialGroup"]): boolean => {
+      if (!onLookup) {
+        return false;
+      }
+
+      onLookup(state, group);
+
+      return true;
+    },
+  );
+
   const currentDocument = useEffectEvent(() => document);
 
   useLayoutEffect(() => {
@@ -144,6 +167,27 @@ export function ReadOnlyReader({
                 }),
                 revealDraftMatch,
               ],
+          EditorView.updateListener.of((update) => {
+            if (update.selectionSet) {
+              reportSelection(update.state);
+            }
+          }),
+          EditorView.domEventHandlers({
+            scroll(_event, editor) {
+              reportPosition(editor);
+            },
+            keydown(event, editor) {
+              const group = navigationShortcut(event);
+
+              if (group && lookup(editor.state, group)) {
+                event.preventDefault();
+
+                return true;
+              }
+
+              return false;
+            },
+          }),
           EditorState.readOnly.of(true),
           EditorView.editable.of(false),
           lineNumbers(),
@@ -198,23 +242,6 @@ export function ReadOnlyReader({
           openSearchPanel(view.current);
         }
       },
-      applyTransactions(transactions) {
-        const editor = view.current;
-        const first = transactions[0];
-
-        if (!editor || !first || first.startState.doc !== sourceDoc.current) {
-          return;
-        }
-
-        let changes = first.changes;
-
-        for (const transaction of transactions.slice(1)) {
-          changes = changes.compose(transaction.changes);
-        }
-
-        editor.dispatch({ changes, effects: editor.scrollSnapshot().map(changes) });
-        sourceDoc.current = transactions[transactions.length - 1]!.newDoc;
-      },
     }),
     [],
   );
@@ -252,84 +279,27 @@ export function ReadOnlyReader({
     editor.dispatch({ effects: position });
   }, [path, i18n.resolvedLanguage, phrases]);
 
-  const resolveLocation = useEffectEvent(() => {
-    const editor = view.current;
-
-    if (!editor || !location || location.unmapped) {
-      return;
-    }
-
-    const line =
-      location.line <= editor.state.doc.lines ? editor.state.doc.line(location.line) : undefined;
-
-    const anchor =
-      line && location.column !== undefined && location.column <= line.length
-        ? line.from + location.column
-        : undefined;
-
-    const head = anchor === undefined ? undefined : anchor + location.query.length;
-
-    if (
-      anchor === undefined ||
-      head === undefined ||
-      head > editor.state.doc.length ||
-      editor.state.sliceDoc(anchor, head) !== location.query
-    ) {
-      return;
-    }
-
-    return { anchor, head };
-  });
-
   useLayoutEffect(() => {
-    setLocationMissing(!!location && !resolveLocation());
-  }, [path, document, location]);
-
-  const applyLocation = useEffectEvent(() => {
     const editor = view.current;
 
-    if (!editor || !location) {
+    if (!location || !editor) {
       return;
     }
 
-    const target = resolveLocation();
-
-    if (!target) {
-      openSearchPanel(editor);
+    if (location.line !== undefined) {
+      const line = editor.state.doc.line(Math.min(location.line, editor.state.doc.lines));
 
       editor.dispatch({
-        effects: setSearchQuery.of(
-          new SearchQuery({
-            search: location.query
-              .replaceAll("\\", "\\\\")
-              .replaceAll("\n", "\\n")
-              .replaceAll("\r", "\\r")
-              .replaceAll("\t", "\\t"),
-            caseSensitive: true,
-          }),
-        ),
+        selection: { anchor: line.from, head: line.to },
+        effects: EditorView.scrollIntoView(EditorSelection.range(line.from, line.to), {
+          y: "center",
+        }),
       });
-
-      return;
+    } else {
+      editor.scrollDOM.scrollTop = location.offset;
+      editor.scrollDOM.scrollLeft = location.left ?? 0;
     }
-
-    const { anchor, head } = target;
-
-    editor.scrollDOM.scrollLeft = 0;
-
-    editor.dispatch({
-      selection: { anchor, head },
-      effects: EditorView.scrollIntoView(EditorSelection.range(anchor, head), {
-        x: "nearest",
-        y: location.align ?? "center",
-        yMargin: location.align === "start" ? editor.defaultLineHeight * 2 : 5,
-      }),
-    });
-  });
-
-  useLayoutEffect(() => {
-    applyLocation();
-  }, [path, locationRequestId]);
+  }, [path, location]);
 
   useEffect(() => {
     let active = true;
@@ -360,11 +330,6 @@ export function ReadOnlyReader({
 
   return (
     <>
-      {locationMissing && (
-        <div role="status" className="shrink-0 px-3 py-1 text-xs text-muted-foreground">
-          {t(($) => $.files.locationMissing)}
-        </div>
-      )}
       {!!languageError && (
         <div role="status" className="shrink-0 px-3 py-1 text-xs text-muted-foreground">
           {t(($) => $.common.syntaxUnavailable)}

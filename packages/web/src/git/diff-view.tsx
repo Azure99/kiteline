@@ -2,7 +2,6 @@ import { useResourceRetry } from "../lib/use-resource-retry";
 import { useTranslation } from "react-i18next";
 import {
   Fragment,
-  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -25,308 +24,27 @@ import type { LanguageSupport } from "@codemirror/language";
 import { codeLanguage } from "../lib/code-language";
 import { diffTokens } from "./highlight";
 import type { InlineHunk } from "./inline-diff";
-import { type GitDiff, type RpcParams } from "@kiteline/shared/protocol";
-import { ApiError, errorMessage, rpc } from "../lib/api";
-import { Button } from "../components/ui/button";
-import { ErrorNotice, ErrorDetails } from "../components/error-notice";
-import { useGitStatusLabel } from "./status-label";
-import { useRepoRead } from "./use-repos";
-import { useWorkspaceChanges } from "../lib/use-workspace-refresh";
-import type { RepoReadPrerequisite } from "./use-repos";
+import type { GitDiff } from "@kiteline/shared/protocol";
+import { useCanHover } from "../lib/use-can-hover";
 import {
   diffCommentLine,
   diffCommentRows,
   diffCommentCell,
   findDiffCommentRow,
-  useDiffComments,
   type DiffCommentControls,
-  type EditingDiffComment,
   type DiffCommentRow,
 } from "./diff-comment";
 
-export type DiffTarget = {
-  path: string;
-} & (
-  | { side: "worktree" | "staged" }
-  | { side: "commit"; commitOid: string; parentOid?: string }
-  | { side: "compare"; baseRef: string; baseName: string; untracked?: boolean }
-);
-
-export function diffRequestParams({
-  workspaceId,
-  repoId,
-  target,
-}: {
-  workspaceId: string;
-  repoId: string;
-  target: DiffTarget;
-}): RpcParams<"git.diff"> {
-  if (target.side !== "compare") {
-    return { workspaceId, repoId, ...target };
-  }
-
-  if (target.untracked) {
-    return { workspaceId, repoId, side: "worktree", path: target.path };
-  }
-
-  return { workspaceId, repoId, side: "compare", baseRef: target.baseRef, path: target.path };
+interface OpenLine {
+  (location: { line: number; side: "old" | "new"; focusContent?: boolean }): void;
 }
 
-export interface DiffLineSelection {
-  patch: string;
-  line: number;
-}
-
-function comparisonUnavailable(error: unknown) {
-  return (
-    error instanceof ApiError &&
-    error.code === "conflict" &&
-    (error.details as { reason?: string } | undefined)?.reason === "change_unavailable"
-  );
-}
-
-export function DiffView({
-  deviceId,
-  workspaceId,
-  repoId,
-  target,
-  viewType,
-  onReader,
-  active = true,
-  discovery,
-  resource,
-  onOtherSide,
-  onChanges,
-  onOpenLine,
-  openLineLabel,
-  initialScroll,
-  onScrollPosition,
-  initialLineSelection,
-  onLineSelection,
-  repoPath,
-  initialComment,
-  onCommentChange,
-}: {
-  deviceId: string;
-  workspaceId: string;
-  repoId: string;
-  repoPath: string;
-  initialComment?: EditingDiffComment;
-  onCommentChange(comment: EditingDiffComment | undefined): void;
-  target: DiffTarget;
+interface PatchProps {
+  value: GitDiff;
   viewType: ViewType;
-  onReader?(reader: { refresh(): Promise<void> } | undefined): void;
-  active?: boolean;
-  discovery: RepoReadPrerequisite;
-  resource: object;
-  onOtherSide?: () => void;
-  onChanges?: () => void;
-  onOpenLine?: (line: number, focusContent?: boolean) => void;
-  openLineLabel?: string;
-  initialScroll?: { top: number; left: number };
-  onScrollPosition: (position: { top: number; left: number }) => void;
-  initialLineSelection?: DiffLineSelection;
-  onLineSelection: (selection: DiffLineSelection) => void;
-}): ReactElement {
-  const { t } = useTranslation();
-  const scroll = useRef<HTMLDivElement>(null);
-  const pendingScroll = useRef(initialScroll);
-  const pendingFocus = useRef(initialComment ? undefined : initialLineSelection);
-
-  const comments = useDiffComments({
-    deviceId,
-    workspaceId,
-    repoPath,
-    source: target,
-    scroll,
-    initialComment,
-    onCommentChange,
-  });
-
-  const restoreScroll = useCallback((patch: string) => {
-    if (!scroll.current) {
-      return;
-    }
-
-    if (pendingScroll.current) {
-      scroll.current.scrollTop = pendingScroll.current.top;
-      scroll.current.scrollLeft = pendingScroll.current.left;
-    }
-
-    pendingScroll.current = undefined;
-    if (pendingFocus.current?.patch === patch) {
-      scroll.current.focus({ preventScroll: true });
-    }
-
-    pendingFocus.current = undefined;
-  }, []);
-
-  const [value, setValue] = useState<GitDiff>();
-  const [lineSelection, setLineSelection] = useState(initialLineSelection);
-  const selectedLine = lineSelection?.patch === value?.patch ? lineSelection?.line : undefined;
-
-  function chooseLine(line: number, focusContent?: boolean) {
-    if (!value) {
-      return;
-    }
-
-    const selection = { patch: value.patch, line };
-
-    setLineSelection(selection);
-    onLineSelection(selection);
-    onOpenLine?.(line, focusContent);
-  }
-
-  const { error, busy, handle } = useRepoRead(repoId, discovery, {
-    enabled: active,
-    dependencies: [deviceId, workspaceId, repoId, target],
-    resource,
-    read: async ({ signal, commit }) => {
-      try {
-        return await rpc(
-          deviceId,
-          "git.diff",
-          diffRequestParams({ workspaceId, repoId, target }),
-          signal,
-        );
-      } catch (error) {
-        if (comparisonUnavailable(error)) {
-          commit(() => setValue(undefined));
-        }
-
-        throw error;
-      }
-    },
-    receive: (result) => {
-      setValue((old) =>
-        old?.patch === result.patch &&
-        old.truncated === result.truncated &&
-        JSON.stringify(old.summary) === JSON.stringify(result.summary)
-          ? old
-          : result,
-      );
-    },
-  });
-
-  useLayoutEffect(() => {
-    onReader?.(handle);
-
-    return () => onReader?.(undefined);
-  }, [handle, onReader]);
-
-  useWorkspaceChanges({
-    deviceId,
-    workspaceId,
-    repoId,
-    path: target.side === "staged" ? undefined : target.path,
-    active: active && target.side !== "commit",
-    handle,
-  });
-
-  const unavailable = comparisonUnavailable(error);
-  const historyFeedback = target.side === "commit";
-
-  return (
-    <section
-      className="flex min-h-0 min-w-0 flex-1 flex-col"
-      aria-label={t(($) => $.git.diffRegion)}
-      aria-busy={busy}
-      onKeyDown={(event) => {
-        if (event.key !== "Escape") {
-          return;
-        }
-
-        comments.clearSelection({ returnFocus: true });
-      }}
-    >
-      {historyFeedback && !!error && !unavailable && (
-        <div
-          role="alert"
-          className="max-h-24 shrink-0 overflow-auto break-words border-b border-border px-4 py-2 text-xs text-destructive"
-        >
-          {value ? (
-            <>
-              {t(($) => $.git.staleDiff, { error: errorMessage(error, { diagnostic: false }) })}
-              <ErrorDetails error={error} />
-            </>
-          ) : (
-            <ErrorNotice error={error} />
-          )}
-        </div>
-      )}
-      <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
-        <div
-          ref={scroll}
-          tabIndex={-1}
-          className="scroll-area min-h-0 min-w-0 flex-1 overflow-auto"
-          onScroll={(event) => {
-            if (pendingScroll.current) {
-              return;
-            }
-
-            onScrollPosition({
-              top: event.currentTarget.scrollTop,
-              left: event.currentTarget.scrollLeft,
-            });
-          }}
-        >
-          {unavailable && (
-            <div className="space-y-3 p-4 text-sm text-muted-foreground">
-              <p role="status">{t(($) => $.git.changeUnavailable)}</p>
-              {target.side !== "commit" && (onOtherSide || onChanges) && (
-                <div className="flex flex-wrap gap-2">
-                  {onOtherSide && (
-                    <Button variant="outline" onClick={onOtherSide}>
-                      {t(($) =>
-                        target.side === "worktree"
-                          ? $.git.openStagedComparison
-                          : $.git.openWorktreeComparison,
-                      )}
-                    </Button>
-                  )}
-                  {onChanges && (
-                    <Button variant="outline" onClick={onChanges}>
-                      {t(($) => $.git.backToChanges)}
-                    </Button>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-          {!!error && !unavailable && !historyFeedback && (
-            <div role="alert" className="break-words p-4 text-sm text-destructive">
-              {value ? (
-                <>
-                  {t(($) => $.git.staleDiff, { error: errorMessage(error, { diagnostic: false }) })}
-                  <ErrorDetails error={error} />
-                </>
-              ) : (
-                <ErrorNotice error={error} />
-              )}
-            </div>
-          )}
-          {busy && !value && (
-            <p role="status" className="p-4 text-sm text-muted-foreground">
-              {t(($) => $.common.reading)}
-            </p>
-          )}
-          {value && (
-            <Patch
-              value={value}
-              viewType={viewType}
-              onOpenLine={onOpenLine ? chooseLine : undefined}
-              openLineLabel={openLineLabel}
-              selectedLine={selectedLine}
-              onReady={restoreScroll}
-              comments={comments}
-            />
-          )}
-          {!value && comments.widget?.content}
-        </div>
-        {comments.button}
-      </div>
-    </section>
-  );
+  onOpenLine: OpenLine;
+  openLineLabel: string;
+  comments: DiffCommentControls;
 }
 
 export function Patch({
@@ -334,20 +52,44 @@ export function Patch({
   viewType,
   onOpenLine,
   openLineLabel,
-  selectedLine,
-  onReady,
   comments,
-}: {
-  value: GitDiff;
-  viewType: ViewType;
-  onOpenLine?: (line: number, focusContent?: boolean) => void;
-  openLineLabel?: string;
-  selectedLine?: number;
-  onReady: (patch: string) => void;
-  comments: DiffCommentControls;
-}): ReactElement {
+}: PatchProps): ReactElement {
+  const handlers = useRef({ onOpenLine, comments });
+  const { selected, widget, button } = comments;
+
+  useLayoutEffect(() => {
+    handlers.current = { onOpenLine, comments };
+  });
+
+  // Refreshing the surrounding file list must not repaint every unchanged row.
+  return useMemo(
+    () => (
+      <PatchContents
+        value={value}
+        viewType={viewType}
+        openLineLabel={openLineLabel}
+        onOpenLine={(location) => handlers.current.onOpenLine(location)}
+        comments={{
+          selected,
+          widget,
+          button,
+          chooseLine: (line, options) => handlers.current.comments.chooseLine(line, options),
+          openComment: (line) => handlers.current.comments.openComment(line),
+        }}
+      />
+    ),
+    [value, viewType, openLineLabel, selected, widget, button],
+  );
+}
+
+function PatchContents({
+  value,
+  viewType,
+  onOpenLine,
+  openLineLabel,
+  comments,
+}: PatchProps): ReactElement {
   const { t } = useTranslation();
-  const statusLabel = useGitStatusLabel();
 
   const parsed = useMemo(() => {
     if (value.truncated) {
@@ -396,15 +138,17 @@ export function Patch({
     )
   >();
 
-  const matching = inline?.files === files ? inline : undefined;
-  const needsInline = files?.some((file) => file.hunks.length);
+  const [aligned, setAligned] = useState<typeof inline>();
+  const editing = !!comments.widget;
 
-  // Inline alignment changes row heights, so restore saved scroll after that layout settles.
   useLayoutEffect(() => {
-    if (!needsInline || matching) {
-      onReady(value.patch);
+    // Realigning split rows remounts an editor that is already receiving keystrokes.
+    if (!editing) {
+      setAligned(inline);
     }
-  }, [needsInline, matching, onReady, value.patch]);
+  }, [editing, inline]);
+
+  const matching = aligned?.files === files ? aligned : undefined;
 
   useEffect(() => {
     if (!files?.some((file) => file.hunks.length)) {
@@ -482,45 +226,20 @@ export function Patch({
     }
   }
 
-  useLayoutEffect((): void => {
-    if (comments.selected && !selectedBlock) {
-      comments.updateAnchor(undefined);
-    }
-  });
-
   const widgetExists = mappedFiles?.some(({ rows }) =>
     findDiffCommentRow(rows, comments.widget?.line),
   );
 
   return (
     <>
-      {!parsed.reason && needsInline && (
-        <p className="hidden border-b border-border px-3 py-1 text-xs text-muted-foreground desk:block">
-          {t(($) => $.git.commentKeyboardHelp)}
+      {summary.binary && (
+        <p className="px-4 py-2 text-xs text-muted-foreground">
+          {t(($) => $.git.binaryNamed, { path: summary.path })}
         </p>
       )}
-      {(summary.status ||
-        summary.oldPath ||
-        summary.binary ||
-        summary.oldMode !== summary.newMode) && (
-        <div className="space-y-1 border-b border-border px-4 py-2 text-xs text-muted-foreground">
-          {summary.oldPath && (
-            <p className="break-all">
-              {summary.oldPath} → {summary.path}
-            </p>
-          )}
-          <p>
-            {statusLabel(summary.status)}
-            {summary.binary ? ` · ${t(($) => $.git.binaryNamed, { path: summary.path })}` : ""}
-            {summary.oldMode !== summary.newMode
-              ? ` · ${t(($) => $.git.fileMode)}: ${summary.oldMode ?? t(($) => $.git.none)} → ${summary.newMode ?? t(($) => $.git.none)}`
-              : ""}
-          </p>
-        </div>
-      )}
-      {needsInline && !matching && (
-        <p role="status" className="px-4 py-2 text-xs text-muted-foreground">
-          {t(($) => $.git.inlineComputing)}
+      {summary.oldMode && summary.newMode && summary.oldMode !== summary.newMode && (
+        <p className="px-4 py-2 text-xs text-muted-foreground">
+          {t(($) => $.git.fileMode)} {summary.oldMode} → {summary.newMode}
         </p>
       )}
       {matching && !matching.result && (
@@ -542,13 +261,9 @@ export function Patch({
             key={index}
             file={file}
             viewType={viewType}
-            patch={value.patch}
             inline={matching?.result?.[index]}
-            onOpenLine={
-              summary.newMode === "100644" || summary.newMode === "100755" ? onOpenLine : undefined
-            }
+            onOpenLine={onOpenLine}
             openLineLabel={openLineLabel}
-            selectedLine={selectedLine}
             comments={comments}
             commentRows={rows}
             selectedCommentRow={file === selectedBlock?.file ? selectedBlock.row : undefined}
@@ -564,11 +279,9 @@ export function Patch({
 function DiffBlock({
   file,
   viewType,
-  patch,
   inline,
   onOpenLine,
   openLineLabel,
-  selectedLine,
   comments,
   referencePaths,
   commentRows,
@@ -576,11 +289,9 @@ function DiffBlock({
 }: {
   file: FileData;
   viewType: ViewType;
-  patch: string;
   inline?: InlineHunk[];
-  onOpenLine?: (line: number, focusContent?: boolean) => void;
+  onOpenLine?: OpenLine;
   openLineLabel?: string;
-  selectedLine?: number;
   comments: DiffCommentControls;
   referencePaths: Pick<FileData, "oldPath" | "newPath">;
   commentRows: DiffCommentRow[];
@@ -596,11 +307,7 @@ function DiffBlock({
 
   const selectedCommentChange = selectedCommentRow?.line.change;
 
-  useLayoutEffect((): void => {
-    if (selectedCommentRow) {
-      comments.updateAnchor(diffCommentCell(block.current, selectedCommentRow));
-    }
-  });
+  const canHover = useCanHover();
 
   const widget = comments.widget;
   const widgetChange = findDiffCommentRow(commentRows, widget?.line)?.line.change;
@@ -670,18 +377,6 @@ function DiffBlock({
 
   const gutterWidth = `${String(largestLineNumber).length + 4}ch`;
 
-  const selectedChange =
-    selectedLine === undefined
-      ? undefined
-      : commentRows
-          .map((row) => row.line.change)
-          .find(
-            (change) =>
-              change.type !== "delete" &&
-              (change.type === "normal" ? change.newLineNumber : change.lineNumber) ===
-                selectedLine,
-          );
-
   const displayPath: string =
     file.type === "delete" ? referencePaths.oldPath : referencePaths.newPath;
 
@@ -692,7 +387,7 @@ function DiffBlock({
       tabIndex={0}
       aria-label={`${t(($) => $.git.diffRegion)}: ${displayPath}`}
       style={{ "--kiteline-diff-gutter-width": gutterWidth } as CSSProperties}
-      className="outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring max-desk:[&_.diff-gutter]:relative"
+      className="outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&_.diff-gutter]:relative"
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget) {
           return;
@@ -728,9 +423,9 @@ function DiffBlock({
 
         element.scrollIntoView({ block: "nearest", inline: "nearest" });
         if (event.key === "Enter") {
-          comments.openComment(row.line, element);
+          comments.openComment(row.line);
         } else {
-          comments.chooseLine(row.line, element);
+          comments.chooseLine(row.line);
         }
       }}
     >
@@ -740,17 +435,13 @@ function DiffBlock({
         </div>
       )}
       <Diff
-        // Replacing the token subtree avoids React's quadratic sibling insertion on long lines.
-        key={`${oldSupport || newSupport ? patch : "plain"}:${!!inline}`}
         viewType={viewType}
         optimizeSelection
         diffType={file.type}
         hunks={file.hunks}
         tokens={tokens}
         className="kiteline-diff"
-        selectedChanges={[selectedChange, selectedCommentChange]
-          .filter((change) => change !== undefined)
-          .map(getChangeKey)}
+        selectedChanges={selectedCommentChange ? [getChangeKey(selectedCommentChange)] : []}
         widgets={
           widgetChange && widget ? { [getChangeKey(widgetChange)]: widget.content } : undefined
         }
@@ -800,11 +491,9 @@ function DiffBlock({
               return;
             }
 
-            comments.chooseLine(
-              diffCommentLine(referencePaths, change, side ?? "new"),
-              event.currentTarget,
-              { toggle: true },
-            );
+            comments.chooseLine(diffCommentLine(referencePaths, change, side ?? "new"), {
+              toggle: true,
+            });
           },
         }}
         renderGutter={({ change, side, renderDefault }) => {
@@ -826,23 +515,36 @@ function DiffBlock({
             </span>
           );
 
-          if (side !== "new" || change.type === "delete" || !onOpenLine) {
+          const commentSide = viewType === "split" ? selectedCommentRow?.line.side : "old";
+
+          if (selectedCommentChange === change && comments.button && commentSide === side) {
+            return (
+              <>
+                {content}
+                {comments.button}
+              </>
+            );
+          }
+
+          if (!canHover || !onOpenLine || !lineNumber) {
             return content;
           }
 
-          const line = change.type === "normal" ? change.newLineNumber : change.lineNumber;
+          const line = Number(lineNumber);
 
-          const label = openLineLabel
-            ? `${t(($) => $.git.worktreeLine, { line })}: ${openLineLabel}`
-            : t(($) => $.git.openWorktreeLine, { line });
+          if (!Number.isSafeInteger(line) || line <= 0) {
+            return content;
+          }
+
+          const label = openLineLabel ?? t(($) => $.git.openWorktreeLine, { line });
 
           return (
             <button
               type="button"
               aria-label={label}
               title={label}
-              className="w-full cursor-pointer text-primary underline decoration-dotted underline-offset-2 hover:bg-primary-soft focus-visible:outline-2 focus-visible:outline-primary max-desk:absolute max-desk:inset-0 max-desk:flex max-desk:h-full max-desk:items-start max-desk:justify-end max-desk:pr-[1ch]"
-              onClick={() => onOpenLine(line)}
+              className="w-full cursor-pointer hover:bg-primary-soft hover:text-primary focus-visible:outline-2 focus-visible:outline-primary"
+              onClick={() => onOpenLine({ line, side })}
               onKeyDown={(event) => {
                 if (
                   event.key !== "Enter" ||
@@ -855,7 +557,7 @@ function DiffBlock({
                 }
 
                 event.preventDefault();
-                onOpenLine(line, true);
+                onOpenLine({ line, side, focusContent: true });
               }}
             >
               {content}
@@ -906,7 +608,7 @@ function DiffBlock({
   );
 }
 
-const diffRenderLines = 2000;
+export const diffRenderLines = 2000;
 const diffRawBytes = 32 * 1024;
 const diffTapMovementLimit = 8;
 const diffTapDurationLimit = 500;

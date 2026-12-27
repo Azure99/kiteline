@@ -5,12 +5,13 @@ import { tmpdir } from "node:os";
 import {
   AppError,
   type GitComparison,
-  type GitComparisonFile,
+  type GitDiffFile,
   type GitDiff,
+  type GitDiffSource,
   type Repo,
 } from "@kiteline/shared/protocol";
-import { compare, compareDiff } from "../src/git/compare.js";
-import { workingDiff } from "../src/git/diff.js";
+import { compare } from "../src/git/compare.js";
+import { readDiff, readDiffFiles } from "../src/git/diff.js";
 import { Repositories } from "../src/git/repos.js";
 import { agentLimits } from "../src/limits.js";
 import { MetadataStore } from "../src/metadata.js";
@@ -87,9 +88,15 @@ async function createBareRemoteAndFetch({
   await cli("fetch", remoteName);
 }
 
-function nameStatusRecords(files: GitComparisonFile[]): string {
+function fromMergeBase(comparison: GitComparison): GitDiffSource {
+  assert(comparison.mergeBaseOid);
+
+  return { side: "compare", baseOid: comparison.mergeBaseOid, tipOid: comparison.tipOid };
+}
+
+function nameStatusRecords(files: GitDiffFile[]): string {
   return files
-    .map((file: GitComparisonFile): string => {
+    .map((file: GitDiffFile): string => {
       if (file.oldPath !== undefined) {
         return `${file.status}\0${file.oldPath}\0${file.path}\0`;
       }
@@ -127,47 +134,66 @@ test("comparison matches merge-base Git output across committed, staged, working
   await writeFile(join(root, "unstaged.txt"), "working output\n");
   await writeFile(join(root, "untracked.txt"), "new output\n");
 
-  const result = await compare({ repo, offset: 0, signal: signal() });
+  const result = await compare({ repo, signal: signal() });
 
   expect(result).toMatchObject({
     defaultBaseRef: "refs/heads/main",
     baseRef: "refs/heads/main",
+    headOid: (await cli("rev-parse", "HEAD")).stdout.trim(),
     mergeBaseOid,
   });
 
-  expect(result.bases).toEqual([{ ref: "refs/heads/main", name: "main" }]);
+  expect(result.bases).toEqual([
+    { ref: "refs/heads/feature", name: "feature" },
+    { ref: "refs/heads/main", name: "main" },
+  ]);
+
+  const source: GitDiffSource = fromMergeBase(result);
+  const { files } = await readDiffFiles(repo, source, { offset: 0 }, signal());
   const tracked = (await cli("diff", "--name-status", "-M", "-z", mergeBaseOid)).stdout;
   const untracked = (await cli("ls-files", "--others", "--exclude-standard", "-z")).stdout;
 
-  expect(nameStatusRecords(result.files.filter((file) => file.status !== "?"))).toBe(
+  expect(nameStatusRecords(files.filter((file) => file.status !== "?"))).toBe(
     tracked.replace(/(^|\0)R\d+(?=\0)/g, "$1R"),
   );
 
   expect(
-    result.files
+    files
       .filter((file) => file.status === "?")
       .map((file) => file.path + "\0")
       .join(""),
   ).toBe(untracked);
 
-  expect(result.files).not.toContainEqual(expect.objectContaining({ path: "main-only.txt" }));
+  expect(files).not.toContainEqual(expect.objectContaining({ path: "main-only.txt" }));
   for (const expected of [
-    { path: "committed.txt", patchText: "+committed output" },
-    { path: "staged.txt", patchText: "+staged output" },
-    { path: "unstaged.txt", patchText: "+working output" },
-    { path: "gone.txt", patchText: "-gone.txt original" },
+    { path: "committed.txt", status: "M", patchText: "+committed output" },
+    { path: "staged.txt", status: "M", patchText: "+staged output" },
+    { path: "unstaged.txt", status: "M", patchText: "+working output" },
+    { path: "gone.txt", status: "D", patchText: "-gone.txt original" },
   ]) {
-    const diff = await compareDiff(repo, "refs/heads/main", expected.path, signal());
+    const diff = await readDiff(
+      repo,
+      source,
+      { path: expected.path, status: expected.status },
+      signal(),
+    );
 
     expect(diff.patch).toContain(expected.patchText);
   }
 
-  expect((await workingDiff(repo, "untracked.txt", "worktree", signal())).patch).toContain(
-    "+new output",
-  );
+  expect(
+    (await readDiff(repo, source, { path: "untracked.txt", status: "?" }, signal())).patch,
+  ).toContain("+new output");
 
   expect(
-    (await compareDiff(repo, "refs/heads/main", "renamed 中文.txt", signal())).summary,
+    (
+      await readDiff(
+        repo,
+        source,
+        { path: "renamed 中文.txt", oldPath: "old name.txt", status: "R" },
+        signal(),
+      )
+    ).summary,
   ).toMatchObject({ path: "renamed 中文.txt", oldPath: "old name.txt", status: "R" });
 });
 
@@ -193,62 +219,46 @@ test("default comparison base prefers origin, other remote HEADs, remote main/ma
 
   await cli("branch", "master");
 
-  expect((await compare({ repo, offset: 0, signal: signal() })).baseRef).toBe(
-    "refs/remotes/origin/trunk",
-  );
+  expect((await compare({ repo, signal: signal() })).baseRef).toBe("refs/remotes/origin/trunk");
 
   await cli("symbolic-ref", "--delete", "refs/remotes/origin/HEAD");
 
-  expect((await compare({ repo, offset: 0, signal: signal() })).baseRef).toBe(
-    "refs/remotes/origin/main",
-  );
+  expect((await compare({ repo, signal: signal() })).baseRef).toBe("refs/remotes/origin/main");
 
   await cli("update-ref", "-d", "refs/remotes/origin/main");
 
-  expect((await compare({ repo, offset: 0, signal: signal() })).baseRef).toBe(
-    "refs/remotes/origin/master",
-  );
+  expect((await compare({ repo, signal: signal() })).baseRef).toBe("refs/remotes/origin/master");
 
   await cli("update-ref", "-d", "refs/remotes/origin/master");
 
-  expect((await compare({ repo, offset: 0, signal: signal() })).baseRef).toBe(
-    "refs/remotes/fork/trunk",
-  );
+  expect((await compare({ repo, signal: signal() })).baseRef).toBe("refs/remotes/fork/trunk");
 
   await cli("symbolic-ref", "--delete", "refs/remotes/fork/HEAD");
 
-  expect((await compare({ repo, offset: 0, signal: signal() })).baseRef).toBe(
-    "refs/remotes/z-upstream/trunk",
-  );
+  expect((await compare({ repo, signal: signal() })).baseRef).toBe("refs/remotes/z-upstream/trunk");
 
   await cli("symbolic-ref", "--delete", "refs/remotes/z-upstream/HEAD");
 
-  expect((await compare({ repo, offset: 0, signal: signal() })).baseRef).toBe(
-    "refs/remotes/fork/main",
-  );
+  expect((await compare({ repo, signal: signal() })).baseRef).toBe("refs/remotes/fork/main");
 
   await cli("update-ref", "-d", "refs/remotes/fork/main");
 
-  expect((await compare({ repo, offset: 0, signal: signal() })).baseRef).toBe(
-    "refs/remotes/z-upstream/main",
-  );
+  expect((await compare({ repo, signal: signal() })).baseRef).toBe("refs/remotes/z-upstream/main");
 
   await cli("update-ref", "-d", "refs/remotes/z-upstream/main");
 
-  expect((await compare({ repo, offset: 0, signal: signal() })).baseRef).toBe(
-    "refs/remotes/fork/master",
-  );
+  expect((await compare({ repo, signal: signal() })).baseRef).toBe("refs/remotes/fork/master");
 
   await cli("update-ref", "-d", "refs/remotes/fork/master");
 
-  expect((await compare({ repo, offset: 0, signal: signal() })).baseRef).toBe(
+  expect((await compare({ repo, signal: signal() })).baseRef).toBe(
     "refs/remotes/z-upstream/master",
   );
 
   await cli("update-ref", "-d", "refs/remotes/z-upstream/master");
-  expect((await compare({ repo, offset: 0, signal: signal() })).baseRef).toBe("refs/heads/main");
+  expect((await compare({ repo, signal: signal() })).baseRef).toBe("refs/heads/main");
   await cli("branch", "-d", "main");
-  expect((await compare({ repo, offset: 0, signal: signal() })).baseRef).toBe("refs/heads/master");
+  expect((await compare({ repo, signal: signal() })).baseRef).toBe("refs/heads/master");
 }, 15_000);
 
 test("a remote topic/main branch remains selectable without becoming the default", async (): Promise<void> => {
@@ -263,12 +273,13 @@ test("a remote topic/main branch remains selectable without becoming the default
     remoteBranches: ["topic/main"],
   });
 
-  const comparison = await compare({ repo, offset: 0, signal: signal() });
+  const comparison = await compare({ repo, signal: signal() });
 
   expect(comparison.baseRef).toBeUndefined();
   expect(comparison.defaultBaseRef).toBeUndefined();
 
   expect(comparison.bases).toEqual([
+    { ref: "refs/heads/main", name: "main" },
     { ref: "refs/remotes/origin/topic/main", name: "origin/topic/main" },
   ]);
 
@@ -276,8 +287,7 @@ test("a remote topic/main branch remains selectable without becoming the default
     (
       await compare({
         repo,
-        offset: 0,
-        baseRef: "refs/remotes/origin/topic/main",
+        base: { ref: "refs/remotes/origin/topic/main" },
         signal: signal(),
       })
     ).baseRef,
@@ -300,13 +310,13 @@ test("default remote names retain their priority across path prefixes and Unicod
 
   for (const remote of priority) {
     const ref: string = `refs/remotes/${remote}/main`;
-    const result: GitComparison = await compare({ repo, offset: 0, signal: signal() });
+    const result: GitComparison = await compare({ repo, signal: signal() });
 
     expect(result.defaultBaseRef).toBe(ref);
     await cli("update-ref", "-d", ref);
   }
 
-  expect((await compare({ repo, offset: 0, signal: signal() })).defaultBaseRef).toBeUndefined();
+  expect((await compare({ repo, signal: signal() })).defaultBaseRef).toBeUndefined();
 });
 
 test("a configured remote still matches when other remote names extend into /master", async (): Promise<void> => {
@@ -320,14 +330,14 @@ test("a configured remote still matches when other remote names extend into /mas
   await cli("update-ref", "refs/remotes/fork/master", "HEAD");
   // "team" has the same length as "fork". Its main would outrank master if it were configured.
   await cli("update-ref", "refs/remotes/team/main", "HEAD");
-  const result: GitComparison = await compare({ repo, offset: 0, signal: signal() });
+  const result: GitComparison = await compare({ repo, signal: signal() });
 
   expect(result.defaultBaseRef).toBe("refs/remotes/fork/master");
 });
 
 // A long clone origin can make every tracking ref too long to pass back to the RPC.
 test.skipIf(process.platform !== "linux")(
-  "a menu with only oversized branches stays truncated and a valid default still wins",
+  "a menu with oversized tracking branches stays truncated and a valid default still wins",
   async (): Promise<void> => {
     const { cli, root }: ComparisonFixture = await setup();
     const home: string = await mkdtemp(join(tmpdir(), "kiteline-git-oversized-"));
@@ -350,17 +360,20 @@ test.skipIf(process.platform !== "linux")(
 
     repositories.push(repos);
 
-    expect(await compare({ repo, offset: 0, signal: signal() })).toEqual({
-      bases: [],
+    expect(await compare({ repo, signal: signal() })).toEqual({
+      headOid: original,
+      bases: [{ ref: "refs/heads/working", name: "working" }],
       basesTruncated: true,
-      files: [],
     });
 
     await cli("-C", clone, "branch", "master");
-    const fallback: GitComparison = await compare({ repo, offset: 0, signal: signal() });
+    const fallback: GitComparison = await compare({ repo, signal: signal() });
 
     expect(fallback).toMatchObject({
-      bases: [{ ref: "refs/heads/master", name: "master" }],
+      bases: [
+        { ref: "refs/heads/master", name: "master" },
+        { ref: "refs/heads/working", name: "working" },
+      ],
       basesTruncated: true,
       defaultBaseRef: "refs/heads/master",
       baseRef: "refs/heads/master",
@@ -382,7 +395,7 @@ test.each(["team/upstream", "origin/topic"])(
       remoteBranches: ["main", "topic/main"],
     });
 
-    expect((await compare({ repo, offset: 0, signal: signal() })).baseRef).toBe(
+    expect((await compare({ repo, signal: signal() })).baseRef).toBe(
       `refs/remotes/${remoteName}/main`,
     );
   },
@@ -426,7 +439,7 @@ test.each([
       fetchRefspec: fetch,
     });
 
-    const comparison = await compare({ repo, offset: 0, signal: signal() });
+    const comparison = await compare({ repo, signal: signal() });
 
     expect(comparison.baseRef).toBe(expectedBaseRef);
 
@@ -435,7 +448,7 @@ test.each([
       name: ref.slice("refs/remotes/".length),
     });
 
-    expect((await compare({ repo, offset: 0, baseRef: ref, signal: signal() })).baseRef).toBe(ref);
+    expect((await compare({ repo, base: { ref }, signal: signal() })).baseRef).toBe(ref);
   },
 );
 
@@ -444,11 +457,12 @@ test("unconfigured remote refs stay selectable without creating an automatic def
 
   await cli("commit", "--allow-empty", "-m", "base");
   await cli("update-ref", "refs/remotes/unconfigured/main", "HEAD");
-  const comparison = await compare({ repo, offset: 0, signal: signal() });
+  const comparison = await compare({ repo, signal: signal() });
 
   expect(comparison.defaultBaseRef).toBeUndefined();
 
   expect(comparison.bases).toEqual([
+    { ref: "refs/heads/main", name: "main" },
     { ref: "refs/remotes/unconfigured/main", name: "unconfigured/main" },
   ]);
 
@@ -456,28 +470,30 @@ test("unconfigured remote refs stay selectable without creating an automatic def
     (
       await compare({
         repo,
-        offset: 0,
-        baseRef: "refs/remotes/unconfigured/main",
+        base: { ref: "refs/remotes/unconfigured/main" },
         signal: signal(),
       })
     ).baseRef,
   ).toBe("refs/remotes/unconfigured/main");
 });
 
-test("current main is omitted, remote HEAD aliases are omitted, and no default remains explicit", async (): Promise<void> => {
+test("current main is selectable but not a default, remote HEAD aliases are omitted", async (): Promise<void> => {
   const { cli, repo } = await setup();
 
   await cli("commit", "--allow-empty", "-m", "base");
   await cli("branch", "topic");
 
-  expect(await compare({ repo, offset: 0, signal: signal() })).toEqual({
-    bases: [{ ref: "refs/heads/topic", name: "topic" }],
+  expect(await compare({ repo, signal: signal() })).toEqual({
+    headOid: (await cli("rev-parse", "HEAD")).stdout.trim(),
+    bases: [
+      { ref: "refs/heads/main", name: "main" },
+      { ref: "refs/heads/topic", name: "topic" },
+    ],
     basesTruncated: false,
-    files: [],
   });
 
   await cli("switch", "--detach");
-  const detached = await compare({ repo, offset: 0, signal: signal() });
+  const detached = await compare({ repo, signal: signal() });
 
   expect(detached.baseRef).toBe("refs/heads/main");
 
@@ -489,9 +505,10 @@ test("current main is omitted, remote HEAD aliases are omitted, and no default r
   await cli("switch", "main");
   await cli("update-ref", "refs/remotes/origin/trunk", "HEAD");
   await cli("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk");
-  const result = await compare({ repo, offset: 0, signal: signal() });
+  const result = await compare({ repo, signal: signal() });
 
   expect(result.bases.map((base) => base.ref)).toEqual([
+    "refs/heads/main",
     "refs/heads/topic",
     "refs/remotes/origin/trunk",
   ]);
@@ -505,21 +522,18 @@ test("unrelated histories and unborn HEAD return no merge base without a fabrica
   await cli("commit", "--allow-empty", "-m", "main");
   await cli("switch", "--orphan", "independent");
 
-  expect(
-    await compare({ repo, offset: 0, signal: signal(), baseRef: "refs/heads/main" }),
-  ).toMatchObject({
-    baseRef: "refs/heads/main",
-    files: [],
-  });
+  expect(await compare({ repo, signal: signal(), base: { ref: "refs/heads/main" } })).toMatchObject(
+    {
+      baseRef: "refs/heads/main",
+    },
+  );
 
   await cli("commit", "--allow-empty", "-m", "independent");
-  const result = await compare({ repo, offset: 0, signal: signal(), baseRef: "refs/heads/main" });
+  const result = await compare({ repo, signal: signal(), base: { ref: "refs/heads/main" } });
 
   expect(result.mergeBaseOid).toBeUndefined();
 
-  await expect(compareDiff(repo, "refs/heads/main", "file.txt", signal())).rejects.toMatchObject({
-    code: "conflict",
-  });
+  expect(result.baseOid).toBe((await cli("rev-parse", "main")).stdout.trim());
 });
 
 test("comparison preserves a regular file changed into a symbolic link", async (): Promise<void> => {
@@ -533,10 +547,13 @@ test("comparison preserves a regular file changed into a symbolic link", async (
   await rm(join(root, "type.txt"));
   await symlink("target.txt", join(root, "type.txt"), "file");
 
-  const comparison = await compare({ repo, offset: 0, signal: signal() });
+  const comparison = await compare({ repo, signal: signal() });
 
-  expect(comparison.files).toEqual([{ path: "type.txt", status: "T" }]);
-  const diff = await compareDiff(repo, "refs/heads/main", "type.txt", signal());
+  const source = fromMergeBase(comparison);
+  const { files } = await readDiffFiles(repo, source, { offset: 0 }, signal());
+
+  expect(files).toMatchObject([{ path: "type.txt", status: "T" }]);
+  const diff = await readDiff(repo, source, { path: "type.txt", status: "T" }, signal());
 
   expect(diff.summary).toMatchObject({
     path: "type.txt",
@@ -545,7 +562,10 @@ test("comparison preserves a regular file changed into a symbolic link", async (
     newMode: "120000",
   });
 
-  expect(diff.patch).toBe((await cli("diff", "--find-renames", "main", "--", "type.txt")).stdout);
+  expect(diff.patch).toBe(
+    (await cli("diff", "--full-index", "--find-renames", "main", "--", "type.txt")).stdout,
+  );
+
   expect(diff.patch).toContain("-original file");
   expect(diff.patch).toContain("+target.txt");
 });
@@ -597,19 +617,20 @@ test("comparison keeps the default and selected bases beyond a full menu", async
     branchCount: agentLimits.listPageEntries,
   });
 
-  const automatic: GitComparison = await compare({ repo, offset: 0, signal: signal() });
+  const automatic: GitComparison = await compare({ repo, signal: signal() });
 
   expect(automatic.bases.length).toBe(agentLimits.listPageEntries);
   expect(automatic.basesTruncated).toBe(true);
   expect(automatic.bases).toContainEqual({ ref: defaultRemoteRef, name: "origin/trunk" });
   expect(automatic.bases).not.toContainEqual({ ref: selectedRemoteRef, name: "origin/selected" });
   expect(automatic.baseRef).toBe(defaultRemoteRef);
-  expect(automatic.files).toEqual([{ path: "file.txt", status: "M" }]);
+  const { files } = await readDiffFiles(repo, fromMergeBase(automatic), { offset: 0 }, signal());
+
+  expect(files).toMatchObject([{ path: "file.txt", status: "M" }]);
 
   const selected: GitComparison = await compare({
     repo,
-    offset: 0,
-    baseRef: selectedRemoteRef,
+    base: { ref: selectedRemoteRef },
     signal: signal(),
   });
 
@@ -619,7 +640,10 @@ test("comparison keeps the default and selected bases beyond a full menu", async
   expect(selected.bases).toContainEqual({ ref: selectedRemoteRef, name: "origin/selected" });
   expect(selected.baseRef).toBe(selectedRemoteRef);
   expect(selected.defaultBaseRef).toBe(defaultRemoteRef);
-  expect(selected.files).toEqual(automatic.files);
+
+  expect(
+    (await readDiffFiles(repo, fromMergeBase(selected), { offset: 0 }, signal())).files,
+  ).toEqual(files);
 });
 
 // Each JSON entry contains the branch name twice. Keep the individual paths short enough for macOS.
@@ -653,7 +677,7 @@ test("the last configured remote can supply a default beyond the result limit", 
   await writeFile(config, archived.join(""));
   await cli("config", "include.path", config);
 
-  const result: GitComparison = await compare({ repo, offset: 0, signal: signal() });
+  const result: GitComparison = await compare({ repo, signal: signal() });
 
   expect(result.defaultBaseRef).toBe(upstream);
   expect(result.basesTruncated).toBe(false);
@@ -669,8 +693,7 @@ test.each([
 
     const result: GitComparison = await compare({
       repo,
-      baseRef: selectedRemoteRef,
-      offset: 0,
+      base: { ref: selectedRemoteRef },
       signal: signal(),
     });
 
@@ -683,7 +706,9 @@ test.each([
     );
 
     expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(agentLimits.resultBytes);
-    expect(result.files).toEqual([{ path: "file.txt", status: "M" }]);
+    const { files } = await readDiffFiles(repo, fromMergeBase(result), { offset: 0 }, signal());
+
+    expect(files).toMatchObject([{ path: "file.txt", status: "M" }]);
   },
 );
 
@@ -693,9 +718,18 @@ test("tracked comparison diff works when Git reference output exceeds the result
   await cli("commit", "-am", "advance the selected branch");
   await cli("update-ref", selectedRemoteRef, "HEAD");
   await writeFile(join(root, "file.txt"), "latest\n");
-  const diff: GitDiff = await compareDiff(repo, selectedRemoteRef, "file.txt", signal());
+  const selection = await compare({ repo, base: { ref: selectedRemoteRef }, signal: signal() });
 
-  expect(diff.patch).toBe((await cli("diff", selectedRemoteRef, "--", "file.txt")).stdout);
+  const diff: GitDiff = await readDiff(
+    repo,
+    fromMergeBase(selection),
+    { path: "file.txt", status: "M" },
+    signal(),
+  );
+
+  expect(diff.patch).toBe(
+    (await cli("diff", "--full-index", selectedRemoteRef, "--", "file.txt")).stdout,
+  );
 });
 
 test("comparison pages reject changed lists and a new first page contains only the new observation", async (): Promise<void> => {
@@ -715,32 +749,33 @@ test("comparison pages reject changed lists and a new first page contains only t
     await writeFile(join(root, name), "new\n");
   }
 
-  const first = await compare({ repo, offset: 0, signal: signal() });
+  const source = fromMergeBase(await compare({ repo, signal: signal() }));
+  const first = await readDiffFiles(repo, source, { offset: 0 }, signal());
 
   expect(first.files.map((file) => file.path)).toEqual(firstPageNames);
   expect(first.nextOffset).toBe(firstPageNames.length);
 
-  const second = await compare({
+  const second = await readDiffFiles(
     repo,
-    offset: first.nextOffset!,
-    signal: signal(),
-    expectedListToken: first.listToken,
-  });
+    source,
+    { offset: first.nextOffset!, expectedListToken: first.listToken },
+    signal(),
+  );
 
   expect(second.files.map((file) => file.path)).toEqual([finalFileName]);
   expect(second.nextOffset).toBeUndefined();
   await rm(join(root, firstPageNames[0]!));
 
   await expect(
-    compare({
+    readDiffFiles(
       repo,
-      offset: first.nextOffset!,
-      signal: signal(),
-      expectedListToken: first.listToken,
-    }),
+      source,
+      { offset: first.nextOffset!, expectedListToken: first.listToken },
+      signal(),
+    ),
   ).rejects.toMatchObject({ code: "conflict" });
 
-  const refreshed = await compare({ repo, offset: 0, signal: signal() });
+  const refreshed = await readDiffFiles(repo, source, { offset: 0 }, signal());
 
   expect(refreshed.files.map((file) => file.path)).toEqual([
     ...firstPageNames.slice(1),
@@ -760,19 +795,28 @@ test("selecting another base recomputes the merge base and excludes changes alre
   await cli("commit", "-m", "output");
   await cli("branch", "reviewed");
 
-  expect(
-    (await compare({ repo, offset: 0, signal: signal(), baseRef: "refs/heads/main" })).files,
-  ).toEqual([{ path: "output.txt", status: "A" }]);
+  const main: GitComparison = await compare({
+    repo,
+    signal: signal(),
+    base: { ref: "refs/heads/main" },
+  });
 
-  expect(
-    (await compare({ repo, offset: 0, signal: signal(), baseRef: "refs/heads/reviewed" })).files,
-  ).toEqual([]);
+  const reviewed: GitComparison = await compare({
+    repo,
+    signal: signal(),
+    base: { ref: "refs/heads/reviewed" },
+  });
+
+  const initial = await readDiffFiles(repo, fromMergeBase(main), { offset: 0 }, signal());
+  const current = await readDiffFiles(repo, fromMergeBase(reviewed), { offset: 0 }, signal());
+
+  expect(initial.files).toMatchObject([{ path: "output.txt", status: "A" }]);
+  expect(current.files).toEqual([]);
 
   await writeFile(join(root, "output.txt"), "new working text\n");
+  const changed = await readDiffFiles(repo, fromMergeBase(reviewed), { offset: 0 }, signal());
 
-  expect(
-    (await compare({ repo, offset: 0, signal: signal(), baseRef: "refs/heads/reviewed" })).files,
-  ).toEqual([{ path: "output.txt", status: "M" }]);
+  expect(changed.files).toMatchObject([{ path: "output.txt", status: "M" }]);
 });
 
 test("untracked binary files and oversized text reuse normal diff metadata and limits", async (): Promise<void> => {
@@ -781,11 +825,23 @@ test("untracked binary files and oversized text reuse normal diff metadata and l
   await cli("commit", "--allow-empty", "-m", "base");
   await cli("switch", "-c", "feature");
   await writeFile(join(root, "binary.bin"), Buffer.from([0, 1, 2]));
-  const binary = await workingDiff(repo, "binary.bin", "worktree", signal());
+
+  const binary = await readDiff(
+    repo,
+    { side: "worktree" },
+    { path: "binary.bin", status: "?" },
+    signal(),
+  );
 
   expect(binary.summary).toMatchObject({ status: "?", binary: true });
   await writeFile(join(root, "large.txt"), "large text\n".repeat(agentLimits.resultBytes));
-  const large = await workingDiff(repo, "large.txt", "worktree", signal());
+
+  const large = await readDiff(
+    repo,
+    { side: "worktree" },
+    { path: "large.txt", status: "?" },
+    signal(),
+  );
 
   expect(large.truncated).toBe(true);
   expect(Buffer.byteLength(JSON.stringify(large))).toBeLessThanOrEqual(agentLimits.resultBytes);
@@ -795,7 +851,6 @@ test.each([
   "--output=outside",
   "HEAD",
   "refs/heads/main~1",
-  "refs/heads/feature",
   "refs/heads/m*",
   "refs/remotes/origin",
   "refs/remotes/origin/HEAD",
@@ -812,13 +867,13 @@ test.each([
     await cli("update-ref", "refs/remotes/origin/main", "HEAD");
     await cli("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
 
-    await expect(
-      compare({ repo, offset: 0, signal: signal(), baseRef: baseRef }),
-    ).rejects.toMatchObject({
-      code: "invalid_argument",
-    });
+    await expect(compare({ repo, signal: signal(), base: { ref: baseRef } })).rejects.toMatchObject(
+      {
+        code: "invalid_argument",
+      },
+    );
 
-    await expect(compareDiff(repo, baseRef, "file.txt", signal())).rejects.toMatchObject({
+    await expect(compare({ repo, tip: { ref: baseRef }, signal: signal() })).rejects.toMatchObject({
       code: "invalid_argument",
     });
   },
@@ -838,11 +893,13 @@ test.skipIf(process.platform !== "linux")(
     update.child.stdin.end(Buffer.from("create refs/tags/café HEAD\n", "latin1"));
     await update;
 
-    await expect(compare({ repo, offset: 0, signal: signal(), baseRef })).rejects.toMatchObject({
-      code: "invalid_argument",
-    });
+    await expect(compare({ repo, signal: signal(), base: { ref: baseRef } })).rejects.toMatchObject(
+      {
+        code: "invalid_argument",
+      },
+    );
 
-    await expect(compareDiff(repo, baseRef, "file.txt", signal())).rejects.toMatchObject({
+    await expect(compare({ repo, tip: { ref: baseRef }, signal: signal() })).rejects.toMatchObject({
       code: "invalid_argument",
     });
   },
@@ -854,7 +911,7 @@ test("comparison respects cancellation before starting Git", async (): Promise<v
 
   controller.abort(new AppError("cancelled", "Comparison cancelled"));
 
-  await expect(compare({ repo, offset: 0, signal: controller.signal })).rejects.toMatchObject({
+  await expect(compare({ repo, signal: controller.signal })).rejects.toMatchObject({
     code: "cancelled",
   });
 });
@@ -868,15 +925,18 @@ test("a cached deletion and its untracked replacement keep separate list entries
   await cli("switch", "-c", "feature");
   await cli("rm", "--cached", "file.txt");
   await writeFile(join(root, "file.txt"), "replacement\n");
-  const result = await compare({ repo, offset: 0, signal: signal() });
+  const result = await compare({ repo, signal: signal() });
 
-  expect(result.files).toEqual([
+  const source: GitDiffSource = fromMergeBase(result);
+  const { files } = await readDiffFiles(repo, source, { offset: 0 }, signal());
+
+  expect(files).toMatchObject([
     { path: "file.txt", status: "D" },
     { path: "file.txt", status: "?" },
   ]);
 
-  const deleted = await compareDiff(repo, "refs/heads/main", "file.txt", signal());
-  const replacement = await workingDiff(repo, "file.txt", "worktree", signal());
+  const deleted = await readDiff(repo, source, { path: "file.txt", status: "D" }, signal());
+  const replacement = await readDiff(repo, source, { path: "file.txt", status: "?" }, signal());
 
   expect(deleted.summary.status).toBe("D");
   expect(deleted.patch).toContain("-original");

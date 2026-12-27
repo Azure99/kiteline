@@ -9,7 +9,6 @@ import { IconButton } from "../components/icon-button";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../components/ui/menu";
 import { rpc } from "../lib/api";
 import { useRepoRead, type RepoReadPrerequisite } from "./use-repos";
-import { useMobile } from "../lib/use-mobile";
 import { type GitActions, type GitTarget, useGitActivity } from "./actions";
 
 export function RemoteActions({
@@ -19,6 +18,7 @@ export function RemoteActions({
   head,
   discovery,
   programWarning,
+  children,
 }: {
   target: GitTarget;
   actions: GitActions;
@@ -26,9 +26,9 @@ export function RemoteActions({
   head?: HeadIdentity;
   discovery: RepoReadPrerequisite;
   programWarning?: string;
+  children: ReactNode;
 }): ReactElement {
   const { t } = useTranslation();
-  const mobile = useMobile();
 
   const [open, setOpen] = useState(false);
   const [remotes, setRemotes] = useState<string[]>([]);
@@ -101,7 +101,23 @@ export function RemoteActions({
   }
 
   return (
-    <div className="flex shrink-0 items-center">
+    <div className="flex h-full shrink-0 items-center">
+      <IconButton
+        label={pullLabel}
+        disabled={disabled || !head}
+        focusableWhenDisabled
+        onClick={pull}
+      >
+        <ArrowDown />
+      </IconButton>
+      <IconButton
+        label={pushLabel}
+        disabled={disabled || !head}
+        focusableWhenDisabled
+        onClick={push}
+      >
+        <ArrowUp />
+      </IconButton>
       <Menu open={open} onOpenChange={setOpen}>
         <MenuTrigger
           render={
@@ -118,44 +134,13 @@ export function RemoteActions({
           <MoreHorizontal />
         </MenuTrigger>
         <MenuContent>
-          {mobile && (
-            <>
-              <MenuItem disabled={disabled || !head} onClick={pull}>
-                <ArrowDown />
-                {pullLabel}
-              </MenuItem>
-              <MenuItem disabled={disabled || !head} onClick={push}>
-                <ArrowUp />
-                {pushLabel}
-              </MenuItem>
-            </>
-          )}
+          {children}
           <MenuItem disabled={disabled} onClick={() => void actions.run(target, "git.fetch", {})}>
             {t(($) => $.git.fetchConfigured)}
           </MenuItem>
           {remoteChoices}
         </MenuContent>
       </Menu>
-      {!mobile && (
-        <>
-          <IconButton
-            label={pullLabel}
-            disabled={disabled || !head}
-            focusableWhenDisabled
-            onClick={pull}
-          >
-            <ArrowDown />
-          </IconButton>
-          <IconButton
-            label={pushLabel}
-            disabled={disabled || !head}
-            focusableWhenDisabled
-            onClick={push}
-          >
-            <ArrowUp />
-          </IconButton>
-        </>
-      )}
     </div>
   );
 }

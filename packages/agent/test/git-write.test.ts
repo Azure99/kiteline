@@ -35,7 +35,7 @@ import { gitRead, gitWrite } from "../src/git/process.js";
 import { commit, createBranch, deleteBranch, switchBranch } from "../src/git/refs.js";
 import { headIdentity } from "../src/git/observe.js";
 import { observeIndex, status } from "../src/git/status.js";
-import { workingDiff } from "../src/git/diff.js";
+import { readDiff } from "../src/git/diff.js";
 import { AppError, type GitStatus, type Repo, type Workspace } from "@kiteline/shared/protocol";
 
 const exec = promisify(execFile);
@@ -473,7 +473,12 @@ test("copy diff, unstage and discard leave independent source changes intact", a
     oldPath: "source.txt",
   });
 
-  const patch = await workingDiff(repo, "copy.txt", "staged", signal());
+  const patch = await readDiff(
+    repo,
+    { side: "staged" },
+    { path: "copy.txt", status: "A" },
+    signal(),
+  );
 
   expect(patch.patch).toContain("+line 99");
   expect(patch.patch).not.toContain("source staged change");

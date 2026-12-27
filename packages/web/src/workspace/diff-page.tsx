@@ -1,214 +1,599 @@
-import { useDeviceDisplayStates } from "../devices/use-device-connection-status";
-import { useCallback, useRef, type ReactNode, type ReactElement } from "react";
+import { navigationShortcut, type CodeNavigationRequest } from "../files/code-navigation";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useEffectEvent,
+  type KeyboardEvent,
+  useRef,
+  useState,
+  type ReactElement,
+  type ReactNode,
+} from "react";
+import { EditorState } from "@codemirror/state";
 import { useTranslation } from "react-i18next";
-import { Columns2, FilePenLine, RefreshCw, Rows2 } from "lucide-react";
-import { DiffView, type DiffTarget } from "../git/diff-view";
-import { diffSourceLabel } from "../git/diff-source-label";
-import type { Repo } from "@kiteline/shared/protocol";
-import { FileIcon } from "../components/file-icon";
-import { GitFilePath } from "../git/view-header";
-import { ErrorNotice } from "../components/error-notice";
-import type { useRepos } from "../git/use-repos";
+import { ChevronLeft, ChevronRight, Columns2, RefreshCw, Rows2 } from "lucide-react";
+import type { Device, GitDiffFiles, Repo } from "@kiteline/shared/protocol";
+import { useDeviceDisplayStates } from "../devices/use-device-connection-status";
 import { IconButton } from "../components/icon-button";
-import { useMobile } from "../lib/use-mobile";
-import { showFile } from "../files/navigation";
-import { childPath } from "../files/paths";
+import { Button } from "../components/ui/button";
+import { ErrorNotice } from "../components/error-notice";
+import { Menu, MenuContent, MenuItem, MenuTrigger } from "../components/ui/menu";
 import { useDrafts, type DraftStore } from "../files/drafts";
+import { childPath } from "../files/paths";
+import type { GitTarget } from "../git/actions";
+import { useDiffComments } from "../git/diff-comment";
+import { diffRenderLines } from "../git/diff-view";
+import { branchName, diffSourceLabel, shortOidLength } from "../git/diff-source-label";
 import { hasUnsavedDraft } from "../git/drafts";
-import type { GitActions } from "../git/actions";
-import type { DiffPage } from "./pages";
+import { diffSource, fileLocation, type ReviewSection } from "../git/review";
+import { useReview } from "../git/use-review";
+import { ReviewFile, type ReviewFileActions } from "../git/review-file";
+import { gitStatusColor } from "../git/status-label";
+import { useReviewViewport } from "../git/use-review-viewport";
+import { useRepoRead, type WorkspaceGitView } from "../git/use-repos";
+import { isPointerClick } from "../lib/activation";
+import { errorMessage, rpc } from "../lib/api";
+import { useCanHover } from "../lib/use-can-hover";
+import { useMobile } from "../lib/use-mobile";
+import { useComposeDrafts } from "../terminal/compose";
+import { ReviewDraft, reviewFeedbackDuration } from "./review-draft";
+import type { ActiveDiff, DiffLocation, DiffPage, DiffTarget, ReplaceReview } from "./pages";
+import type { useWorkPages } from "./use-work-pages";
 
-export function DiffPageView({
+interface DiffPageProps {
+  page: DiffPage;
+  device: Device;
+  workspaceId: string;
+  onReplace: ReplaceReview;
+  view: "unified" | "split";
+  onView(view: "unified" | "split"): void;
+  active: boolean;
+  repositories: WorkspaceGitView;
+  store: DraftStore;
+  onDiff: ReturnType<typeof useWorkPages>["openDiff"];
+  onRevision: ReturnType<typeof useWorkPages>["openRevision"];
+  onActiveDiff(diff: ActiveDiff): void;
+  onOpenContent(focusContent?: boolean): void;
+  onLookup(
+    path: string,
+    state: EditorState,
+    initialGroup: CodeNavigationRequest["initialGroup"],
+  ): void;
+}
+
+const defaultLineHeight = 18;
+const estimatedContextLines = 8;
+
+function estimatedHeight(section: ReviewSection): number {
+  const { additions, deletions } = section.file;
+
+  const lineCount = estimatedContextLines + (additions ?? 0) + (deletions ?? 0);
+
+  return defaultLineHeight * Math.min(lineCount, diffRenderLines);
+}
+
+export function DiffPageView(props: DiffPageProps): ReactElement {
+  const { page, repositories, device, active } = props;
+  const { t } = useTranslation();
+  const displayState = useDeviceDisplayStates();
+  const repo = repositories.repos.find((item) => item.id === page.repoId);
+
+  if (repo?.available) {
+    return <ContinuousReview {...props} repo={repo} />;
+  }
+
+  let message: ReactNode;
+
+  if (!active) {
+    message = t(($) => $.common[displayState(device).text]);
+  } else if (repositories.error) {
+    message = <ErrorNotice error={repositories.error} />;
+  } else if (repositories.busy || !repositories.scan) {
+    message = t(($) => $.git.discovering);
+  } else if (repo) {
+    message = t(($) => $.git.bareUnsupported);
+  } else if (repositories.scanComplete) {
+    message = t(($) => $.git.repoMissing);
+  } else {
+    message = t(($) => $.git.repoNotFoundYet);
+  }
+
+  return (
+    <div className="p-4 text-sm text-muted-foreground">
+      {message}
+      <Button variant="ghost" disabled={!active} onClick={() => void repositories.discover()}>
+        {t(($) => $.common.retry)}
+      </Button>
+    </div>
+  );
+}
+
+function ContinuousReview({
   page,
-  deviceId,
+  repo,
+  device,
   workspaceId,
-  actions,
   view,
   onView,
   active,
   repositories,
   store,
   onDiff,
-  onChanges,
+  onRevision,
+  onActiveDiff,
   onOpenContent,
-}: {
-  page: DiffPage;
-  deviceId: string;
-  workspaceId: string;
-  actions: GitActions;
-  view: "unified" | "split";
-  onView(view: "unified" | "split"): void;
-  active: boolean;
-  repositories: ReturnType<typeof useRepos>;
-  store: DraftStore;
-  onDiff(repo: Repo, target: DiffTarget): void;
-  onChanges(): void;
-  onOpenContent(focusContent?: boolean): void;
-}): ReactElement {
-  const displayState = useDeviceDisplayStates();
+  onLookup,
+  onReplace,
+}: DiffPageProps & { repo: Repo }): ReactElement {
   const { t } = useTranslation();
+  const deviceId = device.id;
+  const hover = useCanHover();
   const mobile = useMobile();
+  const drafts = useDrafts(store);
+  const draft = useComposeDrafts().review({ deviceId, workspaceId });
+  const target: GitTarget = { deviceId, workspaceId, repoId: repo.id };
+  const { target: comparison, review } = page;
+  const source = diffSource(comparison);
+  const sections: ReviewSection[] = review?.sections ?? [];
+  const list = review?.list;
 
-  const unsaved = hasUnsavedDraft(useDrafts(store), { deviceId, workspaceId }, page.repoPath, [
-    page.target.path,
-  ]);
+  const { scroll, visible, heights } = useReviewViewport(page, sections, onReplace);
 
-  const reader = useRef<{ refresh(): Promise<void> }>(undefined);
+  const reader = useReview({
+    repo: target,
+    page,
+    active,
+    discovery: repositories.read,
+    visible,
+    onReplace,
+  });
 
-  const setReader = useCallback((value: { refresh(): Promise<void> } | undefined) => {
-    reader.current = value;
-  }, []);
+  const { added, onAdded } = useReviewFeedback();
 
-  const repo = repositories.repos.find((repo) => repo.id === page.repoId);
-  const resource = actions.get({ deviceId, workspaceId, repoId: page.repoId });
+  const comments = useDiffComments({
+    deviceId,
+    workspaceId,
+    repoPath: repo.path,
+    source: comparison,
+    page,
+    sections,
+    onReplace,
+    onAdded,
+  });
+
+  function showBody(section: ReviewSection, index: number): boolean {
+    // Measure the new list with all the bodies we already read before releasing any of them.
+    if (visible.estimated && (section.shown || section.issue)) {
+      return true;
+    }
+
+    return section.key === comments.editingKey || (index >= visible.first && index <= visible.last);
+  }
+
+  const releaseOffscreen = useEffectEvent(() => reader.releaseOutside(showBody));
+
+  useEffect(() => {
+    releaseOffscreen();
+  }, [visible, comments.editingKey]);
+
+  const currentFile = sections[visible.first]?.file;
+
+  useLayoutEffect(() => {
+    onActiveDiff({
+      repoId: repo.id,
+      target: page.target,
+      file: currentFile && fileLocation(currentFile),
+      files: list?.files,
+    });
+  }, [onActiveDiff, repo.id, page.target, currentFile, list]);
+
+  const fileActions: ReviewFileActions = {
+    openRevision: onRevision,
+    openContent: onOpenContent,
+    receive: reader.receive,
+  };
+
+  const controls = (
+    <ReviewControls
+      {...{ device, page, sections, view, mobile, onView, added }}
+      jumpTo={reader.jumpTo}
+      index={visible.first}
+      disabled={!active || reader.busy}
+      onUpdate={reader.update}
+      error={reader.error}
+    />
+  );
+
+  return (
+    <section
+      className="flex min-h-0 flex-1 flex-col"
+      aria-label={t(($) => $.git.diffRegion)}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          comments.clearSelection();
+        } else {
+          lookupReviewSelection(event, repo.path, onLookup);
+        }
+      }}
+    >
+      <div
+        ref={scroll}
+        tabIndex={-1}
+        className="scroll-area min-h-0 min-w-0 flex-1 overflow-auto [overflow-anchor:none]"
+      >
+        <ReviewHeading {...{ repo, target, comparison, list, active, repositories, onDiff }} />
+        {!list && reader.busy && (
+          <p role="status" className="p-2 text-xs">
+            {t(($) => $.common.reading)}
+          </p>
+        )}
+        {review && !sections.length && (
+          <p className="p-2 text-xs">
+            {t(($) => (review.becameEmpty ? $.git.reviewEmpty : $.git.noFileChanges))}
+          </p>
+        )}
+        {sections.map((section, index) => {
+          const render: boolean = showBody(section, index);
+          const estimate = heights.get(section.key) ?? estimatedHeight(section);
+          const placeholderHeight = render ? undefined : estimate;
+          const last = index === sections.length - 1;
+          const path = section.file.path;
+
+          return (
+            <section
+              key={section.key}
+              data-review-file={path ?? ""}
+              style={{ minHeight: last ? undefined : placeholderHeight }}
+              className={last ? "min-h-full" : undefined}
+            >
+              {render ? (
+                <ReviewFile
+                  estimate={estimate}
+                  {...{ repo, target, source, section, hover }}
+                  active={active}
+                  discovery={repositories.read}
+                  view={mobile ? "unified" : view}
+                  unsaved={!!path && hasUnsavedDraft(drafts, target, repo.path, [path])}
+                  actions={fileActions}
+                  comments={comments.controlsFor(section)}
+                />
+              ) : (
+                <div className="truncate bg-muted p-1 text-xs">
+                  <span className={gitStatusColor(section.file.status)}>{section.file.status}</span>{" "}
+                  {path}
+                </div>
+              )}
+            </section>
+          );
+        })}
+      </div>
+      {comments.detachedEditor}
+      <ReviewDraft draft={draft} footer={{ inline: !mobile, controls }} />
+    </section>
+  );
+}
+
+function lookupReviewSelection(
+  event: KeyboardEvent,
+  repoPath: string,
+  onLookup: DiffPageProps["onLookup"],
+): void {
+  const group = navigationShortcut(event);
+
+  if (!group) {
+    return;
+  }
+
+  const selection = window.getSelection();
+  const node = selection?.focusNode;
+  const code = node?.parentElement?.closest<HTMLElement>(".diff-code");
+  const path = code?.closest<HTMLElement>("[data-review-file]")?.dataset.reviewFile;
+
+  if (!selection || !node || !code || !path) {
+    return;
+  }
+
+  event.preventDefault();
+  const range = document.createRange();
+
+  range.selectNodeContents(code);
+  range.setEnd(node, selection.focusOffset);
+
+  const chosen = selection.toString();
+
+  const state = EditorState.create({
+    doc: chosen || code.textContent || "",
+    selection: {
+      anchor: chosen ? 0 : range.toString().length,
+      head: chosen.length || undefined,
+    },
+  });
+
+  onLookup(childPath(repoPath, path), state, group);
+}
+
+function useReviewFeedback(): { added: boolean; onAdded(): void } {
+  const [added, setAdded] = useState(false);
+  const onAdded = useCallback(() => setAdded(true), []);
+
+  useEffect(() => {
+    if (!added) {
+      return;
+    }
+
+    const timer = setTimeout(() => setAdded(false), reviewFeedbackDuration);
+
+    return () => clearTimeout(timer);
+  }, [added]);
+
+  return { added, onAdded };
+}
+
+function ReviewControls({
+  device,
+  page,
+  sections,
+  index,
+  disabled,
+  mobile,
+  added,
+  error,
+  onUpdate,
+  jumpTo,
+  view,
+  onView,
+}: Pick<DiffPageProps, "device" | "page" | "view" | "onView"> & {
+  sections: ReviewSection[];
+  index: number;
+  disabled: boolean;
+  mobile: boolean;
+  added: boolean;
+  error?: unknown;
+  onUpdate(requestedFile?: DiffLocation): void;
+  jumpTo(file: DiffLocation): void;
+}): ReactElement {
   const nextView = view === "unified" ? "split" : "unified";
-  const source = diffSourceLabel(t, page.target);
-  let unavailableMessage: ReactNode;
+  const { t } = useTranslation();
+  const current = sections[index];
+  const updateButton = useRef<HTMLButtonElement>(null);
+  const update: DiffPage["update"] = page.update;
+  let notice: ReactNode;
 
-  if (!active) {
-    unavailableMessage = t(($) => $.common[displayState(deviceId).text]);
-  } else if (repositories.error) {
-    unavailableMessage = <ErrorNotice error={repositories.error} />;
-  } else if (repositories.busy || !repositories.scan) {
-    unavailableMessage = t(($) => $.git.discovering);
-  } else if (repo) {
-    unavailableMessage = t(($) => $.git.bareUnsupported);
-  } else if (repositories.scanComplete) {
-    unavailableMessage = t(($) => $.git.repoMissing);
-  } else {
-    unavailableMessage = t(($) => $.git.repoNotFoundYet);
+  if (update?.status === "pending") {
+    notice = t(($) => (device.status === "offline" ? $.common.offline : $.git.updatingReview));
+  } else if (update || page.review?.changed) {
+    let label: string = t(($) => $.git.updateChanges);
+    let failure: unknown;
+    let requestedFile: DiffLocation | undefined;
+
+    if (update?.status === "failed") {
+      label = t(($) => $.git.reviewUpdateFailed);
+      failure = update.error;
+      requestedFile = update.requestedFile;
+    } else if (update?.status === "missing") {
+      label = t(($) => $.git.reviewFileMissing);
+    }
+
+    notice = (
+      <button
+        type="button"
+        title={failure ? errorMessage(failure) : undefined}
+        disabled={disabled}
+        className="text-primary underline"
+        onClick={(event) => {
+          if (!isPointerClick(event)) {
+            updateButton.current?.focus({ preventScroll: true });
+          }
+
+          onUpdate(requestedFile);
+        }}
+      >
+        {label}
+      </button>
+    );
+  } else if (error) {
+    notice = errorMessage(error);
+  } else if (current?.shown && !mobile && !added) {
+    notice = (
+      <span className="hidden text-muted-foreground can-hover:inline">
+        {t(($) => $.git.commentHint)}
+      </span>
+    );
+  }
+
+  function goTo(index: number): void {
+    const section = sections[index];
+    const file: DiffLocation | undefined = section && fileLocation(section.file);
+
+    if (file) {
+      jumpTo(file);
+    }
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-1 border-b border-border px-2 text-xs">
-        <div className="flex min-w-0 flex-1 basis-32 items-center gap-2 max-desk:contents">
-          <span
-            className="max-w-[50%] overflow-x-auto whitespace-nowrap text-muted-foreground"
-            tabIndex={0}
-            title={page.repoPath}
-          >
-            {page.repoPath === "." ? t(($) => $.git.workspaceRoot) : page.repoPath}
-          </span>
-          <span className="max-desk:hidden" aria-hidden="true">
-            /
-          </span>
-          {mobile ? (
-            <span
-              className="order-first flex min-w-0 basis-full items-start gap-2"
-              title={`${page.repoPath} / ${page.target.path}`}
-            >
-              <FileIcon path={page.target.path} />
-              <span className="max-h-20 min-w-0 flex-1 overflow-y-auto break-all" tabIndex={0}>
-                {page.target.path}
-              </span>
-            </span>
-          ) : (
-            <GitFilePath path={page.target.path} title={`${page.repoPath} / ${page.target.path}`} />
-          )}
-        </div>
-        <span
-          className="max-w-full shrink-0 overflow-x-auto whitespace-nowrap text-muted-foreground"
-          tabIndex={page.target.side === "compare" ? 0 : undefined}
-          title={source}
+    <>
+      <IconButton
+        className="size-11 can-hover:size-7"
+        label={t(($) => $.git.previousFile)}
+        disabled={index <= 0}
+        onClick={() => goTo(index - 1)}
+      >
+        <ChevronLeft />
+      </IconButton>
+      <Menu>
+        <MenuTrigger
+          render={<Button variant="ghost" className="h-full min-h-0 min-w-11 px-1 py-0 text-xs" />}
         >
-          {source}
-        </span>
-        <div className="ml-auto flex shrink-0 items-center gap-1">
-          {!mobile && (
-            <IconButton
-              label={t(($) => $.git.cycleDiffLayout, {
-                current: t(($) => $.git[view]),
-                next: t(($) => $.git[nextView]),
-              })}
-              onClick={() => onView(nextView)}
-            >
-              {view === "unified" ? <Rows2 /> : <Columns2 />}
-            </IconButton>
-          )}
-          <IconButton
-            label={t(($) => $.git.openFiles)}
-            onClick={() =>
-              showFile({ deviceId, workspaceId, path: childPath(page.repoPath, page.target.path) })
-            }
-          >
-            <FilePenLine />
-          </IconButton>
-          <IconButton
-            label={t(($) => $.git.refresh)}
-            disabled={!active}
-            onClick={() => {
-              if (!repo?.available) {
-                void repositories.discover();
-              }
+          {current ? index + 1 : 0}/{sections.length}
+        </MenuTrigger>
+        <MenuContent>
+          {sections.map((section, index) => (
+            <MenuItem key={section.key} disabled={!section.file.path} onClick={() => goTo(index)}>
+              <span className={gitStatusColor(section.file.status)}>{section.file.status}</span>{" "}
+              {section.file.path ?? section.file.pathError}
+            </MenuItem>
+          ))}
+        </MenuContent>
+      </Menu>
+      <IconButton
+        className="size-11 can-hover:size-7"
+        label={t(($) => $.git.nextFile)}
+        disabled={index + 1 >= sections.length}
+        onClick={() => goTo(index + 1)}
+      >
+        <ChevronRight />
+      </IconButton>
+      <span role="status" className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap">
+        {notice}
+        {added && <span className="ms-1">{t(($) => $.git.addedToReview)}</span>}
+      </span>
+      <IconButton
+        ref={updateButton}
+        label={t(($) => $.git.updateReview)}
+        focusableWhenDisabled
+        className="size-11 can-hover:size-7"
+        disabled={disabled}
+        onClick={() => onUpdate()}
+      >
+        <RefreshCw />
+      </IconButton>
+      {!mobile && (
+        <IconButton
+          className="size-11 can-hover:size-7"
+          label={t(($) => $.git.cycleDiffLayout, {
+            current: t(($) => $.git[view]),
+            next: t(($) => $.git[nextView]),
+          })}
+          onClick={() => onView(nextView)}
+        >
+          {view === "unified" ? <Rows2 /> : <Columns2 />}
+        </IconButton>
+      )}
+    </>
+  );
+}
 
-              void reader.current?.refresh();
-            }}
-          >
-            <RefreshCw />
-          </IconButton>
-        </div>
+function ReviewHeading({
+  repo,
+  target,
+  comparison,
+  list,
+  active,
+  repositories,
+  onDiff,
+}: Pick<DiffPageProps, "active" | "repositories" | "onDiff"> & {
+  repo: Repo;
+  target: GitTarget;
+  list?: GitDiffFiles;
+  comparison: DiffTarget;
+}): ReactElement {
+  const { t } = useTranslation();
+  const [details, setDetails] = useState<{ message: string }>();
+  const { commit } = comparison;
+
+  const metadata = useRepoRead(repo.id, repositories.read, {
+    enabled: active && comparison.side === "commit",
+    dependencies: [comparison.side === "commit" ? comparison.commitOid : undefined],
+    async read({ signal }) {
+      if (comparison.side === "commit") {
+        const { deviceId, workspaceId, repoId } = target;
+
+        return rpc(
+          deviceId,
+          "git.commitMessage",
+          { workspaceId, repoId, commitOid: comparison.commitOid },
+          signal,
+        );
+      }
+    },
+    receive: setDetails,
+  });
+
+  const files = list?.files ?? [];
+
+  const displayCounts = files.every((file) => file.binary || file.additions !== undefined);
+
+  const additions = files.reduce((sum, file) => sum + (file.additions ?? 0), 0);
+  const deletions = files.reduce((sum, file) => sum + (file.deletions ?? 0), 0);
+  let title: ReactNode = diffSourceLabel(t, comparison);
+
+  if (comparison.side === "compare") {
+    const base = comparison.originalBaseOid ?? comparison.baseOid;
+
+    const tip = comparison.tipOid?.slice(0, shortOidLength);
+    const shared = comparison.mode === "merge-base";
+    const alternate = shared ? base : comparison.mergeBaseOid;
+    const method = t(($) => (shared ? $.git.reviewAncestor : $.git.reviewDirect));
+    const origin = `${method} ${comparison.baseOid.slice(0, shortOidLength)}`;
+    const from = comparison.baseRef ? `${branchName(comparison.baseRef)} (${origin})` : origin;
+
+    title = (
+      <>
+        <span>
+          {from}
+          {" → "}
+          {comparison.tipRef && branchName(comparison.tipRef) + " "}
+          {tip ?? t(($) => $.git.worktree)}
+        </span>
+        <button
+          className="text-primary underline disabled:text-muted-foreground disabled:no-underline"
+          type="button"
+          disabled={!alternate}
+          onClick={() => {
+            if (alternate) {
+              onDiff(repo, {
+                ...comparison,
+                mode: shared ? "direct" : "merge-base",
+                baseOid: alternate,
+              });
+            }
+          }}
+        >
+          {t(($) => (shared ? $.git.reviewUseDirect : $.git.reviewUseAncestor))}
+        </button>
+      </>
+    );
+  }
+
+  return (
+    <header className="border-b border-border px-2 py-1 text-xs">
+      <div className="flex flex-wrap items-center gap-2">
+        {title}
+        {commit && <span className="min-w-0 break-words font-medium">{commit.subject}</span>}
+        <span className="ml-auto text-muted-foreground">
+          {commit && `${commit.author} · ${new Date(commit.time).toLocaleString()} · `}
+          {list && t(($) => $.git.reviewFiles, { count: list.totalCount })}
+        </span>
+        {list && displayCounts && (
+          <span className="font-mono">
+            <span className="text-success">+{additions}</span>{" "}
+            <span className="text-destructive">−{deletions}</span>
+          </span>
+        )}
       </div>
-      {page.target.side !== "commit" && unsaved && (
-        <p className="shrink-0 border-b border-border px-3 py-2 text-xs">
-          {t(($) =>
-            page.target.side === "staged"
-              ? $.git.draftComparisonStaged
-              : $.git.draftComparisonWorktree,
-          )}
+      {details?.message && (
+        <p className="whitespace-pre-wrap break-all">
+          {details.message.startsWith(commit?.subject ?? "")
+            ? details.message.slice(commit?.subject.length).trim()
+            : details.message}
         </p>
       )}
-      <div className={repo?.available ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
-        <DiffView
-          {...{ deviceId, workspaceId }}
-          onReader={setReader}
-          active={active && repo?.available === true && repo.discovered}
-          discovery={repositories.read}
-          resource={resource}
-          repoId={page.repoId}
-          repoPath={page.repoPath}
-          initialComment={page.comment}
-          onCommentChange={(comment) => {
-            page.comment = comment;
-          }}
-          target={page.target}
-          viewType={mobile ? "unified" : view}
-          initialScroll={page.scroll}
-          initialLineSelection={page.lineSelection}
-          onLineSelection={(selection) => {
-            page.lineSelection = selection;
-          }}
-          onScrollPosition={(position) => {
-            page.scroll = position;
-          }}
-          openLineLabel={unsaved ? t(($) => $.git.openDraftFromDiff) : undefined}
-          onOpenLine={
-            page.target.side === "worktree" || page.target.side === "compare"
-              ? (line, focusContent) => {
-                  onOpenContent(focusContent);
-
-                  showFile(
-                    { deviceId, workspaceId, path: childPath(page.repoPath, page.target.path) },
-                    unsaved ? undefined : line,
-                  );
-                }
-              : undefined
-          }
-          onOtherSide={
-            page.target.side === "commit" || page.target.side === "compare" || !repo
-              ? undefined
-              : () =>
-                  onDiff(repo, {
-                    path: page.target.path,
-                    side: page.target.side === "worktree" ? "staged" : "worktree",
-                  })
-          }
-          onChanges={onChanges}
-        />
-      </div>
-      {!repo?.available && (
-        <div className="p-4 text-sm text-muted-foreground">{unavailableMessage}</div>
+      {commit && commit.parents.length > 1 && comparison.side === "commit" && (
+        <select
+          className="bg-background py-1"
+          aria-label={t(($) => $.git.reviewParent)}
+          value={comparison.parentOid ?? commit.parents[0]}
+          onChange={(event) => onDiff(repo, { ...comparison, parentOid: event.target.value })}
+        >
+          {commit.parents.map((parent, index) => (
+            <option value={parent} key={parent}>
+              {t(($) => $.git.reviewParent)} {index + 1} · {parent.slice(0, shortOidLength)}
+            </option>
+          ))}
+        </select>
       )}
-    </div>
+      {!!metadata.error && <ErrorNotice error={metadata.error} />}
+    </header>
   );
 }

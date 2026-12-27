@@ -1358,11 +1358,14 @@ test("comparison RPCs keep origin HEAD usable with a non-UTF-8 remote name", asy
   await cli("symbolic-ref", "refs/remotes/origin/HEAD", baseRef);
   await writeFile(join(root, "file.txt"), "updated\n");
 
-  await expect(agent.dispatch("git.compare", params, signal)).resolves.toMatchObject({
-    defaultBaseRef: baseRef,
-    baseRef,
-    files: [{ path: "file.txt", status: "M" }],
-  });
+  const comparison = await agent.dispatch("git.compare", params, signal);
+  const baseOid = (await cli("rev-parse", "HEAD")).trim();
+
+  expect(comparison).toMatchObject({ defaultBaseRef: baseRef, baseRef, baseOid });
+
+  await expect(
+    agent.dispatch("git.diffFiles", { ...params, side: "compare", baseOid }, signal),
+  ).resolves.toMatchObject({ files: [{ path: "file.txt", status: "M" }] });
 
   await cli("symbolic-ref", "--delete", "refs/remotes/origin/HEAD");
 
@@ -1371,7 +1374,11 @@ test("comparison RPCs keep origin HEAD usable with a non-UTF-8 remote name", asy
   });
 
   await expect(
-    agent.dispatch("git.diff", { ...params, baseRef, side: "compare", path: "file.txt" }, signal),
+    agent.dispatch(
+      "git.diff",
+      { ...params, baseOid, side: "compare", path: "file.txt", status: "M" },
+      signal,
+    ),
   ).resolves.toMatchObject({ patch: expect.stringContaining("+updated") });
 });
 
@@ -1415,7 +1422,7 @@ test.skipIf(process.platform !== "linux")(
     });
 
     await expect(
-      agent.dispatch("git.compare", { ...params, baseRef }, signal),
+      agent.dispatch("git.compare", { ...params, base: { ref: baseRef } }, signal),
     ).resolves.toMatchObject({
       baseRef,
       defaultBaseRef,
@@ -1423,26 +1430,27 @@ test.skipIf(process.platform !== "linux")(
       bases: [
         { ref: defaultBaseRef, name: `${remote}/main` },
         { ref: baseRef, name: `${remote}/${branch}` },
+        { ref: "refs/heads/working", name: "working" },
       ],
-      files: [{ path: "file.txt", status: "M" }],
+      baseOid: original,
     });
 
     await expect(
-      agent.dispatch("git.diff", { ...params, baseRef, side: "compare", path: "file.txt" }, signal),
+      agent.dispatch(
+        "git.diff",
+        { ...params, baseOid: original, side: "compare", path: "file.txt", status: "M" },
+        signal,
+      ),
     ).resolves.toMatchObject({ patch: expect.stringContaining("+updated") });
 
     const oversized: string = prefix + longerBranch;
 
     await expect(
-      agent.dispatch("git.compare", { ...params, baseRef: oversized }, signal),
+      agent.dispatch("git.compare", { ...params, base: { ref: oversized } }, signal),
     ).rejects.toMatchObject({ code: "invalid_argument" });
 
     await expect(
-      agent.dispatch(
-        "git.diff",
-        { ...params, baseRef: oversized, side: "compare", path: "file.txt" },
-        signal,
-      ),
+      agent.dispatch("git.compare", { ...params, tip: { ref: oversized } }, signal),
     ).rejects.toMatchObject({ code: "invalid_argument" });
   },
 );
@@ -1455,8 +1463,11 @@ test("comparison RPCs expose branch bases, distinct untracked diffs and argument
   await writeFile(join(root, "file.txt"), "replacement\n");
   const comparison = await agent.dispatch("git.compare", params, signal);
 
-  expect(comparison).toMatchObject({
-    baseRef: "refs/heads/main",
+  expect(comparison.baseRef).toBe("refs/heads/main");
+  assert(comparison.mergeBaseOid);
+  const source = { ...params, side: "compare", baseOid: comparison.mergeBaseOid } as const;
+
+  expect(await agent.dispatch("git.diffFiles", source, signal)).toMatchObject({
     files: [
       { path: "file.txt", status: "D" },
       { path: "file.txt", status: "?" },
@@ -1465,7 +1476,7 @@ test("comparison RPCs expose branch bases, distinct untracked diffs and argument
 
   const deleted = await agent.dispatch(
     "git.diff",
-    { ...params, side: "compare", baseRef: "refs/heads/main", path: "file.txt" },
+    { ...source, path: "file.txt", status: "D" },
     signal,
   );
 
@@ -1473,17 +1484,19 @@ test("comparison RPCs expose branch bases, distinct untracked diffs and argument
 
   const replacement = await agent.dispatch(
     "git.diff",
-    { ...params, side: "worktree", path: "file.txt" },
+    { ...source, path: "file.txt", status: "?" },
     signal,
   );
 
   expect(replacement).toMatchObject({ summary: { status: "?" } });
   for (const invalid of [
-    { method: "git.compare", args: { offset: -1 } },
-    { method: "git.compare", args: { baseRef: "HEAD~1" } },
+    { method: "git.diffFiles", args: { ...source, offset: -1 } },
+    { method: "git.compare", args: { base: { ref: "HEAD~1" } } },
+    { method: "git.compare", args: { tip: { oid: "HEAD" } } },
+    { method: "git.compare", args: { tip: { ref: "refs/heads/main", oid: source.baseOid } } },
     {
       method: "git.diff",
-      args: { side: "compare", baseRef: "HEAD~1", path: "file.txt" },
+      args: { side: "compare", baseOid: "HEAD~1", path: "file.txt", status: "M" },
     },
   ]) {
     await expect(
@@ -1808,4 +1821,243 @@ test("concurrent switches in linked worktrees put exactly one worktree on the re
     expect(await cli("-C", worktree, "diff", "--cached", "--name-only")).toBe("");
     expect(await readFile(join(worktree, "file.txt"), "utf8")).toBe("original\n");
   }
+});
+
+test("a rewritten branch stays pinned and direct comparisons show only the requested revisions", async (): Promise<void> => {
+  const { agent, root, cli, params, signal } = await setup();
+  const file: string = join(root, "file.txt");
+  const ancestor: string = (await cli("rev-parse", "HEAD")).trim();
+
+  await cli("switch", "-c", "topic");
+  await writeFile(file, "reviewed\n");
+  await cli("commit", "-am", "first review");
+  const reviewed: string = (await cli("rev-parse", "HEAD")).trim();
+
+  await cli("switch", "main");
+  await writeFile(join(root, "upstream.txt"), "not in topic\n");
+  await cli("add", ".");
+  await cli("commit", "-m", "advance main");
+  const upstream: string = (await cli("rev-parse", "HEAD")).trim();
+
+  const selection = await agent.dispatch(
+    "git.compare",
+    {
+      ...params,
+      base: { ref: "refs/heads/main" },
+      tip: { ref: "refs/heads/topic" },
+    },
+    signal,
+  );
+
+  expect(selection).toMatchObject({ baseOid: upstream, tipOid: reviewed, mergeBaseOid: ancestor });
+  await cli("switch", "topic");
+  await writeFile(file, "reworked\n");
+  await cli("commit", "--amend", "-am", "rework");
+  const rewritten: string = (await cli("rev-parse", "HEAD")).trim();
+
+  await writeFile(file, "worktree\n");
+  await writeFile(join(root, "untracked.txt"), "other\n");
+
+  const fixed = {
+    ...params,
+    side: "compare",
+    baseOid: selection.mergeBaseOid,
+    tipOid: selection.tipOid,
+  };
+
+  const page = await agent.dispatch("git.diffFiles", fixed, signal);
+
+  expect(page.files).toMatchObject([{ path: "file.txt", status: "M", additions: 1, deletions: 1 }]);
+
+  const original = await agent.dispatch(
+    "git.diff",
+    { ...fixed, path: "file.txt", status: "M" },
+    signal,
+  );
+
+  expect(original.patch).toContain("+reviewed");
+  expect(original.patch).not.toContain("reworked");
+  const direct = { ...fixed, baseOid: selection.baseOid };
+
+  expect((await agent.dispatch("git.diffFiles", direct, signal)).files).toMatchObject([
+    { path: "file.txt", status: "M" },
+    { path: "upstream.txt", status: "D" },
+  ]);
+
+  const rework = await agent.dispatch(
+    "git.compare",
+    {
+      ...params,
+      base: { oid: reviewed },
+      tip: { oid: rewritten },
+    },
+    signal,
+  );
+
+  expect(rework).toMatchObject({ baseOid: reviewed, tipOid: rewritten, mergeBaseOid: ancestor });
+
+  const diff = await agent.dispatch(
+    "git.diff",
+    {
+      ...fixed,
+      baseOid: rework.baseOid,
+      tipOid: rework.tipOid,
+      path: "file.txt",
+      status: "M",
+    },
+    signal,
+  );
+
+  expect(diff.patch).toContain("-reviewed");
+  expect(diff.patch).toContain("+reworked");
+  expect(diff.patch).not.toContain("worktree");
+});
+
+test("historical file reads preserve literal paths and reject non-text or incomplete results", async (): Promise<void> => {
+  const { agent, cli, root, params, signal } = await setup();
+  const path: string = "subfolder/[中] - notes.txt";
+  const text: string = "\ufeff标题\r\nline two";
+  const binary: string = "binary";
+  const large: string = "quotes";
+
+  await mkdir(join(root, "subfolder"));
+  await writeFile(join(root, path), text);
+  await writeFile(join(root, binary), Buffer.from("header\0bytes"));
+  await writeFile(join(root, large), '"'.repeat(agentLimits.resultBytes));
+  await cli("add", ".");
+  await cli("commit", "-m", "original files");
+  const commitOid: string = (await cli("rev-parse", "HEAD")).trim();
+  const treeOid: string = (await cli("rev-parse", "HEAD^{tree}")).trim();
+
+  await cli("rm", "--", path);
+  await cli("commit", "-m", "remove from tree");
+  const removed: string = (await cli("rev-parse", "HEAD")).trim();
+  const request = { ...params, commitOid, path };
+
+  expect(await agent.dispatch("git.commitFile", request, signal)).toEqual({ text });
+
+  await expect(
+    agent.dispatch("git.commitFile", { ...request, commitOid: removed }, signal),
+  ).rejects.toMatchObject({ code: "not_found" });
+
+  await expect(
+    agent.dispatch("git.commitFile", { ...request, repoId: "absent" }, signal),
+  ).rejects.toMatchObject({ code: "not_found" });
+
+  await expect(
+    agent.dispatch("git.commitFile", { ...request, commitOid: treeOid }, signal),
+  ).rejects.toMatchObject({ code: "io_error" });
+
+  for (const input of [
+    { path: binary, code: "unsupported" },
+    { path: "subfolder", code: "unsupported" },
+    { path: large, code: "limit_exceeded" },
+    { path: "../outside", code: "invalid_argument" },
+    { path: ".", code: "invalid_argument" },
+  ]) {
+    await expect(
+      agent.dispatch("git.commitFile", { ...request, path: input.path }, signal),
+    ).rejects.toMatchObject({ code: input.code });
+  }
+});
+
+test("working diff versions identify the index and patch, and discard rechecks the confirmed file", async (): Promise<void> => {
+  const { agent, cli, root, params, signal } = await setup();
+  const path: string = "file.txt";
+  const file: string = join(root, path);
+  const target: RpcParams<"git.diff"> = { ...params, side: "worktree", path, status: "M" };
+  const text: string = "reviewed\n";
+
+  await writeFile(file, text);
+  const first = await agent.dispatch("git.diff", target, signal);
+
+  const request: RpcParams<"git.review"> = {
+    ...params,
+    paths: [path],
+    scope: "worktree",
+  };
+
+  await writeFile(file, "modified\n");
+  const newer = await agent.dispatch("git.diff", target, signal);
+
+  expect(newer.version).not.toBe(first.version);
+
+  await writeFile(file, text);
+  const reverted = await agent.dispatch("git.diff", target, signal);
+
+  expect(reverted.version).toBe(first.version);
+  const review = await agent.dispatch("git.review", request, signal);
+
+  await writeFile(file, "modified\n");
+
+  await expect(
+    agent.dispatch(
+      "git.discard",
+      {
+        ...params,
+        paths: review.paths,
+        scope: "worktree",
+        reviewToken: review.reviewToken,
+      },
+      signal,
+    ),
+  ).rejects.toMatchObject({ code: "conflict" });
+
+  expect(await readFile(file, "utf8")).toBe("modified\n");
+
+  await cli("add", path);
+  await writeFile(file, text);
+  const differentSource = await agent.dispatch("git.diff", target, signal);
+
+  expect(differentSource.version).not.toBe(first.version);
+});
+
+test("a new untracked file is reviewed separately from a staged deletion at the same path", async (): Promise<void> => {
+  const { agent, root, cli, params, signal } = await setup();
+  const path: string = "file.txt";
+  const file: string = join(root, path);
+
+  await cli("rm", "--cached", path);
+  await writeFile(file, "new\n");
+
+  const staged = await agent.dispatch("git.diffFiles", { ...params, side: "staged" }, signal);
+  const working = await agent.dispatch("git.diffFiles", { ...params, side: "worktree" }, signal);
+
+  expect(staged.files).toMatchObject([{ path, status: "D" }]);
+  expect(working.files).toMatchObject([{ path, status: "?" }]);
+
+  const removed = await agent.dispatch(
+    "git.diff",
+    { ...params, side: "staged", path, status: "D" },
+    signal,
+  );
+
+  expect(removed.summary).toMatchObject({ path, status: "D", additions: 0, deletions: 1 });
+  const target = { ...params, side: "worktree", path, status: "?" };
+  const fresh = await agent.dispatch("git.diff", target, signal);
+
+  expect(fresh.summary).toMatchObject({ path, status: "?", additions: 1, deletions: 0 });
+
+  const request: RpcParams<"git.review"> = {
+    ...params,
+    paths: [path],
+    scope: "worktree",
+  };
+
+  const review = await agent.dispatch("git.review", request, signal);
+
+  expect(review.summary).toEqual([{ path, action: "delete" }]);
+  await writeFile(file, "newer\n");
+
+  await expect(
+    agent.dispatch("git.discard", { ...request, reviewToken: review.reviewToken }, signal),
+  ).rejects.toMatchObject({ code: "conflict" });
+
+  expect(await readFile(file, "utf8")).toBe("newer\n");
+
+  await cli("add", path);
+
+  await expect(agent.dispatch("git.diff", target, signal)).rejects.toMatchObject({
+    code: "conflict",
+  });
 });

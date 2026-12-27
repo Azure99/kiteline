@@ -29,14 +29,24 @@ export function literalPathspec(path: string) {
   return `:(top,literal)${path}`;
 }
 
-export function leafPathspecs(paths: string[]) {
-  return paths.flatMap((path) => {
-    const escaped = path.replace(/[\\*?[\]]/g, "\\$&");
-    // Escape the glob prefix so it excludes descendants without excluding the gitlink itself.
-    const prefix = escaped.startsWith("\\") ? escaped : `\\${escaped}`;
+// Escape the first byte even in plain names so Git matches this glob as a file,
+// without treating the name as a directory prefix or a submodule boundary.
+function leafGlob(path: string): string {
+  const escaped = path.replace(/[\\*?[\]]/g, "\\$&");
 
-    return [literalPathspec(path), `:(top,glob,exclude)${prefix}/**`];
-  });
+  return escaped.startsWith("\\") ? escaped : `\\${escaped}`;
+}
+
+export function leafPathspecs(paths: string[]) {
+  return paths.flatMap((path) => [
+    literalPathspec(path),
+    `:(top,glob,exclude)${leafGlob(path)}/**`,
+  ]);
+}
+
+// Excluding descendants of one end would also exclude a rename to or from its child.
+export function renamePathspecs(oldPath: string, path: string): string[] {
+  return [oldPath, path].map((leaf) => `:(top,glob)${leafGlob(leaf)}`);
 }
 
 export function commandLine(bytes: Buffer) {

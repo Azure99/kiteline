@@ -188,9 +188,9 @@ describe("workspace memory", () => {
         changesOpen: false,
         readingView: "history",
         readingOpen: true,
-        ratio: 35,
+        maximumHeight: 360,
       },
-      history: { parent: "root-parent" },
+      comparison: { base: { ref: "refs/heads/topic" } },
     });
 
     record.browsing.set("nested", {
@@ -200,7 +200,7 @@ describe("workspace memory", () => {
         readingView: "branches",
         readingOpen: true,
       },
-      history: { parent: "nested-parent" },
+      comparison: { base: { ref: "refs/heads/stable" } },
     });
 
     memories.saveTerminalLayout(record, layout);
@@ -209,8 +209,9 @@ describe("workspace memory", () => {
 
     expect(returned.presentation?.path).toBe("/devices/device/workspaces/workspace/git?repo=root");
     expect(returned.pages?.active).toBe(page.id);
-    expect(returned.browsing.get("root")?.history.parent).toBe("root-parent");
-    expect(returned.browsing.get("nested")?.history.parent).toBe("nested-parent");
+    expect(returned.browsing.get("root")?.layout.maximumHeight).toBe(360);
+    expect(returned.browsing.get("root")?.comparison.base).toEqual({ ref: "refs/heads/topic" });
+    expect(returned.browsing.get("nested")?.comparison.base).toEqual({ ref: "refs/heads/stable" });
     expect(returned.terminalLayout).toBe(layout);
     expect(memories.get(other)).toBeUndefined();
     const otherRecord = memories.forTarget(other);

@@ -1,4 +1,4 @@
-import type { AgentEnvironment, Workspace } from "@kiteline/shared/protocol";
+import type { AgentEnvironment, Device, Repo, Workspace } from "@kiteline/shared/protocol";
 import type { WorkspaceStatus } from "../devices/workspace-status";
 import type { TFunction } from "i18next";
 
@@ -34,6 +34,27 @@ export function programWarningConfirmation(
   }
 
   return t(($) => $.git.programWarningConfirmation, { warning: programWarning, confirmation });
+}
+
+export function activeProgramWarning(
+  t: TFunction,
+  device: Device,
+  repo: Repo | undefined,
+  statuses: ReadonlyMap<string, WorkspaceStatus>,
+): string | undefined {
+  if (!repo) {
+    return;
+  }
+
+  const names = programWarningTerminalNames({
+    deviceId: device.id,
+    repoRootPath: repo.rootPath,
+    workspaces: device.snapshot?.workspaces ?? [],
+    statuses,
+    os: device.environment?.os,
+  });
+
+  return programWarningMessage(t, names);
 }
 
 interface ProgramWarningInput {

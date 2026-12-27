@@ -10,7 +10,7 @@ import {
   terminalLayoutsKey,
   writeTerminalLayouts,
 } from "../terminal/layout-storage";
-import type { WorkPagesState } from "./pages";
+import { hasUnfinishedComment, type ReadingPosition, type WorkPagesState } from "./pages";
 
 export type ContentMode = "work" | "both" | "terminal";
 export type TerminalPosition = "bottom" | "right" | "top" | "left";
@@ -27,6 +27,7 @@ export interface WorkspacePresentation {
 export interface WorkspaceRecord extends FileSearchMemory, WorkspaceDiscoveryMemory {
   presentation?: { state: WorkspacePresentation; path: string };
   pages?: WorkPagesState;
+  reviewPositions?: Map<string, ReadingPosition>;
   terminalLayout?: TerminalLayout;
   terminalScreens: Map<string, RetainedTerminalScreen>;
   browsing: Map<string, GitBrowseState>;
@@ -110,7 +111,7 @@ export class WorkspaceMemories {
 
   hasUnfinishedComments(): boolean {
     for (const { pages } of this.records.values()) {
-      if (pages?.items.some((page) => page.kind === "diff" && page.comment?.text)) {
+      if (pages?.items.some(hasUnfinishedComment)) {
         return true;
       }
     }

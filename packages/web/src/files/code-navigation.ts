@@ -21,6 +21,16 @@ export interface CodeNavigationRequest {
   };
 }
 
+export function navigationShortcut(
+  event: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">,
+): CodeNavigationRequest["initialGroup"] | undefined {
+  if (event.key !== "F12" || event.ctrlKey || event.metaKey || event.altKey) {
+    return;
+  }
+
+  return event.shiftKey ? "occurrences" : "definitions";
+}
+
 export interface NavigationSearchEntry {
   key: string;
   match: SearchMatch;

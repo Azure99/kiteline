@@ -85,6 +85,7 @@ interface ChangeVersion {
   headOid?: string;
   index: string;
   head?: string;
+  worktreeMode?: string;
 }
 
 export interface StatusChange {
@@ -202,11 +203,13 @@ export async function readStatus(
     let types: GitEntry["types"];
     let index: string;
     let head: string | undefined;
+    let diskMode: string;
 
     if (kind === "u") {
       const [, , , baseMode, oursMode, theirsMode, worktreeMode, baseOid, oursOid, theirsOid] =
         header;
 
+      diskMode = worktreeMode!;
       index = `${statuses} ${baseMode} ${baseOid} ${oursMode} ${oursOid} ${theirsMode} ${theirsOid}`;
 
       types = {
@@ -218,6 +221,7 @@ export async function readStatus(
     } else {
       const [, , , headMode, indexMode, worktreeMode, headObject, indexObject] = header;
 
+      diskMode = worktreeMode!;
       index = `${indexMode} ${indexObject}`;
       head = `${headMode} ${headObject}`;
 
@@ -244,7 +248,7 @@ export async function readStatus(
         : {}),
     };
 
-    const version = { index, head, branch, headOid };
+    const version = { index, head, branch, headOid, worktreeMode: diskMode };
 
     // Unlike raw diff, porcelain gives the target before the rename source.
     if (kind === "2") {
@@ -287,6 +291,12 @@ export interface IndexObservation
   token: string;
 }
 
+export function indexChangeKey(entry: GitEntry, version: ChangeVersion): string | undefined {
+  if (entry.conflict || isGitChangeOnSide(entry, "staged")) {
+    return JSON.stringify([gitPathKey(entry), entry.indexStatus, version.index]);
+  }
+}
+
 export async function observeIndex(
   repo: Repo,
   signal: AbortSignal,
@@ -306,15 +316,18 @@ export async function observeIndex(
     signal,
     (entry, version) => {
       page?.each(entry, version);
-      if (entry.conflict) {
-        hasConflicts = true;
-      } else if (isGitChangeOnSide(entry, "staged")) {
-        stagedCount++;
-      } else {
+      const key = indexChangeKey(entry, version);
+
+      if (key === undefined) {
         return;
       }
 
-      changed.update(JSON.stringify([gitPathKey(entry), entry.indexStatus, version.index]));
+      changed.update(key);
+      if (entry.conflict) {
+        hasConflicts = true;
+      } else {
+        stagedCount++;
+      }
     },
     page ?? { untrackedFiles: "no" },
   );

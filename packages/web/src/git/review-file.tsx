@@ -1,0 +1,202 @@
+import { useEffect, type ReactElement } from "react";
+import { useTranslation } from "react-i18next";
+import { FilePenLine, FileText, MoreHorizontal } from "lucide-react";
+import type { GitDiffSource, Repo } from "@kiteline/shared/protocol";
+import { IconButton } from "../components/icon-button";
+import { Button } from "../components/ui/button";
+import { Menu, MenuContent, MenuItem, MenuTrigger } from "../components/ui/menu";
+import { ErrorNotice } from "../components/error-notice";
+import { showFile } from "../files/navigation";
+import { childPath } from "../files/paths";
+import { browserConnection } from "../lib/browser-connection";
+import type { GitTarget } from "./actions";
+import type { DiffCommentControls } from "./diff-comment";
+import { Patch } from "./diff-view";
+import { isLiveDiff, revisionAt, type ReviewBody, type ReviewSection } from "./review";
+import { readReviewFile } from "./review-reader";
+import { gitStatusColor } from "./status-label";
+import { useRepoRead, type RepoReadPrerequisite } from "./use-repos";
+
+export interface ReviewFileActions {
+  openRevision(repo: Repo, location: { commitOid: string; path: string; line?: number }): void;
+  openContent(focusContent?: boolean): void;
+  receive(section: ReviewSection, body: ReviewBody): void;
+}
+
+export function ReviewFile({
+  repo,
+  target,
+  estimate,
+  source,
+  discovery,
+  section,
+  active,
+  view,
+  hover,
+  unsaved,
+  comments,
+  actions,
+}: {
+  repo: Repo;
+  target: GitTarget;
+  estimate: number;
+  source: GitDiffSource;
+  discovery: RepoReadPrerequisite;
+  section: ReviewSection;
+  active: boolean;
+  view: "unified" | "split";
+  hover: boolean;
+  unsaved: boolean;
+  comments: DiffCommentControls;
+  actions: ReviewFileActions;
+}): ReactElement {
+  const { t } = useTranslation();
+  const { deviceId, workspaceId, repoId } = target;
+  const { file, shown, issue } = section;
+  const { path } = file;
+
+  const reader = useRepoRead(repoId, discovery, {
+    enabled: active && !shown && !issue && !!path,
+    dependencies: [file],
+    read: ({ signal }) => readReviewFile(target, source, file, signal),
+    receive: (body) => actions.receive(section, body),
+  });
+
+  const watch = source.side === "worktree" || (source.side === "compare" && !source.tipOid);
+
+  useEffect(() => {
+    if (active && watch && path) {
+      return browserConnection.watch({ deviceId, workspaceId, repoId, path });
+    }
+  }, [active, watch, path, deviceId, workspaceId, repoId]);
+
+  if (path === undefined) {
+    return <p role="alert">{t(($) => $.git.invalidPath, { path: file.pathError })}</p>;
+  }
+
+  const loading: boolean = !shown && !issue && !reader.error;
+  const summary = shown?.summary ?? file;
+  const displayPath = summary.oldPath ? `${summary.oldPath} → ${path}` : path;
+  const revision = revisionAt(source, file, file.status === "D" ? "old" : "new");
+  const worktree = { deviceId, workspaceId, path: childPath(repo.path, path) };
+  const worktreeLabel = unsaved ? t(($) => $.git.openDraftFromDiff) : t(($) => $.git.openWorktree);
+
+  function openWorktree(): void {
+    showFile(worktree);
+  }
+
+  function openRevision(): void {
+    if (revision) {
+      actions.openRevision(repo, revision);
+    }
+  }
+
+  return (
+    <div
+      data-review-loading={loading || undefined}
+      style={{ minHeight: loading ? estimate : undefined }}
+    >
+      <header className="sticky top-0 z-20 flex h-8 items-center gap-1 border-y border-border bg-muted px-1 text-xs can-hover:h-7">
+        <span className={`font-mono ${gitStatusColor(summary.status)}`}>{summary.status}</span>
+        <span className="min-w-0 truncate" title={displayPath}>
+          {displayPath}
+        </span>
+        <span className="mr-auto flex shrink-0 gap-1 font-mono">
+          {summary.additions !== undefined && (
+            <span className="text-success">+{summary.additions}</span>
+          )}
+          {summary.deletions !== undefined && (
+            <span className="text-destructive">−{summary.deletions}</span>
+          )}
+        </span>
+        {issue !== "unsupported" &&
+          (hover ? (
+            <>
+              {revision && (
+                <IconButton
+                  className="size-6"
+                  label={t(($) => $.git.readRevision)}
+                  onClick={openRevision}
+                >
+                  <FileText />
+                </IconButton>
+              )}
+              <IconButton className="size-6" label={worktreeLabel} onClick={openWorktree}>
+                <FilePenLine />
+              </IconButton>
+            </>
+          ) : (
+            <Menu>
+              <MenuTrigger
+                render={
+                  <Button
+                    size="icon"
+                    className="h-8 w-11"
+                    variant="ghost"
+                    aria-label={displayPath}
+                  />
+                }
+              >
+                <MoreHorizontal />
+              </MenuTrigger>
+              <MenuContent>
+                <p className="max-w-80 p-2 text-xs break-all">{displayPath}</p>
+                {revision && (
+                  <MenuItem onClick={openRevision}>{t(($) => $.git.readRevision)}</MenuItem>
+                )}
+                <MenuItem onClick={openWorktree}>{worktreeLabel}</MenuItem>
+              </MenuContent>
+            </Menu>
+          ))}
+      </header>
+      {issue && (
+        <p className="p-2 text-xs text-muted-foreground">
+          {t(($) => (issue === "changed" ? $.git.changeUnavailable : $.git.changeUnsupported))}
+        </p>
+      )}
+      {!!reader.error && !shown && !issue && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-2 p-2 text-xs text-destructive"
+        >
+          <div className="min-w-0 break-words">
+            <ErrorNotice error={reader.error} />
+          </div>
+          <Button variant="outline" onClick={() => void reader.refresh()}>
+            {t(($) => $.common.retry)}
+          </Button>
+        </div>
+      )}
+      {unsaved && isLiveDiff(source) && (
+        <p className="px-2 py-1 text-xs text-muted-foreground">
+          {t(($) =>
+            source.side === "staged" ? $.git.draftComparisonStaged : $.git.draftComparisonWorktree,
+          )}
+        </p>
+      )}
+      {shown && (
+        <Patch
+          value={shown}
+          viewType={view}
+          comments={comments}
+          openLineLabel={isLiveDiff(source) ? worktreeLabel : t(($) => $.git.readRevision)}
+          onOpenLine={({ line, side, focusContent }) => {
+            actions.openContent(focusContent);
+            const fileRevision = revisionAt(source, file, side);
+
+            if (fileRevision && !isLiveDiff(source)) {
+              actions.openRevision(repo, { ...fileRevision, line });
+            } else {
+              showFile(worktree, unsaved ? undefined : line);
+            }
+          }}
+        />
+      )}
+      {loading && (
+        <p role="status" className="p-2 text-xs text-muted-foreground">
+          {t(($) => $.common.reading)}
+        </p>
+      )}
+    </div>
+  );
+}

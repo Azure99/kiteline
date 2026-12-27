@@ -1,14 +1,17 @@
-import { createElement } from "react";
+import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vitest";
 import type { Entry } from "@kiteline/shared/protocol";
 import { FileExplorer, explorerRows, type FileExplorerActions } from "../src/files/explorer";
+import { useListSelection } from "../src/components/list-selection";
+import type { SelectedEntry } from "../src/files/selection";
 import type { DirectoryPage } from "../src/files/directory-pages";
 
 const directory = (path: string): Entry => ({
   path,
   name: path.split("/").at(-1)!,
   kind: "directory",
+  version: path,
 });
 
 const listing = (path: string, entries: Entry[]): DirectoryPage => ({
@@ -24,25 +27,15 @@ const pages = {
   empty: listing("empty", []),
   ".": listing(".", [directory("A")]),
   A: listing("A", [directory("A/B")]),
-  "A/B": listing("A/B", [{ path: "A/B/file.txt", name: "file.txt", kind: "file" }]),
+  "A/B": listing("A/B", [
+    { path: "A/B/file.txt", name: "file.txt", kind: "file", version: "current" },
+  ]),
 };
 
-const actions: FileExplorerActions = {
+const actions: Omit<FileExplorerActions, "selection"> = {
   savingWithin: () => false,
   openFolder() {},
   openFile() {},
-  selection: {
-    row(entry) {
-      return {
-        "data-select-path": entry.path,
-        "aria-pressed": false,
-        onClick() {},
-        onKeyDown() {},
-      };
-    },
-    targets: (entry) => [entry],
-    toggle() {},
-  },
   startSelection() {},
   rename() {},
   upload() {},
@@ -66,21 +59,31 @@ function render(
   expanded: Set<string>,
   { mobile = false, path = ".", active = true }: RenderOptions = {},
 ): string {
-  return renderToStaticMarkup(
-    createElement(FileExplorer, {
+  function Explorer(): ReactElement {
+    const selection = useListSelection<SelectedEntry>({
+      items: explorerRows(path, pages, expanded, mobile).items,
+      selected: [],
+      selecting: false,
+      onSelect() {},
+      onCancel() {},
+    });
+
+    return createElement(FileExplorer, {
       path,
       active,
       pages,
       expanded,
       mobile,
-      actions,
+      actions: { ...actions, selection },
       selected: new Map(),
       hover: !mobile,
       selectedCount: 0,
       selecting: false,
       disabled: false,
-    }),
-  );
+    });
+  }
+
+  return renderToStaticMarkup(createElement(Explorer));
 }
 
 test("collapsing a parent stops reading its remembered descendants until they are rendered again", () => {

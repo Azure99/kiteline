@@ -1,16 +1,19 @@
 import type {
   Branch,
-  CommitFiles,
   CopyItem,
   DirectoryListing,
+  DiffSummary,
   DiscardScope,
   Entry,
   FileInspection,
   FileItemResult,
   FileListing,
   FileSource,
-  GitDiff,
   GitComparison,
+  GitDiff,
+  GitDiffFiles,
+  GitDiffSource,
+  GitEndpoint,
   GitHistory,
   GitOperation,
   GitReview,
@@ -191,24 +194,18 @@ interface RpcMethods extends GitWriteMethods {
   >;
   "repos.discover": Contract<WorkspaceParams & { scanCursor?: string }, RepoDiscovery>;
   "git.status": Contract<RepoParams & { offset?: number; expectedListToken?: string }, GitStatus>;
+  "git.diffFiles": Contract<
+    RepoParams & GitDiffSource & { offset?: number; expectedListToken?: string },
+    GitDiffFiles
+  >;
   "git.diff": Contract<
-    RepoParams & { path: string } & (
-        | { side: "worktree" | "staged" }
-        | { side: "commit"; commitOid: string; parentOid?: string }
-        | { side: "compare"; baseRef: string }
-      ),
+    RepoParams & GitDiffSource & Pick<DiffSummary, "path" | "oldPath" | "status">,
     GitDiff
   >;
   "git.history": Contract<RepoParams & { anchorOid?: string; offset?: number }, GitHistory>;
-  "git.compare": Contract<
-    RepoParams & { baseRef?: string; offset?: number; expectedListToken?: string },
-    GitComparison
-  >;
+  "git.compare": Contract<RepoParams & { base?: GitEndpoint; tip?: GitEndpoint }, GitComparison>;
   "git.commitMessage": Contract<RepoParams & { commitOid: string }, { message: string }>;
-  "git.commitFiles": Contract<
-    RepoParams & { commitOid: string; parentOid?: string; offset?: number },
-    CommitFiles
-  >;
+  "git.commitFile": Contract<RepoParams & { commitOid: string; path: string }, { text: string }>;
   "git.branches": Contract<RepoParams, { branches: Branch[] }>;
   "git.remotes": Contract<RepoParams, { remotes: string[] }>;
   "git.review": Contract<GitPaths & { scope: DiscardScope }, GitReview>;
@@ -294,11 +291,12 @@ export const rpcTraits = {
   "files.search": { ...read, deadline: "searchTimeout" },
   "repos.discover": read,
   "git.status": read,
+  "git.diffFiles": read,
   "git.diff": read,
   "git.history": read,
   "git.compare": read,
   "git.commitMessage": read,
-  "git.commitFiles": read,
+  "git.commitFile": read,
   "git.branches": read,
   "git.remotes": read,
   "git.review": read,

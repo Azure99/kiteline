@@ -1,7 +1,7 @@
 import { agentLimits } from "../limits.js";
 import { createHash } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
-import { open, opendir, readlink, unlink } from "node:fs/promises";
+import { open, opendir, readlink, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import {
   AppError,
@@ -608,6 +608,21 @@ async function readDiscardDisk(
     return;
   }
 
+  if (!info.isFile() && !info.isSymbolicLink()) {
+    blocked.add(path);
+
+    return;
+  }
+
+  return readFileDigest(repo, path, info, signal);
+}
+
+async function readFileDigest(
+  repo: Repo,
+  path: string,
+  info: BigIntStats,
+  signal: AbortSignal,
+): Promise<NonNullable<DiscardItem["disk"]>> {
   if (info.isFile()) {
     const handle = await open(
       join(repo.rootPath, path),
@@ -618,9 +633,7 @@ async function readDiscardDisk(
 
     try {
       if (!(await handle.stat()).isFile()) {
-        blocked.add(path);
-
-        return;
+        throw changedSelection(path);
       }
 
       for await (const data of handle.createReadStream()) {
@@ -634,16 +647,49 @@ async function readDiscardDisk(
     return { info, contentDigest: content.digest() };
   }
 
-  if (info.isSymbolicLink()) {
-    return {
-      info,
-      contentDigest: createHash("sha256")
-        .update(await readlink(join(repo.rootPath, path), { encoding: "buffer" }))
-        .digest(),
-    };
+  return {
+    info,
+    contentDigest: createHash("sha256")
+      .update(await readlink(join(repo.rootPath, path), { encoding: "buffer" }))
+      .digest(),
+  };
+}
+
+export async function checkUntrackedDiffFile(
+  repo: Repo,
+  path: string,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const target = await withPublicationLock(() => diskTarget(repo, path), signal);
+
+  if (target?.path !== path) {
+    return false;
   }
 
-  blocked.add(path);
+  if (target.info.isFile()) {
+    return true;
+  }
+
+  if (target.info.isSymbolicLink()) {
+    // Git --no-index treats a directory link as a directory and looks for "null" inside.
+    try {
+      if (!(await stat(join(repo.rootPath, path))).isDirectory()) {
+        return true;
+      }
+    } catch (error) {
+      if (!(error instanceof Error) || !("code" in error)) {
+        throw error;
+      }
+
+      if (error.code === "ENOENT" || error.code === "ENOTDIR" || error.code === "ELOOP") {
+        return true;
+      }
+
+      throw error;
+    }
+  }
+
+  throw new AppError("unsupported", "This item cannot be compared as a file");
 }
 
 async function readDiscardItems(
@@ -773,12 +819,17 @@ async function discardPlan(
   const remove: string[] = [];
   const deleted: string[] = [];
 
-  for (const [path, { source, untracked, disk }] of items) {
+  for (const [path, item] of items) {
+    const { source, untracked, disk } = item;
+
     if (untracked && !disk) {
       throw changedSelection(path);
     }
 
-    hash.update(JSON.stringify([path, source ?? null, disk ? String(disk.info.mode) : null]));
+    hash.update(
+      JSON.stringify([path, untracked, source?.mode, source?.oid, disk?.info.mode.toString()]),
+    );
+
     if (disk) {
       hash.update(disk.contentDigest);
     }
