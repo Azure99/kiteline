@@ -39,7 +39,7 @@ Windows 上通过 WinSW 后台运行时，服务必须使用安装时记录的�
 接入命令从 server 下载与 server 版本相同的 agent 发布包并校验 SHA-256，执行 `kiteline-agent check` 检查前置条件，然后安装 agent、用绑定码绑定，最后在当前终端前台运行 agent：
 
 - Linux 和 macOS：用 sudo 安装到 `/opt/kiteline-agent`，命令入口为 `/usr/local/bin/kiteline-agent`。以 root 执行时直接安装。
-- Windows：确认 UAC 提示后，由一个新的管理员 PowerShell 窗口安装到 `C:\Program Files\kiteline-agent`，并把 `kiteline-agent` 加入系统 PATH；绑定和运行仍在原窗口中进行。命令只为本次进程临时放宽 PowerShell 执行策略。当前窗口可以直接使用 `kiteline-agent`，其他已打开的窗口要从开始菜单重新打开才能使用。
+- Windows：确认 UAC 提示后，由一个新的管理员 PowerShell 窗口安装到 `C:\Program Files\kiteline-agent`，并把 `kiteline-agent` 加入系统 PATH；绑定和运行仍在原窗口中进行。接入命令只在安装和绑定期间临时放宽 PowerShell 执行策略，启动 agent 前会恢复。当前窗口可以直接使用 `kiteline-agent`，其他已打开的窗口要从开始菜单重新打开才能使用。
 
 绑定后如果网页只显示“已登记”，先检查接入命令是否仍在运行。设备在线后就可以添加工作区。
 
@@ -165,7 +165,7 @@ notepad "$service\kiteline-agent.xml"
 
 WinSW 按自身文件名查找配置，所以 `kiteline-agent.exe` 必须与 `kiteline-agent.xml` 同名并放在同一目录。在记事本中检查：
 
-- `arguments` 中的 `-File`：指向本机实际脚本入口，可用 `(Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'kiteline-agent/kiteline-agent.ps1')` 查询路径后填入 XML。
+- `executable` 指向已安装的命令入口，可用 `Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'kiteline-agent/command/kiteline-agent.exe'` 查询。服务目录里的同名文件是 WinSW 自身。`arguments` 填 `run`。
 - `PATH`：包含 Git 的 `cmd` 目录和项目工具所在的目录；使用 PowerShell 7 时也包含它的目录。
 - 数据和运行目录由安装记录提供，不要在 XML 中设置 `KITELINE_AGENT_HOME` 或 `KITELINE_AGENT_RUN_DIR`；沿用旧 XML 时，先确认 `%ProgramData%\kiteline-agent\installation.json` 的 `dataDir` 和 `runDir` 指向当前使用的目录，再删除这两项。
 - 代理：需要时加入 `<env name="HTTPS_PROXY" value="http://proxy.example.com:3128" />` 等行。
@@ -247,6 +247,17 @@ export LANG=en_US.UTF-8  # macOS
 
 直接运行解包目录的用户按[手工换包](#手工换包)更新；系统目录安装使用下面的网页命令或手工升级命令。
 
+**Windows 脚本执行策略。** 升级保留原有任务和快捷方式。终端和定时任务仍继承你启动 agent 时显式设置的进程策略。例如 Windows PowerShell 5.1 在客户端默认的 `Restricted` 策略下不能运行脚本，输入命令名时可能正好选中了 npm 安装的 `.ps1`。
+
+用 `kiteline-agent doctor` 的 `Shell` 一项确认运行中的 agent 使用哪个版本的 [PowerShell](reference.md#shell)。如果从 PowerShell 7 窗口启动 agent，使用 5.1 的终端和任务可能因继承了 7 的模块路径而无法加载模块，连 `Get-ExecutionPolicy` 也会失败。遇到这种情况，先停止前台 agent（这会结束这台设备上的全部 Kiteline 终端和正在运行的定时任务），从开始菜单另开 Windows PowerShell 5.1 窗口，执行 `kiteline-agent run`。
+
+用运行 agent 的账户在相同版本的 PowerShell 中执行 `Get-ExecutionPolicy` 和 `Get-ExecutionPolicy -List`，查看生效的策略和各级设置。执行 `Get-Command -All NAME`，把 `NAME` 换成实际命令名，核对入口。
+
+- 如果同一工具也提供 `.cmd` 入口，用 `Get-Command NAME.cmd` 确认路径，在快捷方式或任务里明确写 `NAME.cmd`。这不会改变账户策略。
+- 如果需要运行可信的本地脚本，并接受对整个账户放宽限制，可在 Windows PowerShell 5.1 中执行 `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`。这会持续影响该账户的所有 5.1 会话，允许执行未签名的本地脚本。标记为来自互联网的脚本仍需可信签名。组策略和进程级设置优先，修改后请核对[生效的策略](https://learn.microsoft.com/zh-cn/powershell/module/microsoft.powershell.core/about/about_execution_policies?view=powershell-5.1)。
+
+命令入口必须和程序包放在一起。升级不会改写服务配置。服务自行设置 `PATH` 时，保留已有目录，并按示例补上安装目录下的 `command`，以便在终端和任务中使用本机命令。解包运行请用[新包入口](devices-advanced.md#手工安装)。
+
 升级系统目录安装前，停止所有使用这份安装的进程，否则升级会拒绝执行（提示 `Agent installation is busy`，Windows 上为 `Installation is busy`）：
 
 - 前台运行的 agent：按 Ctrl-C。
@@ -274,7 +285,7 @@ export LANG=en_US.UTF-8  # macOS
 
 ### 手工升级
 
-按[手工安装](devices-advanced.md#手工安装)下载并校验目标版本，解到新目录即可，跳过安装和绑定。使用新包内的入口升级。直接调用已安装的 `kiteline-agent upgrade` 会执行旧版升级代码。
+按[手工安装](devices-advanced.md#手工安装)下载并校验目标版本，解到新目录即可，跳过安装和绑定。使用新包内的入口升级。在 Linux 和 macOS 上直接调用已安装的 `kiteline-agent upgrade` 会执行旧版升级代码。
 
 Linux 和 macOS 沿用前面的 `name` 变量。在 Windows 上用管理员 PowerShell 进入下载目录，按实际名称设置 `$package`。
 
@@ -365,7 +376,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path ([Environment
 - 提示 `Binding result is unknown`：server 可能已经处理了绑定请求。按网页绑定对话框的状态处理：
   - “等待设备”：重新执行同一条命令。
   - “绑定码已过期”：点击“重新生成”，执行新命令。
-  - “已登记，尚未连接”等已登记状态：agent 数据目录中有 `connection.json` 时直接启动 agent；没有时在网页删除这台新登记的设备，再用新绑定码执行仅绑定命令。
+  - 已显示设备名称或“已登记”时，检查 agent 数据目录。已有 `connection.json` 就直接启动 agent。没有时在网页删除这台新登记的设备，再用新绑定码执行仅绑定命令。
 - 提示 `was registered but its credentials were not saved`：在网页删除该设备，再用新绑定码绑定。
 - 绑定凭据丢失（数据目录被删除或换了数据目录）：按通用步骤绑定，并删除旧的设备记录。
 - 两个 agent 数据目录中有同一份凭据（例如克隆了虚拟机或磁盘，或复制了数据目录）：后连接的 agent 会顶替先连接的，被顶替的 agent 输出 `Remote connection stopped`（原因为 `connection_replaced`）并停止连接。在副本上按通用步骤重新绑定。

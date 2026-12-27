@@ -33,8 +33,6 @@ import {
   terminalCommand,
 } from "../../terminal-recorder/test/support/terminal.js";
 
-const localLauncher = process.platform === "win32" ? "kiteline-agent.ps1" : "kiteline-agent";
-
 const cleanups: (() => Promise<unknown>)[] = [];
 
 afterEach(async () => {
@@ -161,7 +159,7 @@ test.each(["snapshot", "wait", "send", "end"])(
         code: "offline",
         message: "Local agent connection is unavailable. Start the agent.",
       },
-      verification: expect.stringContaining(`${localLauncher} terminal`),
+      verification: expect.stringContaining("kiteline-agent terminal"),
     });
 
     expect(reply.error.message).not.toContain("socket hang up");
@@ -375,7 +373,8 @@ test("local contains accepts a long total budget without overflowing its initial
   expect(reply.stderr).toBe("");
 });
 
-const localSnapshotVerification: string = `${localLauncher} terminal snapshot --workspace w --session created --json`;
+const localSnapshotVerification: string =
+  "kiteline-agent terminal snapshot --workspace w --session created --json";
 
 test.each([
   {
@@ -392,7 +391,8 @@ test.each([
   {
     error: { code: "recording_unavailable", message: "Terminal recorder exited" },
     options: ["--wait", "--timeout-ms", "30000", "--tail", "40", "--attrs"],
-    sessionVerification: `${localLauncher} terminal wait --workspace w --session created --timeout-ms 30000 --tail 40 --attrs --json`,
+    sessionVerification:
+      "kiteline-agent terminal wait --workspace w --session created --timeout-ms 30000 --tail 40 --attrs --json",
   },
 ] as const)(
   "unconfirmed local terminal creation with $error.code and a session ID prints both checks",
@@ -414,7 +414,7 @@ test.each([
     });
 
     const args: string[] = ["terminal", "create", "--workspace", "w", ...options];
-    const list: string = `${localLauncher} terminal list --workspace w --json`;
+    const list: string = "kiteline-agent terminal list --workspace w --json";
 
     const failure: unknown = await cli(root, ...args, "--json").catch(
       (error: unknown): unknown => error,
@@ -478,7 +478,7 @@ test("failed local requests with unavailable recording offer verification only f
     code: 1,
     stdout: "",
     stderr: expect.stringContaining(
-      `Verification command: ${localLauncher} terminal snapshot --workspace w --session existing --json`,
+      "Verification command: kiteline-agent terminal snapshot --workspace w --session existing --json",
     ),
   });
 });
@@ -550,7 +550,7 @@ test.each(["wait", "create"])(
     expect(failure.stderr).toContain(`${outcome} [timeout]`);
 
     expect(failure.stderr).toContain(
-      `Verification command: ${localLauncher} terminal wait --workspace w --session ${sessionId} --timeout-ms ${timeoutMs}`,
+      `Verification command: kiteline-agent terminal wait --workspace w --session ${sessionId} --timeout-ms ${timeoutMs}`,
     );
 
     if (command === "create") {
@@ -899,7 +899,7 @@ test("create timeout prints a session ID and a continuation command", async () =
   expect(reply.stderr).toContain("reason=timeout");
 
   expect(reply.stderr).toContain(
-    `Verification command: ${localLauncher} terminal wait --workspace w --session pending --timeout-ms 1`,
+    "Verification command: kiteline-agent terminal wait --workspace w --session pending --timeout-ms 1",
   );
 });
 
@@ -991,7 +991,8 @@ test("create timeout JSON includes the same executable continuation as text", as
 
   expect(JSON.parse(reply.stdout)).toMatchObject({
     result: { sessionId: "pending", reason: "timeout" },
-    verification: `${localLauncher} terminal wait --workspace w --session pending --timeout-ms 1 --json`,
+    verification:
+      "kiteline-agent terminal wait --workspace w --session pending --timeout-ms 1 --json",
   });
 });
 
@@ -1007,7 +1008,7 @@ test("unknown workspace mutations point to workspace list", async () => {
     const reply = await cli(root, "workspace", ...args, "--json").catch((error) => error);
 
     expect(reply.code).toBe(3);
-    expect(JSON.parse(reply.stdout).verification).toBe(`${localLauncher} workspace list --json`);
+    expect(JSON.parse(reply.stdout).verification).toBe("kiteline-agent workspace list --json");
   }
 });
 

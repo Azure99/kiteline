@@ -3697,7 +3697,7 @@ test("CLI preserves local error results and details with shared management exit 
           details: { reason: "retained diagnostic" },
         },
         result: { runId },
-        verification: `${process.platform === "win32" ? "kiteline-agent.ps1" : "kiteline-agent"} schedule status ${runId}`,
+        verification: `kiteline-agent schedule status ${runId}`,
       });
 
       expect(result.stderr).toBe("");
@@ -3710,7 +3710,7 @@ test("CLI preserves local error results and details with shared management exit 
       stdout: "",
       stderr:
         'partial [io_error] Reported operation failure\n{"reason":"retained diagnostic"}\nresult={"runId":"partial"}\n' +
-        `Verification command: ${process.platform === "win32" ? "kiteline-agent.ps1" : "kiteline-agent"} schedule status partial\n`,
+        "Verification command: kiteline-agent schedule status partial\n",
     });
   } finally {
     await local.close();

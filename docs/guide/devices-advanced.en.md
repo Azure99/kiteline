@@ -56,7 +56,7 @@ Installing the same version again for the same user reports that it is already i
 
 ### Windows
 
-Download, verify and check in the project user's regular PowerShell window:
+Choose a directory whose path contains no junctions or other reparse points. Download, verify and check in the project user's regular PowerShell window:
 
 ```powershell
 $server = 'https://YOUR_SERVER'  # Replace with the workbench address
@@ -68,13 +68,13 @@ Invoke-WebRequest -UseBasicParsing "$server/downloads/agent/$version/$package.zi
 $expected = (Get-Content "$package.zip.sha256" -Raw).Trim().Split(' ')[0]
 if ((Get-FileHash "$package.zip" -Algorithm SHA256).Hash -ine $expected) { throw 'Checksum mismatch' }
 Expand-Archive -LiteralPath "$package.zip" -DestinationPath .
-& (Join-Path $PSHOME $(if ($PSVersionTable.PSVersion.Major -eq 5) { 'powershell.exe' } else { 'pwsh.exe' })) -NoProfile -ExecutionPolicy Bypass -File ".\$package\bin\kiteline-agent.ps1" check
+& ".\$package\command\kiteline-agent.exe" check
 ```
 
 To run without a system installation, expand the web app's [bind-only command](devices.en.md#bind-only-command), replace the script path after each of its two `-File` arguments with `".\$package\bin\kiteline-agent.ps1"`, and execute it in the current window. After binding, run:
 
 ```powershell
-& (Join-Path $PSHOME $(if ($PSVersionTable.PSVersion.Major -eq 5) { 'powershell.exe' } else { 'pwsh.exe' })) -NoProfile -ExecutionPolicy Bypass -File ".\$package\bin\kiteline-agent.ps1" run
+& ".\$package\command\kiteline-agent.exe" run
 ```
 
 Keep the entire extracted directory and use this entry for subsequent commands.

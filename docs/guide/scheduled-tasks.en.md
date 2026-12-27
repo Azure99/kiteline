@@ -68,7 +68,7 @@ Exit code 0 produces “Succeeded”. A nonzero exit produces “Failed” with 
 - **Run now.** Closing the browser or CLI does not stop the run.
 - **Concurrency.** The agent skips a task it knows is still running. Each device also has a simultaneous-run limit (see [Limits](reference.en.md#limits)). If these conditions are not met, “Run now” reports “The resource is busy.” Scheduled runs are not queued; they are recorded as “Skipped” with “Previous run was still active” or “Device run capacity was reached”.
 - **Pause and resume.** “Pause schedule” stops future scheduled runs without affecting an active run. “Run now” remains available while paused. “Resume schedule” recalculates the next occurrence from the current time.
-- **Stop.** Linux and macOS send `SIGTERM` to the entire process group, then `SIGKILL` if it has not ended after the stop grace period (see [Limits](reference.en.md#limits)). Windows immediately terminates the whole Job.
+- **Stop.** Linux and macOS send `SIGTERM` to the entire process group, then `SIGKILL` if it has not ended after the stop grace period (see [Limits](reference.en.md#limits)). Windows immediately terminates the whole Job. If you use the [MSIX version of PowerShell 7](reference.en.md#shell), check that the program has exited before running the task again.
 - **Normal agent shutdown.** When the agent stops through Ctrl-C, a service manager or before an upgrade, active runs stop in the same way and are recorded as “Stopped” with “Agent stopped”. Definitions and records remain, and scheduling continues when the agent starts again.
 - **No automatic retries.** Failed or skipped runs are not retried. The next scheduled occurrence proceeds normally.
 

@@ -33,13 +33,13 @@ Docker 镜像的 `ENTRYPOINT` 是 `kiteline-server`，默认参数是 `serve`，
 
 ## kiteline-agent 命令
 
-Linux 和 macOS 的命令入口是 `/usr/local/bin/kiteline-agent`；用 `sudo` 执行时写这个绝对路径。Windows 上日常命令直接执行 `kiteline-agent`；安装、升级和卸载使用独立的 PowerShell 命令，见[升级 agent](devices.md#升级-agent)和[卸载](devices.md#卸载)。参数复杂时也可以调用完整脚本入口，例如：
+Linux 和 macOS 的命令入口是 `/usr/local/bin/kiteline-agent`；用 `sudo` 执行时写这个绝对路径。Windows 上，`kiteline-agent` 使用系统安装，直接从解包目录运行时用 `.\command\kiteline-agent.exe` 加子命令。在任何平台上从解包目录运行时，核查命令中的 `kiteline-agent` 也要换成同一入口。安装、升级和卸载使用独立的 PowerShell 命令，见[升级 agent](devices.md#升级-agent)和[卸载](devices.md#卸载)。参数复杂时也可以调用完整脚本入口，例如：
 
 ```powershell
 & (Join-Path $PSHOME $(if ($PSVersionTable.PSVersion.Major -eq 5) { 'powershell.exe' } else { 'pwsh.exe' })) -NoProfile -ExecutionPolicy Bypass -File (Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'kiteline-agent/kiteline-agent.ps1') doctor
 ```
 
-需要捕获、管道或重定向时用上面的完整调用。
+需要捕获、管道或重定向时可用上面的完整调用。启动 agent 时请用命令入口执行 `run`，直接照抄脚本参数会把 `Bypass` 传给终端和定时任务。
 
 不带参数执行 `kiteline-agent`，或单独使用 `--help`、`-h`，会打印子命令概要；单独使用 `--version` 打印版本号。未知命令或不支持的参数退出 2。`check`、`doctor`、`run` 及工作区、终端、定时任务命令均提供离线 `--help`，check 和 doctor 还接受 `--json`；维护命令的参数以下表为准。
 
@@ -196,9 +196,13 @@ KITELINE_AGENT_RUN_DIR="/srv/kiteline/run"
 
 ### shell
 
-`shell` 是终端会话和定时任务使用的 Shell，必须是绝对路径。默认值：Linux 和 macOS 取项目用户在系统账户数据库中的登录 Shell，取不到时用 `/bin/sh`；Windows 优先使用 `PATH` 中的 `pwsh.exe`，只有找不到时才使用系统 Windows PowerShell 5.1。找到但版本不支持或无法运行的 `pwsh.exe` 会报错，显式配置的 Shell 也不会回退。
+`shell` 是终端会话和定时任务使用的 Shell，必须是绝对路径。Linux 和 macOS 默认使用项目用户在系统账户数据库中的登录 Shell，取不到时用 `/bin/sh`。
 
-未配置 `shell` 时，安装或移除 `PATH` 中的 pwsh 会在 agent 重启后改变默认 Shell 和任务语义。需要固定时，在此配置绝对路径。
+在 Windows 上未配置 `shell` 时，agent 按 `PATH` 顺序查找 `pwsh.exe`。如果系统拒绝读取链接的文件信息，agent 会跳过该链接继续查找。WinGet 安装的 MSIX 版 PowerShell 7 在 `WindowsApps` 下的应用执行别名就可能被跳过。找不到时使用系统 Windows PowerShell 5.1。找到的程序无法运行或版本不受支持时会报错。显式配置的路径出错时也不会回退。
+
+安装或移除 `PATH` 中的 pwsh 可能在 agent 重启后改变默认 Shell 和已有任务的行为。要固定使用 PowerShell 7，可解压微软提供的 PowerShell 7 Windows x64 ZIP 包，在 `config.json` 中填写实际路径，例如 `"shell": "C:\\Tools\\PowerShell\\pwsh.exe"`。
+
+不要填 MSIX 版的应用执行别名或带版本号的安装路径。别名可能报 `EACCES`。即使能通过安装路径启动，定时任务显示“已停止”后，PowerShell 及其子进程仍可能继续运行。
 
 | 用途     | Linux、macOS        | Windows                                             |
 | -------- | ------------------- | --------------------------------------------------- |

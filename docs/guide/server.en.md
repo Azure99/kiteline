@@ -450,7 +450,10 @@ if ! sudo mv -T "$stage/new" /opt/kiteline-server; then
     exit 1
 fi
 sudo systemctl start kiteline-server
-curl -fsS http://127.0.0.1:8080/healthz
+if ! curl -fs --retry 5 --retry-delay 1 --retry-connrefused http://127.0.0.1:8080/healthz; then
+    echo 'Health check failed. Check startup logs with sudo journalctl -u kiteline-server.' >&2
+    exit 1
+fi
 )
 ```
 

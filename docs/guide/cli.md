@@ -60,7 +60,7 @@ $env:Path = (Resolve-Path -LiteralPath ".\$package\bin").Path + ';' + $env:Path
 kiteline.ps1 --help
 ```
 
-执行策略和 `PATH` 只对当前窗口生效。下文的 `kiteline` 在 Windows 上换成 `kiteline.ps1`，不需要管理员权限；交互接续必须经 `.ps1` 入口，由它恢复本机终端状态。
+当前 PowerShell 和它启动的进程都会继承这些设置。要让设备 agent 使用原有执行策略，请从开始菜单另开 PowerShell 窗口启动。下文的 `kiteline` 在 Windows 上换成 `kiteline.ps1`，不需要管理员权限；交互接续必须经 `.ps1` 入口，由它恢复本机终端状态。
 
 用管道把 token 传给 CLI 时，要启动独立的 PowerShell 进程，token 才会成为 CLI 的标准输入；直接把管道接到脚本不行。文本或 JSON 参数直接传给 `& $cli`，避免外层 PowerShell 再解析引号：
 

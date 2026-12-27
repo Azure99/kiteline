@@ -8,7 +8,9 @@
 
 安装记录不保存密码和服务状态。程序目录的内容由 [`scripts/package.mjs`](../../scripts/package.mjs) 组装，示例服务配置在 `<程序目录>/deploy/` 下。
 
-发布包里有两种入口：解包目录中的 `bin/kiteline-agent`（Windows 为 `bin/kiteline-agent.ps1`）用于检查、安装和升级；安装后的命令入口来自包内的 `bin/kiteline-agent-installed`（Windows 为 `bin/kiteline-agent-installed.ps1`）。入口负责取锁和准备运行环境，绕过入口启动的进程不受使用锁保护。直接用 Node 运行 `agent/dist/main.js` 做安装变更会被拒绝。
+Linux 和 macOS 上，解包目录中的 `bin/kiteline-agent` 用于检查、安装和升级，安装后的命令入口来自包内的 `bin/kiteline-agent-installed`。Windows 上，日常命令使用 `command/kiteline-agent.exe` 和同一包里的 `bin/kiteline-agent.ps1`。系统目录外的独立脚本入口来自 `bin/kiteline-agent-installed.ps1`，替换程序目录时仍可用于维护。入口负责取锁和准备运行环境，绕过入口启动的进程不受使用锁保护。直接用 Node 运行 `agent/dist/main.js` 做安装变更会被拒绝。
+
+Windows 的[脚本入口](../../installer/kiteline-agent.in.ps1)按所在目录判断是否需要使用锁。目录联接可能让脚本和 Node 看到不同的程序目录，因此入口拒绝经重解析点启动。[原生入口](../../native/windows/entry.cc)在启动 PowerShell 前暂存调用者的进程执行策略，供脚本在启动 Node 前还原。直接从脚本进程读取只会得到启动器临时指定的策略，写死当前生效值则会掩盖终端使用的另一版本 PowerShell 的设置。
 
 已安装的 agent 在确定目录时检查调用者：当前用户必须是安装记录中的项目用户（Linux 和 macOS 比较 uid，Windows 比较 SID），否则拒绝（`Use project user <用户> to run this command`）。程序已安装但缺少安装记录时报告安装损坏，不退回其他默认目录。
 

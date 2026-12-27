@@ -39,7 +39,7 @@ The server address in the command is the browser's current origin, which the dev
 The command downloads the agent release matching the server, verifies SHA-256, and runs `kiteline-agent check` for prerequisites. It then installs the agent, binds it with the binding code, and runs it in the foreground in the current terminal:
 
 - Linux and macOS: installation uses sudo to write to `/opt/kiteline-agent`, with the public launcher at `/usr/local/bin/kiteline-agent`. Root installs directly.
-- Windows: after you confirm the UAC prompt, a new administrator PowerShell window installs to `C:\Program Files\kiteline-agent` and adds `kiteline-agent` to the system PATH. Binding and running still happen in the original window. The command relaxes PowerShell execution policy temporarily for this process only. You can use `kiteline-agent` in the current window; reopen other existing windows from the Start menu to use it there.
+- Windows: after you confirm the UAC prompt, a new administrator PowerShell window installs to `C:\Program Files\kiteline-agent` and adds `kiteline-agent` to the system PATH. Binding and running still happen in the original window. The command temporarily relaxes the PowerShell execution policy for installation and binding, then restores it before starting the agent. You can use `kiteline-agent` in the current window; reopen other existing windows from the Start menu to use it there.
 
 If the device still appears as registered after binding, check whether the setup command is still running. You can add a workspace once the device is online.
 
@@ -165,7 +165,7 @@ notepad "$service\kiteline-agent.xml"
 
 WinSW finds configuration by its own filename, so `kiteline-agent.exe` and `kiteline-agent.xml` must share a basename and directory. Check in Notepad:
 
-- `-File` in `arguments`: point it to the actual script entry on this machine. Run `(Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'kiteline-agent/kiteline-agent.ps1')` to get the path, then enter it in the XML.
+- Set `executable` to the installed command path returned by `Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'kiteline-agent/command/kiteline-agent.exe'`. The file with the same name in the service directory is WinSW itself. Set `arguments` to `run`.
 - `PATH`: include Git's `cmd` directory and your project tools; include the PS7 directory when using it.
 - Data and runtime directories come from the installation record; do not set `KITELINE_AGENT_HOME` or `KITELINE_AGENT_RUN_DIR` in the XML. When reusing an older XML, first confirm that `dataDir` and `runDir` in `%ProgramData%\kiteline-agent\installation.json` point to the directories currently in use, then remove those two entries.
 - Proxy: add lines such as `<env name="HTTPS_PROXY" value="http://proxy.example.com:3128" />` as needed.
@@ -247,6 +247,17 @@ The local CLI, agent and server must use the same version. Mixed local commands 
 
 If you run directly from an extracted directory, use [Manual package replacement](#manual-package-replacement). For a system installation, use the web or manual upgrade commands below.
 
+**Windows script execution policy.** Upgrades keep existing tasks and shortcuts. Terminals and scheduled tasks still inherit any process policy you set explicitly when starting the agent. For example, the default `Restricted` policy on Windows clients prevents Windows PowerShell 5.1 from running scripts. A command may resolve to a `.ps1` script installed by npm.
+
+Check the `Shell` entry in `kiteline-agent doctor` to see which [PowerShell](reference.en.md#shell) version the running agent uses. If you start the agent from PowerShell 7, terminals and tasks that use 5.1 may inherit the module paths for 7 and fail to load modules. Even `Get-ExecutionPolicy` can fail. If this happens, stop the foreground agent (this ends all Kiteline terminals and running scheduled tasks on this device), open Windows PowerShell 5.1 from the Start menu and run `kiteline-agent run`.
+
+As the account that runs the agent, use the same PowerShell version to run `Get-ExecutionPolicy` and `Get-ExecutionPolicy -List` to see the effective policy and each scope. Run `Get-Command -All NAME` with the actual command name to check which entry point PowerShell selects.
+
+- If the tool also provides a `.cmd` entry point, check its path with `Get-Command NAME.cmd` and use `NAME.cmd` in the shortcut or task. This leaves the account policy unchanged.
+- If you need to run trusted local scripts and accept a less restrictive policy for the whole account, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` in Windows PowerShell 5.1. This persists across all 5.1 sessions for that account and permits unsigned local scripts. Scripts marked as downloaded from the internet still require a trusted signature. Group Policy and process settings take precedence. Check the [effective policy](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies?view=powershell-5.1) after making the change.
+
+Keep the executable with its package. Upgrading leaves service configuration unchanged. If the service sets its own `PATH`, keep existing entries and add the installed `command` directory as shown in the example. Terminals and tasks need it to find the local command. For an unpacked archive, use the [new package entry](devices-advanced.en.md#manual-installation).
+
 Before upgrading a system installation, stop all processes using it, or the upgrade is rejected (`Agent installation is busy`, or `Installation is busy` on Windows):
 
 - Foreground agent: press Ctrl-C.
@@ -274,7 +285,7 @@ Upgrading does not change the binding or saved server address. The agent does no
 
 ### Manual upgrade
 
-Follow [Manual installation](devices-advanced.en.md#manual-installation) to download and verify the target archive and extract it into a new directory. Skip installation and binding. Run the upgrade from that archive. Calling the installed `kiteline-agent upgrade` runs the old release's upgrade code.
+Follow [Manual installation](devices-advanced.en.md#manual-installation) to download and verify the target archive and extract it into a new directory. Skip installation and binding. Run the upgrade from that archive. On Linux and macOS, calling the installed `kiteline-agent upgrade` runs the old release's upgrade code.
 
 On Linux and macOS, keep the `name` variable from the download steps. On Windows, open administrator PowerShell in the download directory and set `$package` to the actual directory name.
 
@@ -365,7 +376,7 @@ Handling specific cases:
 - `Binding result is unknown`: the server may already have processed the request. Use the binding dialog's status:
   - "Waiting for device": run the same command again.
   - "Binding code expired": click "Generate again" and run the new command.
-  - A registered status such as "Registered; not connected": if `connection.json` exists in the agent data directory, start the agent. Otherwise, delete the newly registered device in the web app, then use a new code with the bind-only command.
+  - If the dialog shows the device name or "Registered", check the agent data directory. If it contains `connection.json`, start the agent. Otherwise, delete the newly registered device in the web app, then use a new code with the bind-only command.
 - `was registered but its credentials were not saved`: delete that device in the web app and bind using a new code.
 - Lost credentials, for example after deleting or changing the data directory: follow the general procedure and delete the old device record.
 - Two agent data directories contain the same credentials, for example after cloning a VM, disk or data directory: the later connection replaces the earlier agent, which prints `Remote connection stopped` with reason `connection_replaced` and stops connecting. Follow the general procedure on the copy.

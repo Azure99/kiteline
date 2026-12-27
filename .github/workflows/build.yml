@@ -260,7 +260,7 @@ jobs:
           $env:KITELINE_AGENT_RUN_DIR = Join-Path $drive 'kiteline-ci-check-run'
           $actual = & pwsh -NoProfile -ExecutionPolicy Bypass -File "$package/bin/kiteline-agent.ps1" --version
           if ($actual -ne $version) { throw "Version mismatch: $actual" }
-          & pwsh -NoProfile -ExecutionPolicy Bypass -File "$package/bin/kiteline-agent.ps1" check
+          & "$package/command/kiteline-agent.exe" check
           $agentPackage = $package
           $name = "kiteline-cli-$version-windows-amd64"
           $archive = "dist/releases/$name.zip"

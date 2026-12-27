@@ -598,10 +598,22 @@ import(url.pathToFileURL(process.argv[1]).href).catch((error) => {
         if ($action -notin @('install', 'upgrade', 'uninstall')) {
             $useLease = $null
             try {
+                # A junction can hide the installation from this script while Node resolves it.
+                Assert-KitelineNoReparse $PSScriptRoot
                 if ($installed) {
                     $useLease = $guard.Lock($useFile, $true)
                     if (-not (Read-KitelineInstallation $recordFile)) { throw "Broken installation: $recordFile is missing" }
                 }
+
+                # Only the native entry knows the process policy before its temporary override.
+                $callerPolicy = $env:KITELINE_LAUNCHER_PROCESS_POLICY
+                if ($callerPolicy) {
+                    $env:PSExecutionPolicyPreference = if ($callerPolicy -ne 'Undefined') {
+                        $callerPolicy
+                    }
+                    $env:KITELINE_LAUNCHER_PROCESS_POLICY = $null
+                }
+
                 $result = Invoke-KitelineNode $root $Arguments $guard
             } catch {
                 $errors.Add($_.Exception)

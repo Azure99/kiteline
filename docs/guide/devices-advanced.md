@@ -56,7 +56,7 @@ sudo "./$name/bin/kiteline-agent" install --user "$(id -un)"
 
 ### Windows
 
-在项目用户的普通 PowerShell 窗口中下载、校验并检查：
+请选择实际目录，路径中不能有目录联接等重解析点。在项目用户的普通 PowerShell 窗口中下载、校验并检查。
 
 ```powershell
 $server = 'https://YOUR_SERVER'  # 替换为工作台地址
@@ -68,13 +68,13 @@ Invoke-WebRequest -UseBasicParsing "$server/downloads/agent/$version/$package.zi
 $expected = (Get-Content "$package.zip.sha256" -Raw).Trim().Split(' ')[0]
 if ((Get-FileHash "$package.zip" -Algorithm SHA256).Hash -ine $expected) { throw 'Checksum mismatch' }
 Expand-Archive -LiteralPath "$package.zip" -DestinationPath .
-& (Join-Path $PSHOME $(if ($PSVersionTable.PSVersion.Major -eq 5) { 'powershell.exe' } else { 'pwsh.exe' })) -NoProfile -ExecutionPolicy Bypass -File ".\$package\bin\kiteline-agent.ps1" check
+& ".\$package\command\kiteline-agent.exe" check
 ```
 
 无需系统安装时，展开网页上的[仅绑定命令](devices.md#仅绑定命令)，把其中两处 `-File` 后的脚本路径改成 `".\$package\bin\kiteline-agent.ps1"`，在当前窗口执行；绑定后执行：
 
 ```powershell
-& (Join-Path $PSHOME $(if ($PSVersionTable.PSVersion.Major -eq 5) { 'powershell.exe' } else { 'pwsh.exe' })) -NoProfile -ExecutionPolicy Bypass -File ".\$package\bin\kiteline-agent.ps1" run
+& ".\$package\command\kiteline-agent.exe" run
 ```
 
 保留整个解包目录，后续命令也使用这个入口。

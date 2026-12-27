@@ -33,13 +33,13 @@ The Docker image's `ENTRYPOINT` is `kiteline-server`, with default argument `ser
 
 ## kiteline-agent commands
 
-On Linux and macOS, the public launcher is `/usr/local/bin/kiteline-agent`; use this absolute path with `sudo`. On Windows, run `kiteline-agent` directly for daily commands. Installation, upgrades and uninstallation use separate PowerShell commands; see [Upgrade the agent](devices.en.md#upgrade-the-agent) and [Uninstall](devices.en.md#uninstall). You can also use the full script entry for complex arguments, for example:
+On Linux and macOS, the public launcher is `/usr/local/bin/kiteline-agent`; use this absolute path with `sudo`. On Windows, `kiteline-agent` uses the system installation. To run directly from an extracted archive, use `.\command\kiteline-agent.exe` followed by the subcommand. On any platform, when running from an extracted archive, use the same path in place of `kiteline-agent` in verification commands. Installation, upgrades and uninstallation use separate PowerShell commands; see [Upgrade the agent](devices.en.md#upgrade-the-agent) and [Uninstall](devices.en.md#uninstall). You can also use the full script entry for complex arguments, for example:
 
 ```powershell
 & (Join-Path $PSHOME $(if ($PSVersionTable.PSVersion.Major -eq 5) { 'powershell.exe' } else { 'pwsh.exe' })) -NoProfile -ExecutionPolicy Bypass -File (Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'kiteline-agent/kiteline-agent.ps1') doctor
 ```
 
-Use the full invocation above for capture, pipelines or redirection.
+You can use the full invocation above for capture, pipelines or redirection. Use the executable for `run`. Reusing the script arguments above would pass `Bypass` to terminals and scheduled tasks.
 
 Running `kiteline-agent` with no arguments, or with `--help` or `-h` alone, prints a subcommand summary; `--version` alone prints its version. Unknown commands and unsupported arguments exit 2. `check`, `doctor`, `run`, and the workspace, terminal and schedule commands provide offline `--help`; check and doctor also accept `--json`. Arguments for maintenance commands are listed below.
 
@@ -196,9 +196,13 @@ Terminal sessions and scheduled tasks inherit the agent process's environment. R
 
 ### Shell
 
-`shell` is the shell for terminal sessions and scheduled tasks, and must be an absolute path. Linux/macOS default to the project user's login shell in the system account database, falling back to `/bin/sh` if unavailable. Windows prefers `pwsh.exe` from `PATH` and uses system Windows PowerShell 5.1 only when pwsh is absent. An unsupported or broken pwsh reports an error; an explicitly configured shell never falls back.
+`shell` sets the absolute path to the shell for terminal sessions and scheduled tasks. Linux and macOS default to the project user's login shell in the system account database, falling back to `/bin/sh` if unavailable.
 
-Without a `shell` setting, installing or removing pwsh from `PATH` changes the default shell and task semantics after the agent restarts. Set an absolute path here to keep the selection fixed.
+On Windows, if you omit `shell`, the agent looks for `pwsh.exe` in `PATH` order. If Windows denies access to file information for a link, the agent skips it and keeps looking. This can affect the app execution alias under `WindowsApps` for the MSIX version of PowerShell 7 installed by WinGet. If no match remains, the agent uses Windows PowerShell 5.1. If the selected program fails to start or its version is unsupported, the agent reports an error. An explicitly configured path never falls back.
+
+Installing or removing pwsh from `PATH` can change the default shell and how existing tasks run after the agent restarts. To keep using PowerShell 7, extract Microsoft's PowerShell 7 ZIP for Windows x64 and set the actual path in `config.json`, for example `"shell": "C:\\Tools\\PowerShell\\pwsh.exe"`.
+
+Avoid both the MSIX app execution alias and the versioned installation path. The alias can fail with `EACCES`. Even if PowerShell starts from the installation path, it and its child processes may keep running after a scheduled task reports “Stopped”.
 
 | Use              | Linux/macOS         | Windows                                             |
 | ---------------- | ------------------- | --------------------------------------------------- |

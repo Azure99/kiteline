@@ -1,6 +1,6 @@
 #include <windows.h>
-#include <shlobj.h>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 
 static std::wstring quote(const std::wstring &value) {
@@ -31,22 +31,49 @@ int wmain(int argc, wchar_t **argv) {
   if (!length || length >= MAX_PATH) return fail(L"locate system PowerShell", GetLastError());
   std::wstring powershell =
     std::wstring(systemDirectory) + L"\\WindowsPowerShell\\v1.0\\powershell.exe";
-  PWSTR programData = nullptr;
-  HRESULT folderStatus = SHGetKnownFolderPath(FOLDERID_ProgramData, 0, nullptr, &programData);
-  if (FAILED(folderStatus)) return fail(L"locate ProgramData", static_cast<DWORD>(folderStatus));
-  std::wstring script = std::wstring(programData) + L"\\kiteline-agent\\kiteline-agent.ps1";
-  CoTaskMemFree(programData);
-  if (argc > 1 &&
-      (!_wcsicmp(argv[1], L"install") ||
-       !_wcsicmp(argv[1], L"upgrade") ||
-       !_wcsicmp(argv[1], L"uninstall"))) {
+  constexpr int commandIndex = 1;
+
+  if (argc > commandIndex &&
+      (!_wcsicmp(argv[commandIndex], L"install") ||
+       !_wcsicmp(argv[commandIndex], L"upgrade") ||
+       !_wcsicmp(argv[commandIndex], L"uninstall"))) {
     std::fwprintf(stderr,
       L"Use the separate PowerShell maintenance command from the Kiteline guide or web app.\n");
     return 1;
   }
+
+  constexpr DWORD extendedPathCapacity = 32768;
+  std::wstring executable(extendedPathCapacity, L'\0');
+  DWORD pathLength = GetModuleFileNameW(nullptr, executable.data(), extendedPathCapacity);
+  if (!pathLength || pathLength == extendedPathCapacity) {
+    return fail(L"locate the agent launcher", GetLastError());
+  }
+
+  executable.resize(pathLength);
+  const auto fileSeparator = executable.find_last_of(L"\\/");
+  const auto packageSeparator = executable.find_last_of(L"\\/", fileSeparator - 1);
+  if (packageSeparator == std::wstring::npos) {
+    return fail(L"locate the agent directory", ERROR_BAD_PATHNAME);
+  }
+
+  const std::wstring script = executable.substr(0, packageSeparator) + L"\\bin\\kiteline-agent.ps1";
+
+  // PowerShell overwrites the caller's process policy before the launcher script runs.
+  const wchar_t *policy = _wgetenv(L"PSExecutionPolicyPreference");
+  if (!policy || !*policy) {
+    policy = L"Undefined";
+  }
+
+  if (!SetEnvironmentVariableW(L"KITELINE_LAUNCHER_PROCESS_POLICY", policy)) {
+    return fail(L"preserve the caller's PowerShell policy", GetLastError());
+  }
+
   std::wstring command =
     quote(powershell) + L" -NoProfile -ExecutionPolicy Bypass -File " + quote(script);
-  for (int i = 1; i < argc; ++i) command += L" " + quote(argv[i]);
+  for (int index = commandIndex; index < argc; ++index) {
+    command += L" " + quote(argv[index]);
+  }
+
   if (!SetConsoleCtrlHandler(control, TRUE)) return fail(L"register console handler", GetLastError());
   STARTUPINFOW startup{};
   startup.cb = sizeof(startup);

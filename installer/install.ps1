@@ -216,8 +216,3 @@ try {
         else { [IO.Directory]::Delete($temporary, $true) }
     }
 }
-if ($Mode -eq 'Connect') {
-    Write-Host 'The agent runs here in the foreground. Ctrl-C stops it and ends managed terminal tasks. Background deployment belongs to your external process manager.'
-    & $powershell -NoProfile -ExecutionPolicy Bypass -File $public run
-    Assert-KitelineExit 'Agent run' $LASTEXITCODE ([ref]$retainTemporary)
-}

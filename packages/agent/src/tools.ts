@@ -1,4 +1,4 @@
-import { stat } from "node:fs/promises";
+import { lstat, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { absolutePath } from "@kiteline/shared/protocol";
 import { execFile } from "node:child_process";
@@ -25,9 +25,10 @@ export async function windowsExecutable(file: string, env = process.env) {
 
   const name = /\.exe$/i.test(file) ? file : file + ".exe";
 
+  const explicitPath = fullPath(name);
   let candidates: string[];
 
-  if (fullPath(name)) {
+  if (explicitPath) {
     candidates = [name];
   } else if (/[/\\:]/.test(name)) {
     candidates = [];
@@ -51,9 +52,20 @@ export async function windowsExecutable(file: string, env = process.env) {
         return path;
       }
     } catch (error) {
-      if (!["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) {
+      if (!(error instanceof Error && "code" in error)) {
         throw error;
       }
+
+      if (error.code === "ENOENT" || error.code === "ENOTDIR") {
+        continue;
+      }
+
+      // Windows app execution aliases can deny stat and fail to start in a Job.
+      if (!explicitPath && error.code === "EACCES" && (await lstat(path)).isSymbolicLink()) {
+        continue;
+      }
+
+      throw error;
     }
   }
 

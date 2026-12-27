@@ -121,6 +121,8 @@ On desktop, Ctrl-click a URL in terminal output to open it, or Cmd-click on macO
 
 The phone shows two rows of terminal keys: a short tap sends a key once, and holding an arrow repeats it. Tap SHIFT, CTRL or ALT once to apply it to the next key, and again to cancel. In the web app, Ctrl-b goes directly to the program; it is not a tmux prefix.
 
+In the web terminal on Windows devices, Shift+Enter and Ctrl+Enter can submit the current line. To add line breaks, use the multiline composer below. When the browser passes them through, Ctrl+/, Ctrl+Shift+Minus and Ctrl+7 all send the same sequence. If the program supports key bindings, record an alternate shortcut in the web terminal. Check which combination the program received to avoid replacing another action.
+
 ### Compose multiline input
 
 On desktop, press Ctrl/⌘+Shift+Enter to compose. Insert pastes without Enter. Send or Ctrl/⌘+Enter adds Enter. In a narrow window, insert the text, check it in the terminal, then press Enter yourself. If the terminal receives other input, check the terminal before trying again. Inserting multiple lines in a narrow window requires the program to enable bracketed paste. Wide windows skip this check. With bracketed paste off, line breaks in the draft can run commands immediately.

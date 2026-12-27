@@ -60,7 +60,7 @@ $env:Path = (Resolve-Path -LiteralPath ".\$package\bin").Path + ';' + $env:Path
 kiteline.ps1 --help
 ```
 
-The execution policy and PATH settings apply only to this window. Replace `kiteline` in the commands below with `kiteline.ps1` on Windows; no administrator privileges are needed. Interactive attach must use the `.ps1` entry, which restores local terminal state.
+These settings apply to the current PowerShell session and its child processes. To keep the original execution policy for the device agent, start it in a new PowerShell window from the Start menu. Replace `kiteline` in the commands below with `kiteline.ps1` on Windows; no administrator privileges are needed. Interactive attach must use the `.ps1` entry, which restores local terminal state.
 
 A PowerShell token pipeline must start a separate PowerShell process so that the token becomes CLI stdin; do not pipe directly to the script. Pass text or JSON arguments directly to `& $cli` to avoid an outer PowerShell process parsing their quotes again:
 

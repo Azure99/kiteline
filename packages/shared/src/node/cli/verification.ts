@@ -54,7 +54,7 @@ export function commandLine(
   }
 
   return [
-    windows ? `${launcher}.ps1` : launcher,
+    windows && entry === "remote" ? `${launcher}.ps1` : launcher,
     ...args.map((arg) => {
       if (windows && arg === "--") {
         return quote(arg);

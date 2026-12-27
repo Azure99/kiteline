@@ -39,7 +39,7 @@ const services = {
 const portableEntry = {
   linux: "./bin/kiteline-agent",
   macos: "./bin/kiteline-agent",
-  windows: String.raw`powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\bin\kiteline-agent.ps1`,
+  windows: String.raw`.\command\kiteline-agent.exe`,
 };
 
 function UpgradeCommand({
