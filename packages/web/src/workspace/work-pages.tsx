@@ -71,7 +71,7 @@ export function WorkPages({
   return (
     <div
       hidden={hidden}
-      className="hide-on-keyboard flex min-h-10 shrink-0 border-b border-border bg-muted"
+      className="hide-on-keyboard flex min-h-[var(--workbench-row-height)] shrink-0 border-b border-border bg-muted"
     >
       <div
         ref={strip}

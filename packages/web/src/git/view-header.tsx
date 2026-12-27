@@ -134,7 +134,7 @@ export function GitViewHeader({
 
   return (
     <div
-      className={`list-toolbar hide-on-keyboard flex items-center gap-1 border-b border-border px-1 text-xs ${onToggle ? "bg-muted" : ""}`}
+      className={`list-toolbar list-heading hide-on-keyboard flex items-center gap-1 border-b border-border px-1 text-xs ${onToggle ? "bg-muted" : ""}`}
     >
       {onToggle && (
         <IconButton

@@ -18,11 +18,6 @@ export function createRepoLayout(): RepoLayout {
   };
 }
 
-const rowHeight = 22;
-const headerHeight = 28;
-const minimumHistory = headerHeight + 8 * rowHeight;
-const minimumChanges = headerHeight + 10 * rowHeight;
-
 export function useRepoLayout(
   browsing: { layout: RepoLayout },
   tabbed: boolean,
@@ -39,7 +34,7 @@ export function useRepoLayout(
   changeRows: RefObject<HTMLDivElement | null>;
   maximumHeight: string | undefined;
   resizable: boolean;
-  resize(height: number, available: number): void;
+  resize(height: number): void;
 } {
   const [layout, setLayout] = useState(browsing.layout);
   const changeList = useRef<HTMLDivElement>(null);
@@ -80,14 +75,14 @@ export function useRepoLayout(
     }
   }
 
-  const cap = layout.maximumHeight ? `${layout.maximumHeight}px` : "50%";
+  const cap: string = layout.maximumHeight === undefined ? "50%" : `${layout.maximumHeight}px`;
 
   return {
     layout,
     changeList,
     changeRows,
     maximumHeight: split
-      ? `max(${minimumChanges}px, min(${cap}, 100% - ${minimumHistory}px))`
+      ? `clamp(var(--minimum-changes-height), ${cap}, 100% - var(--minimum-history-height))`
       : undefined,
     resizable: split && overflows,
     changesVisible: tabbed ? layout.view === "changes" : layout.changesOpen,
@@ -97,9 +92,7 @@ export function useRepoLayout(
     selectView,
     toggleChanges: () => update({ ...layout, view: "changes", changesOpen: !layout.changesOpen }),
     toggleReading: () => update({ ...layout, readingOpen: !layout.readingOpen }),
-    resize(height, available) {
-      const maximumHeight = Math.max(minimumChanges, Math.min(height, available - minimumHistory));
-
+    resize(maximumHeight: number) {
       update({ ...layout, maximumHeight });
     },
   };

@@ -264,7 +264,7 @@ export function HistoryView({ ref, ...props }: Props): ReactElement {
       {comparison && !!pending.error && <ErrorNotice error={pending.error} />}
       <div
         ref={scroll}
-        className="scroll-area min-h-0 flex-1 overflow-auto scroll-pt-10 [overflow-anchor:none] can-hover:scroll-pt-[22px]"
+        className="scroll-area min-h-0 flex-1 overflow-auto scroll-pt-[var(--list-row-height)] [overflow-anchor:none]"
       >
         {rows.map((row) => {
           const { commit } = row;

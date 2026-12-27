@@ -48,6 +48,7 @@ import {
 } from "../workspace/pages";
 import type { ComparisonSelection } from "./use-comparison";
 import type { ChangeSelection } from "./selection";
+import { shortOidLength } from "./diff-source-label";
 import { useGitStatus } from "./use-status";
 import { HistoryView, type HistoryViewHandle } from "./history-view";
 import { BranchesView, useBranches } from "./branches-view";
@@ -254,7 +255,7 @@ export function GitTool({
     <ToolRegion className={selected ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
       <div className="shrink-0">
         {!repo?.available && !deviceUnavailable && (
-          <div className="flex min-h-10 shrink-0 items-center gap-2 border-b border-border px-2 max-desk:min-h-11">
+          <div className="flex min-h-[var(--workbench-row-height)] shrink-0 items-center gap-2 border-b border-border px-2 max-desk:min-h-11">
             {picker}
           </div>
         )}
@@ -508,8 +509,8 @@ function RepoView({
     onDiscard: (paths, scope) => setDiscarding({ paths, scope }),
   };
 
-  const branchLabel =
-    value?.branch ?? (value?.head.oid ? value.head.oid.slice(0, 8) : t(($) => $.common.git));
+  const branchLabel: string =
+    value?.branch ?? value?.head.oid?.slice(0, shortOidLength) ?? t(($) => $.common.git);
 
   const branchButton: ReactNode = (
     <button
@@ -614,14 +615,14 @@ function RepoView({
           />
         )}
       </div>
-      <div ref={panes} className="flex min-h-0 flex-1 flex-col">
+      <div ref={panes} className="git-panes flex min-h-0 flex-1 flex-col">
         <section
           aria-label={t(($) => $.git.changes)}
           className={tabbed && !changesVisible ? "hidden" : "flex min-h-0 flex-col"}
           style={{ maxHeight: maximumHeight, flexGrow: changesVisible && !maximumHeight ? 1 : 0 }}
         >
           {!tabbed && (
-            <div className="list-toolbar hide-on-keyboard flex items-center border-b border-border bg-muted px-1 text-xs">
+            <div className="list-toolbar list-heading hide-on-keyboard flex items-center border-b border-border bg-muted px-1 text-xs">
               <button
                 className="flex h-full min-w-0 flex-1 items-center gap-1 text-left"
                 aria-expanded={layout.changesOpen}
@@ -658,7 +659,7 @@ function RepoView({
           )}
           <div className={changesVisible ? "flex min-h-0 grow" : "hidden"}>
             <aside
-              className="flex min-h-0 w-full flex-1 flex-col"
+              className="flex min-h-0 w-full flex-1 flex-col overflow-auto"
               aria-label={t(($) => $.git.changeList)}
             >
               <div
@@ -746,7 +747,7 @@ function RepoView({
               const panel = panes.current;
 
               if (panel && event.currentTarget.hasPointerCapture(event.pointerId)) {
-                resize(event.clientY - panel.getBoundingClientRect().top, panel.clientHeight);
+                resize(event.clientY - panel.getBoundingClientRect().top);
               }
             }}
             onKeyDown={(event) => {
@@ -763,7 +764,7 @@ function RepoView({
 
               const step = 10;
 
-              resize(height + (event.key === "ArrowDown" ? step : -step), panel.clientHeight);
+              resize(height + (event.key === "ArrowDown" ? step : -step));
             }}
           />
         )}

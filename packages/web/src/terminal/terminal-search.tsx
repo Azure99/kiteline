@@ -121,67 +121,72 @@ export function TerminalSearch({
       role="search"
       aria-label={`${t(($) => $.terminal.search)} · ${targetName}`}
       hidden={!active}
-      className="flex min-h-10 flex-wrap items-center gap-x-1 border-b border-border bg-background px-2 py-0.5 text-foreground"
+      className="terminal-search flex min-h-[var(--workbench-row-height)] flex-wrap items-center gap-x-1 border-b border-border bg-background px-2 py-0.5 text-foreground"
     >
-      <span className="w-full truncate text-xs leading-5 text-muted-foreground" title={targetName}>
+      <span
+        className="w-full desk:can-hover:w-20 desk:can-hover:grow desk:can-hover:max-w-max truncate text-xs leading-5 text-muted-foreground"
+        title={targetName}
+      >
         {targetName}
       </span>
-      <Input
-        className="h-8 min-h-8 w-0 flex-1 basis-32 py-1 max-desk:h-9 max-desk:min-h-9"
-        ref={inputRef}
-        value={query}
-        disabled={!terminal}
-        aria-label={`${t(($) => $.terminal.search)} · ${targetName}`}
-        placeholder={t(($) => $.common.search)}
-        autoComplete="off"
-        autoCapitalize="off"
-        autoCorrect="off"
-        spellCheck={false}
-        onChange={(event) => {
-          setQuery(event.target.value);
-          search.current(event.target.value, { incremental: true });
-        }}
-        onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing) {
-            return;
-          }
+      <div className="flex min-w-0 flex-auto flex-wrap items-center gap-x-1">
+        <Input
+          className="h-8 min-h-8 w-32 flex-auto py-1 max-desk:h-9 max-desk:min-h-9"
+          ref={inputRef}
+          value={query}
+          disabled={!terminal}
+          aria-label={`${t(($) => $.terminal.search)} · ${targetName}`}
+          placeholder={t(($) => $.common.search)}
+          autoComplete="off"
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            search.current(event.target.value, { incremental: true });
+          }}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) {
+              return;
+            }
 
-          if (event.key === "Escape") {
-            event.preventDefault();
-            onClose();
-          } else if (event.key === "Enter") {
-            event.preventDefault();
-            search.current(query, { previous: event.shiftKey });
-          }
-        }}
-      />
-      <div className="ml-auto flex shrink-0 items-center">
-        <span role="status" className="w-16 shrink-0 px-1 text-xs text-muted-foreground">
-          {found === false ? t(($) => $.terminal.searchEmpty) : ""}
-        </span>
-        <IconButton
-          label={t(($) => $.terminal.searchPrevious)}
-          disabled={!terminal || !query}
-          onPointerDown={(event) => event.preventDefault()}
-          onClick={() => search.current(query, { previous: true })}
-        >
-          <ArrowUp />
-        </IconButton>
-        <IconButton
-          label={t(($) => $.terminal.searchNext)}
-          disabled={!terminal || !query}
-          onPointerDown={(event) => event.preventDefault()}
-          onClick={() => search.current(query)}
-        >
-          <ArrowDown />
-        </IconButton>
-        <IconButton
-          label={t(($) => $.terminal.closeSearch)}
-          onPointerDown={(event) => event.preventDefault()}
-          onClick={onClose}
-        >
-          <X />
-        </IconButton>
+            if (event.key === "Escape") {
+              event.preventDefault();
+              onClose();
+            } else if (event.key === "Enter") {
+              event.preventDefault();
+              search.current(query, { previous: event.shiftKey });
+            }
+          }}
+        />
+        <div className="ml-auto flex flex-wrap items-center">
+          <span role="status" className="w-16 shrink-0 px-1 text-xs text-muted-foreground">
+            {found === false ? t(($) => $.terminal.searchEmpty) : ""}
+          </span>
+          <IconButton
+            label={t(($) => $.terminal.searchPrevious)}
+            disabled={!terminal || !query}
+            onPointerDown={(event) => event.preventDefault()}
+            onClick={() => search.current(query, { previous: true })}
+          >
+            <ArrowUp />
+          </IconButton>
+          <IconButton
+            label={t(($) => $.terminal.searchNext)}
+            disabled={!terminal || !query}
+            onPointerDown={(event) => event.preventDefault()}
+            onClick={() => search.current(query)}
+          >
+            <ArrowDown />
+          </IconButton>
+          <IconButton
+            label={t(($) => $.terminal.closeSearch)}
+            onPointerDown={(event) => event.preventDefault()}
+            onClick={onClose}
+          >
+            <X />
+          </IconButton>
+        </div>
       </div>
     </div>
   );

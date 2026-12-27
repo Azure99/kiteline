@@ -187,7 +187,7 @@ export function DeviceNavigation({
             </IconButton>
             <DeviceMenu device={d} actions={actions}>
               <button
-                className={`flex min-h-9 min-w-0 flex-1 items-center gap-1.5 rounded text-left text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring max-desk:min-h-11 max-desk:text-sm ${deviceId === d.id && !tool ? "" : "hover:bg-muted"} ${d.status === "online" ? "" : "text-muted-foreground/70"}`}
+                className={`sidebar-item flex min-h-9 min-w-0 flex-1 items-center gap-1.5 rounded text-left text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring max-desk:min-h-11 max-desk:text-sm ${deviceId === d.id && !tool ? "" : "hover:bg-muted"} ${d.status === "online" ? "" : "text-muted-foreground/70"}`}
                 aria-description={t(($) => $.common[displayState(d).text])}
                 onClick={(event) =>
                   actions.navigate(devicePath(d.id), { keyboard: event.detail === 0 })
@@ -235,7 +235,7 @@ export function DeviceNavigation({
                   >
                     <button
                       aria-current={deviceId === d.id && workspaceId === w.id ? "page" : undefined}
-                      className={`flex min-h-11 can-hover:min-h-7 min-w-0 flex-1 items-center gap-2 rounded border-l-2 pl-3 pr-1 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring ${deviceId === d.id && workspaceId === w.id ? "border-primary bg-primary-soft text-primary" : "border-transparent hover:bg-muted"} ${d.status === "online" ? "" : "text-muted-foreground/70"}`}
+                      className={`sidebar-item flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded border-l-2 pl-3 pr-1 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring ${deviceId === d.id && workspaceId === w.id ? "border-primary bg-primary-soft text-primary" : "border-transparent hover:bg-muted"} ${d.status === "online" ? "" : "text-muted-foreground/70"}`}
                       onClick={(event) => open(event.detail === 0)}
                     >
                       <span className="min-w-0 flex-1" title={w.name}>

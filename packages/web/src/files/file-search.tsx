@@ -371,8 +371,12 @@ export function FileSearch({
         className="flex min-h-0 flex-1 flex-col outline-none max-desk:overflow-auto"
         aria-label={t(($) => $.files.searchTitle)}
       >
-        <div className="flex min-h-10 shrink-0 items-center gap-2 border-b border-border px-2">
-          <IconButton label={t(($) => $.files.backFiles)} onClick={onBack}>
+        <div className="flex min-h-[var(--workbench-row-height)] shrink-0 items-center gap-2 border-b border-border px-2">
+          <IconButton
+            className="can-hover:size-8"
+            label={t(($) => $.files.backFiles)}
+            onClick={onBack}
+          >
             <ArrowLeft />
           </IconButton>
           <span className="min-w-0 truncate text-xs">

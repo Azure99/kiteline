@@ -27,6 +27,8 @@
 }
 
 :root {
+  --workbench-row-height: 40px;
+  --list-row-height: 40px;
   --viewport-height: 100dvh;
   --viewport-large-height: 100lvh;
   --app-safe-bottom: clamp(
@@ -80,6 +82,12 @@
   letter-spacing: 0;
   background: var(--background);
   color: var(--foreground);
+}
+
+:root[data-can-hover] {
+  --sidebar-row-height: 32px;
+  --list-row-height: 22px;
+  --list-heading-height: 28px;
 }
 
 :root[data-theme="dark"] {
@@ -773,7 +781,8 @@ body {
     }
   }
   .workspace-tool-tabs,
-  .workbench-shell[data-terminal-focus] .terminal-toolbar {
+  .workbench-shell[data-terminal-focus] .terminal-toolbar,
+  :root[data-can-hover] .workbench-shell[data-terminal-focus] .terminal-search {
     padding-right: 68px;
   }
   .workbench-shell:not(:has(.workbench-tools[data-open])) .workbench-title {
@@ -782,10 +791,16 @@ body {
 }
 :root[data-can-hover] {
   .reminder-bell,
-  .workspace-badge {
-    height: 28px;
+  .workspace-tool-tabs,
+  .workspace-tool-tabs > button {
+    height: var(--workbench-row-height);
+  }
+  .sidebar-item {
+    min-height: var(--sidebar-row-height);
+    padding-block: 0;
   }
   .workspace-badge {
+    height: var(--sidebar-row-height);
     min-width: 24px;
   }
 }
@@ -1122,15 +1137,41 @@ body {
   flex-shrink: 0;
 }
 .list-row {
-  height: 40px;
+  height: var(--list-row-height);
 }
 [data-can-hover] .list-toolbar {
   --control-width: 26px;
-  height: 28px;
+  height: var(--workbench-row-height);
+}
+[data-can-hover] .list-heading {
+  height: var(--list-heading-height);
 }
 [data-can-hover] .list-row {
-  --control-width: 22px;
-  height: 22px;
+  --control-width: var(--list-row-height);
+}
+[data-can-hover] .git-panes {
+  container: git-panes / size;
+  /* Allow for a full editor, pagination and two staged files when dragging the divider up. */
+  --minimum-changes-height: calc(var(--list-heading-height) + 10 * var(--list-row-height));
+  --minimum-history-height: calc(var(--list-heading-height) + 8 * var(--list-row-height));
+}
+/* The full editor needs a 248px changes pane. Shorten it before that exceeds half. */
+@container git-panes (height < 496px) {
+  .git-panes > section {
+    --minimum-changes-height: calc(8 * var(--list-row-height));
+    --commit-lines: 2;
+  }
+}
+/* Below 176px for changes plus 204px for history, leave three rows for the heading
+   and a one-line editor, or five with pagination. Extra warnings can scroll. */
+@container git-panes (height < 380px) {
+  .git-panes > section {
+    --commit-lines: 1;
+    --minimum-changes-height: calc(5 * var(--list-row-height));
+  }
+  .git-panes > section:has(.git-changes + .commit-strip) {
+    --minimum-changes-height: calc(3 * var(--list-row-height));
+  }
 }
 .git-toolbar .selection-notice {
   display: block;
@@ -1198,7 +1239,7 @@ body {
 }
 [data-can-hover] .commit-message > textarea,
 [data-can-hover] .commit-message::after {
-  max-height: min(6lh + 8px, var(--app-height, 100dvh) * 0.2);
+  max-height: min(var(--commit-lines, 6) * 1lh + 8px, var(--app-height, 100dvh) * 0.2);
   padding: 3px 8px;
 }
 [data-can-hover] .commit-strip button[data-slot="button"] {

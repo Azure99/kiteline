@@ -973,7 +973,7 @@ function SignedInWorkbench({
             <Button
               variant="ghost"
               className={
-                "w-full justify-start " +
+                "sidebar-item w-full justify-start " +
                 (route.valid && !route.tasks && !route.deviceId
                   ? "bg-background text-primary hover:bg-background"
                   : "")
@@ -987,7 +987,7 @@ function SignedInWorkbench({
             <Button
               variant="ghost"
               className={
-                "w-full justify-start " +
+                "sidebar-item w-full justify-start " +
                 (route.tasks ? "bg-background text-primary hover:bg-background" : "")
               }
               aria-current={route.tasks ? "page" : undefined}
@@ -1156,7 +1156,7 @@ function SignedInWorkbench({
           <header
             hidden={terminalFocus.active && mobile}
             data-terminal-focus={terminalFocus.active || undefined}
-            className="workbench-title hide-on-keyboard flex min-h-10 shrink-0 items-center gap-2 border-b border-border bg-background px-1 max-desk:min-h-11"
+            className="workbench-title hide-on-keyboard flex min-h-[var(--workbench-row-height)] shrink-0 items-center gap-2 border-b border-border bg-background px-1 max-desk:min-h-11"
           >
             {!terminalFocus.active && navigationButton}
             {workspace && (
