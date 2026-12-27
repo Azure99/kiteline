@@ -280,7 +280,7 @@ Opening text, saving, image previews, uploads and downloads all consume concurre
 | One page of Git status or changed files       | At most 500 entries and 512 KiB; longer paths can cause earlier pagination | Fixed             |
 | Branch comparison menu                        | Up to 500 entries and 256 KiB                                              | Fixed             |
 | Paths per stage, unstage or discard operation | 1,000                                                                      | Fixed             |
-| One diff                                      | Approximately 512 KiB; excess is truncated                                 | Fixed             |
+| One diff                                      | About 512 KiB. Above this, only the first 32 KiB of raw text is shown      | Fixed             |
 | Full file at a commit                         | Both the UTF-8 source and the JSON result must fit within 512 KiB          | Fixed             |
 | Structured diff display                       | 2,000 lines; beyond this, displays the first 32 KiB of raw text            | Fixed             |
 | Git write output                              | First 96 KiB of JSON-encoded stdout and first 32 KiB of stderr             | Fixed             |

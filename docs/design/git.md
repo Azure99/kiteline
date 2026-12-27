@@ -28,10 +28,10 @@
 ### Git 进程
 
 - 所有 Git 命令用 argv 启动，不经过 Shell。
-- 环境继承 agent 的环境，设置 `GIT_TERMINAL_PROMPT=0`。用户的 Git 配置、身份、凭据、SSH、hooks 和签名保持不变。
+- 从 agent 的环境中[移除](../../packages/agent/src/git/process.ts)会改变仓库定位、索引或路径匹配的变量，再设置 `GIT_TERMINAL_PROMPT=0`。用户的 Git 配置、身份、凭据、SSH、hooks 和签名保持不变。
 - 读命令不顺带刷新 index，避免自己的读取触发变化事件。
 - 一次性读取的 stdout 超限时停止进程，默认返回 `limit_exceeded`，显式允许截断的 diff 返回前缀；写命令超限只保留前缀，继续执行。流式解析的命令逐条处理，单条记录不超过结果上限。
-- 路径参数写成 `:(top,literal)<path>`，按字面匹配。
+- [路径参数](../../packages/agent/src/git/format.ts)从仓库根目录按字面匹配。暂存和单文件差异还需避免把路径当成目录前缀，匹配到它的子项。
 
 ## 状态与分页
 
