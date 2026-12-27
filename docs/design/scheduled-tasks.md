@@ -20,13 +20,13 @@
 
 结束状态的判定：
 
-| 状态        | 条件                                                                | `reasonCode`                      |
-| ----------- | ------------------------------------------------------------------- | --------------------------------- |
-| `succeeded` | 退出码为 0                                                          | 无                                |
-| `failed`    | 退出码非 0，或命令无法启动                                          | `exit_nonzero` 或 `start_failed`  |
-| `stopped`   | 收到停止请求或 agent 正常停止，进程集合已结束；保留实际退出码和信号 | `requested_stop` 或 `agent_stop`  |
-| `skipped`   | 定时触发时没有启动命令                                              | `missed`、`overlap` 或 `capacity` |
-| `unknown`   | agent 启动时发现上次未结束的运行，无法知道它的结果                  | `unconfirmed`                     |
+| 状态        | 条件                                               | `reasonCode`                      |
+| ----------- | -------------------------------------------------- | --------------------------------- |
+| `succeeded` | 未触发停止且退出码为 0                             | 无                                |
+| `failed`    | 未触发停止，命令无法启动、退出码非 0 或因信号退出  | `exit_nonzero` 或 `start_failed`  |
+| `stopped`   | 进程集合结束前触发停止，保留实际退出码和信号       | `requested_stop` 或 `agent_stop`  |
+| `skipped`   | 定时触发时没有启动命令                             | `missed`、`overlap` 或 `capacity` |
+| `unknown`   | agent 启动时发现上次未结束的运行，无法知道它的结果 | `unconfirmed`                     |
 
 `unknown` 的 `endedAt` 是 agent 将运行标为未知的时间，不能据此判断进程何时结束。
 
@@ -64,17 +64,17 @@ ID 直接用作文件名，因此唯一性按 ASCII 大小写不敏感判断：�
 
 ## 执行与停止
 
-命令由 agent 配置的 Shell 以非交互方式执行（`packages/agent/src/tasks/process.ts`），Shell 的选择和参数见 [agent 配置文件](../guide/reference.md#agent-配置文件)。标准输入为空，标准输出和标准错误分别通过管道读取，没有 PTY，也不进入 tmux 或 recorder。命令继承 agent 进程的用户、环境变量和凭据。用户需要知道的影响见[执行环境](../guide/scheduled-tasks.md#执行环境)。
+命令由 agent 配置的 Shell 以非交互方式执行（`packages/agent/src/tasks/process.ts`），Shell 的选择和参数见 [agent 配置文件](../guide/reference.md#agent-配置文件)。标准输入为空，标准输出和标准错误分别通过管道读取，没有 PTY，也不进入 tmux 或 recorder。命令沿用 agent 进程的用户、环境和凭据，移除终端身份变量。用户需要知道的影响见[执行环境](../guide/scheduled-tasks.md#执行环境)。
 
 **进程集合。** Linux 和 macOS 上命令以新进程组启动（`detached`），进程组 ID 等于 Shell 的 PID。怎样判断进程组或 Job 已空见[平台实现](platforms.md)（`packages/agent/src/process-group.ts`）。
 
-**结束判定。** 一次运行在三个条件都满足后才结束：Shell 已退出；进程集合已空；两条输出管道已关闭。
+**结束判定。** agent 等 Shell 退出、进程集合清空和停止处理完成。观察进程集合失败时记下诊断并继续等，运行仍占用名额。
 
-- 观察进程集合失败时，agent 记录诊断并继续等待，不把状态不明的进程集合当作已结束，运行名额一直占用。
+脱离进程组的后代可能一直占着输出管道。因此上述条件满足后，agent 只限时等待管道读完，超时就主动关闭管道，在 `output.error` 中记录输出不完整。仍要等输出处理完毕并结算运行结果，才能释放名额。
 
-**停止。** `runs.stop` 把运行状态设为 `stopping` 并保存后返回，不等待进程结束。Linux 和 macOS 向进程组发送 SIGTERM，经过 `taskLimits.stopGraceMs` 仍未结束时发送 SIGKILL。Windows 直接终止整个 Job。进程集合结束后运行记为 `stopped`/`requested_stop`。任务没有默认的运行时长上限，输出超过上限也不会终止命令。
+**停止。** `runs.stop` 对进行中的运行发出停止请求，保存 `stopping` 后返回，不等进程结束。进程集合已结束时的停止请求不改变最终结果。Linux 和 macOS 向进程组发送 SIGTERM，经过 `taskLimits.stopGraceMs` 仍未结束时发送 SIGKILL。Windows 直接终止整个 Job。任务没有默认的运行时长上限，输出超过上限也不会终止命令。
 
-**agent 停止。** agent 正常停止时先拒绝新的写操作（返回 `cancelled`），取消定时器，再用同样的方式停止所有正在执行的运行（记为 `stopped`/`agent_stop`），等待它们结束并保存结果。
+**agent 停止。** agent 正常停止时先拒绝新的写操作（返回 `cancelled`），取消定时器，再用同样的方式停止所有正在执行的运行（以最先触发停止的原因为准），等待它们结束并保存结果。
 
 ## 持久化与恢复
 
@@ -104,14 +104,14 @@ ID 直接用作文件名，因此唯一性按 ASCII 大小写不敏感判断：�
 
 留存、输出容量及并发由 agent 配置文件的 `limits` 控制，配置项与数值见[限额](../guide/reference.md#限额)。这里说明调整和回收的后果。
 
-- **按任务整理。** 运行结束、接纳新运行、修改、暂停和恢复之后，agent 只保留该任务最新的 `taskHistoryRuns` 条已结束运行，更早的记录连同输出文件一起删除。进行中的运行不计入、不删除。同一任务因重叠产生的跳过记录排在当前运行之后，让当前运行的最终结果优先保留。
+- **按任务整理。** 启动加载、运行结束、接纳新运行、修改、暂停和恢复之后，agent 只保留该任务最新的 `taskHistoryRuns` 条已结束运行，更早的记录连同输出文件一起删除。进行中的运行不计入、不删除。同一任务因重叠产生的跳过记录排在当前运行之后，让当前运行的最终结果优先保留。
 - **跨任务腾空间。** 启动新运行前，agent 可能按接纳时间从旧到新删除各任务（含本任务）的已结束运行及其输出。目标是为新运行在单次和全设备输出上限内腾出空间；如果全部可删除的输出仍不能达到目标，则一条也不删，新运行的输出可能被截断，甚至一字节也写不进去。
-- **调低上限。** 新的上限只约束之后的写入，agent 不截短已有输出文件。
+- **调低上限。** 调低历史条数会在重启时删除超额记录和对应输出。调低输出字节上限不截短已有文件，只约束之后的写入。
 - **残留输出。** 删除运行时先改写 JSON 记录，再删除输出文件。没删掉的输出文件继续计入合计用量，并继续占用它的运行 ID，直到下一次接纳前清理成功。删除任务时输出文件删除失败，结果为 `partial`，`result` 为 `{removed:true}`。
 
-**清理失败。** 查询诊断不重新读取磁盘。`kiteline-agent doctor` 中的 `ready` 只表示任务存储加载成功；加载失败或存在其他诊断时，Scheduled Tasks 项为 `error`，退出规则见 [check 与 doctor](agent-lifecycle.md#check-与-doctor)。这些清理失败不使任务 RPC 整体停用，也不改变上述未保存事实的停止政策。
+**清理失败。** 查询诊断不重新读取磁盘。`kiteline-agent doctor` 中的 `ready` 只表示任务存储加载成功；加载失败或存在其他诊断时，Scheduled Tasks 项为 `error`。这些清理失败不使任务 RPC 整体停用，也不改变上述未保存事实的停止政策。
 
-**读取输出。** `runs.output` 从指定偏移读取一个流，单次最多 `taskLimits.outputReadBytes`（`packages/agent/src/limits.ts`）。片段末尾不完整的 UTF-8 字符留到下一次读取。偏移超过当前文件长度，或输出文件已不存在时，从 0 开始返回，调用方应替换该流已显示的内容。响应中的 `finished` 表示输出已经停止增长，与命令是否成功无关。运行记录跨 agent 重启保留，但会按上述规则删除，`not_found` 不能证明某次运行从未发生。
+**读取输出。** `runs.output` 从指定偏移读取一个流，单次最多 `taskLimits.outputReadBytes`（`packages/agent/src/limits.ts`）。片段末尾不完整的 UTF-8 字符留到下一次读取，已结束且读到文件末尾时除外。偏移超过当前文件长度，或输出文件已不存在时，从 0 开始返回，调用方应替换该流已显示的内容。响应中的 `finished` 表示运行记录已结束，不保证本次读完输出，也不代表命令成功。运行记录跨 agent 重启保留，但会按上述规则删除，`not_found` 不能证明某次运行从未发生。
 
 ## server 摘要
 
