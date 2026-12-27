@@ -362,7 +362,7 @@ export function ReadOnlyReader({
     <>
       {locationMissing && (
         <div role="status" className="shrink-0 px-3 py-1 text-xs text-muted-foreground">
-          {t(($) => $.files.peekLocationMissing)}
+          {t(($) => $.files.locationMissing)}
         </div>
       )}
       {!!languageError && (

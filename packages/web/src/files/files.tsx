@@ -1,7 +1,6 @@
 import { useDeviceDisplayStates } from "../devices/use-device-connection-status";
 import type { WorkspaceRecord } from "../workspace/memory";
 import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
-import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { Device, Workspace } from "@kiteline/shared/protocol";
 import {
@@ -16,7 +15,7 @@ import { useWorkspaceChanges } from "../lib/use-workspace-refresh";
 import { useRead } from "../lib/use-read";
 import type { useTerminalFocus } from "../terminal/use-terminal-focus";
 import type { FilePage } from "../workspace/pages";
-import { DraftView, type DraftViewHandle } from "./draft-view";
+import { DraftView } from "./draft-view";
 import { useDrafts, type Draft, type DraftStore } from "./drafts";
 import { FileBrowser } from "./file-browser";
 import { FileContent } from "./file-content";
@@ -95,20 +94,16 @@ export function Files({
   });
 
   const search = useRef<FileSearchHandle>(null);
-  const draftView = useRef<DraftViewHandle>(null);
   const [navigationHost, setNavigationHost] = useState<HTMLDivElement | null>(null);
   const historical = useHistoricalFileLocation();
 
   function showNavigationResults() {
-    flushSync(() => {
-      onOpenSearch();
-      updateWorkspaceQuery(target, { search: true }, { replace: true });
-    });
+    onOpenSearch();
+    updateWorkspaceQuery(target, { search: true }, { replace: true });
   }
 
-  function navigateName(request: CodeNavigationRequest) {
+  function navigateName(request: CodeNavigationRequest): void {
     setPending(undefined);
-    showNavigationResults();
     search.current?.navigateName(request);
   }
 
@@ -291,11 +286,6 @@ export function Files({
       searchActionRef={search}
       navigationHost={navigationHost}
       onShowNavigationResults={showNavigationResults}
-      onCloseNavigation={() => {
-        if (!mobile) {
-          draftView.current?.focus();
-        }
-      }}
       onOpenFile={(request) => {
         onOpenContent(request.focusContent);
         if (request.kind === "lookup") {
@@ -326,7 +316,6 @@ export function Files({
       >
         {draft ? (
           <DraftView
-            ref={draftView}
             key={draft.id}
             {...{ store, draft }}
             readError={diskReader.error}

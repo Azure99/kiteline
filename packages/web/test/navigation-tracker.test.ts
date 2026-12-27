@@ -566,3 +566,27 @@ test("only related edits change results and disposal stops further updates", asy
   expect(listener).not.toHaveBeenCalled();
   expect(tracker.snapshot()).toEqual([]);
 });
+
+test("looking up a historical line never projects it onto a different draft at that path", async () => {
+  const workingTree = "const name = 2;";
+  const { store, request, tracker } = fixture(workingTree);
+
+  tracker.dispose();
+
+  const fromHistory = new NavigationTracker(store, target, {
+    ...request,
+    origin: { path: request.origin.path, line: 1, column: 0 },
+  });
+
+  await readNavigationResult(
+    fromHistory,
+    { matches: matches(workingTree), truncated: false },
+    new AbortController().signal,
+  );
+
+  expect(fromHistory.snapshot()).toMatchObject([
+    { group: "definitions", match: { text: workingTree }, isOrigin: false },
+  ]);
+
+  fromHistory.dispose();
+});

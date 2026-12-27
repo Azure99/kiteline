@@ -140,7 +140,6 @@ test("a directory refresh error identifies its folder outside the retained file 
       navigationHost: null,
       onOpenContent(): void {},
       onShowNavigationResults(): void {},
-      onCloseNavigation(): void {},
       onOpenFile(): void {},
       onUpload(): void {},
       onOperation(): void {},

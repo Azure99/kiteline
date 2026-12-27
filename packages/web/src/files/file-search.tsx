@@ -11,13 +11,13 @@ import {
   type ReactElement,
 } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, Search, X } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight, Search, X } from "lucide-react";
 import { FileIcon } from "../components/file-icon";
 import type { SearchMatch } from "@kiteline/shared/protocol";
 import { IconButton } from "../components/icon-button";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
-import { isMobile, useMobile } from "../lib/use-mobile";
+import { isMobile } from "../lib/use-mobile";
 import { ErrorNotice } from "../components/error-notice";
 import {
   navigationSearchEntries,
@@ -28,7 +28,7 @@ import type { DraftStore } from "./drafts";
 import type { FileSearchMemory, OpenSearchEntry } from "./file-search-state";
 import { useFileSearch } from "./use-file-search";
 import { useHistoricalFileLocation } from "./navigation";
-import { NavigationPeek } from "./navigation-peek";
+import { isDirty } from "./drafts";
 
 type NavigationGroup = CodeNavigationRequest["initialGroup"];
 
@@ -45,15 +45,12 @@ export function FileSearch({
   workspaceId,
   workspaceName,
   active,
-  contentVisible,
   disabled,
   onBack,
   onOpen,
   navigationHost,
   store,
   onShowCandidates,
-  onShowContent,
-  onCloseNavigation,
 }: {
   memory: FileSearchMemory;
   ref?: Ref<HTMLElement>;
@@ -62,18 +59,14 @@ export function FileSearch({
   workspaceId: string;
   workspaceName: string;
   active: boolean;
-  contentVisible: boolean;
   disabled: boolean;
   onBack(): void;
   onOpen: OpenSearchEntry;
   navigationHost: HTMLElement | null;
   store: DraftStore;
   onShowCandidates(): void;
-  onShowContent(): void;
-  onCloseNavigation(): void;
 }): ReactElement {
   const { t } = useTranslation();
-  const mobile = useMobile();
   const input = useRef<HTMLInputElement>(null);
   const groupHeadings = useRef<Partial<Record<NavigationGroup, HTMLHeadingElement | null>>>({});
   const historical = useHistoricalFileLocation();
@@ -84,11 +77,8 @@ export function FileSearch({
     workspaceId,
     store,
     onOpen,
-    onShowContent,
     active,
     disabled,
-    contentVisible,
-    mobile,
   });
 
   const {
@@ -96,16 +86,14 @@ export function FileSearch({
     nameSearch,
     session,
     view,
-    peekVisible,
     entries: navigationEntries,
     activity: { busy, status },
     changeSearch,
     cancel,
-    previewAt,
     openDocumentAt,
   } = search;
 
-  const pendingGroup = useRef<NavigationGroup | undefined>(undefined);
+  const awaitingFirstResult = useRef<CodeNavigationRequest>(undefined);
   const navigation = view === "navigation" ? session : undefined;
   const originLocation = session?.tracker.originLocation();
   const result = navigation ? nameSearch?.result : manual.result;
@@ -116,23 +104,14 @@ export function FileSearch({
   );
 
   const { mode, query, includeIgnored, wholeWord } = manual.input;
-  const selection = nameSearch?.selection;
 
-  const selectedIndex = selection
-    ? navigationEntries.findIndex((entry) => entry.key === selection.entry.key)
-    : -1;
+  const currentEntry =
+    historical?.kind === "document" && historical.sessionId === session?.id
+      ? historical
+      : undefined;
 
-  const selected = navigationEntries[selectedIndex] ?? selection?.entry;
-  const selectionMissing = !!selection && selectedIndex < 0;
-
-  const documentIndex =
-    historical?.kind === "document" && historical.sessionId === session?.id ? selectedIndex : -1;
-
-  const activeIndex = peekVisible ? selectedIndex : documentIndex;
-
-  const nextIndex = selectionMissing
-    ? -1
-    : navigationEntries.findIndex((entry, index) => index > activeIndex && !entry.isOrigin);
+  const activeIndex = navigationEntries.findIndex((entry) => entry.key === currentEntry?.entryKey);
+  const currentDraft = currentEntry && store.find(currentEntry, currentEntry.draftId);
 
   const definitionCount = navigationEntries.filter((entry) => entry.group === "definitions").length;
 
@@ -170,7 +149,7 @@ export function FileSearch({
 
   function openAt(index: number, focusContent = false) {
     if (navigation) {
-      previewAt(index);
+      openDocumentAt(index);
     } else {
       const entry = entries[index];
 
@@ -186,13 +165,6 @@ export function FileSearch({
     }
   }
 
-  function returnToOrigin() {
-    if (!search.returnToOrigin()) {
-      onShowContent();
-      onCloseNavigation();
-    }
-  }
-
   function locateGroup(group: NavigationGroup) {
     const heading = groupHeadings.current[group];
 
@@ -202,14 +174,34 @@ export function FileSearch({
     }
   }
 
-  useLayoutEffect(() => {
-    const group = pendingGroup.current;
+  const openFirstMatch = useEffectEvent((): void => {
+    const request = awaitingFirstResult.current;
 
-    pendingGroup.current = undefined;
-    if (active && navigation && group) {
-      locateGroup(group);
+    if (!request || request.context !== navigation?.context) {
+      return;
     }
-  }, [active, navigation]);
+
+    if (!status && !result) {
+      return;
+    }
+
+    awaitingFirstResult.current = undefined;
+
+    const firstMatch = entries.findIndex(
+      (entry) => entry.group === request.initialGroup && !entry.isOrigin,
+    );
+
+    if (firstMatch >= 0) {
+      openDocumentAt(firstMatch);
+    } else {
+      onShowCandidates();
+      locateGroup(request.initialGroup);
+    }
+  });
+
+  useLayoutEffect(() => {
+    openFirstMatch();
+  }, [navigation, result, status]);
 
   useEffect(() => {
     if (!active || !navigation || busy) {
@@ -230,13 +222,13 @@ export function FileSearch({
         return;
       }
 
+      awaitingFirstResult.current = next;
       search.navigateName(next);
-      pendingGroup.current = next.initialGroup;
     },
   }));
 
   function showCandidates() {
-    search.showCandidates(isMobile());
+    search.showCandidates();
     onShowCandidates();
     locateGroup(navigationEntries[activeIndex]?.group ?? "definitions");
   }
@@ -304,33 +296,70 @@ export function FileSearch({
     }
   }
 
-  const navigationBody = navigation && peekVisible && selected && (
-    <NavigationPeek
-      deviceId={deviceId}
-      workspaceId={workspaceId}
-      visible={contentVisible || mobile}
-      store={store}
-      query={navigation.context.query}
-      origin={{
-        path: navigation.origin.path,
-        line: originLocation?.unmapped ? undefined : originLocation?.line,
-      }}
-      selected={selected.match}
-      requestId={selection!.requestId}
-      missing={selectionMissing}
-      location={navigation.tracker.entryLocation(selection!.entry.key)}
-      draftId={selected.draftId}
-      truncated={nameSearch?.result?.truncated}
-      index={selectedIndex}
-      count={navigationEntries.length}
-      group={selected.group!}
-      hasNext={nextIndex >= 0}
-      onPrevious={() => previewAt(selectedIndex - 1)}
-      onNext={() => previewAt(nextIndex)}
-      onShowCandidates={showCandidates}
-      onOpen={() => openDocumentAt(selectedIndex)}
-      onClose={returnToOrigin}
-    />
+  const currentGroup = navigationEntries[activeIndex]?.group;
+
+  const candidates = navigationEntries.filter(
+    (entry) => entry.group === currentGroup && !entry.isOrigin,
+  );
+
+  const candidateIndex = candidates.findIndex((entry) => entry.key === currentEntry?.entryKey);
+
+  function openCandidate(index: number): void {
+    const candidate = candidates[index];
+
+    if (candidate) {
+      openDocumentAt(navigationEntries.indexOf(candidate));
+    }
+  }
+
+  const navigationBody = currentEntry && (
+    <div className="hide-on-keyboard flex h-11 shrink-0 items-center gap-1 border-t border-border px-1 text-xs can-hover:h-7">
+      <button
+        type="button"
+        className="flex h-full min-w-11 items-center justify-center gap-1 rounded px-1 hover:bg-muted"
+        onClick={search.returnToOrigin}
+      >
+        <ArrowLeft size={14} />
+        {t(($) => $.files.returnToSource)}
+      </button>
+      <span className="mr-auto truncate text-muted-foreground">
+        {currentDraft && isDirty(currentDraft)
+          ? t(($) => $.files.unsaved)
+          : t(($) => $.git.worktree)}
+      </span>
+      <IconButton
+        className="size-11 can-hover:size-7"
+        label={t(($) => $.files.previousCandidate)}
+        disabled={candidateIndex <= 0}
+        onClick={() => openCandidate(candidateIndex - 1)}
+      >
+        <ChevronLeft />
+      </IconButton>
+      <button
+        type="button"
+        className="h-full min-w-11 truncate rounded px-1 hover:bg-muted"
+        onClick={showCandidates}
+      >
+        {candidateIndex < 0
+          ? t(($) => $.files.navigationResults)
+          : t(
+              ($) =>
+                currentGroup === "definitions" ? $.files.definitionIndex : $.files.occurrenceIndex,
+              {
+                index: candidateIndex + 1,
+                count: candidates.length,
+              },
+            )}
+      </button>
+      <IconButton
+        className="size-11 can-hover:size-7"
+        label={t(($) => $.files.nextCandidate)}
+        disabled={candidateIndex < 0 || candidateIndex >= candidates.length - 1}
+        onClick={() => openCandidate(candidateIndex + 1)}
+      >
+        <ChevronRight />
+      </IconButton>
+    </div>
   );
 
   return (

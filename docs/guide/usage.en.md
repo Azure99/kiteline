@@ -276,7 +276,7 @@ The current page keeps search conditions and successful results for each workspa
 
 ### Look up by name
 
-In a file's source, place the cursor on a word or select text on one line, then choose “Find ‘name’ by name” from “More file actions.” On desktop, you can also press F12 or Ctrl+click (Cmd+click on macOS); Shift+F12 starts at “Other occurrences.” The list has two groups, “Possible definitions” and “Other occurrences”; select an item to preview it, and “Open file” opens the editable document. Afterward, continue the existing list through “Name navigation” in the file search panel.
+Choose a name in source code and press F12 to open its first possible definition. Shift+F12 finds other occurrences. Lookups always search the working tree, even when you start from a commit. If a matching file has unsaved changes, the editor shows the draft.
 
 Results match case-sensitive name text as complete words, without resolving which symbol each name belongs to or searching ignored files. Namesakes, imports, comments and documentation can appear, so check the path and context.
 

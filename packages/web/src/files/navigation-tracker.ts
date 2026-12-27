@@ -381,7 +381,12 @@ export class NavigationTracker implements NavigationPositions {
     });
   }
 
-  local(range: NameOccurrence) {
+  local(range: NameOccurrence): NameOccurrence | undefined {
+    // A review names a path, but its lines are not coordinates in an open draft.
+    if (!this.request.origin.draftId) {
+      return;
+    }
+
     return this.files.get(this.request.origin.path)?.document.local(range);
   }
 
@@ -400,7 +405,7 @@ export class NavigationTracker implements NavigationPositions {
   originLocation(): TextLocation {
     const { context, origin } = this.request;
     const document = this.files.get(origin.path)?.document;
-    const range = document?.local(context.queryRange);
+    const range = this.local(context.queryRange);
 
     if (!range) {
       return this.missingLocation();

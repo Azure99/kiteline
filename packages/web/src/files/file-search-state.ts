@@ -100,7 +100,6 @@ export function resumeUnavailableFileSearch(state: FileSearchState): FileSearchS
 export interface FileNavigationState {
   session: NavigationSession;
   result?: SearchResponse;
-  selection?: { entry: NavigationSearchEntry; requestId: string };
 }
 
 export interface FileSearchMemory {

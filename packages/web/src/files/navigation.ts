@@ -69,7 +69,7 @@ export function syncDraftPath(draft: Draft) {
 export interface HistoricalFileLocation extends FileTarget {
   draftId?: string;
   sessionId: string;
-  kind: "origin" | "preview" | "document";
+  kind: "origin" | "document";
   entryKey?: string;
 }
 
@@ -103,7 +103,7 @@ export function useHistoricalFileLocation() {
 
 export function beginFileNavigation(
   target: WorkspaceTarget,
-  navigation: { id: string; origin: { path: string; draftId: string } },
+  navigation: { id: string; origin: { path: string; draftId?: string } },
 ) {
   const { origin } = navigation;
 
@@ -129,48 +129,32 @@ export function clearFileNavigationHistory() {
   history.replaceState(state, "");
 }
 
-function enterFileNavigation(
-  sessionId: string,
-  entryKey: string,
-  destination?: FileNavigationDestination,
-) {
-  const current = history.state?.fileNavigation as HistoricalFileLocation;
+export function openFileLocation(destination: FileNavigationDestination, sessionId: string): void {
+  const current: HistoricalFileLocation | undefined = history.state?.fileNavigation;
 
   const fileNavigation: HistoricalFileLocation = {
-    ...(destination ?? current),
+    ...destination,
     sessionId,
-    entryKey,
-    kind: destination ? "document" : "preview",
+    kind: "document",
   };
 
-  const path = destination
-    ? workspaceDestination(destination, "files", {
-        file: destination.path,
-        draft: destination.draftId,
-        line: undefined,
-        folder: parentPath(destination.path),
-        reveal: undefined,
-      })
-    : undefined;
-
-  const state = { ...(destination ? {} : history.state), fileNavigation };
+  const path = workspaceDestination(destination, "files", {
+    file: destination.path,
+    draft: destination.draftId,
+    line: undefined,
+    folder: parentPath(destination.path),
+    reveal: undefined,
+    search: undefined,
+  });
 
   // One origin entry plus one candidate slot: the first candidate pushes, later ones replace.
-  if (current?.sessionId === sessionId && current.kind !== "origin") {
-    history.replaceState(state, "", path);
+  if (current?.sessionId === sessionId && current.kind === "document") {
+    history.replaceState({ fileNavigation }, "", path);
   } else {
-    history.pushState(state, "", path);
+    history.pushState({ fileNavigation }, "", path);
   }
 
   notifyNavigation("lookup");
-}
-
-export function previewFileLocation(sessionId: string, entryKey: string) {
-  enterFileNavigation(sessionId, entryKey);
-}
-
-export function openFileLocation(destination: FileNavigationDestination, sessionId: string) {
-  enterFileNavigation(sessionId, destination.entryKey, destination);
 }
 
 export function returnToFileOrigin(sessionId: string) {

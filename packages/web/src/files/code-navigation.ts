@@ -13,7 +13,7 @@ export interface CodeNavigationRequest {
   context: NavigationContext;
   origin: {
     path: string;
-    draftId: string;
+    draftId?: string;
     line: number;
     column: number;
     endColumn?: number;

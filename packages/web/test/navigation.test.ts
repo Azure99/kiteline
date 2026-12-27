@@ -13,7 +13,6 @@ import {
   clearFileNavigationHistory,
   fileNavigationView,
   openFileLocation,
-  previewFileLocation,
   returnToFileOrigin,
   showFile,
 } from "../src/files/navigation";
@@ -312,103 +311,53 @@ function lookupBrowser() {
   return { browser, history, source, intents };
 }
 
-test.each([false, true])(
-  "one candidate history slot covers document opens (preview first: %s)",
-  (previewFirst) => {
-    const { browser, history, source, intents } = lookupBrowser();
-
-    expect(history.length).toBe(1);
-
-    expect(parseRoute(browser.location).query).toMatchObject({
-      file: lookup.origin.path,
-      draft: lookup.origin.draftId,
-      line: 30,
-      reveal: "src",
-    });
-
-    expect(history.state).toEqual({
-      ...source,
-      fileNavigation: { ...target, ...lookup.origin, sessionId: lookup.id, kind: "origin" },
-    });
-
-    expect(intents).toEqual([]);
-    expect(returnToFileOrigin(lookup.id)).toBe(false);
-    if (previewFirst) {
-      previewFileLocation(lookup.id, lookupCandidate.entryKey);
-    }
-
-    openFileLocation(lookupCandidate, lookup.id);
-    const next = { ...lookupCandidate, path: "use.ts", draftId: undefined, entryKey: "use-1" };
-
-    openFileLocation(next, lookup.id);
-    expect(history.length).toBe(2);
-
-    expect(parseRoute(browser.location)).toMatchObject({
-      tool: "files",
-      query: { file: next.path, draft: next.draftId, line: undefined, reveal: undefined },
-    });
-
-    expect(history.state).toEqual({
-      fileNavigation: { ...next, sessionId: lookup.id, kind: "document" },
-    });
-
-    expect(intents).toEqual(Array(previewFirst ? 3 : 2).fill("lookup"));
-    expect(returnToFileOrigin("other-lookup")).toBe(false);
-    expect(returnToFileOrigin(lookup.id)).toBe(true);
-    expect(parseRoute(browser.location).query.file).toBe(lookup.origin.path);
-    expect(history.state).toMatchObject({ ...source, fileNavigation: { kind: "origin" } });
-    history.forward();
-    expect(parseRoute(browser.location).query.file).toBe(next.path);
-
-    expect(history.state).toEqual({
-      fileNavigation: { ...next, sessionId: lookup.id, kind: "document" },
-    });
-
-    expect(intents.slice(-2)).toEqual([undefined, undefined]);
-  },
-);
-
-test("preview replaces its identity while retaining the underlying file and page", () => {
+test("cycling through definitions keeps a single history entry", () => {
   const { browser, history, source, intents } = lookupBrowser();
-  const originPath = browser.location.href;
 
-  previewFileLocation(lookup.id, "first");
-  previewFileLocation(lookup.id, "second");
-  expect(history.length).toBe(2);
-  expect(browser.location.href).toBe(originPath);
+  expect(history.length).toBe(1);
+
+  expect(parseRoute(browser.location).query).toMatchObject({
+    file: lookup.origin.path,
+    draft: lookup.origin.draftId,
+    line: 30,
+    reveal: "src",
+  });
 
   expect(history.state).toEqual({
     ...source,
-    fileNavigation: {
-      ...target,
-      ...lookup.origin,
-      sessionId: lookup.id,
-      kind: "preview",
-      entryKey: "second",
-    },
+    fileNavigation: { ...target, ...lookup.origin, sessionId: lookup.id, kind: "origin" },
   });
 
+  expect(intents).toEqual([]);
+  expect(returnToFileOrigin(lookup.id)).toBe(false);
   openFileLocation(lookupCandidate, lookup.id);
-  const documentPath = browser.location.href;
+  const next = { ...lookupCandidate, path: "use.ts", draftId: undefined, entryKey: "use-1" };
 
-  previewFileLocation(lookup.id, "after-open");
+  openFileLocation(next, lookup.id);
   expect(history.length).toBe(2);
-  expect(browser.location.href).toBe(documentPath);
+
+  expect(parseRoute(browser.location)).toMatchObject({
+    tool: "files",
+    query: { file: next.path, draft: next.draftId, line: undefined, reveal: undefined },
+  });
 
   expect(history.state).toEqual({
-    fileNavigation: {
-      ...lookupCandidate,
-      sessionId: lookup.id,
-      kind: "preview",
-      entryKey: "after-open",
-    },
+    fileNavigation: { ...next, sessionId: lookup.id, kind: "document" },
   });
 
-  expect(intents).toEqual(["lookup", "lookup", "lookup", "lookup"]);
-  history.back();
-  expect(history.state).toMatchObject({ fileNavigation: { kind: "origin" } });
+  expect(intents).toEqual(["lookup", "lookup"]);
+  expect(returnToFileOrigin("other-lookup")).toBe(false);
+  expect(returnToFileOrigin(lookup.id)).toBe(true);
+  expect(parseRoute(browser.location).query.file).toBe(lookup.origin.path);
+  expect(history.state).toMatchObject({ ...source, fileNavigation: { kind: "origin" } });
   history.forward();
-  expect(history.state).toMatchObject({ fileNavigation: { entryKey: "after-open" } });
+  expect(parseRoute(browser.location).query.file).toBe(next.path);
+
+  expect(history.state).toEqual({
+    fileNavigation: { ...next, sessionId: lookup.id, kind: "document" },
+  });
+
+  expect(intents.slice(-2)).toEqual([undefined, undefined]);
 });
 
 test("a new lookup begins at the current candidate and leaves earlier identities unchanged", () => {
@@ -428,7 +377,7 @@ test("a new lookup begins at the current candidate and leaves earlier identities
     fileNavigation: { sessionId: next.id, kind: "origin", path: lookupCandidate.path },
   });
 
-  previewFileLocation(next.id, "next-candidate");
+  openFileLocation({ ...lookupCandidate, entryKey: "next-candidate" }, next.id);
   expect(history.length).toBe(3);
   expect(returnToFileOrigin(next.id)).toBe(true);
   expect(parseRoute(browser.location).query.file).toBe(lookupCandidate.path);
@@ -443,7 +392,8 @@ test("a new lookup begins at the current candidate and leaves earlier identities
 test("clearing lookup history removes only the current entry's reference", () => {
   const { browser, history, source } = lookupBrowser();
 
-  previewFileLocation(lookup.id, "candidate");
+  openFileLocation(lookupCandidate, lookup.id);
+  history.replaceState(Object.assign({}, history.state, source), "");
   const path = browser.location.href;
 
   clearFileNavigationHistory();

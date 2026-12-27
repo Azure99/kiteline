@@ -80,7 +80,6 @@ export function FileBrowser({
   searchActionRef,
   navigationHost,
   onShowNavigationResults,
-  onCloseNavigation,
   onOpenFile,
   store,
   onUpload,
@@ -98,7 +97,6 @@ export function FileBrowser({
   searchActionRef: RefObject<FileSearchHandle | null>;
   navigationHost: HTMLElement | null;
   onShowNavigationResults(): void;
-  onCloseNavigation(): void;
   onOpenFile(request: OpenFileRequest): void;
   store: DraftStore;
   onUpload(files: File[], folder: string): void;
@@ -468,13 +466,10 @@ export function FileBrowser({
           navigationHost={navigationHost}
           store={store}
           onShowCandidates={onShowNavigationResults}
-          onCloseNavigation={onCloseNavigation}
-          onShowContent={onOpenContent}
           deviceId={device.id}
           workspaceId={workspace.id}
           workspaceName={workspace.name}
           active={browsing && searching}
-          contentVisible={contentVisible}
           disabled={!enabled}
           onBack={() => updateQuery({ search: undefined })}
           onOpen={(request) => {

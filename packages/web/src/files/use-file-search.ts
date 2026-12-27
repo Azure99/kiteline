@@ -28,7 +28,7 @@ import {
   type OpenSearchEntry,
   type FileNavigationState,
 } from "./file-search-state";
-import { beginFileNavigation, previewFileLocation, returnToFileOrigin } from "./navigation";
+import { beginFileNavigation, returnToFileOrigin } from "./navigation";
 import { NavigationTracker } from "./navigation-tracker";
 import { useRead } from "../lib/use-read";
 import { deviceFilesResource } from "./read-resource";
@@ -52,33 +52,25 @@ export function useFileSearch({
   workspaceId,
   store,
   onOpen,
-  onShowContent,
   active,
   disabled,
-  contentVisible,
-  mobile,
 }: {
   memory: FileSearchMemory;
   deviceId: string;
   workspaceId: string;
   store: DraftStore;
   onOpen: OpenSearchEntry;
-  onShowContent(): void;
   active: boolean;
   disabled: boolean;
-  contentVisible: boolean;
-  mobile: boolean;
 }): {
   manual: FileSearchState;
   nameSearch: FileNavigationState | undefined;
   session: NavigationSession | undefined;
   view: FileSearchView;
-  peekVisible: boolean;
   activity: SearchActivity;
   entries: NavigationSearchEntry[];
   showSearch(): void;
-  showCandidates(hidePreview?: boolean): void;
-  previewAt(index: number): void;
+  showCandidates(): void;
   openDocumentAt(index: number): void;
   returnToOrigin(): boolean;
   changeSearch(changes: Partial<FileSearchInput>): void;
@@ -101,12 +93,6 @@ export function useFileSearch({
   const [nameSearch, setNameSearch] = useState(memory.fileNavigation);
   const [view, setView] = useState<FileSearchView>(memory.fileSearchView ?? "manual");
   const session = nameSearch?.session;
-
-  const [peekVisible, setPeekVisible] = useState(
-    !!session &&
-      history.state?.fileNavigation?.sessionId === session.id &&
-      history.state.fileNavigation.kind === "preview",
-  );
 
   const [cancelled, setCancelled] = useState(new Set<FileSearchView>());
 
@@ -167,12 +153,7 @@ export function useFileSearch({
     cancelled: boolean;
   }): ReadOptions<SearchResult | undefined> {
     return {
-      enabled:
-        !disabled &&
-        !!nextSession &&
-        !isCancelled &&
-        view === "navigation" &&
-        (active || (peekVisible && (contentVisible || mobile))),
+      enabled: !disabled && !!nextSession && !isCancelled && view === "navigation",
       dependencies: [deviceId, workspaceId, nextSession?.id],
       resource: deviceFilesResource(deviceId),
       read: async (io) => {
@@ -232,7 +213,6 @@ export function useFileSearch({
     endFileNavigation(memory);
     setNameSearch(undefined);
     setView("manual");
-    setPeekVisible(false);
 
     setCancelled((previous) => {
       const next = new Set(previous);
@@ -266,20 +246,8 @@ export function useFileSearch({
       return;
     }
 
-    const visible = current.kind === "preview";
-
-    setPeekVisible(visible);
-    if (visible || current.kind === "document") {
+    if (current.kind === "document") {
       setView("navigation");
-      const entry = entries.find((item) => item.key === current.entryKey);
-
-      if (entry) {
-        selectEntry(entry, visible);
-      }
-    }
-
-    if (visible !== peekVisible) {
-      onShowContent();
     }
   });
 
@@ -293,35 +261,10 @@ export function useFileSearch({
 
   function showSearch() {
     setView("manual");
-    setPeekVisible(false);
   }
 
-  function showCandidates(hidePreview = false) {
+  function showCandidates(): void {
     setView("navigation");
-    if (hidePreview) {
-      setPeekVisible(false);
-    }
-  }
-
-  function selectEntry(entry: NavigationSearchEntry, preview: boolean) {
-    setNameSearch(
-      (previous) => previous && { ...previous, selection: { entry, requestId: newId() } },
-    );
-
-    setPeekVisible(preview);
-  }
-
-  function previewAt(index: number) {
-    const entry = entries[index];
-
-    if (!session || !entry) {
-      return;
-    }
-
-    previewFileLocation(session.id, entry.key);
-    selectEntry(entry, true);
-    setView("navigation");
-    onShowContent();
   }
 
   function openDocumentAt(index: number) {
@@ -331,8 +274,6 @@ export function useFileSearch({
       return;
     }
 
-    selectEntry(entry, false);
-
     onOpen({
       kind: "lookup",
       entry,
@@ -340,14 +281,8 @@ export function useFileSearch({
     });
   }
 
-  function returnToOrigin() {
-    if (session && returnToFileOrigin(session.id)) {
-      return true;
-    }
-
-    setPeekVisible(false);
-
-    return false;
+  function returnToOrigin(): boolean {
+    return !!session && returnToFileOrigin(session.id);
   }
 
   function changeSearch(changes: Partial<FileSearchInput>): void {
@@ -423,7 +358,6 @@ export function useFileSearch({
     memory.fileNavigation = { session: nextSession };
     setNameSearch(memory.fileNavigation);
     setView("navigation");
-    setPeekVisible(false);
     clearCancelled("navigation");
     navigationRead.handle.update(navigationOptions({ session: nextSession, cancelled: false }));
   }
@@ -433,12 +367,10 @@ export function useFileSearch({
     nameSearch,
     session,
     view,
-    peekVisible,
     activity,
     entries,
     showSearch,
     showCandidates,
-    previewAt,
     openDocumentAt,
     returnToOrigin,
     changeSearch,
