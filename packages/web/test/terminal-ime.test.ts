@@ -1,5 +1,7 @@
 import { createRequire } from "node:module";
+import { Terminal } from "@xterm/xterm";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { AuxiliaryInput } from "../src/terminal/auxiliary-input";
 
 // Load the vendor at runtime so the application tsconfig does not recheck xterm's source.
 const helperPath = createRequire(import.meta.url).resolve(
@@ -12,7 +14,8 @@ interface CompositionInput {
   compositionstart(): void;
   compositionupdate(event: Pick<CompositionEvent, "data">): void;
   compositionend(): void;
-  keydown(event: KeyboardEvent): boolean;
+  sendPendingCompositionEdit(): void;
+  keydown(event: Pick<KeyboardEvent, "keyCode" | "isComposing">): boolean;
   input(text: string): boolean;
 }
 
@@ -27,35 +30,42 @@ afterEach(() => {
 });
 
 function createInput() {
-  const textarea = { value: "", selectionStart: 0, selectionEnd: 0 };
+  const textarea = Object.assign(new EventTarget(), {
+    value: "",
+    selectionStart: 0,
+    selectionEnd: 0,
+  });
+
   const view = { textContent: "", classList: { add() {}, remove() {} } };
   const data: string[] = [];
+
+  function recordInput(text: string): void {
+    data.push(text);
+  }
 
   const helper: CompositionInput = new CompositionHelper(
     textarea,
     view,
     { buffer: { isCursorInViewport: false } },
     {},
-    {
-      triggerDataEvent(text: string) {
-        data.push(text);
-      },
-    },
+    { triggerDataEvent: recordInput },
     {},
   );
 
   return {
     helper,
+    textarea,
+    recordInput,
     setValue(value: string) {
       textarea.value = value;
       textarea.selectionStart = textarea.selectionEnd = value.length;
     },
-    keydown(keyCode: number) {
-      return helper.keydown({ keyCode } as KeyboardEvent);
+    keydown(keyCode: number): boolean {
+      return helper.keydown({ keyCode, isComposing: false });
     },
-    enter() {
+    enter(): void {
       // The terminal sends CR and clears its textarea after the helper accepts Enter.
-      expect(helper.keydown({ keyCode: 13 } as KeyboardEvent)).toBe(true);
+      expect(helper.keydown({ keyCode: 13, isComposing: false })).toBe(true);
       data.push("\r");
       textarea.value = "";
     },
@@ -64,6 +74,77 @@ function createInput() {
     },
   };
 }
+
+const composingKey: Pick<KeyboardEvent, "keyCode" | "isComposing"> = {
+  keyCode: 229,
+  isComposing: true,
+};
+
+function typeHardwareWordWithGboard(): ReturnType<typeof createInput> {
+  const input = createInput();
+
+  // Android starts predicting after the first letter. Keypress sends the letters separately.
+  let word = "M";
+
+  input.setValue(word);
+  input.helper.compositionstart();
+  input.helper.compositionupdate({ data: word });
+  vi.runAllTimers();
+
+  for (const letter of "OBILE") {
+    input.helper.keydown({ keyCode: letter.charCodeAt(0), isComposing: true });
+    word += letter;
+    input.setValue(word);
+    input.helper.compositionupdate({ data: word });
+    vi.runAllTimers();
+  }
+
+  return input;
+}
+
+test.each(["MOBILE", "MOBILE\n"])(
+  "Gboard Enter after hardware input sends one newline with %j on the first input event",
+  (firstValue: string): void => {
+    const input = typeHardwareWordWithGboard();
+
+    input.helper.keydown(composingKey);
+    vi.runAllTimers();
+
+    input.helper.compositionupdate({ data: "MOBILE\n" });
+    input.setValue(firstValue);
+    input.helper.sendPendingCompositionEdit();
+    input.setValue("MOBILE\n");
+    input.helper.sendPendingCompositionEdit();
+    expect(input.bytes()).toBe("0a");
+
+    input.helper.compositionend();
+    vi.runAllTimers();
+
+    expect(input.bytes()).toBe("0a");
+  },
+);
+
+test("rapid Gboard backspaces after hardware input are each sent before Enter", (): void => {
+  const input = typeHardwareWordWithGboard();
+
+  for (const word of ["MOBIL", "MOBI"]) {
+    input.helper.keydown(composingKey);
+    input.helper.compositionupdate({ data: word });
+    input.setValue(word);
+    input.helper.sendPendingCompositionEdit();
+  }
+
+  expect(input.bytes()).toBe("7f7f");
+
+  input.helper.keydown(composingKey);
+  input.helper.compositionupdate({ data: "MOBI\n" });
+  input.setValue("MOBI\n");
+  input.helper.sendPendingCompositionEdit();
+  input.helper.compositionend();
+  vi.runAllTimers();
+
+  expect(input.bytes()).toBe("7f7f0a");
+});
 
 test.each(["timer-before-input", "input-before-timer"])(
   "%s sends committed IME text once",
@@ -160,4 +241,48 @@ test("ordinary keys without a pending observation continue without IME output", 
   vi.runAllTimers();
 
   expect(input.bytes()).toBe("");
+});
+
+test.each([
+  { key: "Tab", sequence: "\t" },
+  { key: "Escape", sequence: "\x1b" },
+])("the phone sends the composing word once before $key", ({ key, sequence }): void => {
+  vi.stubGlobal(
+    "KeyboardEvent",
+    class extends Event {
+      readonly keyCode: number = 0;
+      readonly isComposing: boolean = false;
+    },
+  );
+
+  const input = createInput();
+  const terminal = new Terminal();
+
+  Object.defineProperties(terminal, {
+    element: { value: new EventTarget() },
+    textarea: { value: input.textarea },
+  });
+
+  terminal.onData(input.recordInput);
+
+  input.textarea.addEventListener("keydown", (event: Event): void => {
+    if (event instanceof KeyboardEvent) {
+      input.helper.keydown(event);
+    }
+  });
+
+  const auxiliary = new AuxiliaryInput(terminal, () => {});
+
+  input.textarea.dispatchEvent(new Event("compositionstart"));
+  input.helper.compositionstart();
+  input.setValue("sta");
+  input.helper.compositionupdate({ data: "sta" });
+  vi.runAllTimers();
+  auxiliary.key(key);
+  input.helper.compositionend();
+  vi.runAllTimers();
+
+  expect(input.bytes()).toBe(Buffer.from(`sta${sequence}`).toString("hex"));
+  auxiliary.dispose();
+  terminal.dispose();
 });

@@ -1,5 +1,5 @@
 import type { Terminal } from "@xterm/xterm";
-import { isKeyboardOpen, prepareKeyboard, virtualKeyboard } from "../lib/viewport";
+import { isKeyboardOpen, virtualKeyboard } from "../lib/viewport";
 
 export function terminalKeyboard(terminal: Terminal, mobile: boolean) {
   const textarea = terminal.textarea!;
@@ -51,7 +51,6 @@ export function terminalKeyboard(terminal: Terminal, mobile: boolean) {
         return;
       }
 
-      prepareKeyboard();
       if (
         !keyboard &&
         mobile &&

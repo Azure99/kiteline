@@ -70,6 +70,8 @@ Terminal sessions keep running when you switch tools, workspaces or devices. Uns
 
 Terminal sessions run on the device. Closing the page, losing the network, signing out, restarting the server or deleting the device does not end them. A session ends when its shell or shortcut command exits, you end it, the agent successfully cleans up the session, or the device restarts. If the agent exits abnormally or cleanup fails, see [Clean up leftover terminal sessions](reference.en.md#clean-up-leftover-terminal-sessions). The same session can be open in multiple browsers and local terminals at once. All clients can type directly; simultaneous input is interleaved.
 
+On desktop, you can type ordinary text as soon as you create a terminal or open one from the bell, a badge or a list. Until the connection is ready, arrow keys, Esc, Tab and Ctrl combinations may have no effect. Text or Enter can still go through afterward. For example, pressing Down then Enter may confirm the original option. Wait for the connection and check the screen before selecting, confirming or canceling.
+
 Press Ctrl+Shift+F6 in terminal input to move to the toolbar, then use Tab to navigate the workbench; normal Tab and Escape remain terminal input. If the terminal remains unresponsive, close displays of the same session that you are not using, then try again.
 
 ### Online reports
@@ -121,7 +123,13 @@ On desktop, Ctrl-click a URL in terminal output to open it, or Cmd-click on macO
 
 The phone shows two rows of terminal keys: a short tap sends a key once, and holding an arrow repeats it. Tap SHIFT, CTRL or ALT once to apply it to the next key, and again to cancel. In the web app, Ctrl-b goes directly to the program; it is not a tmux prefix.
 
-In the web terminal on Windows devices, Shift+Enter and Ctrl+Enter can submit the current line. To add line breaks, use the multiline composer below. When the browser passes them through, Ctrl+/, Ctrl+Shift+Minus and Ctrl+7 all send the same sequence. If the program supports key bindings, record an alternate shortcut in the web terminal. Check which combination the program received to avoid replacing another action.
+On a phone, tapping Enter may only confirm the word you’re typing. If the keyboard sends a line feed, the program may start a new line or run the command. Check the terminal before deciding whether to press Enter again.
+
+On Android, pasting multiple lines directly into the terminal from the Gboard clipboard can drop line breaks. Pasting a single line break can run the current command. Paste text that contains line breaks into the [multiline composer](#compose-multiline-input) and check it before inserting it.
+
+On all platforms, Shift+Enter and Ctrl+Enter in the web terminal can submit the current line just like Enter. Use Alt+Enter to insert a line break in programs that support it, such as Codex. If unsure, use the [multiline composer](#compose-multiline-input).
+
+When the browser passes them through, Ctrl+/, Ctrl+Shift+Minus and Ctrl+7 all send the same sequence. If the program supports key bindings, record an alternate shortcut in the web terminal. Check which combination the program received to avoid replacing another action.
 
 ### Compose multiline input
 
@@ -149,7 +157,9 @@ Terminal search covers currently loaded display content, including history, with
 
 Each session uses one grid size. Entering a terminal or typing fits it to the current device. Splitting panes, toggling a sidebar, resizing the window or rotating your phone fits all visible terminals on this page, even those in use on another device. Their displays reflow on other clients too, and selections may be cleared.
 
-Reloading, reconnecting, returning to the foreground, automatically restoring the last workspace and opening or closing the phone keyboard leave the grid size alone. If the display is clipped, click or tap the terminal to fit it. That click stays local.
+Reloading, reconnecting, returning to the foreground and automatically restoring the last workspace leave the grid size alone. If the display is clipped, click or tap the terminal to fit it. That click stays local.
+
+Opening or closing the phone keyboard alone leaves the grid size unchanged. If you rotate your phone with the keyboard open, closing it restores the full number of rows that fit on screen unless another client has taken over in the meantime.
 
 If the keyboard covers a program control, close the keyboard, or long-press text and drag a selection handle to bring that area into view.
 

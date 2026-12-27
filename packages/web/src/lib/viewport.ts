@@ -1,4 +1,5 @@
 import { isMobile } from "./use-mobile";
+import { canHover } from "./use-can-hover";
 
 interface KeyboardGeometry extends EventTarget {
   readonly boundingRect: DOMRectReadOnly;
@@ -8,13 +9,10 @@ interface KeyboardGeometry extends EventTarget {
 export const virtualKeyboard = (navigator as Navigator & { virtualKeyboard?: KeyboardGeometry })
   .virtualKeyboard;
 
+const keyboardHeightThreshold: number = 100;
 let keyboardOpen = false;
-let keyboardRequested = false;
 
 export const isKeyboardOpen = () => keyboardOpen;
-export const prepareKeyboard = () => {
-  keyboardRequested = true;
-};
 
 // Workbench owns these listeners; terminal displays read the same keyboard-height decision.
 export function trackViewport() {
@@ -65,18 +63,16 @@ export function trackViewport() {
       fullHeight = knownHeight ?? fullHeight;
     }
 
-    const mobile = isMobile();
+    // Narrow desktop windows can also shrink with an input focused, even on touch laptops.
+    const softKeyboard = isMobile() && !canHover();
 
+    // Browser controls can leave a smaller viewport after the keyboard closes.
     keyboardOpen =
-      mobile &&
+      softKeyboard &&
       (occluded ||
         (!changedAxis &&
           (keyboardOpen || editing) &&
-          fullHeight - height > (keyboardOpen || keyboardRequested ? 1 : 100)));
-
-    if (changedAxis || (!editing && !keyboardOpen)) {
-      keyboardRequested = false;
-    }
+          fullHeight - height > keyboardHeightThreshold));
 
     // The address bar can retract before the fullscreen event reaches the page.
     if (
@@ -139,6 +135,5 @@ export function trackViewport() {
     document.removeEventListener("fullscreenchange", resize);
     document.documentElement.removeAttribute("data-keyboard-open");
     keyboardOpen = false;
-    keyboardRequested = false;
   };
 }

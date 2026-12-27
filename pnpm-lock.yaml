@@ -8,7 +8,7 @@ overrides:
   gitdiff-parser: 0.3.1
 
 patchedDependencies:
-  '@xterm/xterm@6.1.0-beta.304': 772a387534cb2a87f4c319ec8035316d4084e920c7387a960c88d5945380f148
+  '@xterm/xterm@6.1.0-beta.304': 835a66a1b4305c33c119d602816bcbeca5a23e5e3dd3941692c9a73e05a5d225
   https-proxy-agent@9.1.0: fdfac9eda01004a9695c7008fdf63694acaf498dda4b1ff93cdd421faf637afd
 
 importers:
@@ -152,13 +152,13 @@ importers:
         version: 0.11.0
       '@xterm/addon-search':
         specifier: 0.17.0-beta.301
-        version: 0.17.0-beta.301(@xterm/xterm@6.1.0-beta.304(patch_hash=772a387534cb2a87f4c319ec8035316d4084e920c7387a960c88d5945380f148))
+        version: 0.17.0-beta.301(@xterm/xterm@6.1.0-beta.304(patch_hash=835a66a1b4305c33c119d602816bcbeca5a23e5e3dd3941692c9a73e05a5d225))
       '@xterm/addon-web-links':
         specifier: 0.12.0
         version: 0.12.0
       '@xterm/xterm':
         specifier: 6.1.0-beta.304
-        version: 6.1.0-beta.304(patch_hash=772a387534cb2a87f4c319ec8035316d4084e920c7387a960c88d5945380f148)
+        version: 6.1.0-beta.304(patch_hash=835a66a1b4305c33c119d602816bcbeca5a23e5e3dd3941692c9a73e05a5d225)
       class-variance-authority:
         specifier: 0.7.1
         version: 0.7.1
@@ -3556,15 +3556,15 @@ snapshots:
 
   '@xterm/addon-fit@0.11.0': {}
 
-  '@xterm/addon-search@0.17.0-beta.301(@xterm/xterm@6.1.0-beta.304(patch_hash=772a387534cb2a87f4c319ec8035316d4084e920c7387a960c88d5945380f148))':
+  '@xterm/addon-search@0.17.0-beta.301(@xterm/xterm@6.1.0-beta.304(patch_hash=835a66a1b4305c33c119d602816bcbeca5a23e5e3dd3941692c9a73e05a5d225))':
     dependencies:
-      '@xterm/xterm': 6.1.0-beta.304(patch_hash=772a387534cb2a87f4c319ec8035316d4084e920c7387a960c88d5945380f148)
+      '@xterm/xterm': 6.1.0-beta.304(patch_hash=835a66a1b4305c33c119d602816bcbeca5a23e5e3dd3941692c9a73e05a5d225)
 
   '@xterm/addon-web-links@0.12.0': {}
 
   '@xterm/headless@6.1.0-beta.303': {}
 
-  '@xterm/xterm@6.1.0-beta.304(patch_hash=772a387534cb2a87f4c319ec8035316d4084e920c7387a960c88d5945380f148)': {}
+  '@xterm/xterm@6.1.0-beta.304(patch_hash=835a66a1b4305c33c119d602816bcbeca5a23e5e3dd3941692c9a73e05a5d225)': {}
 
   acorn-jsx@5.3.2(acorn@8.18.0):
     dependencies:

@@ -30,16 +30,19 @@ diff --git a/src/browser/Viewport.ts b/src/browser/Viewport.ts
 diff --git a/src/browser/input/CompositionHelper.ts b/src/browser/input/CompositionHelper.ts
 --- a/src/browser/input/CompositionHelper.ts
 +++ b/src/browser/input/CompositionHelper.ts
-@@ -50,7 +50,7 @@
+@@ -48,9 +48,9 @@
+   private _dataAlreadySent: string;
+ 
    /**
-    * The pending textarea change timer, if any.
+-   * The pending textarea change timer, if any.
++   * A change without a timer is waiting for the browser to update its composition.
     */
 -  private _textareaChangeTimer?: number;
-+  private _textareaChangeTimer?: { id: number; callback: () => void };
++  private _pendingTextareaChange?: { before: string; timer?: number };
  
    constructor(
      private readonly _textarea: HTMLTextAreaElement,
-@@ -71,11 +71,19 @@
+@@ -71,11 +71,17 @@
     * Handles the compositionstart event, activating the composition view.
     */
    public compositionstart(): void {
@@ -50,69 +53,131 @@ diff --git a/src/browser/input/CompositionHelper.ts b/src/browser/input/Composit
      const end = this._textarea.selectionEnd ?? start;
 +    // Apply pending trailing text before the new composition owns its range. A pending
 +    // finalizer still owns its text, and middle edits retain the existing diff behavior.
-+    if (this._textareaChangeTimer && !this._isSendingComposition &&
++    if (!this._isSendingComposition &&
 +        start === end && start === this._textarea.value.length) {
-+      const pending = this._textareaChangeTimer;
-+      window.clearTimeout(pending.id);
-+      pending.callback();
++      this._flushTextareaChange();
 +    }
 +    this._isComposing = true;
      this._compositionPosition.start = Math.min(start, end);
      this._compositionPosition.end = Math.max(start, end);
      this._compositionSuffix = this._textarea.value.substring(this._compositionPosition.end);
-@@ -113,6 +121,13 @@
-    * @returns Whether the Terminal should continue processing the keydown event.
+@@ -104,7 +110,12 @@
+    * the handler.
     */
-   public keydown(ev: KeyboardEvent): boolean {
-+    // Finish the pending IME observation before an ordinary key can clear the textarea.
-+    if (ev.keyCode !== 229 && this._textareaChangeTimer &&
-+        !this._isComposing && !this._isSendingComposition) {
-+      const pending = this._textareaChangeTimer;
-+      window.clearTimeout(pending.id);
-+      pending.callback();
+   public compositionend(): void {
+-    this._finalizeComposition(true);
++    if (this._isComposing) {
++      this._finalizeComposition(true);
++    } else {
++      // An ordinary key has already committed xterm's range. Only later edits belong to the IME.
++      this._flushTextareaChange();
 +    }
-     if (this._isComposing || this._isSendingComposition) {
-       if (ev.keyCode === 20 || ev.keyCode === 229) {
-         // 20 is CapsLock, 229 is Enter
-@@ -204,6 +219,22 @@
    }
  
    /**
+@@ -126,12 +137,13 @@
+       // Finish composition immediately. This is mainly here for the case where enter is
+       // pressed and the handler needs to be triggered before the command is executed.
+       this._finalizeComposition(false);
++    } else if (ev.keyCode !== 229) {
++      // Settle the pending change before Enter clears the textarea.
++      this._flushTextareaChange();
+     }
+ 
+     if (ev.keyCode === 229) {
+-      // If the "composition character" is used but gets to this point it means a non-composition
+-      // character (eg. numbers and punctuation) was pressed when the IME was active.
+-      this._handleAnyTextareaChanges();
++      this._observeTextareaChange(ev);
+       return false;
+     }
+ 
+@@ -204,36 +216,62 @@
+   }
+ 
+   /**
+-   * Apply any changes made to the textarea after the current event chain is allowed to complete.
+-   * This should be called when not currently composing but a keydown event with the "composition
+-   * character" (229) is triggered, in order to allow non-composition text to be entered when an
+-   * IME is active.
 +   * Handle committed text after a 229 keydown. Android may run the textarea timer before the
 +   * insertion arrives; when input arrives first, cancel that timer to avoid sending twice.
-+   */
+    */
+-  private _handleAnyTextareaChanges(): void {
+-    if (this._textareaChangeTimer) {
 +  public input(text: string): boolean {
 +    if (this._isComposing || this._isSendingComposition) {
 +      return false;
 +    }
-+    if (this._textareaChangeTimer) {
-+      window.clearTimeout(this._textareaChangeTimer.id);
-+      this._textareaChangeTimer = undefined;
++    if (this._pendingTextareaChange) {
++      window.clearTimeout(this._pendingTextareaChange.timer);
++      this._pendingTextareaChange = undefined;
 +    }
 +    this._coreService.triggerDataEvent(text, true);
 +    return true;
 +  }
 +
-+  /**
-    * Apply any changes made to the textarea after the current event chain is allowed to complete.
-    * This should be called when not currently composing but a keydown event with the "composition
-    * character" (229) is triggered, in order to allow non-composition text to be entered when an
-@@ -214,7 +245,7 @@
++  public sendPendingCompositionEdit(): void {
++    const pending = this._pendingTextareaChange;
++    // Android can fire multiple input events for one edit. The value includes the full change.
++    if (pending && pending.before !== this._textarea.value) {
++      this._flushTextareaChange();
++    }
++  }
++
++  private _observeTextareaChange(ev: KeyboardEvent): void {
++    if (this._pendingTextareaChange) {
        return;
      }
-     const oldValue = this._textarea.value;
+-    const oldValue = this._textarea.value;
 -    this._textareaChangeTimer = window.setTimeout(() => {
-+    const callback = () => {
-       this._textareaChangeTimer = undefined;
-       // Ignore if a composition has started since the timeout
-       if (!this._isComposing) {
-@@ -233,7 +264,8 @@
-         }
+-      this._textareaChangeTimer = undefined;
+-      // Ignore if a composition has started since the timeout
+-      if (!this._isComposing) {
+-        const newValue = this._textarea.value;
+-
+-        const diff = newValue.replace(oldValue, '');
+-
+-        this._dataAlreadySent = diff;
+-
+-        if (newValue.length > oldValue.length) {
+-          this._coreService.triggerDataEvent(diff, true);
+-        } else if (newValue.length < oldValue.length) {
+-          this._coreService.triggerDataEvent(`${C0.DEL}`, true);
+-        } else if ((newValue.length === oldValue.length) && (newValue !== oldValue)) {
+-          this._coreService.triggerDataEvent(newValue, true);
+-        }
++    this._pendingTextareaChange = { before: this._textarea.value };
++    // Android may keep composing after ordinary keys. Wait for input instead of racing it.
++    if (!ev.isComposing) {
++      this._pendingTextareaChange.timer = window.setTimeout(() => this._flushTextareaChange(), 0);
++    }
++  }
  
-       }
+-      }
 -    }, 0);
-+    };
-+    this._textareaChangeTimer = { id: window.setTimeout(callback, 0), callback };
++  private _flushTextareaChange(): void {
++    const pending = this._pendingTextareaChange;
++    if (!pending) {
++      return;
++    }
++    window.clearTimeout(pending.timer);
++    this._pendingTextareaChange = undefined;
++    if (this._isComposing) {
++      return;
++    }
++
++    const oldValue = pending.before;
++    const newValue = this._textarea.value;
++    const diff = newValue.replace(oldValue, '');
++    this._dataAlreadySent = diff;
++    if (newValue.length > oldValue.length) {
++      this._coreService.triggerDataEvent(diff, true);
++    } else if (newValue.length < oldValue.length) {
++      this._coreService.triggerDataEvent(`${C0.DEL}`, true);
++    } else if (newValue !== oldValue) {
++      this._coreService.triggerDataEvent(newValue, true);
++    }
    }
  
    /**
@@ -444,7 +509,15 @@ diff --git a/src/browser/CoreBrowserTerminal.ts b/src/browser/CoreBrowserTermina
  
      if (this._customKeyEventHandler && this._customKeyEventHandler(ev) === false) {
        return;
-@@ -1030,7 +1030,7 @@
+@@ -1027,10 +1029,15 @@
+    * @param ev The input event to be handled.
+    */
+   protected _inputEvent(ev: InputEvent): boolean {
++    if (ev.inputType === 'insertCompositionText') {
++      this._compositionHelper!.sendPendingCompositionEdit();
++      return false;
++    }
++
      // Only support emoji IMEs when screen reader mode is disabled as the event must bubble up to
      // support reading out character input which can doubling up input characters
      // Based on these event traces: https://github.com/xtermjs/xterm.js/issues/3679
@@ -453,7 +526,7 @@ diff --git a/src/browser/CoreBrowserTerminal.ts b/src/browser/CoreBrowserTermina
        if (this._keyPressHandled) {
          return false;
        }
-@@ -1040,6 +1040,9 @@
+@@ -1040,6 +1047,9 @@
        this._unprocessedDeadKey = false;
  
        const text = ev.data;
@@ -466,8 +539,11 @@ diff --git a/src/browser/CoreBrowserTerminal.ts b/src/browser/CoreBrowserTermina
 diff --git a/src/browser/Types.ts b/src/browser/Types.ts
 --- a/src/browser/Types.ts
 +++ b/src/browser/Types.ts
-@@ -44,6 +44,7 @@
+@@ -42,8 +42,10 @@
+   compositionstart(): void;
+   compositionupdate(ev: CompositionEvent): void;
    compositionend(): void;
++  sendPendingCompositionEdit(): void;
    updateCompositionElements(dontRecurse?: boolean): void;
    keydown(ev: KeyboardEvent): boolean;
 +  input(text: string): boolean;

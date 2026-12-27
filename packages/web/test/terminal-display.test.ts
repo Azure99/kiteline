@@ -9,6 +9,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon, type ITerminalDimensions } from "@xterm/addon-fit";
 import { TerminalLayoutFit } from "../src/terminal/layout-fit";
 import * as pointer from "../src/lib/use-can-hover";
+import * as viewport from "../src/lib/viewport";
 import { record } from "@kiteline/shared/protocol";
 import { terminalOutputCost } from "@kiteline/shared/protocol/ipc";
 import {
@@ -1336,15 +1337,79 @@ describe("fitting visible terminal panes", () => {
     expect(pane.display.state.clippedColumns).toBe(40);
   });
 
-  test("touch height changes leave the grid alone", async (): Promise<void> => {
+  test("closing the keyboard after rotating back restores all portrait rows", async (): Promise<void> => {
     vi.spyOn(pointer, "canHover").mockReturnValue(false);
+    const keyboard = vi.spyOn(viewport, "isKeyboardOpen");
     const pane = await openPane(new TerminalLayoutFit());
+    const portrait = { ...initialGrid, rows: initialGrid.rows / 2 };
+    const landscape = { cols: initialGrid.cols * 2, rows: 1 };
+
+    keyboard.mockReturnValue(true);
+    pane.resize(portrait);
+    vi.advanceTimersByTime(settleMs);
+
+    // The browser loses the keyboard measurement when the orientation changes.
+    keyboard.mockReturnValue(false);
+    for (const grid of [landscape, portrait]) {
+      pane.resize(grid);
+      vi.advanceTimersByTime(settleMs);
+      await pane.receive(grid);
+    }
+
+    pane.resize(initialGrid);
+    vi.advanceTimersByTime(settleMs);
+
+    expect(pane.sent()).toEqual([
+      { type: "resize", ...landscape },
+      { type: "resize", ...portrait },
+      { type: "resize", ...initialGrid },
+    ]);
+  });
+
+  test("touch height changes leave the grid alone except when restoring a rotated pane", async (): Promise<void> => {
+    vi.spyOn(pointer, "canHover").mockReturnValue(false);
+    const keyboard = vi.spyOn(viewport, "isKeyboardOpen");
+    const pane = await openPane(new TerminalLayoutFit());
+    const landscape = { cols: 40, rows: 2 };
+    const full = { cols: 40, rows: 4 };
 
     for (const rows of [5, 4, 3, 4]) {
       pane.resize({ cols: initialGrid.cols, rows });
       vi.advanceTimersByTime(settleMs);
     }
 
+    keyboard.mockReturnValue(true);
+    pane.resize({ cols: initialGrid.cols, rows: 2 });
+    vi.advanceTimersByTime(settleMs);
     expect(pane.sent()).toEqual([]);
+
+    // A browser banner can still take one row after the keyboard closes.
+    keyboard.mockReturnValue(false);
+    pane.resize({ cols: initialGrid.cols, rows: initialGrid.rows - 1 });
+    vi.advanceTimersByTime(settleMs);
+    expect(pane.sent()).toEqual([]);
+
+    keyboard.mockReturnValue(true);
+    pane.resize({ cols: initialGrid.cols, rows: 2 });
+    keyboard.mockReturnValue(false);
+    pane.resize(landscape);
+    vi.advanceTimersByTime(settleMs);
+    await pane.receive(landscape);
+    pane.resize(full);
+    vi.advanceTimersByTime(settleMs);
+
+    expect(pane.sent()).toEqual([
+      { type: "resize", ...landscape },
+      { type: "resize", ...full },
+    ]);
+
+    await pane.receive(full);
+    keyboard.mockReturnValue(true);
+    pane.resize(landscape);
+    await pane.receive({ cols: 80, rows: 24 });
+    keyboard.mockReturnValue(false);
+    pane.resize(full);
+    vi.advanceTimersByTime(settleMs);
+    expect(pane.sent()).toHaveLength(2);
   });
 });

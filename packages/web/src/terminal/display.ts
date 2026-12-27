@@ -51,6 +51,7 @@ interface MeasuredViewport extends ITerminalDimensions {
   width: number;
   height: number;
   font: number;
+  keyboardLayout?: "open" | "rotated";
 }
 
 interface DisplayOptions {
@@ -992,7 +993,7 @@ export class TerminalDisplay {
     };
   }
 
-  private layoutChanged({ width, height }: DOMRect): boolean {
+  private layoutChanged({ width, height }: DOMRect, target: ITerminalDimensions): boolean {
     const before: MeasuredViewport | undefined = this.effective;
 
     if (!before) {
@@ -1007,7 +1008,13 @@ export class TerminalDisplay {
       return height !== before.height;
     }
 
-    return false;
+    // Retracting the address bar also adds height. Only restore a keyboard's rows,
+    // and leave another client's grid alone.
+    if (before.keyboardLayout !== "rotated" || height <= before.height) {
+      return false;
+    }
+
+    return target.cols === before.cols && target.rows === before.rows;
   }
 
   private updateMeasuredViewport(
@@ -1021,7 +1028,18 @@ export class TerminalDisplay {
     const keyboard: boolean = isKeyboardOpen();
     const rowsClipped: boolean = terminal.rows > rows;
 
+    // A turn can reset the browser's keyboard measurement. Turning back still
+    // leaves a shortened grid until the keyboard closes.
+    let keyboardLayout: MeasuredViewport["keyboardLayout"] = before?.keyboardLayout;
+
+    if (before?.keyboardLayout && before.width !== width) {
+      keyboardLayout = "rotated";
+    } else if (!keyboard && before?.height !== height) {
+      keyboardLayout = undefined;
+    }
+
     if (keyboard) {
+      keyboardLayout ??= "open";
       if (!before) {
         rows = terminal.rows;
       } else if (Math.abs(before.width - width) < 1 && before.font === font) {
@@ -1031,7 +1049,7 @@ export class TerminalDisplay {
     }
 
     // xterm rounds its cell dimensions against the current grid, even in an unchanged pane.
-    if (this.layoutFit && this.layoutChanged(bounds)) {
+    if (this.layoutFit && this.layoutChanged(bounds, this.proposed ?? terminal)) {
       this.layoutFit.schedule();
     }
 
@@ -1041,6 +1059,7 @@ export class TerminalDisplay {
       width,
       height,
       font,
+      keyboardLayout,
     };
 
     this.reportClippedColumns();

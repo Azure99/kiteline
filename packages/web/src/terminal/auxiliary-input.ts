@@ -108,9 +108,14 @@ export class AuxiliaryInput {
     this.changed(this.modifiers);
   }
 
-  key(key: string, modifiers?: Modifiers) {
+  key(key: string, modifiers?: Modifiers): void {
     if (this.terminal.options.disableStdin) {
       return;
+    }
+
+    if (this.composing) {
+      // Let xterm finish its composition synchronously without encoding another key.
+      this.terminal.textarea?.dispatchEvent(new KeyboardEvent("keydown"));
     }
 
     this.dispatch(describe(key), modifiers);
