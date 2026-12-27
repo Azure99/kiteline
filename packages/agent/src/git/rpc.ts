@@ -157,6 +157,8 @@ const prepareGitWrite = {
   "git.stage": (params, signal) => {
     const changes = expectedChanges(params.expectedChanges);
 
+    // Git can stat a file, read that many bytes from a longer replacement and stage
+    // only its prefix without reporting an error. Keep the worktree reserved throughout.
     return new GitWritePlan("worktree", (repo) => stagePaths(repo, changes, signal));
   },
   "git.unstage": (params, signal) => {

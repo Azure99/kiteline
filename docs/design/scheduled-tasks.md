@@ -1,126 +1,74 @@
 # 定时任务
 
-本文说明定时任务的数据、接纳、执行和恢复契约。操作步骤、命令行工作流和计划规则见[定时任务](../guide/scheduled-tasks.md)；`kiteline-agent schedule --help` 提供完整命令参数。
+任务和运行归设备，不归工作区。网页经设备 RPC、`kiteline-agent schedule` 经本机 IPC 调用[同一组方法](../../packages/agent/src/tasks/rpc.ts)。操作和计划语法见[定时任务指南](../guide/scheduled-tasks.md)。
 
 ## 数据模型
 
-类型定义在 `packages/shared/src/protocol/tasks.ts`，RPC 方法定义在 `packages/shared/src/protocol/rpc.ts`。工作台通过设备 RPC、`kiteline-agent schedule` 通过本机 IPC 调用同一组方法（`packages/agent/src/tasks/rpc.ts`），任务方法不带 `workspaceId`。
+### 任务与运行
 
-### 任务
+[任务定义](../../packages/shared/src/protocol/tasks.ts)的 `revision` 从 1 起，修改、暂停和恢复各加 1。更新必须带 `expectedRevision`，不匹配就拒绝。运行和输出不改变定义的修订号。接纳时固定参数和修订号，之后修改、暂停不影响已接纳的命令。
 
-任务字段见 `packages/shared/src/protocol/tasks.ts` 的 `ScheduledTask`。创建时省略 `cwd` 则保存项目用户的 HOME，省略 `timezone` 则保存 agent 进程的时区。修订号从 1 开始。暂停、单次计划已消耗或已错过时，`nextRunAt` 为 `null`。单次计划的状态变化见[调度](#调度)。
+创建时默认用项目用户的 HOME。创建或更换 `cwd` 要解析真实路径并确认目录存在。只改其他字段时目录可以暂时不可达，执行时仍不可达就启动失败，不换目录。
 
-修改定义、暂停或恢复都会使 `revision` 加 1；运行的开始、结束和输出增长不改变它。`tasks.update` 必须携带 `expectedRevision`，与当前值不同时返回 `conflict`，定义保持不变。
+| 结束状态    | 判定                                              | `reasonCode`                      |
+| ----------- | ------------------------------------------------- | --------------------------------- |
+| `succeeded` | 未触发停止且退出码为 0                            | 无                                |
+| `failed`    | 未触发停止，命令无法启动、退出码非 0 或因信号退出 | `start_failed` 或 `exit_nonzero`  |
+| `stopped`   | 进程集合结束前触发停止，保留实际退出码和信号      | `requested_stop` 或 `agent_stop`  |
+| `skipped`   | 定时触发未启动命令                                | `missed`、`overlap` 或 `capacity` |
+| `unknown`   | agent 启动时发现上次未结束的运行                  | `unconfirmed`                     |
 
-创建和修改时，agent 用 `realpath` 解析 `cwd` 并确认它是目录；`cwd` 与原值相同时跳过检查，所以只改其他字段时目录可以暂时不可达。执行时目录不可达，这次运行以 `start_failed` 失败，agent 不改用其他目录。
-
-### 运行
-
-运行记录的字段见 `packages/shared/src/protocol/tasks.ts`。`state` 在进行中为 `starting`、`running` 或 `stopping`；`exitCode` 和 `signal` 是实际值，Windows 退出码保留 DWORD 值；`parameters` 保存接纳时任务的名称、命令、`cwd`、计划、时区和 `taskRevision`；跳过的运行没有 `startedAt`。
-
-结束状态的判定：
-
-| 状态        | 条件                                               | `reasonCode`                      |
-| ----------- | -------------------------------------------------- | --------------------------------- |
-| `succeeded` | 未触发停止且退出码为 0                             | 无                                |
-| `failed`    | 未触发停止，命令无法启动、退出码非 0 或因信号退出  | `exit_nonzero` 或 `start_failed`  |
-| `stopped`   | 进程集合结束前触发停止，保留实际退出码和信号       | `requested_stop` 或 `agent_stop`  |
-| `skipped`   | 定时触发时没有启动命令                             | `missed`、`overlap` 或 `capacity` |
-| `unknown`   | agent 启动时发现上次未结束的运行，无法知道它的结果 | `unconfirmed`                     |
-
-`unknown` 的 `endedAt` 是 agent 将运行标为未知的时间，不能据此判断进程何时结束。
-
-定义与运行相互独立：接纳之后修改任务，不影响这次运行的 `parameters`。失败的运行不自动重试，以后的定时照常进行。
+`unknown` 的 `endedAt` 是标记未知的时间，不能推断进程何时结束。失败不自动重试，后续计划照常进行。
 
 ### ID
 
-任务 ID 和手动运行 ID 由调用方在发送请求前生成，定时触发的运行 ID 由 agent 生成；语法由 `packages/agent/src/tasks/schedule.ts` 的 `checkFileId()` 校验。
-
-ID 直接用作文件名，因此唯一性按 ASCII 大小写不敏感判断：已有任务 `Backup` 时不能创建 `backup`；运行 ID 在所有任务的保留运行和尚未删除的输出文件之间唯一。ID 按原拼写保存和显示。重复的 ID 返回 `conflict`，不会执行第二次。调用方失去回复时按原 ID 查询结果，规则见[结果语义](protocol.md#结果语义)。
+调用方发请求前生成任务和手动运行的 ID，定时运行的 ID 由 agent 生成。ID 用作文件名，保留拼写，判重忽略 ASCII 大小写。运行 ID 不能与任何任务保留的运行或残留输出重名。重复返回 `conflict`，失去回执用原 ID 核查。记录会清理，`not_found` 不能证明命令从未运行。
 
 ## 调度
 
-周期计划由 Croner 计算，依赖版本见 `packages/agent/package.json`。语法校验与发生点计算在 `packages/agent/src/tasks/schedule.ts`，用户输入规则见[计划规则](../guide/scheduled-tasks.md#计划规则)。预览与实际调度必须使用相同规则。
+预览、创建校验和调度使用[同一套计算](../../packages/agent/src/tasks/schedule.ts)。创建时固定时区，默认取 agent 进程时区，单次时刻存 UTC。下次执行必须晚于当前时间和持久保存的最近已处理时刻 `lastScheduledAt`，防止时钟回拨后重复接纳。提交新计划或更新周期计划的时区时清除这个时刻。
 
-- **时区和单次时刻。** `timezone` 用 `Intl` 校验，创建时保存，之后不随设备或浏览器的时区变化；`at` 保存为 UTC。
-- **计算下一次。** `nextOccurrence()` 返回严格晚于 `max(当前时间, lastScheduledAt)` 的第一个发生点。`lastScheduledAt` 记录最近处理过的计划时刻并持久保存，系统时钟回拨后不会再次接纳已处理的时刻。预览（`tasks.preview`）、创建校验和实际定时使用同一个函数。
-- **定时器。** 过时的回调不能启动命令，早于计划时刻触发时重新等待。
-- **不补跑。** agent 启动或任务恢复时从当前时间向后计算，停机期间错过的周期时刻不逐条记录。
-- **单次计划状态。** 定时触发后 `onceStatus` 变为 `consumed`，因重叠或名额不足而跳过时也是如此；因超时而跳过时变为 `missed`。单次时刻在暂停期间或 agent 停机期间过去时，agent 在下一次加载、修改、暂停或恢复时把它标为 `missed`，并补记一条 `skipped`/`missed` 运行。手动运行不改变 `onceStatus`。修改计划（或修改周期计划的时区）会清除 `lastScheduledAt`，单次计划回到 `pending`。
+过时回调不能启动命令，提前唤醒要继续等。停机或暂停期间不补跑，错过的周期不逐条记录。过期的单次计划在加载或下次编辑、暂停、恢复时补记一次 `skipped`，原因为 `missed`。触发过迟也记 `missed`。因重叠或容量不足而跳过仍算消耗了单次计划。
 
 ## 接纳与并发
 
-所有改变任务状态的操作在 `ScheduledTasks` 的同一个串行队列中执行。手动接纳不推进计划或重设定时器，已到期的定时回调仍按原发生点处理。接纳必须保持以下边界：
+[agent](../../packages/agent/src/tasks/index.ts) 串行改变任务状态。手动运行不推进计划，也不能重置定时器，否则会漏掉已到期的回调。
 
-- 只有本进程管理的运行占设备名额。重复运行 ID 返回 `conflict`。
-- 已知同一任务仍在运行或设备容量不足时不启动。手动运行因此返回 `busy`，不写记录；定时触发则保存 `skipped` 及原因，超出迟到容差也按跳过处理，并继续计算下次时刻。
-- 启动前完成[记录留存](#记录留存)整理并持久保存 `starting` 记录，保存失败则不启动命令。命令启动失败时保存 `failed`/`start_failed`。启动后保存失败时，RPC 返回 `unknown`，因为命令可能已经运行；调用方可用 `result` 中的 `taskId` 和 `runId` 查询结果。
-
-不排队：重叠或名额不足的运行要么跳过，要么返回 `busy`，不会等待，也不会让已有运行让位。
-
-`tasks.run` 和 `runs.stop` 成功只表示请求已被接纳，命令结果要通过 `runs.get` 查询。接纳之后，运行与发起请求的连接无关：取消 RPC、关闭网页、CLI 退出、server 断开或设备被删除，都不影响已接纳的运行和设备本地的定时。手动运行在排队时和写入 `starting` 前检查取消。开始写入后，即使调用方在写入期间断开，接纳记录一旦发布，agent 仍继续启动命令。
-
-删除有进行中运行的任务返回 `busy`；任务数量达到 `tasksPerDevice` 时创建返回 `limit_exceeded`。调低 `tasksPerDevice` 只限制新建，已有任务照常管理。
+- 只有本进程管理的运行占名额。同任务已有运行或设备满员时不排队。手动请求返回 `busy` 且不写记录，定时触发则记 `skipped` 并推进计划。超过迟到容差时优先按错过处理。
+- 先整理[留存记录](#记录留存)，再持久保存 `starting`，失败不能启动命令。手动运行在出队和开始写入前检查取消。写入期间断开，只要接纳记录成功发布，仍继续启动。启动后保存状态失败返回 `unknown`，带任务和运行 ID。
+- `tasks.run` 和 `runs.stop` 成功只表示受理，最终结果查 `runs.get`。取消 RPC、关闭网页或 CLI、server 断连、删除设备都不撤销已接纳的运行或本地计划。
+- 有进行中的运行不能删除任务。调低任务数量上限只限制新建。
 
 ## 执行与停止
 
-命令由 agent 配置的 Shell 以非交互方式执行（`packages/agent/src/tasks/process.ts`），Shell 的选择和参数见 [agent 配置文件](../guide/reference.md#agent-配置文件)。标准输入为空，标准输出和标准错误分别通过管道读取，没有 PTY，也不进入 tmux 或 recorder。命令沿用 agent 进程的用户、环境和凭据，移除终端身份变量。用户需要知道的影响见[执行环境](../guide/scheduled-tasks.md#执行环境)。
+[任务进程](../../packages/agent/src/tasks/process.ts)由 agent 配置的 Shell 非交互执行，沿用 agent 用户、环境和凭据，清除终端身份并传入接纳时的任务 ID 和修订号。标准输入为空，stdout 和 stderr 分开接管道，不进 PTY、tmux 或 recorder。没有默认运行时限，输出超限也不终止命令。详见[执行环境](../guide/scheduled-tasks.md#执行环境)。
 
-**进程集合。** Linux 和 macOS 上命令以新进程组启动（`detached`），进程组 ID 等于 Shell 的 PID。怎样判断进程组或 Job 已空见[平台实现](platforms.md)（`packages/agent/src/process-group.ts`）。
+`runs.stop` 对进行中的运行发出停止请求，保存 `stopping` 后返回。Linux 和 macOS 向独立进程组发 SIGTERM，宽限期后仍未结束就发 SIGKILL。Windows 直接终止整个 [Job](platforms.md#进程集合)。最先触发的停止原因生效，进程集合已经结束后再请求停止不改变最终结果。
 
-**结束判定。** agent 等 Shell 退出、进程集合清空和停止处理完成。观察进程集合失败时记下诊断并继续等，运行仍占用名额。
+**什么时候释放名额。** agent 等 Shell 退出、进程集合清空和停止处理完成。Unix 上查不清进程组状态时记录诊断并继续等。脱离进程组的后代仍可能占着管道，因此接下来只限时等管道读完，超时主动关闭并在 `output.error` 中记录输出不完整。仍要等输出处理完毕并结算运行结果，才释放名额。
 
-脱离进程组的后代可能一直占着输出管道。因此上述条件满足后，agent 只限时等待管道读完，超时就主动关闭管道，在 `output.error` 中记录输出不完整。仍要等输出处理完毕并结算运行结果，才能释放名额。
-
-**停止。** `runs.stop` 对进行中的运行发出停止请求，保存 `stopping` 后返回，不等进程结束。进程集合已结束时的停止请求不改变最终结果。Linux 和 macOS 向进程组发送 SIGTERM，经过 `taskLimits.stopGraceMs` 仍未结束时发送 SIGKILL。Windows 直接终止整个 Job。任务没有默认的运行时长上限，输出超过上限也不会终止命令。
-
-**agent 停止。** agent 正常停止时先拒绝新的写操作（返回 `cancelled`），取消定时器，再用同样的方式停止所有正在执行的运行（以最先触发停止的原因为准），等待它们结束并保存结果。
+agent 正常停止时拒绝新写入、取消定时器，等队列处理完，停止仍在执行的命令并等待结果保存。
 
 ## 持久化与恢复
 
-**文件。** 任务数据保存在 agent 数据目录下的 `tasks/` 目录（权限 0700）：
+[任务文件](../guide/reference.md#agent-数据目录)由单个 agent 管理。任务目录和输出文件分别以 `0700` 和 `0600` 请求创建。定义、已处理时刻和保留的运行记录一起[原子替换](agent-lifecycle.md#json-状态)，改名前刷写。为免启动命令后接纳记录仍未落盘，Linux 和 macOS 在启动前还要同步目录，Windows 不同步目录。输出文件由本次运行独占创建。
 
-| 文件             | 内容                                                       |
-| ---------------- | ---------------------------------------------------------- |
-| `<taskId>.json`  | `{task, lastScheduledAt?, runs[]}`，即定义和保留的运行记录 |
-| `<runId>.stdout` | 这次运行的标准输出，权限 0600                              |
-| `<runId>.stderr` | 这次运行的标准错误，权限 0600                              |
+**先验证全部记录，再改磁盘。** 启用定时器和 RPC 前，agent 验证所有任务、运行及输出归属。暂停的计划仍要能计算，历史参数只需可展示。按实存字节修正输出大小，变短标记截断。处理过期的单次计划，重新计算而不保存 `nextRunAt`。上次未结束的运行标为 `unknown`，保留任务原有启停状态。旧 PID 可能复用，不能据此认定或结束原命令。原命令可能与下次执行重叠，见[重启后的核查](../guide/scheduled-tasks.md#agent-重启后的核查)。
 
-任务 JSON 通过 [原子替换](agent-lifecycle.md#json-状态)发布，改名前刷写文件。为避免命令已经执行而接纳记录还未落盘，Linux 和 macOS 在启动命令前还要同步目录。Windows 未同步目录。输出文件以独占方式创建，只由这次运行写入。同一数据目录只运行一个 agent 实例。
-
-**启动加载。** agent 在开放任务 RPC 和设置定时器之前完成以下步骤：
-
-1. 读取并验证全部计划、运行记录和输出文件的归属，统计实际字节数。历史参数只需可展示，现行计划即使暂停也要能计算。
-2. 在保存或删除任何文件之前，规范化每个任务：输出字节数按实际文件大小重算（文件变小时标记 `truncated`）；处于 `starting`、`running` 或 `stopping` 的运行记为 `unknown`/`unconfirmed`。处理过期的单次计划，根据当前时间和已处理的时刻重新计算 `nextRunAt`，这个派生值不写入任务文件。
-3. 只写回发生变化的记录，整理历史，删除残留的 `.tmp` 文件和不属于任何记录的输出文件，然后设置定时器。
-
-第 1、2 步出现任何错误时，整个任务子系统停用：所有任务 RPC（包括读取和预览）返回 `io_error`，消息固定为 `Scheduled task storage is unavailable`；摘要用 `storageError` 标出出错的文件或目录名；磁盘上的文件保持原样；agent 的其他功能照常运行。详细原因在 agent 日志和 `kiteline-agent doctor` 中。修复后需要重启 agent 才会重新加载，重启会结束该设备上的全部终端和正在运行的定时任务。
-
-**中断。** 加载计划时保留原有暂停状态。旧 PID 可能被复用，agent 不据此认定旧命令仍在运行或尝试结束它。无法确认的命令可能与下次执行重叠，详见[重启后的核查](../guide/scheduled-tasks.md#agent-重启后的核查)。
-
-**保存失败。** 运行结果、跳过记录等已经确定的事实保存失败时，agent 保留内存中的结果并照常发布摘要，在 `kiteline-agent doctor` 中报告未保存的任务，下一次成功保存该任务时一并写入。这类失败不阻止后续的修改、接纳和留存整理。agent 停止时仍有未保存的事实，停止过程以错误结束。输出写入失败记入 `output.error`，不改变命令的退出结果。
+- 读取、校验或规范化失败则保持原文件，停用全部调度，所有任务 RPC 包括预览都返回 `io_error`。其他功能仍可用。修复后重启才重载，重启会结束设备上的全部终端和正在运行的定时任务。
+- 验证成功才写回有变化的记录，整理历史，清理临时文件和无主输出。清理失败由 `kiteline-agent doctor` 报告，不停用任务 RPC。诊断取内存状态，`ready` 仅表示加载成功。
+- 已成事实的运行结果、跳过记录等若保存失败，仍在内存发布并报告诊断，后续管理和接纳可继续。下次保存该任务时一并写回。正常停止时仍有未保存的事实则报错。输出写入错误独立记入 `output.error`，不改变退出结果。
 
 ## 记录留存
 
-留存、输出容量及并发由 agent 配置文件的 `limits` 控制，配置项与数值见[限额](../guide/reference.md#限额)。这里说明调整和回收的后果。
+- 每个任务只保留最近的已结束运行。调低历史条数后，重启加载时就会删除超额记录和输出。进行中的运行不计入，也不能删除。同一任务因重叠跳过时，进行中的命令会更晚结束，必须排在跳过记录之前展示，优先保留。
+- 新运行启动前，按接纳时间从旧到新跨任务回收有输出的已结束记录。即使全部回收也腾不出一次运行的输出预算，就一条也不为此删除。两路输出[共用单次和全设备上限](../guide/reference.md#限额)，空间不足可截断到零。调低字节上限不截短已有文件。
+- 先删记录再删输出。没删掉的输出继续占用字节和运行 ID，启动加载和新运行接纳前会再清理。删除任务后输出清理失败返回 `partial` 和 `removed: true`。
 
-- **按任务整理。** 启动加载、运行结束、接纳新运行、修改、暂停和恢复之后，agent 只保留该任务最新的 `taskHistoryRuns` 条已结束运行，更早的记录连同输出文件一起删除。进行中的运行不计入、不删除。同一任务因重叠产生的跳过记录排在当前运行之后，让当前运行的最终结果优先保留。
-- **跨任务腾空间。** 启动新运行前，agent 可能按接纳时间从旧到新删除各任务（含本任务）的已结束运行及其输出。目标是为新运行在单次和全设备输出上限内腾出空间；如果全部可删除的输出仍不能达到目标，则一条也不删，新运行的输出可能被截断，甚至一字节也写不进去。
-- **调低上限。** 调低历史条数会在重启时删除超额记录和对应输出。调低输出字节上限不截短已有文件，只约束之后的写入。
-- **残留输出。** 删除运行时先改写 JSON 记录，再删除输出文件。没删掉的输出文件继续计入合计用量，并继续占用它的运行 ID，直到下一次接纳前清理成功。删除任务时输出文件删除失败，结果为 `partial`，`result` 为 `{removed:true}`。
-
-**清理失败。** 查询诊断不重新读取磁盘。`kiteline-agent doctor` 中的 `ready` 只表示任务存储加载成功；加载失败或存在其他诊断时，Scheduled Tasks 项为 `error`。这些清理失败不使任务 RPC 整体停用，也不改变上述未保存事实的停止政策。
-
-**读取输出。** `runs.output` 从指定偏移读取一个流，单次最多 `taskLimits.outputReadBytes`（`packages/agent/src/limits.ts`）。片段末尾不完整的 UTF-8 字符留到下一次读取，已结束且读到文件末尾时除外。偏移超过当前文件长度，或输出文件已不存在时，从 0 开始返回，调用方应替换该流已显示的内容。响应中的 `finished` 表示运行记录已结束，不保证本次读完输出，也不代表命令成功。运行记录跨 agent 重启保留，但会按上述规则删除，`not_found` 不能证明某次运行从未发生。
+[读取输出](../../packages/agent/src/tasks/outputs.ts)按流用字节偏移续读，保留跨片段的 UTF-8 字符，结束且读到末尾时处理剩余字节。文件消失或偏移越界会从零返回，调用方须替换原显示。`finished` 只表示运行记录结束，不保证本次已读完或命令成功。
 
 ## server 摘要
 
-server 在设备当前控制连接的内存中保留任务摘要，供在线列表读取和通知网页刷新。连接关闭或替换后丢弃摘要，不保存离线副本。
+agent 收到 `welcome` 和任务状态变化时发送 `tasks.snapshot`，同一连接同时只写一份，积累的变化合并成最新一份。输出增长不触发摘要。摘要修订号由 agent 进程维护，重启后重新计数。因此 server 对当前控制连接的首份摘要整体接纳，随后只收更大的修订号。断连或连接被替换就丢弃。
 
-- **发送。** agent 在每次收到 `welcome` 后，以及连接期间每次任务状态变化后，发送 `tasks.snapshot`。每条连接同时只写一份摘要，写完后如有变化，直接发送最新一份。摘要的 `revision` 是 agent 内存中的计数器，每次变化加 1，agent 重启后从 0 开始。输出增长不产生摘要。
-- **内容。** 摘要类型见 `packages/shared/src/protocol/tasks.ts` 的 `ScheduledTaskSummary` 与 `TaskRunSummary`。命令、工作目录、诊断文本和输出不在其中。
-- **接收。** server 用 `projectTaskSnapshot()`（`packages/server/src/task-summary.ts`）投影允许的字段，带 `storageError` 时保存出错的文件或目录名和空列表。server 只接受设备当前控制连接发来的摘要：每条连接的第一份摘要整体替换已有摘要，之后只接受 `revision` 更大的摘要。
-- **通知。** 接受新摘要后，向有该设备权限的网页事件连接发送 `tasks.changed`，网页收到后重新读取。
-- **读取。** `GET /api/tasks` 只返回有权访问、当前在线且已经报告摘要的设备，可按设备筛选；类型见 `DeviceTaskSummary`。存储故障以 `storageError` 返回，不当作空任务。
-- **详细数据。** 定义、运行列表和输出只通过设备 RPC 读取，经 server 内存转发，不写入 SQLite 或设备快照。
-- **删除设备。** 关闭设备连接并丢弃在线摘要；设备上的任务定义、记录和定时不受影响。
+[server 只保留允许的字段](../../packages/server/src/task-summary.ts)，不含命令、工作目录、诊断正文和输出。存储出错用 `storageError` 带出文件或目录名，不能当成空任务。新摘要以 `tasks.changed` 通知有权限的网页重读。`GET /api/tasks` 只返回有权限且已上报的在线设备。详情和输出经 RPC 在内存转发，不写入 SQLite 或设备快照。
