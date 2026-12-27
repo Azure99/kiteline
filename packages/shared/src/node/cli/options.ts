@@ -68,6 +68,20 @@ const both = ["local", "remote"] as const;
 const remote = ["remote"] as const;
 const local = ["local"] as const;
 
+const terminalListHelp = `Both sessions (registered) and ended (recent exits) list id, workspaceId and name.
+In sessions, state tracks the terminal and webStatus tracks recording. A terminal
+with state=ended still occupies a slot until cleanup finishes.
+status is the program report, with state, title, body, receivedAt and optional app.
+An empty programId means the main program. Other IDs identify subtasks.
+In sessions, programStatus=null or programStatus.records=0 means no current report.
+In ended, status is history. There is no question left to answer. Check endedAt,
+exitCode (null if unknown) and explicit (true if the pane was alive when
+the session was explicitly ended).
+lastInputAt and lastOutputAt show the latest activity. In sessions, a missing time
+means "never" unless activityUnavailable is true. Activity, report and exit times
+use UTC in text and the device's Unix timestamps in milliseconds in JSON.
+`;
+
 const observationBoundaries = `Program done is a reported state, not proof of task success. No reported status means "no status reported"; it does not mean idle.
 `;
 
@@ -421,7 +435,7 @@ export const commands = [
 
     syntax: "workspace remove --workspace W",
     details:
-      "Remove only the registration and keep the files. Returns busy while the workspace lists any sessions.\n",
+      "Remove only the registration and keep the files. Returns busy while the workspace has registered terminals.\n",
     parameters: emptyParameters,
   }),
   defineCommand("shortcuts list", {
@@ -440,12 +454,14 @@ export const commands = [
     transports: both,
     target: listTarget,
     options: [],
-    description: "List terminals and reported program status",
+    description: "List active and recently ended terminals",
 
     syntax: `terminal list`,
-    details: `List terminals with registration state and recorder webStatus.\nIgnores a cwd default session; rejects explicit --session.\n`,
-    localDetails:
-      "List all local terminals, or only the selected workspace, with registration state, recording state and reported program status.\n",
+    details: `Ignores a cwd default session and rejects explicit --session.
+${terminalListHelp}In sessions, pendingNotice is an outstanding notification. In ended, lastNotice
+is history and may already have been cleared.
+`,
+    localDetails: `${terminalListHelp}lastNotice is history and may already have been cleared.\n`,
     parameters: emptyParameters,
   }),
   defineCommand("terminal create", {

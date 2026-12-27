@@ -36,7 +36,7 @@ interface BrowserConnectionOptions {
 export interface BrowserConnectionSnapshot {
   status: "pending" | "connected" | "disconnected";
   devices?: Device[];
-  rosters?: Record<string, SessionRoster & { valid: boolean }>;
+  rosters?: Record<string, SessionRoster>;
   // First connection keeps 0; each later disconnect and successful reconnect advances it.
   connectionGeneration?: number;
 }
@@ -139,14 +139,13 @@ export class BrowserConnection {
     }
   }
 
-  probeAndSyncNotices(): void {
+  refreshWatchesAndProbe(): void {
     this.sendWatches();
     if (!this.options.visible()) {
       return;
     }
 
     this.probe();
-    this.send({ type: "notices.sync" });
   }
 
   probe = (): void => {
@@ -190,7 +189,7 @@ export class BrowserConnection {
 
       if (!roster) {
         if (previous) {
-          rosters[id] = { ...previous, valid: false };
+          rosters[id] = { ...previous, stale: true };
         }
 
         continue;
@@ -201,11 +200,16 @@ export class BrowserConnection {
         continue;
       }
 
-      rosters[id] = {
-        ...roster,
-        sessions: roster.sessions ?? previous?.sessions,
-        valid: roster.sessions !== undefined,
-      };
+      if (roster.sessions) {
+        rosters[id] = roster;
+      } else {
+        rosters[id] = {
+          ...roster,
+          sessions: previous?.sessions,
+          ended: previous?.ended,
+          stale: true,
+        };
+      }
     }
 
     this.publish({ ...this.state, devices, rosters });
@@ -215,7 +219,8 @@ export class BrowserConnection {
     const { deviceId, sessionId, workspaceId, info, revision } = event;
     const current = this.state.rosters?.[deviceId];
 
-    if (!current?.valid || !current.sessions || revision <= current.revision) {
+    // Even an offline row can lose a pending notice. Keep its stale flag across the update.
+    if (!current?.sessions || revision <= current.revision) {
       return;
     }
 
@@ -234,13 +239,19 @@ export class BrowserConnection {
       sessions.splice(index, 1);
     }
 
-    this.acceptRoster(deviceId, { ...current, revision, sessions });
+    const ended = current.ended?.filter((session) => session.id !== sessionId) ?? [];
+
+    if (event.ended) {
+      ended.push(event.ended);
+    }
+
+    this.acceptRoster(deviceId, { ...current, revision, sessions, ended });
   }
 
   private acceptRoster(deviceId: string, value: SessionRoster): void {
     this.publish({
       ...this.state,
-      rosters: { ...this.state.rosters, [deviceId]: { ...value, valid: true } },
+      rosters: { ...this.state.rosters, [deviceId]: value },
     });
   }
 
@@ -259,7 +270,7 @@ export class BrowserConnection {
       if (current.epoch === roster.epoch) {
         if (
           roster.revision > current.revision ||
-          (!current.valid && roster.revision === current.revision)
+          (current.stale && roster.revision === current.revision)
         ) {
           this.acceptRoster(deviceId, roster);
         }
@@ -385,15 +396,16 @@ export class BrowserConnection {
   private retry(): void {
     this.clearAttempt();
 
+    const { rosters } = this.state;
+
     this.publish({
       ...this.state,
       status: "disconnected",
-      rosters: Object.fromEntries(
-        Object.entries(this.state.rosters ?? {}).map(([id, current]) => [
-          id,
-          { ...current, valid: false },
-        ]),
-      ),
+      rosters:
+        rosters &&
+        Object.fromEntries(
+          Object.entries(rosters).map(([id, current]) => [id, { ...current, stale: true }]),
+        ),
       connectionGeneration:
         this.state.status === "connected"
           ? (this.state.connectionGeneration ?? 0) + 1

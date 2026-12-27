@@ -31,12 +31,12 @@ import { EdgePanel } from "../components/edge-panel";
 import { deferredView } from "../components/deferred-view";
 import { currentPath, navigateWorkspace, useRoute, type WorkspaceTarget } from "../lib/navigation";
 import { useMobile } from "../lib/use-mobile";
-import { TerminalArea } from "../terminal/terminal-area";
+import { TerminalArea, type TerminalSelection } from "../terminal/terminal-area";
 import { ReviewDraft } from "./review-draft";
 import { useComposeDrafts } from "../terminal/compose";
-import type { useTerminalView } from "../terminal/use-terminal-view";
+import { selectedReportIds, type useTerminalView } from "../terminal/use-terminal-view";
 import type { useTerminalFocus } from "../terminal/use-terminal-focus";
-import type { ReceivedReport } from "../terminal/reports";
+import type { ReportTarget, RecordTerminalView } from "../terminal/reports";
 import type { CliAttachTarget } from "../cli/cli-dialog";
 import type { DraftStore } from "../files/drafts";
 import { fileNavigationView } from "../files/navigation";
@@ -45,7 +45,7 @@ import type { FileAction } from "../files/operation-dialog";
 import type { GitActions } from "../git/actions";
 import { useRepos } from "../git/use-repos";
 import { projectFileGitMarkers } from "../git/file-tree-status";
-import type { TerminalLayout } from "../terminal/groups";
+import { currentGroup, type TerminalLayout } from "../terminal/groups";
 import type {
   ContentMode,
   TerminalPosition,
@@ -79,9 +79,9 @@ export function Workspace({
   memory,
   onLayout,
   onReportInput,
+  onTerminalView,
   terminalView,
   focusMode,
-  reports,
   programStatuses,
   deviceSessions,
   onCliAttach,
@@ -97,10 +97,10 @@ export function Workspace({
 }: {
   device: Device;
   workspace: WorkspaceInfo;
-  onReportInput(report: ReceivedReport): void;
+  onReportInput(report: ReportTarget): void;
+  onTerminalView: RecordTerminalView;
   terminalView: ReturnType<typeof useTerminalView>;
   focusMode: ReturnType<typeof useTerminalFocus>;
-  reports: readonly ReceivedReport[];
   programStatuses: ReadonlyMap<string, WorkspaceStatus>;
   deviceSessions?: DeviceSessions;
   onCliAttach(target: CliAttachTarget): void;
@@ -127,6 +127,12 @@ export function Workspace({
   );
 
   const [presentation, setPresentation] = useState<WorkspacePresentation>(() => {
+    const previous: WorkspaceRecord["presentation"] = history.state?.workspaceLayout;
+
+    if (previous?.path === path) {
+      return previous.state;
+    }
+
     const saved = memory.presentation;
 
     if (saved?.path === path) {
@@ -197,8 +203,10 @@ export function Workspace({
     setPresentation((previous) => {
       let mode = previous.mode;
 
-      if (!mobile && mode === "terminal") {
-        mode = "both";
+      if (!mobile && mode !== "work") {
+        const active = memory.terminalLayout && currentGroup(memory.terminalLayout);
+
+        mode = active || route.query.session ? "both" : "work";
       }
 
       return { ...previous, mobileMode: "work", mode };
@@ -220,6 +228,7 @@ export function Workspace({
   }
 
   const previousRoute = useRef<typeof route>(undefined);
+  const terminalSelection = useRef<TerminalSelection>({ mobile });
   const viewRequest = terminalView.request;
   const previousViewRequest = useRef(viewRequest);
   const previousMobile = useRef(mobile);
@@ -247,6 +256,15 @@ export function Workspace({
 
     previousRoute.current = route;
     previousViewRequest.current = viewRequest;
+
+    const previous: WorkspaceRecord["presentation"] = history.state?.workspaceLayout;
+
+    if (!viewRequest && before !== route && previous?.path === path) {
+      setMobileTools(false);
+      setPresentation(previous.state);
+
+      return true;
+    }
 
     if (
       route.query.search !== before?.query.search ||
@@ -419,8 +437,15 @@ export function Workspace({
     }
   }
 
-  function requestTerminalView() {
-    terminalView.requestView({ ...target, sessionId: route.query.session });
+  function requestTerminalView(): void {
+    // Back can restore a file URL that omits the phone's selected session.
+    const reportSessionId = route.query.session ?? terminalSelection.current.sessionId;
+
+    terminalView.requestView({
+      ...target,
+      sessionId: route.query.session,
+      reportIds: selectedReportIds({ ...target, sessionId: reportSessionId }, deviceSessions),
+    });
   }
 
   function selectDesktopMode(next: ContentMode) {
@@ -644,9 +669,10 @@ export function Workspace({
           device,
           workspace,
           onReportInput,
+          onTerminalView,
+          terminalSelection,
           terminalView,
           focusMode,
-          reports,
           onCliAttach,
         }}
         initialLayout={memory.terminalLayout}
@@ -715,7 +741,7 @@ export function Workspace({
             className="workbench-tools flex min-h-0 shrink-0 flex-col border-l border-border bg-muted"
           >
             <div
-              className="flex min-h-10 shrink-0 items-center gap-1 border-b border-border px-2 max-desk:min-h-11"
+              className="workspace-tool-tabs flex h-11 can-hover:h-7 shrink-0 items-center gap-1 border-b border-border px-2"
               role="tablist"
               aria-label={t(($) => $.shell.tools)}
             >
@@ -732,7 +758,7 @@ export function Workspace({
                   key={rightTool}
                   role="tab"
                   aria-selected={presentation.rightTool === rightTool}
-                  className={`flex min-h-9 items-center gap-2 rounded px-3 text-sm max-desk:min-h-11 ${presentation.rightTool === rightTool ? "bg-primary-soft text-primary" : "hover:bg-background"}`}
+                  className={`flex h-11 can-hover:h-7 items-center gap-2 rounded px-3 text-sm ${presentation.rightTool === rightTool ? "bg-primary-soft text-primary" : "hover:bg-background"}`}
                   onClick={() => setPresentation((previous) => ({ ...previous, rightTool }))}
                 >
                   {rightTool === "files" ? <FilesIcon size={15} /> : <GitBranch size={15} />}

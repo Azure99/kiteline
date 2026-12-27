@@ -80,9 +80,13 @@ Linux 和 macOS 的命令入口是 `/usr/local/bin/kiteline-agent`；用 `sudo` 
 
 ### 终端与工作区
 
-- `workspace list` 列出工作区 ID、名称和路径。`workspace add [PATH]` 登记已有目录，省略路径时使用当前目录；`workspace remove --workspace ID` 撤销登记，保留文件。工作区的会话列表非空时返回 `busy`。
+- `workspace list` 列出工作区 ID、名称和路径。`workspace add [PATH]` 登记已有目录，省略路径时使用当前目录；`workspace remove --workspace ID` 撤销登记，保留文件。工作区仍有登记中的终端时返回 `busy`。
 - `targets` 列出本机设备 ID 及工作区。`shortcuts list` 列出快捷方式 ID、名称和命令；新设备预置 `claude`、`codex` 和 `opencode`。
-- `terminal list` 列出会话与工作区 ID、名称、登记和录制状态，以及程序上报的状态。本机不带 `--workspace` 时列出全部工作区。没有上报时文本明确写 `no status reported`，JSON 为 `programStatus: null`。
+- `terminal list` 分开列出登记中的终端（`sessions`）和最近结束的终端（`ended`）。本机省略 `--workspace` 时列出全部工作区。两类都带会话与工作区 ID、名称和能取得的最近输入、输出时间（`lastInputAt`、`lastOutputAt`）。`ended` 还带 `endedAt`、`exitCode` 和 `explicit`。这些时间在文本中用 UTC 表示，在 JSON 中用设备的 Unix 毫秒表示。
+- `sessions` 给出登记和录制状态。某个终端取不到活动时间时，它的时间显示为 `unavailable`，JSON 中有 `activityUnavailable: true`。读取成功时，缺少某项时间表示从未有过该类活动，文本写 `never`。
+- 网页、本机和远程 CLI 显示同一条程序报告。JSON 中的 `status` 含正文、来源和开始时刻 `receivedAt`（设备的 Unix 毫秒）。`programId` 为空串表示主程序，非空表示子任务。没有程序记录时，文本写 `no status reported`，JSON 中的 `programStatus` 为 `null` 或 `{"states":[],"records":0}`。
+- 提问只属于程序报告。`ended` 中的 `status` 表示退出前的报告，文本标为 `Before exit`。即使写着等待，也已无需回答。
+- 远程 `kiteline` 在 `sessions` 的 `pendingNotice` 中列出待处理的普通通知。本机 `kiteline-agent` 和两端的结束结果用 `lastNotice` 列出设备保留的普通通知，清除后仍可能作为历史列出。
 - `terminal create` 创建会话，不要求交互终端。`--command STRING` 将字符串原样交给配置的登录 Shell，与 `--shortcut` 互斥。使用目标 agent 的环境，不传递调用方变量；登录脚本输出与命令输出在同一屏。
 - `terminal create --wait` 建好会话后采用不带筛选条件的 `terminal wait`。确认创建成功后，CLI 立即将会话 ID 以 `sessionId=ID` 写到 stderr，文本和 JSON 都写；stdout 只放最后一份结果，合并 stderr 后不能当 JSON 解析。结束结果保留 sessionId 与真实退出信息，不附创建时的旧会话状态；超时和 `partial` 仍附已确认的会话信息。创建已确认、尚未确认结束时，观察失败返回 `partial`、ID、原始错误和核查命令，不要重新创建同一命令。
 - `terminal wait` 不带 `--mode`、`--state`、`--contains` 时等到程序退出，默认总时限 60 秒；`--timeout-ms` 可指定任意正安全整数毫秒值。程序报告状态、位置 reset/gap 都不结束等待；recorder 不可用时继续等自然退出，到时限仍不可用才报 `recording_unavailable`。
@@ -97,7 +101,7 @@ Linux 和 macOS 的命令入口是 `/usr/local/bin/kiteline-agent`；用 `sudo` 
 
 两条核查命令都带 `--json`。文本模式下从 stderr 读取，JSON 模式下分别读取顶层字段 `verification` 和 `sessionVerification`。CLI 报告启动检查失败（`unsupported`）时，重试提示见 `verificationNote`。
 
-只要登记仍在列表中，就会占用名额并阻止移除工作区。程序已退出但清理未完成时，列表可能仍显示 `starting` 或 `running`。此时只能用 `terminal snapshot` 或 `terminal wait` 读取结束结果，或再次执行 `terminal end`。agent 也会重试清理。
+只有 `sessions` 中的登记会占用名额并阻止移除工作区。程序已退出但清理未完成时，列表可能仍显示 `starting` 或 `running`。此时只能用 `terminal snapshot` 或 `terminal wait` 读取结束结果，或再次执行 `terminal end`。agent 也会重试清理。
 
 重试无效时，先保存需要的结束结果，再重启 agent 释放登记。重启会中断其他终端和正在运行的定时任务，并丢失内存里的结束结果。若停止时报清理失败，等原 agent 退出后再启动。重启后原 tmux 进程仍可能存在，见[清理遗留的终端会话](#清理遗留的终端会话)。
 

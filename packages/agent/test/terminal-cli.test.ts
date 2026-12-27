@@ -5,7 +5,8 @@ import { delimiter, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import { shellQuote, powershellQuote } from "@kiteline/shared/template";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, assert, expect, test } from "vitest";
+import type { sessionResult } from "@kiteline/shared/node/cli";
 import {
   AppError,
   OperationError,
@@ -13,7 +14,10 @@ import {
   parseScreenWait,
   parseTerminalTimeoutMs,
   type KitelineError,
+  type RpcResult,
   type Session,
+  type SessionRoster,
+  type SessionRow,
   type TerminalEndedResult,
 } from "@kiteline/shared/protocol";
 import { serverFixture } from "../../server/test/fixture.js";
@@ -803,9 +807,7 @@ test("active agent checks workspace before ending, permits workspace registratio
 
   const target = ["--workspace", workspace.id, "--session", created.id];
 
-  expect((await cli(root, "terminal", "list")).stdout).toContain(
-    "programStatus=no status reported",
-  );
+  expect((await cli(root, "terminal", "list")).stdout).toContain("no status reported");
 
   const list = JSON.parse((await cli(root, "terminal", "list", "--json")).stdout).result;
 
@@ -838,6 +840,23 @@ test("active agent checks workspace before ending, permits workspace registratio
 
   expect(shortcuts.map((item: { id: string }) => item.id)).toContain("codex");
   await cli(root, "terminal", "end", ...target, "--json");
+  const ended = JSON.parse((await cli(root, "terminal", "list", "--json")).stdout).result;
+
+  expect(ended).toMatchObject({
+    sessions: [],
+    ended: [
+      {
+        id: created.id,
+        workspaceId: workspace.id,
+        name: created.name,
+        explicit: true,
+        endedAt: expect.any(Number),
+      },
+    ],
+  });
+
+  expect((await cli(root, "terminal", "list")).stdout).toContain("stopped  exit code:");
+
   await cli(root, "workspace", "remove", "--workspace", workspace.id, "--json");
   expect(agent.metadata.value.workspaces).toHaveLength(0);
 }, 15000);
@@ -1291,3 +1310,192 @@ test("local configuration failures exit 2 before attempting IPC", async () => {
     stderr: "",
   });
 });
+
+test("terminal list and browser roster select the same report and retain the final notice", async (): Promise<void> => {
+  const server = await serverFixture();
+
+  cleanups.push(server.close);
+  const root = await directory();
+  const config = testConfig(root, { shell: terminalShell });
+
+  await mkdir(config.runDir);
+
+  const binding = server.store.newBinding();
+  const identity = { ...server.store.bind(binding.code, "Terminal roster"), server: server.origin };
+  const agent = new Agent(config, identity);
+
+  cleanups.push(() => agent.close());
+  await agent.start();
+  const { id: workspaceId } = await agent.metadata.add(root);
+  const { deviceId } = identity;
+  const { token } = server.store.createCredential("Roster", [deviceId], null);
+  const roster = (): SessionRoster => server.app.connections.roster(deviceId);
+
+  await expect.poll(() => roster().sessions).toEqual([]);
+
+  const command = terminalCommand([
+    process.execPath,
+    resolve("packages/agent/test/support/terminal-roster.mjs"),
+  ]);
+
+  const { id: sessionId } = await agent.sessions.create(
+    { workspaceId, command },
+    new AbortController().signal,
+  );
+
+  type TerminalList = ReturnType<typeof sessionResult>;
+
+  const browserRow = (): SessionRow | undefined =>
+    roster().sessions?.find((row) => row.id === sessionId);
+
+  const listRemotely = async (): Promise<TerminalList> => {
+    const args = ["terminal", "list", "--device", deviceId, "--workspace", workspaceId, "--json"];
+
+    const result = await promisify(execFile)(
+      process.execPath,
+      [resolve("packages/cli/dist/main.js"), ...args],
+      {
+        cwd: root,
+        env: {
+          ...process.env,
+          KITELINE_URL: server.origin,
+          KITELINE_TOKEN: token,
+          NO_PROXY: "127.0.0.1",
+          no_proxy: "127.0.0.1",
+        },
+      },
+    );
+
+    const reply: { result: TerminalList } = JSON.parse(result.stdout);
+
+    return reply.result;
+  };
+
+  await expect.poll(() => browserRow()?.status?.programId).toBe("child");
+  const first = await listRemotely();
+  const initial = first.sessions[0];
+
+  assert.isDefined(initial);
+  const { status, pendingNotice, lastOutputAt } = initial;
+
+  expect(status).toEqual(browserRow()?.status);
+
+  expect(status).toMatchObject({
+    state: "blocked",
+    app: "worker",
+    programId: "child",
+    body: "Approve the changes?",
+    receivedAt: expect.any(Number),
+    reportId: expect.any(String),
+  });
+
+  assert.isDefined(pendingNotice);
+  expect(pendingNotice).toMatchObject({ state: "notice", body: "Review the plan" });
+  assert.isDefined(lastOutputAt);
+  expect(lastOutputAt).toEqual(expect.any(Number));
+  const { stdout } = await cli(root, "terminal", "list", "--json");
+  const { result: local }: { result: TerminalList } = JSON.parse(stdout);
+
+  expect(local.sessions[0]?.lastNotice).toEqual(pendingNotice);
+  expect(local.sessions[0]).not.toHaveProperty("pendingNotice");
+
+  server.app.connections.activateReport(deviceId, workspaceId, sessionId, pendingNotice.reportId);
+  const revision = roster().revision;
+
+  const send = (text: string): Promise<RpcResult<"sessions.send">> =>
+    agent.sessions.send({
+      workspaceId,
+      sessionId,
+      input: { type: "text", text, enter: true },
+    });
+
+  const started = Date.now();
+
+  await send("more");
+  const after = await listRemotely();
+  const session = after.sessions[0];
+
+  assert.isDefined(session);
+  expect(session.status).toEqual(status);
+  expect(session).not.toHaveProperty("pendingNotice");
+  expect(session.lastInputAt).toBeGreaterThanOrEqual(started);
+  expect(session.lastOutputAt).toBeGreaterThan(lastOutputAt);
+
+  expect(await agent.sessions.activity({ workspaceId, sessionId })).toEqual({
+    lastInputAt: session.lastInputAt,
+    lastOutputAt: session.lastOutputAt,
+  });
+
+  expect(roster().revision).toBe(revision);
+
+  await send("build");
+  await expect.poll(() => browserRow()?.reminder).toBe("notice");
+  const running = browserRow();
+
+  assert.isDefined(running);
+  expect(running.status).toMatchObject({ state: "working", programId: "", app: "build" });
+  expect(running.pendingNotice?.body).toBe("Check the build");
+  const localBuild = await cli(root, "terminal", "list", "--json");
+  const build: { result: TerminalList } = JSON.parse(localBuild.stdout);
+
+  expect(build.result.sessions.at(0)?.status).toEqual(running.status);
+  expect((await listRemotely()).sessions.at(0)?.status).toEqual(running.status);
+
+  await send("done");
+  await expect.poll(() => browserRow()?.status?.state).toBe("done");
+
+  const completion = browserRow()?.status;
+
+  assert.isDefined(completion);
+
+  server.app.connections.viewSession({
+    deviceId,
+    workspaceId,
+    sessionId,
+    reportIds: [completion.reportId],
+    viewed: "visited",
+  });
+
+  await send("notice");
+  await expect.poll(() => browserRow()?.pendingNotice?.body).toBe("Check the result");
+  expect(browserRow()?.reminder).toBe("notice");
+  expect(browserRow()?.viewed).toBeUndefined();
+
+  const reported = (await listRemotely()).sessions[0];
+  const notice = reported?.pendingNotice;
+
+  assert.isDefined(notice);
+  expect(notice).toEqual(browserRow()?.pendingNotice);
+  expect(browserRow()?.status).toEqual(completion);
+  expect(reported?.status).toEqual(completion);
+  expect(notice.body).toBe("Check the result");
+
+  server.app.connections.activateReport(deviceId, workspaceId, sessionId, notice.reportId);
+  expect(browserRow()).toMatchObject({ status: completion, viewed: "visited" });
+  expect((await listRemotely()).sessions[0]?.status).toEqual(completion);
+
+  await send("finish");
+  await expect.poll(() => roster().ended, { timeout: 5000 }).toHaveLength(1);
+  const final = await listRemotely();
+
+  expect(final.sessions).toEqual([]);
+  expect(roster().ended).toMatchObject(final.ended);
+  expect(final.ended.at(0)?.status).toEqual(completion);
+  expect(roster().ended?.[0]?.pendingNotice).toEqual(final.ended[0]?.lastNotice);
+  const localExit = await cli(root, "terminal", "list");
+
+  expect(localExit.stdout).toContain("Before exit  Done  main");
+  expect(localExit.stdout).toContain("History  Notice");
+  expect(localExit.stdout).not.toContain("Approve the changes?");
+
+  expect(final.ended).toMatchObject([
+    {
+      id: sessionId,
+      workspaceId,
+      exitCode: 7,
+      explicit: false,
+      endedAt: expect.any(Number),
+      lastNotice: { state: "notice", body: "Read the final report" },
+    },
+  ]);
+}, 15000);

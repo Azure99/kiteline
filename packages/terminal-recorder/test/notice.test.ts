@@ -10,10 +10,10 @@ test("program status notices remove only direction controls", () => {
   const notice = limitTerminalNotice({
     title: "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069" + title,
     body,
-    state: "blocked",
+    state: "done",
   });
 
-  expect(notice).toEqual({ title, body, state: "blocked" });
+  expect(notice).toEqual({ title, body, state: "done" });
 });
 
 test("OSC 777 marks only fields exceeding their UTF-8 limit after cleaning", () => {
@@ -84,8 +84,13 @@ test("tmux receives fragmented reports without any display attachment", async ()
   expect(reports).toEqual([
     { title: "", body: "123" },
     { title: "Build", body: "Done;next" },
-    { title: "", body: "确认", state: "blocked", programId: "" },
   ]);
+
+  expect(model.programStatus.currentReport()).toMatchObject({
+    body: "确认",
+    state: "blocked",
+    programId: "",
+  });
 
   expect((await model.observe({})).screen[0]?.text).toBe("beforeafter");
 });
@@ -127,6 +132,5 @@ test("new root done/error appearances notify while child done/error remain curre
     { title: "Finished", body: "", state: "done", programId: "" },
     { title: "", body: "Failed", state: "error", programId: "" },
     { title: "", body: "New failure", state: "error", programId: "" },
-    { title: "", body: "Approve?", state: "blocked", programId: "worker" },
   ]);
 });

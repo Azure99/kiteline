@@ -1,160 +1,307 @@
-import { useDeviceDisplayStates } from "./use-device-connection-status";
 import { Popover } from "@base-ui/react/popover";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
+import type { TFunction } from "i18next";
+import { Bell, ChevronDown, ChevronRight, X } from "lucide-react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronLeft, ChevronRight } from "lucide-react";
-import type { Device, ProgramStatusRecord } from "@kiteline/shared/protocol";
+import { reportKey, stripBidiControls, type TerminalActivity } from "@kiteline/shared/protocol";
 import { ErrorNotice } from "../components/error-notice";
-import { apiError, rpc } from "../lib/api";
-import type { ReadOptions, ReadSnapshot } from "../lib/read-controller";
+import { Button } from "../components/ui/button";
+import { rpc } from "../lib/api";
+import { useCanHover } from "../lib/use-can-hover";
+import { useMobile } from "../lib/use-mobile";
 import { useRead } from "../lib/use-read";
+import { noticeTime, type ReportActions } from "../terminal/reports";
 import {
   badgeBuckets,
-  badgeCounts,
+  failedSession,
+  needsAttention,
+  nextReminder,
+  reminderCount,
+  terminalPreview,
+  roster,
+  rosterSummary,
+  updateRows,
+  type BadgeBucket,
   type TerminalStatus,
-  type WorkspaceStatus,
 } from "./workspace-status";
-import { entryState, statusEntries, type StatusEntry } from "./workspace-status-entries";
-import { Button } from "../components/ui/button";
-import { noticeTime, type ReportActions, type ReceivedReport } from "../terminal/reports";
+import { programRecords, statusEntries, type RecordsReading } from "./workspace-status-entries";
 
-type Translate = ReturnType<typeof useTranslation>["t"];
+const hoverDelay = 150;
+const leaveDelay = 200;
+const popupMargin = 8;
+const minimumListHeight = 260;
 
-export function WorkspaceBadge({
-  name,
-  reportActions,
-  status,
-  onOpen,
+export interface RosterNavigation {
+  viewing?: string;
+  visits: readonly string[];
+  reports: ReportActions;
+  open(terminal: TerminalStatus): void;
+}
+
+interface OpenRoster {
+  reminders: TerminalStatus[];
+  after?: string;
+  keyboard?: boolean;
+  sheet: boolean;
+  top?: number;
+}
+
+export function TerminalRoster({
+  workspace,
+  terminals,
+  navigation,
+  unknownDevices = [],
 }: {
-  name: string;
-  reportActions: ReportActions;
-  status: WorkspaceStatus;
-  onOpen(terminal: TerminalStatus): void;
+  workspace?: string;
+  terminals: readonly TerminalStatus[];
+  navigation: RosterNavigation;
+  unknownDevices?: { id: string; name: string }[];
 }): ReactElement | null {
   const { t } = useTranslation();
-  const displayState = useDeviceDisplayStates();
-  const [open, setOpen] = useState(false);
-  const [detail, setDetail] = useState<{ terminal: TerminalStatus; reading?: RecordsReading }>();
-  const list = useRef<HTMLDivElement>(null);
-  const returnFocus = useRef<string | undefined>(undefined);
-  const counts = badgeCounts(status);
-  const present = badgeBuckets.filter((bucket) => counts[bucket]);
-  const visible = present.length > 0;
+  const canHover = useCanHover();
+  const mobile = useMobile();
+  const [open, setOpen] = useState<OpenRoster>();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [popup, setPopup] = useState<HTMLDivElement | null>(null);
+  const touch = useRef(false);
+  const bell = workspace === undefined;
+  const title = workspace ?? t(($) => $.status.all);
+  const count = reminderCount(terminals);
 
-  const selected = status.terminals.find(
-    (terminal) => terminal.sessionId === detail?.terminal.sessionId,
-  );
+  const counts = badgeBuckets
+    .map((bucket) => ({
+      bucket,
+      ...reminderCount(terminals.filter((row) => row.reminder === bucket)),
+    }))
+    .filter((item) => item.count);
 
-  useEffect(() => {
-    if (!visible) {
-      setOpen(false);
-      setDetail(undefined);
-    } else if (detail && !selected) {
-      setDetail(undefined);
-    }
-  }, [visible, detail, selected]);
+  const mostUrgent: BadgeBucket | undefined =
+    counts.find((item) => item.unseen > 0)?.bucket ?? counts.at(0)?.bucket;
+
+  const latest = new Map(terminals.map((row) => [reportKey(row), row]));
+  const rows = open && updateRows(open.reminders, latest);
 
   useLayoutEffect(() => {
-    if (detail || !returnFocus.current) {
+    if (open?.keyboard) {
+      const list = popup;
+
+      const destination = list?.querySelector<HTMLElement>(
+        ".status-row-main:not(:disabled), button:not(:disabled)",
+      );
+
+      (destination ?? list)?.focus();
+    }
+  }, [open?.keyboard, popup]);
+
+  useEffect(() => {
+    if (!open) {
       return;
     }
 
-    const sessionId = returnFocus.current;
+    function closeRoster(): void {
+      setOpen(undefined);
+    }
 
-    returnFocus.current = undefined;
-    // Restore within the commit so the popup's removed-element recovery does not take focus.
-    list.current?.querySelector<HTMLElement>(`[data-detail="${sessionId}"]`)?.focus();
-  }, [detail]);
+    function dismiss(event: KeyboardEvent): void {
+      const inside: boolean =
+        popup?.contains(document.activeElement) || trigger.current === document.activeElement;
 
-  if (!visible) {
+      if (event.key === "Escape") {
+        // The focused terminal may interpret Escape as an answer to a pending question.
+        event.preventDefault();
+        event.stopPropagation();
+        closeRoster();
+
+        if (inside) {
+          trigger.current?.focus();
+        }
+      } else if (!inside) {
+        closeRoster();
+      }
+    }
+
+    document.addEventListener("keydown", dismiss, true);
+
+    if (open.sheet) {
+      window.addEventListener("popstate", closeRoster);
+    }
+
+    return () => {
+      document.removeEventListener("keydown", dismiss, true);
+      window.removeEventListener("popstate", closeRoster);
+    };
+  }, [open, popup]);
+
+  if (!bell && !count.count && !open) {
     return null;
   }
 
-  const label = [
-    name,
-    ...present.map((bucket) => t(($) => $.status[`count_${bucket}`], { count: counts[bucket] })),
-  ].join(" · ");
+  const labels = [bell ? t(($) => $.status.nextReminder) : title];
 
-  function back(sessionId: string) {
-    returnFocus.current = sessionId;
-    setDetail(undefined);
+  if (bell && count.count > 0) {
+    labels.push(t(($) => $.status.reminders, { count: count.unseen || count.count }));
+  } else if (!bell) {
+    for (const { bucket, count, unseen } of counts) {
+      labels.push(t(($) => $.status[`count_${bucket}`], { count: unseen || count }));
+    }
+  }
+
+  function freezeRows(): OpenRoster {
+    const { reminders } = roster(terminals, navigation.viewing, navigation.visits);
+    const sheet = mobile && (!canHover || touch.current);
+
+    if (!bell && !mobile && trigger.current) {
+      const upperLimit = window.innerHeight - minimumListHeight - popupMargin;
+
+      const top = Math.max(
+        popupMargin,
+        Math.min(trigger.current.getBoundingClientRect().top, upperLimit),
+      );
+
+      return { reminders, sheet, top };
+    }
+
+    return { reminders, sheet };
+  }
+
+  function enter(terminal: TerminalStatus): void {
+    navigation.open(terminal);
+    setOpen(undefined);
+  }
+
+  function jump(): void {
+    const frozen = open ?? freezeRows();
+    const next = nextReminder(rows ?? frozen.reminders, frozen.after);
+
+    if (!next) {
+      setOpen(frozen);
+
+      return;
+    }
+
+    if (bell && canHover) {
+      setOpen({ ...frozen, keyboard: false, after: reportKey(next) });
+      navigation.open(next);
+    } else {
+      enter(next);
+    }
   }
 
   return (
     <Popover.Root
-      open={open}
+      open={!!open}
+      modal={open?.sheet}
       onOpenChange={(next, details) => {
-        // Opening a detail is a click; a pointer drifting out while selecting must not close it.
-        if (!next && selected && details.reason === "trigger-hover") {
+        if (details.reason === "trigger-press") {
           details.cancel();
 
           return;
         }
 
-        setOpen(next);
-        if (!next) {
-          setDetail(undefined);
+        if (!next && details.reason === "focus-out" && open?.after) {
+          details.cancel();
+
+          return;
         }
+
+        setOpen(next ? (open ?? freezeRows()) : undefined);
       }}
     >
       <Popover.Trigger
-        openOnHover
-        delay={150}
-        closeDelay={200}
-        aria-label={label}
-        data-stale={status.stale ? "" : undefined}
-        className="workspace-badge"
-      >
-        {present.map((bucket) => (
-          <span key={bucket} className="status-count" data-bucket={bucket}>
-            {counts[bucket]}
-          </span>
-        ))}
-      </Popover.Trigger>
-      <Popover.Portal>
-        <Popover.Positioner side="right" align="start" sideOffset={6} className="z-50">
-          <Popover.Popup className="status-popup">
-            {selected ? (
-              <TerminalDetail
-                key={selected.sessionId}
-                terminal={{ ...detail!.terminal, current: selected.current }}
-                replaced={detail!.terminal.report?.noticeId !== selected.report?.noticeId}
-                onHandle={reportActions.handle}
-                initialReading={detail!.reading}
-                offline={status.offline}
-                device={status.device}
-                onBack={() => back(selected.sessionId)}
-                onOpen={onOpen}
-              />
-            ) : (
-              open && (
-                <div ref={list}>
-                  {status.offline && (
-                    <p className="px-2 pb-1 text-xs text-muted-foreground">
-                      {t(
-                        ($) =>
-                          $.common[
-                            displayState(status.device ?? status.terminals[0]!.deviceId).text
-                          ],
-                      )}
-                    </p>
-                  )}
-                  {status.terminals.map((terminal) => (
-                    <TerminalRow
-                      key={terminal.sessionId}
-                      terminal={terminal}
-                      onOpen={onOpen}
-                      onDetail={(reading) => {
-                        if (terminal.report) {
-                          reportActions.expand(terminal.report);
-                        }
+        ref={trigger}
+        openOnHover={canHover}
+        delay={hoverDelay}
+        closeDelay={leaveDelay}
+        aria-label={labels.join(" · ")}
+        className={bell ? "reminder-bell" : "workspace-badge"}
+        onPointerDown={(event) => {
+          touch.current = event.pointerType === "touch";
+        }}
+        onPointerEnter={(event) => {
+          touch.current = event.pointerType === "touch";
+        }}
+        onClick={(event) => {
+          event.preventBaseUIHandler();
 
-                        setDetail({ terminal, reading });
-                      }}
-                    />
-                  ))}
-                </div>
-              )
+          if (event.detail === 0 || (canHover && !touch.current)) {
+            jump();
+          } else {
+            setOpen(open ? undefined : freezeRows());
+          }
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowDown") {
+            event.preventDefault();
+            setOpen({ ...(open ?? freezeRows()), keyboard: true });
+          }
+        }}
+      >
+        {bell ? (
+          <>
+            <Bell size={16} />
+            {mostUrgent && (
+              <span className="status-count" data-bucket={mostUrgent} data-hollow={!count.unseen}>
+                {count.unseen || count.count}
+              </span>
+            )}
+          </>
+        ) : (
+          counts.map(({ bucket, count, unseen }) => (
+            <span key={bucket} data-bucket={bucket} className="status-count" data-hollow={!unseen}>
+              {unseen || count}
+            </span>
+          ))
+        )}
+      </Popover.Trigger>
+      {/* Base UI needs the popup through close to remove the trigger's Tab guards. */}
+      <Popover.Portal>
+        {open?.sheet && <Popover.Backdrop className="fixed inset-0 z-40 bg-black/25" />}
+        <Popover.Positioner
+          positionMethod="fixed"
+          side={bell || mobile ? "bottom" : "right"}
+          align={bell || mobile ? "end" : "start"}
+          alignOffset={
+            open?.top === undefined
+              ? 0
+              : open.top - (trigger.current?.getBoundingClientRect().top ?? 0)
+          }
+          collisionAvoidance={{ side: "none", align: bell || mobile ? "shift" : "none" }}
+          collisionPadding={popupMargin}
+          className={open?.sheet ? "roster-sheet" : "z-50"}
+        >
+          <Popover.Popup
+            ref={setPopup}
+            hidden={!open}
+            role={open?.sheet ? "dialog" : "region"}
+            aria-label={title}
+            initialFocus={false}
+            finalFocus={false}
+            className="status-popup"
+            style={
+              open?.top === undefined
+                ? undefined
+                : { maxHeight: `calc(100dvh - ${open.top + popupMargin}px)` }
+            }
+          >
+            {open && rows && (
+              <RosterList
+                title={title}
+                bell={bell}
+                sheet={open.sheet}
+                rows={rows}
+                latest={latest}
+                unknownDevices={unknownDevices}
+                navigation={navigation}
+                onUpdate={() => setOpen(freezeRows())}
+                onEnter={enter}
+              />
             )}
           </Popover.Popup>
         </Popover.Positioner>
@@ -163,407 +310,435 @@ export function WorkspaceBadge({
   );
 }
 
-function stateLabel(t: Translate, state: ProgramStatusRecord["state"]) {
-  return t(($) => $.status[`level_${state}`]);
-}
+function RosterList({
+  title,
+  bell,
+  sheet,
+  rows,
+  latest,
+  unknownDevices,
+  navigation,
+  onUpdate,
+  onEnter,
+}: {
+  title: string;
+  bell: boolean;
+  sheet: boolean;
+  rows: TerminalStatus[];
+  latest: ReadonlyMap<string, TerminalStatus>;
+  unknownDevices: { id: string; name: string }[];
+  navigation: RosterNavigation;
+  onUpdate(): void;
+  onEnter(terminal: TerminalStatus): void;
+}): ReactElement {
+  const { t } = useTranslation();
+  const [expanded, setExpanded] = useState<TerminalStatus[]>([]);
+  const reveal = useRef<string>(undefined);
 
-function entryLabel(t: Translate, lead: StatusEntry | undefined, terminal: TerminalStatus): string {
-  const state = entryState(lead);
+  const {
+    reminders: added,
+    others,
+    ended,
+    visible,
+  } = rosterSummary({ latest, reminders: rows, expanded });
 
-  if (state === "notice") {
-    return t(($) =>
-      terminal.report?.notice.state === "blocked" ? $.status.noticeBlocked : $.status.notice,
+  const priority = badgeBuckets.find((bucket) => added.some((row) => row.reminder === bucket));
+  const running = others.filter((row) => row.status?.state === "working").length;
+  const other = others.length - running;
+  const failed = ended.filter((row) => failedSession(row.ended)).length;
+
+  function changeGroup(next: TerminalStatus[], firstNew?: TerminalStatus): void {
+    reveal.current = sheet && firstNew ? reportKey(firstNew) : undefined;
+    setExpanded(next);
+  }
+
+  function renderRow(terminal: TerminalStatus, group: "reminders" | "summary"): ReactElement {
+    const key = reportKey(terminal);
+
+    return (
+      <TerminalRow
+        key={key}
+        terminal={terminal}
+        ref={(row) => {
+          if (row && reveal.current === key) {
+            reveal.current = undefined;
+            row.scrollIntoView({ block: "nearest" });
+          }
+        }}
+        bell={bell}
+        compact={group === "summary"}
+        active={navigation.viewing === key}
+        reports={navigation.reports}
+        onEnter={onEnter}
+      />
     );
   }
 
-  const root =
-    lead?.type === "program" ? lead.record.id === "" : state === terminal.summary?.rootState;
-
-  const source = t(($) => (root ? $.status.program : $.status.child));
-
-  const label =
-    lead?.type === "program" && state === "blocked" && lead.record.kind
-      ? t(($) => $.status[`kind_${lead.record.kind!}`])
-      : stateLabel(t, state);
-
-  return `${source} · ${label}`;
+  return (
+    <>
+      <div className="status-title">
+        <span className="min-w-0 flex-1 truncate">{title}</span>
+        {priority && (
+          <button type="button" onClick={onUpdate} data-level-text={priority}>
+            {t(($) => $.status[`added_${priority}`], {
+              count: added.filter((row) => row.reminder === priority).length,
+            })}
+          </button>
+        )}
+        {sheet && (
+          <Popover.Close aria-label={t(($) => $.common.close)}>
+            <X size={16} />
+          </Popover.Close>
+        )}
+      </div>
+      <div className="scroll-area min-h-0 overflow-y-auto">
+        {rows.map((terminal) => renderRow(terminal, "reminders"))}
+        {!rows.length && !unknownDevices.length && (
+          <p className="px-2 py-4">{t(($) => $.status.noWaiting)}</p>
+        )}
+        {unknownDevices.map(({ id, name }) => (
+          <p key={id} className="px-2 py-2">
+            {t(($) => $.status.unknown, { name })}
+          </p>
+        ))}
+        {(others.length > 0 || ended.length > 0 || visible.length > 0) && (
+          <div className="status-groups">
+            <SummaryGroup members={others} visible={visible} onChange={changeGroup}>
+              {running > 0 && <span>{t(($) => $.status.running, { count: running })}</span>}
+              {other > 0 && <span>{t(($) => $.status.other, { count: other })}</span>}
+            </SummaryGroup>
+            <SummaryGroup
+              members={ended}
+              visible={visible}
+              onChange={changeGroup}
+              className="ml-auto"
+            >
+              <span>{t(($) => $.status.ended, { count: ended.length })}</span>
+              {failed > 0 && (
+                <span data-level-text="error">{t(($) => $.status.failed, { count: failed })}</span>
+              )}
+            </SummaryGroup>
+          </div>
+        )}
+        {visible.map((terminal) => renderRow(terminal, "summary"))}
+      </div>
+    </>
+  );
 }
 
-/** Keep notification and current state separate even if their messages match. */
-function TerminalRow({
-  terminal,
-  onOpen,
-  onDetail,
+function SummaryGroup({
+  members,
+  visible,
+  onChange,
+  className,
+  children,
 }: {
-  terminal: TerminalStatus;
-  onOpen(terminal: TerminalStatus): void;
-  onDetail(reading?: RecordsReading): void;
-}): ReactElement {
-  const { t } = useTranslation();
+  members: TerminalStatus[];
+  visible: TerminalStatus[];
+  onChange(rows: TerminalStatus[], firstNew?: TerminalStatus): void;
+  className?: string;
+  children: ReactNode;
+}): ReactElement | null {
+  if (!members.length) {
+    return null;
+  }
 
-  const { reading, error, busy, hasCurrentReading, currentEntry } = useRecords(terminal, {
-    followSummary: true,
-  });
+  const shown = new Set(visible.map(reportKey));
+  const hidden = members.filter((row) => !shown.has(reportKey(row)));
+  const expanded = !hidden.length;
 
-  const { lead, preview, more } = statusEntries(terminal, reading?.records);
-  const pending = terminal.current && !reading && busy;
+  function toggleGroup(): void {
+    if (expanded) {
+      const closing = new Set(members.map(reportKey));
 
-  // A failed body read leaves the summary visible with its previous-state styling.
-  const stale =
-    ((!terminal.current || !hasCurrentReading) && Boolean(terminal.summary?.states.length)) ||
-    error !== undefined;
-
-  const state = entryState(lead);
-  const count = pending ? 0 : more;
-  const lines = pending || preview || count ? 2 : 1;
+      onChange(visible.filter((row) => !closing.has(reportKey(row))));
+    } else {
+      onChange([...visible, ...hidden], hidden.at(0));
+    }
+  }
 
   return (
-    <div className="status-row" data-lines={lines} data-stale={stale ? "" : undefined}>
-      <Popover.Close className="status-row-main" onClick={() => onOpen(terminal)}>
-        {terminal.report && (
-          <>
-            <span className="status-row-preview text-foreground">
-              {terminal.report.notice.body || terminal.report.notice.title}
-            </span>
-            <span className="status-row-preview">
-              {terminal.report.notice.body && terminal.report.notice.title && (
-                <>{terminal.report.notice.title} · </>
-              )}
-              {t(($) => $.status.notice)} · {noticeTime(terminal.report.receivedAt)}
-            </span>
-          </>
-        )}
-        {preview && <span className="status-row-preview">{preview}</span>}
-        <span className="status-row-name">{terminal.name}</span>
-        <span className="status-row-state" data-level-text={state}>
-          {entryLabel(t, lead, terminal)}
-        </span>
-      </Popover.Close>
+    <button type="button" className={className} aria-expanded={expanded} onClick={toggleGroup}>
+      {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+      {children}
+    </button>
+  );
+}
+
+function exitCodeLabel(t: TFunction, code: number | null): string {
+  return code === null ? t(($) => $.status.exitUnknown) : t(($) => $.status.exit, { code });
+}
+
+function TerminalRow({
+  ref,
+  terminal,
+  bell,
+  compact,
+  active,
+  reports,
+  onEnter,
+}: {
+  ref: (row: HTMLDivElement | null) => void;
+  terminal: TerminalStatus;
+  bell: boolean;
+  compact: boolean;
+  active: boolean;
+  reports: ReportActions;
+  onEnter(terminal: TerminalStatus): void;
+}): ReactElement {
+  const { t } = useTranslation();
+  const [expanded, setExpanded] = useState<TerminalStatus>();
+  const preview = useRef<HTMLSpanElement>(null);
+  const { status, name, current, ended } = terminal;
+  const report = terminalPreview(terminal);
+  const state = status?.state ?? report?.state;
+  const message = stripBidiControls(report?.body || report?.title || "");
+  let label: string | undefined;
+  let level = state;
+
+  if (!current) {
+    level = undefined;
+    label = t(($) => $.common.offline);
+  } else if (ended) {
+    if (!compact) {
+      label = t(($) => $.status.end);
+    } else if (ended.explicit) {
+      label = t(($) => $.status.stopped);
+    } else {
+      label = exitCodeLabel(t, ended.exitCode);
+    }
+
+    level = failedSession(ended) ? "error" : undefined;
+  } else if (state) {
+    label = t(($) => $.status[`level_${state}`]);
+  }
+
+  // The note may shrink, wrap or vanish as the program reports. Keep the original hit area.
+  useLayoutEffect(() => {
+    const note = preview.current;
+
+    if (note) {
+      note.style.height = `${note.offsetHeight}px`;
+    }
+  }, [compact]);
+
+  return (
+    <div
+      ref={ref}
+      className="status-row"
+      data-active={active}
+      data-expanded={!!expanded}
+      data-compact={compact}
+      data-offline={!current}
+    >
       <button
+        className="status-row-main"
         type="button"
-        key={terminal.report?.noticeId}
-        className="status-row-detail"
-        data-detail={terminal.sessionId}
-        aria-label={
-          count
-            ? t(($) => $.status.detailsMore, { name: terminal.name, count })
-            : t(($) => $.status.details, { name: terminal.name })
-        }
-        onClick={() => onDetail(currentEntry())}
+        disabled={!current}
+        onClick={() => onEnter(terminal)}
+        aria-current={active}
       >
-        <ChevronRight />
-        {count > 0 && (
-          <span title={t(($) => $.status.moreItems, { count })}>
-            {t(($) => $.status.moreCount, { count })}
+        <span className="status-row-label">
+          <span
+            data-level-text={current ? (terminal.reminder ?? level) : undefined}
+            className="status-mark"
+            data-state={terminal.reminder ?? state}
+            data-solid={current && needsAttention(terminal)}
+          />
+          <span className="status-names">
+            <strong title={name} className="min-w-0 truncate">
+              {name}
+            </strong>
+            {bell && (
+              <span className="status-project" title={terminal.workspaceName}>
+                {terminal.workspaceName}
+              </span>
+            )}
+          </span>
+          <span className="status-word" data-level-text={level}>
+            {label}
+          </span>
+        </span>
+        {!compact && (
+          <span ref={preview} hidden={!!expanded} className="status-preview">
+            {message && report?.programId && t(($) => $.status.childPrefix)}
+            {message}
           </span>
         )}
       </button>
+      <button
+        className="status-expand"
+        type="button"
+        aria-label={t(($) => $.status.details, { name })}
+        aria-expanded={!!expanded}
+        onClick={() => {
+          if (expanded) {
+            setExpanded(undefined);
+          } else {
+            if (terminal.pendingNotice) {
+              reports.expand({ ...terminal, noticeId: terminal.pendingNotice.reportId });
+            }
+
+            setExpanded(terminal);
+          }
+        }}
+      >
+        {expanded ? <ChevronDown /> : <ChevronRight />}
+      </button>
+      {expanded && (
+        <TerminalDetails
+          initial={expanded}
+          current={terminal}
+          reports={reports}
+          compact={compact}
+        />
+      )}
     </div>
   );
 }
 
-export interface RecordsReading {
-  records?: ProgramStatusRecord[];
-  error?: unknown;
-}
-
-export class ProgramRecordsEntry {
-  constructor(public current?: RecordsReading) {}
-
-  readOptions({
-    terminal,
-    revision,
-    followSummary = false,
-    receive,
-  }: {
-    terminal: TerminalStatus;
-    revision: string;
-    followSummary?: boolean;
-    receive(reading: RecordsReading): void;
-  }): ReadOptions<RecordsReading> {
-    if (!terminal.current) {
-      this.current = undefined;
-    }
-
-    const { deviceId, workspaceId, sessionId } = terminal;
-    const retained = !followSummary ? this.current : undefined;
-
-    return {
-      enabled: terminal.current,
-      dependencies: [deviceId, workspaceId, sessionId, revision],
-      initialResult: retained ? { value: retained } : undefined,
-      foreground: retained ? "keep" : undefined,
-      recovered: () => {
-        this.current = undefined;
-      },
-      read: async ({ signal }) => {
-        const snapshot = await rpc(
-          deviceId,
-          "sessions.snapshot",
-          { workspaceId, sessionId },
-          signal,
-        );
-
-        if (snapshot.reason === "ended") {
-          const value: RecordsReading = { records: snapshot.snapshot?.programStatus };
-
-          if (snapshot.snapshotError) {
-            value.error = apiError(snapshot.snapshotError);
-          }
-
-          return value;
-        }
-
-        return { records: snapshot.programStatus };
-      },
-      receive: (value) => {
-        this.current = value;
-        receive(value);
-      },
-    };
-  }
-
-  currentEntry(
-    snapshot: ReadSnapshot,
-    rendered: RecordsReading | undefined,
-  ): RecordsReading | undefined {
-    if (!snapshot.valid) {
-      return;
-    }
-
-    // A receive can precede React's commit; don't seed a detail with the older rendered value.
-    if (this.current !== rendered) {
-      return;
-    }
-
-    return rendered;
-  }
-}
-
-/** List changes start a new reading; a detail retains its entry reading until reconnection. */
-function useRecords(
-  terminal: TerminalStatus,
-  {
-    followSummary = false,
-    initialReading,
-  }: { followSummary?: boolean; initialReading?: RecordsReading } = {},
-): {
-  reading: RecordsReading | undefined;
-  error: unknown;
-  busy: boolean;
-  hasCurrentReading: boolean;
-  currentEntry: () => RecordsReading | undefined;
-} {
-  const { current } = terminal;
-
-  const revision = followSummary
-    ? JSON.stringify([terminal.summary, terminal.report?.noticeId, terminal.revision])
-    : "";
-
-  const [reading, setReading] = useState<{ revision: string; value?: RecordsReading }>(() => ({
-    revision,
-    value: current ? initialReading : undefined,
-  }));
-
-  const [entry] = useState(() => new ProgramRecordsEntry(current ? initialReading : undefined));
-
-  const records = useRead(
-    entry.readOptions({
-      terminal,
-      revision,
-      followSummary,
-      receive(value) {
-        setReading({ revision, value });
-      },
-    }),
-  );
-
-  // Hide a previous summary's body in the render that schedules its replacement read.
-  const value = reading.revision === revision ? reading.value : undefined;
-
-  return {
-    reading: value,
-    error: records.error ?? value?.error,
-    busy: records.busy,
-    hasCurrentReading: records.valid,
-    currentEntry: () => entry.currentEntry(records.handle.snapshot(), value),
-  };
-}
-
-function TerminalDetail({
-  device,
-  terminal,
-  initialReading,
-  replaced,
-  onHandle,
-  offline,
-  onBack,
-  onOpen,
+function TerminalDetails({
+  initial,
+  current,
+  reports,
+  compact,
 }: {
-  terminal: TerminalStatus;
-  initialReading?: RecordsReading;
-  replaced: boolean;
-  onHandle(report: ReceivedReport): void;
-  device?: Device;
-  offline: boolean;
-  onBack(): void;
-  onOpen(terminal: TerminalStatus): void;
+  compact: boolean;
+  initial: TerminalStatus;
+  current: TerminalStatus;
+  reports: ReportActions;
 }): ReactElement {
   const { t } = useTranslation();
-  const displayState = useDeviceDisplayStates();
-  const { reading, error, hasCurrentReading } = useRecords(terminal, { initialReading });
-  const { entries } = statusEntries(terminal, reading?.records);
+  const { deviceId, workspaceId, sessionId, ended, pendingNotice } = initial;
+  const details = useRef<HTMLDivElement>(null);
+  const [activity, setActivity] = useState<TerminalActivity>();
+  const [reading, setReading] = useState<RecordsReading>();
+  const enabled = current.current && !current.ended;
+
+  const records = useRead({
+    ...programRecords(initial, setReading),
+    enabled: enabled && !!initial.summary?.records,
+  });
+
+  const timing = useRead({
+    enabled,
+    foreground: "keep",
+    dependencies: [deviceId, workspaceId, sessionId],
+    read: ({ signal }) => rpc(deviceId, "sessions.activity", { workspaceId, sessionId }, signal),
+    receive: setActivity,
+  });
+
+  const rowShowsExitCode = compact && current.current && !ended?.explicit;
+  const output = ended?.lastOutputAt ?? activity?.lastOutputAt;
+  const error = records.error ?? reading?.error ?? timing.error;
 
   const stale =
-    (!terminal.current || !hasCurrentReading) && Boolean(terminal.summary?.states.length);
+    !current.current ||
+    current.status?.reportId !== initial.status?.reportId ||
+    current.pendingNotice?.reportId !== pendingNotice?.reportId ||
+    !!current.ended !== !!ended;
+
+  // Expand once on the user's click. Later replies may need more room, but must
+  // not move the next terminal out from under a finger or pointer.
+  useLayoutEffect(() => {
+    const panel = details.current;
+
+    if (panel) {
+      panel.style.height = `${panel.offsetHeight}px`;
+    }
+  }, []);
+
+  const knownProgram = initial.status?.programId !== undefined;
+  const otherPrograms = (initial.summary?.records ?? 0) - Number(knownProgram);
+  const loadingPrograms = enabled && !reading && !records.error && otherPrograms > 0;
+  const loadingActivity = enabled && !activity && !timing.error;
+  const linesForSourceTitleAndMessage = 3;
+  const reservedLines = loadingPrograms ? otherPrograms * linesForSourceTitleAndMessage : 0;
 
   return (
-    <div className="status-detail">
-      <div className="status-detail-head">
-        <button
-          type="button"
-          className="status-back"
-          aria-label={t(($) => $.status.back)}
-          autoFocus
-          onClick={onBack}
-        >
-          <ChevronLeft />
-        </button>
-        <span className="min-w-0 flex-1 truncate font-medium">{terminal.name}</span>
-        {(offline || stale) && (
-          <span className="text-xs text-muted-foreground">
-            {offline
-              ? t(($) => $.common[displayState(device ?? terminal.deviceId).text])
-              : t(($) => $.status.previous)}
-          </span>
-        )}
-        <Popover.Close className="status-open" onClick={() => onOpen(terminal)}>
-          {t(($) => $.status.openTerminal)}
-        </Popover.Close>
-      </div>
-      {error !== undefined && (
-        <div className="px-2 text-xs text-destructive" role="alert">
-          <ErrorNotice error={error} />
-        </div>
-      )}
-      {terminal.report && (
-        <section key={terminal.report.noticeId} className="status-record">
-          {terminal.report.notice.body && (
-            <StatusMessage
-              name={terminal.report.notice.title || terminal.name}
-              text={terminal.report.notice.body}
-            />
-          )}
-          {terminal.report.notice.title && (
-            <p className="font-medium">{terminal.report.notice.title}</p>
-          )}
-          <ReportLine report={terminal.report} />
-          {replaced ? (
-            <Button variant="outline" onClick={onBack}>
-              {t(($) => $.status.updatedNotice)}
-            </Button>
-          ) : (
-            <Button
-              variant="outline"
-              onClick={() => {
-                onHandle(terminal.report!);
-                onBack();
-              }}
-            >
-              {t(($) => $.status.handled)}
-            </Button>
-          )}
-        </section>
-      )}
-      {entries.map((entry) => {
-        if (entry.type === "report") {
-          return null;
-        }
+    <div
+      ref={details}
+      className="status-details overflow-y-auto"
+      role="region"
+      aria-label={t(($) => $.status.details, { name: initial.name })}
+      tabIndex={0}
+    >
+      <p className="flex justify-between gap-1 text-xs text-muted-foreground">
+        <span className="min-w-0">
+          {initial.deviceName} · {initial.workspaceName} · {initial.name}
+        </span>
+        <span className={stale ? "shrink-0" : "invisible shrink-0"}>
+          {t(($) => $.status.previous)}
+        </span>
+      </p>
+      {ended && !rowShowsExitCode && <p>{exitCodeLabel(t, ended.exitCode)}</p>}
+      {ended && <p>{t(($) => $.status.endedAt, { time: noticeTime(ended.endedAt) })}</p>}
+      {statusEntries(initial, reading?.records).map((entry) => {
+        let source: string = t(($) => $.status.level_notice);
 
-        if (entry.type === "summary") {
-          return (
-            <section key="summary" className="status-record" data-stale={stale ? "" : undefined}>
-              <p className="text-xs">
-                {entry.states.map((state) => (
-                  <span key={state} className="mr-2" data-level-text={state}>
-                    {stateLabel(t, state)}
-                  </span>
-                ))}
-              </p>
-            </section>
-          );
+        if (entry.programId !== undefined) {
+          source = entry.programId
+            ? `${t(($) => $.status.child)} ${entry.programId}`
+            : t(($) => $.status.program);
         }
-
-        const { record } = entry;
 
         return (
-          <section key={`program:${record.id}`} className="status-record">
-            {record.msg && <StatusMessage name={record.title || terminal.name} text={record.msg} />}
-            {record.title && <p className="font-medium">{record.title}</p>}
-            <p className="text-xs" data-level-text={record.state}>
-              {entryLabel(t, entry, terminal)}
-              {record.id && <span> · {record.id}</span>}
-              {record.progress !== undefined && ` ${record.progress}%`}
-              {entry.app && <span className="text-muted-foreground"> · {entry.app}</span>}
+          <section key={entry.reportId ?? entry.programId}>
+            <p className="text-xs text-muted-foreground">
+              {ended && entry.state !== "notice" && t(($) => $.status.beforeExit)}
+              {ended && entry.state === "notice" && !pendingNotice && t(($) => $.status.history)}
+              {source}
+              {entry.app && ` · ${entry.app}`}
+              {entry.state && entry.state !== "notice" && (
+                <span data-level-text={entry.state}>
+                  {" "}
+                  · {t(($) => $.status[`level_${entry.state}`])}
+                </span>
+              )}
+              {entry.progress !== undefined && ` · ${entry.progress}%`}
+              {entry.receivedAt !== undefined && (
+                <time dateTime={new Date(entry.receivedAt).toISOString()}>
+                  {" "}
+                  · {noticeTime(entry.receivedAt)}
+                </time>
+              )}
             </p>
+            {entry.title && <p className="font-medium">{entry.title}</p>}
+            {entry.body && <p className="whitespace-pre-wrap">{entry.body}</p>}
+            {pendingNotice &&
+              pendingNotice.reportId === entry.reportId &&
+              current.pendingNotice?.reportId === pendingNotice.reportId && (
+                <Button
+                  variant="outline"
+                  onClick={() =>
+                    reports.handle({
+                      deviceId,
+                      workspaceId,
+                      sessionId,
+                      noticeId: pendingNotice.reportId,
+                    })
+                  }
+                >
+                  {t(($) => $.status.clear)}
+                </Button>
+              )}
           </section>
         );
       })}
+      {(loadingActivity || loadingPrograms) && (
+        <p
+          className="max-h-[var(--app-height)] text-xs text-muted-foreground"
+          style={{ height: `${reservedLines + Number(loadingActivity)}lh` }}
+        >
+          {t(($) => $.common.loading)}
+        </p>
+      )}
+      {output !== undefined && (
+        <p className="text-xs text-muted-foreground">
+          {t(($) => $.status.outputAt, { time: noticeTime(output) })}
+        </p>
+      )}
+      {error !== undefined && <ErrorNotice error={error} />}
     </div>
-  );
-}
-
-/** The historical notification's kind and server receipt time. */
-function ReportLine({ report }: { report: ReceivedReport }) {
-  const { t } = useTranslation();
-
-  return (
-    <p className="text-xs text-muted-foreground">
-      {t(($) => (report.notice.state === "blocked" ? $.status.noticeBlocked : $.status.notice))}{" "}
-      <time dateTime={new Date(report.receivedAt).toISOString()}>
-        {noticeTime(report.receivedAt)}
-      </time>
-    </p>
-  );
-}
-
-function StatusMessage({ name, text }: { name: string; text: string }) {
-  const { t } = useTranslation();
-  const message = useRef<HTMLTextAreaElement>(null);
-
-  useLayoutEffect(() => {
-    const element = message.current!;
-    let previousWidth = -1;
-
-    function fitHeight() {
-      const width = element.clientWidth;
-
-      if (width === previousWidth) {
-        return;
-      }
-
-      previousWidth = width;
-      element.style.height = "0px";
-      element.style.height = `${element.scrollHeight}px`;
-    }
-
-    fitHeight();
-    const observer = new ResizeObserver(fitHeight);
-
-    observer.observe(element);
-
-    return () => observer.disconnect();
-  }, [text]);
-
-  return (
-    <textarea
-      ref={message}
-      className="status-message"
-      aria-label={t(($) => $.status.details, { name })}
-      readOnly
-      rows={1}
-      wrap="soft"
-      value={text}
-    />
   );
 }

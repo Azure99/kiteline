@@ -1,5 +1,6 @@
 import {
   type BrowserEvent,
+  type SessionChange,
   type SessionRow,
   type SessionRoster,
   type TerminalNotice,
@@ -7,7 +8,7 @@ import {
 } from "@kiteline/shared/protocol";
 import { once } from "node:events";
 import { request } from "node:http";
-import { afterEach, assert, expect, test, vi } from "vitest";
+import { afterEach, assert, expect, test } from "vitest";
 import { WebSocket } from "ws";
 import { agentPath, apiFixture, hello, webPath } from "./fixture.js";
 
@@ -38,24 +39,22 @@ async function browser(origin: string, headers: Record<string, string>) {
   await expect.poll(() => events.some((event) => event.type === "devices.changed")).toBe(true);
 
   return {
-    socket,
     events,
     roster(deviceId: string): SessionRoster | undefined {
       const latest = events.findLast((event) => event.type === "devices.changed");
 
       return latest?.devices.find((device) => device.id === deviceId)?.roster;
     },
-    changes() {
+    changes(): SessionChange[] {
       return events.filter((event) => event.type === "sessions.changed");
     },
   };
 }
 
-function report(
+function sendNotice(
   socket: WebSocket,
   body: string,
-  sessionId = "x",
-  state?: TerminalNotice["state"],
+  { sessionId = "x", state }: { sessionId?: string; state?: TerminalNotice["state"] } = {},
 ): TerminalReport {
   const noticeId = crypto.randomUUID();
   const reportedAt = Date.now();
@@ -75,99 +74,94 @@ function report(
   return { title: "", body, state: state ?? "notice", reportId: noticeId, receivedAt: reportedAt };
 }
 
-const reports = (events: BrowserEvent[]) =>
-  events.filter((event) => event.type === "terminal.notice");
-
-const cleared = (events: BrowserEvent[]) =>
-  events.filter((event) => event.type === "notice.cleared");
-
-test("new connections and explicit sync receive only the latest permitted reports with stable IDs", async () => {
-  const f = await fixture();
-  const first = await f.device("First");
-  const second = await f.device("Second");
-  const live = await browser(f.origin, { cookie: f.cookie });
-
-  report(first.socket, "old");
-  report(first.socket, "latest");
-  report(first.socket, "other session", "y");
-  report(second.socket, "other device");
-  await expect.poll(() => reports(live.events)).toHaveLength(4);
-  const latest = reports(live.events).filter((event) => event.notice.body !== "old");
-
-  expect(new Set(reports(live.events).map((event) => event.noticeId)).size).toBe(4);
-  expect(latest.every((event) => event.receivedAt > 0)).toBe(true);
-  const restored = await browser(f.origin, { cookie: f.cookie });
-
-  await expect.poll(() => reports(restored.events)).toHaveLength(3);
-  expect(reports(restored.events)).toEqual(expect.arrayContaining(latest));
-
-  const token = f.store.createCredential("First only", [first.deviceId], null).token;
-  const restricted = await browser(f.origin, { authorization: `Bearer ${token}` });
-  const permitted = latest.filter((event) => event.deviceId === first.deviceId);
-
-  await expect.poll(() => reports(restricted.events)).toEqual(permitted);
-  restricted.events.length = 0;
-  restricted.socket.send(JSON.stringify({ type: "notices.sync" }));
-  await expect.poll(() => reports(restricted.events)).toEqual(permitted);
-  expect(restricted.events[0]).toEqual({ type: "notices.reset" });
-});
-
-test("all notice states stream with ordered receipt times while only ordinary and blocked reports replay", async () => {
-  const f = await fixture();
-  const peer = await f.device();
-  const live = await browser(f.origin, { cookie: f.cookie });
-  const now = Date.now();
-  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
-
-  try {
-    report(peer.socket, "ordinary", "ordinary");
-    report(peer.socket, "blocked", "blocked", "blocked");
-    report(peer.socket, "done", "blocked", "done");
-    await expect.poll(() => reports(live.events)).toHaveLength(3);
-    clock.mockReturnValue(now - 1);
-    report(peer.socket, "error", "ordinary", "error");
-    await expect.poll(() => reports(live.events)).toHaveLength(4);
-    const received = reports(live.events);
-
-    expect(received.map((event) => event.notice.state)).toEqual([
-      undefined,
-      "blocked",
-      "done",
-      "error",
-    ]);
-
-    expect(new Set(received.map((event) => event.noticeId)).size).toBe(4);
-    expect(received.map((event) => event.receivedAt)).toEqual([now, now + 1, now + 2, now + 3]);
-    const restored = await browser(f.origin, { cookie: f.cookie });
-
-    await expect.poll(() => reports(restored.events)).toEqual(received.slice(0, 2));
-    restored.events.length = 0;
-    restored.socket.send(JSON.stringify({ type: "notices.sync" }));
-    await expect.poll(() => reports(restored.events)).toEqual(received.slice(0, 2));
-  } finally {
-    clock.mockRestore();
+function register(socket: WebSocket, sessionIds: string[] = ["x"]): void {
+  for (const sessionId of sessionIds) {
+    socket.send(
+      JSON.stringify({
+        type: "sessions.changed",
+        workspaceId: "work",
+        sessionId,
+        info: { name: "Shell", state: "running", webStatus: "available" },
+      }),
+    );
   }
+
+  socket.send(JSON.stringify({ type: "sessions.ready" }));
+}
+
+test("only ordinary notices reach the permitted roster, including those preceding the first list", async (): Promise<void> => {
+  const server = await fixture();
+  const first = await server.device("First");
+  const second = await server.device("Second");
+  const live = await browser(server.origin, { cookie: server.cookie });
+
+  sendNotice(first.socket, "old");
+  const latest = sendNotice(first.socket, "latest");
+  const otherSession = sendNotice(first.socket, "other session", { sessionId: "y" });
+  const otherDevice = sendNotice(second.socket, "other device");
+
+  register(first.socket, ["x", "y"]);
+  register(second.socket);
+  sendNotice(first.socket, "finished", { state: "done" });
+  sendNotice(second.socket, "failed", { state: "error" });
+
+  await expect
+    .poll(() => live.events.filter((event) => event.type === "terminal.notice"))
+    .toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          deviceId: first.deviceId,
+          notice: { title: "", body: "finished", state: "done" },
+        }),
+        expect.objectContaining({
+          deviceId: second.deviceId,
+          notice: { title: "", body: "failed", state: "error" },
+        }),
+      ]),
+    );
+
+  const restored = await browser(server.origin, { cookie: server.cookie });
+  const token = server.store.createCredential("First only", [first.deviceId], null).token;
+  const restricted = await browser(server.origin, { authorization: `Bearer ${token}` });
+
+  for (const client of [live, restored, restricted]) {
+    const notices = client
+      .roster(first.deviceId)
+      ?.sessions?.map((session) => session.pendingNotice);
+
+    expect(notices).toEqual([latest, otherSession]);
+  }
+
+  expect(restored.roster(second.deviceId)?.sessions?.at(0)?.pendingNotice).toEqual(otherDevice);
+  expect(restricted.roster(second.deviceId)).toBeUndefined();
+  expect(restored.events.filter((event) => event.type === "terminal.notice")).toEqual([]);
+  expect(live.events.filter((event) => event.type === "terminal.notice")).toHaveLength(2);
 });
 
-test("a program state outside the notice states closes the agent connection", async () => {
-  const f = await fixture();
-  const peer = await f.device();
-  const closed = once(peer.socket, "close");
+test.each(["working", "blocked"])(
+  "a %s status sent as a notice closes the agent connection",
+  async (state): Promise<void> => {
+    const server = await fixture();
+    const peer = await server.device();
+    const closed = once(peer.socket, "close");
 
-  peer.socket.send(
-    JSON.stringify({
-      type: "terminal.notice",
-      noticeId: crypto.randomUUID(),
-      reportedAt: Date.now(),
-      workspaceId: "work",
-      sessionId: "x",
-      name: "Shell",
-      notice: { title: "", body: "", state: "working" },
-    }),
-  );
+    peer.socket.send(
+      JSON.stringify({
+        type: "terminal.notice",
+        noticeId: crypto.randomUUID(),
+        reportedAt: Date.now(),
+        workspaceId: "work",
+        sessionId: "x",
+        name: "Shell",
+        notice: { title: "", body: "", state },
+      }),
+    );
 
-  expect((await closed)[0]).toBe(1008);
-});
+    const [closeCode] = await closed;
+
+    expect(closeCode).toBe(1008);
+  },
+);
 
 test("an activation in flight cannot clear a replacement report on any client", async () => {
   const f = await fixture();
@@ -178,12 +172,13 @@ test("an activation in flight cannot clear a replacement report on any client", 
   const token = f.store.createCredential("Other only", [other.deviceId], null).token;
   const restricted = await browser(f.origin, { authorization: `Bearer ${token}` });
 
-  report(peer.socket, "before");
-  await expect.poll(() => reports(a.events)).toHaveLength(1);
+  register(peer.socket);
+  const original = sendNotice(peer.socket, "before");
+
+  await expect.poll(() => a.changes().at(-1)?.info?.pendingNotice).toEqual(original);
   const path = `/api/devices/${peer.deviceId}/notices/activate`;
   const target = { workspaceId: "work", sessionId: "x" };
-  const original = reports(a.events)[0]!;
-  const body = JSON.stringify({ ...target, noticeId: original.noticeId });
+  const body = JSON.stringify({ ...target, noticeId: original.reportId });
 
   const denied = await fetch(f.origin + webPath(path), {
     method: "POST",
@@ -196,7 +191,7 @@ test("an activation in flight cannot clear a replacement report on any client", 
   });
 
   expect(denied.status).toBe(403);
-  expect(cleared(a.events)).toEqual([]);
+  expect(a.changes()).toHaveLength(1);
   expect((await f.call(path, "POST", target, f.cookie)).status).toBe(400);
 
   // Keep the real HTTP body incomplete so a newer report arrives before activation is processed.
@@ -213,10 +208,9 @@ test("an activation in flight cannot clear a replacement report on any client", 
   const response = once(activation, "response");
 
   activation.write(body.slice(0, -1));
-  report(peer.socket, original.notice.body, target.sessionId, "blocked");
-  await expect.poll(() => reports(a.events)).toHaveLength(2);
-  expect(cleared(a.events)).toEqual([]);
-  const current = reports(a.events)[1]!;
+  const current = sendNotice(peer.socket, original.body);
+
+  await expect.poll(() => a.changes().at(-1)?.info?.pendingNotice).toEqual(current);
 
   activation.end(body.slice(-1));
   const [reply] = await response;
@@ -225,41 +219,28 @@ test("an activation in flight cannot clear a replacement report on any client", 
   expect(reply.statusCode).toBe(200);
   const reopened = await browser(f.origin, { cookie: f.cookie });
 
-  await expect.poll(() => reports(reopened.events)).toEqual([current]);
-  expect(cleared(a.events)).toEqual([]);
-  expect(cleared(b.events)).toEqual([]);
+  expect(reopened.roster(peer.deviceId)?.sessions?.at(0)?.pendingNotice).toEqual(current);
 
   const activationOfCurrent = await f.call(
     path,
     "POST",
-    { ...target, noticeId: current.noticeId },
+    { ...target, noticeId: current.reportId },
     f.cookie,
   );
 
   expect(activationOfCurrent.status).toBe(200);
-  report(peer.socket, "after activation");
+  const newest = sendNotice(peer.socket, "after activation");
 
-  const expected = {
-    type: "notice.cleared",
-    deviceId: peer.deviceId,
-    workspaceId: "work",
-    sessionId: "x",
-    noticeId: current.noticeId,
-  };
+  for (const observer of [a, b]) {
+    await expect
+      .poll(() => observer.changes().map((event) => event.info?.pendingNotice))
+      .toEqual([original, current, undefined, newest]);
+  }
 
-  await expect.poll(() => cleared(a.events)).toEqual([expected]);
-  await expect.poll(() => cleared(b.events)).toEqual([expected]);
-  expect(reports(restricted.events)).toEqual([]);
-  expect(cleared(restricted.events)).toEqual([]);
-
-  await expect.poll(() => reports(a.events)).toHaveLength(3);
-  const newest = reports(a.events)[2]!;
-
-  expect(newest.noticeId).not.toBe(current.noticeId);
+  expect(restricted.changes()).toEqual([]);
   const restored = await browser(f.origin, { cookie: f.cookie });
 
-  await expect.poll(() => reports(restored.events)).toEqual([newest]);
-  expect(cleared(a.events)).toEqual([expected]);
+  expect(restored.roster(peer.deviceId)?.sessions?.at(0)?.pendingNotice).toEqual(newest);
 });
 
 test("session updates and disconnect retain history, while deleting a device removes its reports", async () => {
@@ -267,47 +248,24 @@ test("session updates and disconnect retain history, while deleting a device rem
   const peer = await f.device();
   const live = await browser(f.origin, { cookie: f.cookie });
 
-  peer.socket.send(
-    JSON.stringify({
-      type: "sessions.changed",
-      workspaceId: "work",
-      sessionId: "x",
-      info: { name: "Shell", state: "running", webStatus: "available" },
-    }),
-  );
+  register(peer.socket);
+  const historical = sendNotice(peer.socket, "historical report");
 
-  report(peer.socket, "historical report");
-  await expect.poll(() => reports(live.events)).toHaveLength(1);
-  const historical = reports(live.events)[0]!;
-
-  peer.socket.send(JSON.stringify({ type: "sessions.ready" }));
-
-  peer.socket.send(
-    JSON.stringify({
-      type: "sessions.changed",
-      workspaceId: "work",
-      sessionId: "source",
-      info: null,
-    }),
-  );
-
+  await expect.poll(() => live.changes().at(-1)?.info?.pendingNotice).toEqual(historical);
   peer.socket.close();
   await expect.poll(() => f.app.connections.devices()[0]!.status).toBe("offline");
   const restored = await browser(f.origin, { cookie: f.cookie });
 
-  await expect.poll(() => reports(restored.events)).toEqual([historical]);
+  expect(restored.roster(peer.deviceId)?.sessions?.at(0)?.pendingNotice).toEqual(historical);
 
   expect(
     (await f.call(`/api/devices/${peer.deviceId}`, "DELETE", undefined, f.cookie)).status,
   ).toBe(200);
 
-  await expect
-    .poll(() => cleared(restored.events).map((event) => event.noticeId))
-    .toEqual([historical.noticeId]);
-
+  await expect.poll(() => restored.roster(peer.deviceId)).toBeUndefined();
   const afterDelete = await browser(f.origin, { cookie: f.cookie });
 
-  expect(reports(afterDelete.events)).toEqual([]);
+  expect(afterDelete.roster(peer.deviceId)).toBeUndefined();
 });
 
 test("views follow the current report across clients without activating a pending notice", async () => {
@@ -337,7 +295,7 @@ test("views follow the current report across clients without activating a pendin
 
   sendInfo();
   peer.socket.send(JSON.stringify({ type: "sessions.ready" }));
-  const ordinary = report(peer.socket, "Please review");
+  const ordinary = sendNotice(peer.socket, "Please review");
 
   await expect.poll(() => row()?.pendingNotice).toEqual(ordinary);
   const view = { ...target, reportIds: [ordinary.reportId], viewed: "visited" };
@@ -502,7 +460,7 @@ test("an independent notice refreshes a visited question without replacing it", 
   await mark("visited");
   expect(row()?.viewed).toBe("visited");
 
-  const first = report(peer.socket, "Check the plan").reportId;
+  const first = sendNotice(peer.socket, "Check the plan").reportId;
 
   await expect.poll(() => observer.changes().at(-1)?.info?.pendingNotice?.reportId).toBe(first);
   expect(row()?.programVisited).toBe(true);
@@ -513,7 +471,7 @@ test("an independent notice refreshes a visited question without replacing it", 
   await mark("seen", first);
   expect(row()?.viewed).toBe("seen");
 
-  const second = report(peer.socket, "Check the revised plan").reportId;
+  const second = sendNotice(peer.socket, "Check the revised plan").reportId;
 
   await expect.poll(() => observer.changes().at(-1)?.info?.pendingNotice?.reportId).toBe(second);
   await mark("visited", first);
@@ -539,6 +497,46 @@ test("an independent notice refreshes a visited question without replacing it", 
   expect(row()?.pendingNotice).toBeUndefined();
 });
 
+test.each(["blocked", "error", "done"] as const)(
+  "foreground focus on %s leaves only the reports requiring a visit unread",
+  async (state): Promise<void> => {
+    const server = await fixture();
+    const peer = await server.device();
+    const target = { workspaceId: "work", sessionId: "x" };
+    const path = `/api/devices/${peer.deviceId}/sessions/view`;
+
+    const row = (): SessionRow | undefined =>
+      server.app.connections.roster(peer.deviceId).sessions?.[0];
+
+    const status: TerminalReport = {
+      state,
+      title: "",
+      body: state,
+      programId: "",
+      reportId: crypto.randomUUID(),
+      receivedAt: Date.now(),
+    };
+
+    const info = { name: "Review", state: "running", webStatus: "available", status };
+
+    peer.socket.send(JSON.stringify({ type: "sessions.changed", ...target, info }));
+    peer.socket.send(JSON.stringify({ type: "sessions.ready" }));
+    await expect.poll(() => row()?.status).toEqual(status);
+
+    const view = { ...target, reportIds: [status.reportId] };
+
+    const focus = await server.call(path, "POST", { ...view, viewed: "seen" }, server.cookie);
+
+    expect(focus.status).toBe(200);
+    expect(row()?.viewed).toBe(state === "done" ? "seen" : undefined);
+
+    const visit = await server.call(path, "POST", { ...view, viewed: "visited" }, server.cookie);
+
+    expect(visit.status).toBe(200);
+    expect(row()?.viewed).toBe("visited");
+  },
+);
+
 test("disconnect preserves the last complete roster until the device confirms retention or eviction", async () => {
   const server = await fixture();
   const peer = await server.device();
@@ -550,7 +548,7 @@ test("disconnect preserves the last complete roster until the device confirms re
   expect(roster().sessions).toBeUndefined();
   peer.socket.send(JSON.stringify(live));
   peer.socket.send(JSON.stringify({ type: "sessions.ready" }));
-  const notice = report(peer.socket, "Last notice");
+  const notice = sendNotice(peer.socket, "Last notice");
 
   await expect.poll(() => roster().sessions?.at(0)?.pendingNotice).toEqual(notice);
 
@@ -617,13 +615,13 @@ test("a card only visits its own reminder and a stale pair cannot visit its repl
   );
 
   peer.socket.send(JSON.stringify({ type: "sessions.ready" }));
-  report(peer.socket, "First", target.sessionId);
+  sendNotice(peer.socket, "First", { sessionId: target.sessionId });
   await expect.poll(() => row()?.pendingNotice?.body).toBe("First");
   const first = row()?.pendingNotice;
 
   assert.isDefined(first);
   expect(row()?.reminder).toBe("done");
-  report(peer.socket, "Second", target.sessionId);
+  sendNotice(peer.socket, "Second", { sessionId: target.sessionId });
   await expect.poll(() => row()?.pendingNotice?.body).toBe("Second");
   const second = row()?.pendingNotice;
 
@@ -657,7 +655,7 @@ test("clearing a notice on an offline ended terminal updates the roster and pres
   const target = { workspaceId: "work", sessionId: "x" };
   const roster = (): SessionRoster => server.app.connections.roster(peer.deviceId);
 
-  const lastNotice = report(peer.socket, "Review the log");
+  const lastNotice = sendNotice(peer.socket, "Review the log");
   const noticeId = lastNotice.reportId;
 
   const ended = {

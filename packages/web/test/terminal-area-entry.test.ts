@@ -19,8 +19,13 @@ const browser = vi.hoisted(() => {
   });
 
   vi.stubGlobal("window", windowTarget);
-  vi.stubGlobal("document", { hidden: false, documentElement: { style: {} } });
-  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+
+  vi.stubGlobal("document", {
+    hidden: false,
+    documentElement: { style: {}, toggleAttribute() {} },
+  });
+
+  vi.stubGlobal("matchMedia", () => Object.assign(new EventTarget(), { matches: true }));
 
   return windowTarget;
 });
@@ -67,8 +72,10 @@ function terminalEntryProps(sessions: DeviceSessions): ComponentProps<typeof Ter
     device: { id: "device", name: "Device", status: "online", lastSeenAt: null },
     workspace: { id: "workspace", name: "Workspace", path: "/workspace" },
     visible: true,
+    terminalSelection: { current: { mobile: false } },
     onLayout: ignore,
     onReportInput: ignore,
+    onTerminalView: ignore,
     terminalView: {
       request: undefined,
       requestView: ignore,
@@ -86,7 +93,6 @@ function terminalEntryProps(sessions: DeviceSessions): ComponentProps<typeof Ter
       toggleFullscreen: ignoreAsync,
       dismiss: ignore,
     },
-    reports: [],
     onCliAttach: ignore,
     onSelectTerminal: ignore,
     uploadDialogOpen: false,

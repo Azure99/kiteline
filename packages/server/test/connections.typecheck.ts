@@ -4,7 +4,7 @@ import { encodeControl } from "../src/control-message.js";
 
 export function checkControlSends(connections: Connections, socket: WebSocket) {
   connections.send(socket, { type: "rpc.cancel", id: "request" });
-  connections.send(socket, { type: "notices.reset" });
+  connections.send(socket, { type: "pong" });
   // @ts-expect-error raw strings have not passed control-envelope encoding and budgeting
   connections.sendEncoded(socket, "raw text");
   // @ts-expect-error JSON serialization alone does not enforce the control-envelope budget

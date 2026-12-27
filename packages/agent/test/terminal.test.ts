@@ -2172,21 +2172,6 @@ test("unattached terminal reports retain real source identity and survive an ove
         name: "Actual source",
         notice: { title: "", body: truncatedNotice },
       },
-      {
-        type: "terminal.notice",
-        noticeId: expect.any(String),
-        reportedAt: expect.any(Number),
-        workspaceId: workspace.id,
-        sessionId: session.id,
-        name: "Actual source",
-        notice: {
-          title: "",
-          body: "Confirm?",
-          state: "blocked",
-          programId: "another/source",
-          app: "unrelated",
-        },
-      },
     ]);
 
   const snapshot = await agent.dispatch(
@@ -2196,14 +2181,11 @@ test("unattached terminal reports retain real source identity and survive an ove
   );
 
   expect(JSON.stringify(snapshot)).toContain("NOTICE_END");
-  const question = reports.find((report) => report.notice.state === "blocked");
 
-  assert(question);
-
-  expect(agent.sessions.list().sessions[0]?.status).toEqual({
+  expect(agent.sessions.list().sessions[0]?.status).toMatchObject({
     state: "blocked",
-    reportId: question.noticeId,
-    receivedAt: question.reportedAt,
+    reportId: expect.any(String),
+    receivedAt: expect.any(Number),
     title: "",
     body: "Confirm?",
     programId: "another/source",
@@ -2232,7 +2214,7 @@ test("unattached terminal reports retain real source identity and survive an ove
     )
     .toBe("available");
 
-  expect(reports).toHaveLength(3);
+  expect(reports).toHaveLength(2);
 }, 15000);
 
 test("program records keep small summaries, recover unknown and drain output before ended", async () => {
@@ -2333,7 +2315,7 @@ test("program records keep small summaries, recover unknown and drain output bef
 
   await expect
     .poll(() => agent.sessions.list().sessions[0]?.programStatus, pollOptions)
-    .toEqual({ states: ["done", "blocked", "idle"], records: 3, rootState: "idle" });
+    .toEqual({ states: ["done", "blocked", "idle"], records: 3 });
 
   expect(await agent.sessions.snapshot(target)).toMatchObject({
     programStatus: [
@@ -2366,7 +2348,6 @@ test("program records keep small summaries, recover unknown and drain output bef
   expect(agent.sessions.list().sessions[0]?.programStatus).toEqual({
     states: ["done", "blocked", "idle"],
     records: 3,
-    rootState: "idle",
   });
 
   agent.sessions.recover(target);
@@ -2381,7 +2362,7 @@ test("program records keep small summaries, recover unknown and drain output bef
 
   await expect
     .poll(() => agent.sessions.list().sessions[0]?.programStatus, pollOptions)
-    .toEqual({ states: ["done", "blocked", "idle"], records: 3, rootState: "idle" });
+    .toEqual({ states: ["done", "blocked", "idle"], records: 3 });
 
   for (const attachmentId of ["first", "second"]) {
     streams.set(attachmentId, { data: "", credit: 0, ready: false, ended: false });
@@ -2528,7 +2509,7 @@ test("oversized program records fail only the snapshot and remain readable after
 
   await expect
     .poll(() => agent.sessions.list().sessions[0]?.programStatus, pollOptions)
-    .toEqual({ states: ["done"], records: 1, rootState: "done" });
+    .toEqual({ states: ["done"], records: 1 });
 
   peer.send(
     JSON.stringify({

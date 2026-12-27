@@ -52,12 +52,13 @@ import { quoteTerminalSelection } from "./compose-drafts";
 export interface TerminalActions {
   redraw(): void;
   fontSize(delta: number): void;
-  focus(): void;
+  enter(options: { focus: boolean; text: string; onSent?: () => void }): boolean;
   search(): void;
 }
 export interface TerminalCapabilities {
   title?: string;
   inputAvailable: boolean;
+  unavailable: boolean;
   hasTerminal: boolean;
   searchOpen: boolean;
 }
@@ -243,11 +244,12 @@ export function TerminalView({
     () =>
       onCapabilities(sessionId, {
         inputAvailable,
+        unavailable: state.status === "ended" || state.status === "error",
         hasTerminal: !!terminal,
         title,
         searchOpen,
       }),
-    [onCapabilities, sessionId, inputAvailable, terminal, title, searchOpen],
+    [onCapabilities, sessionId, inputAvailable, terminal, title, searchOpen, state.status],
   );
 
   useEffect(() => () => onCapabilities(sessionId, undefined), [onCapabilities, sessionId]);
@@ -296,21 +298,32 @@ export function TerminalView({
   useImperativeHandle(ref, () => ({
     redraw: () => void redraw(),
     fontSize: (delta) => screens.current?.display?.changeFontSize(delta),
-    focus: (): void => {
-      if (hasOpenDialog()) {
-        return;
+    enter: ({ focus, text, onSent }): boolean => {
+      const display = screens.current?.inputDisplayFor(terminal);
+
+      if (!display || !terminal || hasOpenDialog()) {
+        return false;
       }
 
-      if (coveredByDraft) {
-        composeEditor.current?.focus();
-
-        return;
+      display.takeOver();
+      if (focus) {
+        if (coveredByDraft) {
+          composeEditor.current?.focus();
+        } else {
+          display.focus();
+        }
       }
 
-      const display = screens.current?.display;
+      if (text) {
+        if (coveredByDraft || !display.sendEntry) {
+          return false;
+        }
 
-      display?.takeOver();
-      display?.focus();
+        // Text typed before creation has no known session. Never fall back to a later report.
+        display.sendEntry(text.replaceAll("\n", "\r"), () => onSent?.());
+      }
+
+      return true;
     },
     search: () => {
       if (!terminal) {
@@ -412,7 +425,7 @@ export function TerminalView({
       const text = await navigator.clipboard.readText();
 
       if (screens.current?.inputDisplayFor(terminal) === current) {
-        current.paste(text);
+        current.paste(text, onInput);
       }
     } catch (error) {
       setNotice(error);

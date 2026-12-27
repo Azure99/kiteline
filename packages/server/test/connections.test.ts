@@ -128,7 +128,7 @@ test("only a complete device list repairs a missed rename and removal before its
     const reply: RpcReply<"sessions.list"> = {
       id,
       outcome: "succeeded",
-      result: { sessions: [session] },
+      result: { sessions: [session], ended: [] },
     };
 
     peer.socket.send(JSON.stringify({ type: "rpc.result", reply }));
@@ -265,11 +265,7 @@ test("subscribed workspace events and request progress retain their defined fiel
   }
 
   await expect
-    .poll(() =>
-      received.filter(
-        (message) => !["devices.changed", "notices.reset"].includes(String(message.type)),
-      ),
-    )
+    .poll(() => received.filter((message) => message.type !== "devices.changed"))
     .toEqual(
       events.map((event) => ({
         ...event,
@@ -963,7 +959,10 @@ test("session changes and reports reach permitted devices without subscribing to
 
     socket.on("message", (data) => received[i]!.push(JSON.parse(data.toString())));
     await once(socket, "open");
-    await expect.poll(() => received[i]!.length).toBe(2);
+
+    await expect
+      .poll(() => received[i]!.some((event) => event.type === "devices.changed"))
+      .toBe(true);
   }
 
   for (const peer of peers) {
@@ -984,7 +983,7 @@ test("session changes and reports reach permitted devices without subscribing to
         workspaceId: "work",
         sessionId: "source",
         name: peer.deviceId,
-        notice: { title: "", body: "A report; with text" },
+        notice: { title: "", body: "A report; with text", state: "done" },
         diagnostic: "not forwarded",
       }),
     );
@@ -1002,12 +1001,11 @@ test("session changes and reports reach permitted devices without subscribing to
           type: "terminal.notice",
           noticeId: expect.any(String),
           reportedAt: expect.any(Number),
-          receivedAt: expect.any(Number),
           deviceId: peers[i]!.deviceId,
           workspaceId: "work",
           sessionId: "source",
           name: peers[i]!.deviceId,
-          notice: { title: "", body: "A report; with text" },
+          notice: { title: "", body: "A report; with text", state: "done" },
         },
       ]);
 
@@ -1078,7 +1076,11 @@ test("oversized browser report is dropped without disconnecting the device; malf
   );
 
   expect(Buffer.byteLength(JSON.stringify(event))).toBe(limits.controlMessageBytes);
-  await expect.poll(() => received.some((message) => message.type === "notices.reset")).toBe(true);
+
+  await expect
+    .poll(() => received.some((message) => message.type === "devices.changed"))
+    .toBe(true);
+
   peer.socket.send(JSON.stringify(event));
   const processed = once(peer.socket, "pong");
 
@@ -1086,14 +1088,12 @@ test("oversized browser report is dropped without disconnecting the device; malf
   await processed;
   const synced = once(socket, "pong");
 
-  socket.send(JSON.stringify({ type: "notices.sync" }));
   socket.ping();
   await synced;
-  expect(received.filter((message) => message.type === "notices.reset")).toHaveLength(2);
   expect(received.filter((message) => message.type === "terminal.notice")).toEqual([]);
 
   peer.socket.send(
-    JSON.stringify({ ...event, notice: { title: "", body: "after oversized", state: "blocked" } }),
+    JSON.stringify({ ...event, notice: { title: "", body: "after oversized", state: "error" } }),
   );
 
   await expect
@@ -1102,16 +1102,15 @@ test("oversized browser report is dropped without disconnecting the device; malf
       {
         ...event,
         noticeId: expect.any(String),
-        receivedAt: expect.any(Number),
         deviceId: peer.deviceId,
-        notice: { title: "", body: "after oversized", state: "blocked" },
+        notice: { title: "", body: "after oversized", state: "error" },
       },
     ]);
 
   expect(f.app.connections.devices()[0]!.status).toBe("online");
   const closed = once(peer.socket, "close");
 
-  peer.socket.send(JSON.stringify({ ...event, notice: { title: "", body: 1, state: "blocked" } }));
+  peer.socket.send(JSON.stringify({ ...event, notice: { title: "", body: 1, state: "error" } }));
   expect((await closed)[0]).toBe(1008);
 });
 

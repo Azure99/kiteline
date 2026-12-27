@@ -9,6 +9,7 @@ import {
   type Session,
   type TerminalActivity,
   type TerminalReport,
+  type EndedSession,
   type Workspace,
   type Shortcut,
   type SnapshotResult,
@@ -178,12 +179,16 @@ type ListedSession = Omit<Session, "programStatus"> & {
   programStatus: NonNullable<Session["programStatus"]> | null;
 };
 
-export function sessionResult(sessions: Session[]): { sessions: ListedSession[] } {
+export function sessionResult(
+  sessions: Session[],
+  ended: EndedSession[],
+): { sessions: ListedSession[]; ended: EndedSession[] } {
   return {
     sessions: sessions.map((session) => ({
       ...session,
       programStatus: session.programStatus ?? null,
     })),
+    ended,
   };
 }
 
@@ -212,32 +217,114 @@ export function activityTime(
   return time === undefined ? "never" : new Date(time).toISOString();
 }
 
-export function sessionLines(sessions: Session[]): string {
-  if (!sessions.length) {
-    return "No terminals.";
+function reportLine(
+  report: TerminalReport,
+  source: "program" | "pending" | "history" | "beforeExit",
+): string {
+  const fields: string[] = [];
+
+  if (source === "beforeExit") {
+    fields.push("Before exit");
+  } else if (source === "history") {
+    fields.push("History");
   }
 
-  return sessions
-    .map((session) => {
-      const fields = [
-        session.id,
-        session.workspaceId,
-        session.name,
-        session.state,
-        session.webStatus,
-      ];
+  fields.push(source === "pending" ? "Pending notice" : reportLabel[report.state]);
+  if (report.programId !== undefined) {
+    fields.push(report.programId ? `child ${terminalLabel(report.programId)}` : "main");
+  }
 
-      if (session.webReason) {
-        fields.push(session.webReason);
-      }
+  if (report.app) {
+    fields.push(terminalLabel(report.app));
+  }
 
-      const status = session.programStatus?.records
-        ? JSON.stringify(session.programStatus)
-        : "no status reported";
+  if (report.kind) {
+    fields.push(report.kind);
+  }
 
-      return fields.join("  ") + `\n  programStatus=${status}`;
-    })
-    .join("\n");
+  fields.push(new Date(report.receivedAt).toISOString());
+  if (report.title) {
+    fields.push(terminalLabel(report.title));
+  }
+
+  if (report.body) {
+    fields.push(terminalLabel(report.body));
+  }
+
+  return `  ${fields.join("  ")}`;
+}
+
+export function sessionDescription(session: Session): string {
+  const fields: string[] = [
+    session.id,
+    session.workspaceId,
+    terminalLabel(session.name),
+    session.state === "starting" ? "starting" : "live",
+    `recording ${session.webStatus}`,
+  ];
+
+  if (session.webReason) {
+    fields.push(terminalLabel(session.webReason));
+  }
+
+  const lines: string[] = [fields.join("  ")];
+
+  if (session.status) {
+    lines.push(reportLine(session.status, "program"));
+  } else if (!session.programStatus?.records) {
+    lines.push("  no status reported");
+  }
+
+  if (session.pendingNotice) {
+    lines.push(reportLine(session.pendingNotice, "pending"));
+  }
+
+  if (session.lastNotice) {
+    lines.push(reportLine(session.lastNotice, "history"));
+  }
+
+  return lines.join("\n");
+}
+
+export function sessionLines(sessions: Session[], ended: EndedSession[] = []): string {
+  const lines: string[] = [];
+
+  for (const session of sessions) {
+    const input: string = activityTime(session, "lastInputAt");
+    const output: string = activityTime(session, "lastOutputAt");
+
+    lines.push(sessionDescription(session), `  last input: ${input}  last output: ${output}`);
+  }
+
+  for (const session of ended) {
+    const fields: string[] = [
+      session.id,
+      session.workspaceId,
+      terminalLabel(session.name),
+      session.explicit ? "stopped" : "ended",
+      `exit code: ${session.exitCode ?? "unknown"}`,
+      new Date(session.endedAt).toISOString(),
+    ];
+
+    if (session.lastInputAt !== undefined) {
+      fields.push(`last input: ${activityTime(session, "lastInputAt")}`);
+    }
+
+    if (session.lastOutputAt !== undefined) {
+      fields.push(`last output: ${activityTime(session, "lastOutputAt")}`);
+    }
+
+    lines.push(fields.join("  "));
+    if (session.status) {
+      lines.push(reportLine(session.status, "beforeExit"));
+    }
+
+    if (session.lastNotice) {
+      lines.push(reportLine(session.lastNotice, "history"));
+    }
+  }
+
+  return lines.join("\n") || "No terminals.";
 }
 
 export function workspaceLines(workspaces: { id: string; name: string; path: string }[]): string {

@@ -1,51 +1,29 @@
 import { useTranslation } from "react-i18next";
-import {
-  ChevronRight,
-  Folder,
-  FolderPlus,
-  Monitor,
-  Server,
-  FileText,
-  GitBranch,
-  Terminal,
-  CalendarClock,
-} from "lucide-react";
+import { ChevronRight, Folder, FolderPlus, Monitor, Server, CalendarClock } from "lucide-react";
 import type { Device } from "@kiteline/shared/protocol";
 import { Button } from "../components/ui/button";
 import { devicePath, workspacePath, tasksPath } from "../lib/navigation";
 import type { DeviceActions } from "./device-actions";
 import { type ReactNode, type ReactElement } from "react";
 import type { DeviceSessions } from "./workspace-status";
-import type { RecentWorkspace } from "./recent-workspaces";
 import { DeviceMenu } from "./device-menu";
 import { WorkspaceMenu } from "./workspace-menu";
 import { useBrowserConnection, useDeviceDisplayStates } from "./use-device-connection-status";
 
-const toolIcons = { terminal: Terminal, files: FileText, git: GitBranch };
-
-export function Home({
+export function Devices({
   devices,
   loaded,
-  recents,
   onNavigate,
   onBind,
 }: {
   devices: Device[];
   loaded: boolean;
-  recents: RecentWorkspace[];
   onNavigate: (path: string) => void;
   onBind: () => void;
 }): ReactElement {
   const { t } = useTranslation();
   const displayState = useDeviceDisplayStates();
   const { status } = useBrowserConnection();
-
-  const recentTargets = recents.flatMap((entry) => {
-    const device = devices.find((item) => item.id === entry.deviceId);
-    const workspace = device?.snapshot?.workspaces.find((item) => item.id === entry.workspaceId);
-
-    return device && workspace ? [{ entry, device, workspace }] : [];
-  });
 
   function renderDeviceList(): ReactElement {
     if (!loaded) {
@@ -94,48 +72,6 @@ export function Home({
 
   return (
     <section className="scroll-area overflow-auto p-5">
-      {recentTargets.length > 0 && (
-        <section className="mb-7" aria-label={t(($) => $.home.recentWorkspaces)}>
-          <h2 className="mb-3 text-sm font-semibold">{t(($) => $.home.recentWorkspaces)}</h2>
-          <div className="divide-y divide-border border-y border-border">
-            {recentTargets.map(({ entry, device, workspace }) => {
-              const ToolIcon = toolIcons[entry.lastTool];
-
-              return (
-                <button
-                  key={`${device.id}:${workspace.id}`}
-                  className="flex min-h-14 w-full items-center gap-3 py-2 text-left hover:bg-muted"
-                  onClick={() => onNavigate(workspacePath(device.id, workspace.id, entry.lastTool))}
-                >
-                  <Folder size={18} className="shrink-0 text-primary" />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-medium" title={workspace.name}>
-                      {workspace.name}
-                    </span>
-                    <span
-                      className="block truncate text-xs text-muted-foreground"
-                      title={`${device.name} · ${workspace.path}`}
-                    >
-                      {device.name} · {workspace.path}
-                    </span>
-                  </span>
-                  <span
-                    className="status-dot shrink-0"
-                    data-status={displayState(device).status}
-                    aria-label={t(($) => $.common[displayState(device).text])}
-                  />
-                  <ToolIcon
-                    size={16}
-                    className="shrink-0 text-muted-foreground"
-                    aria-label={t(($) => $.common[entry.lastTool])}
-                  />
-                  <ChevronRight size={15} className="shrink-0" />
-                </button>
-              );
-            })}
-          </div>
-        </section>
-      )}
       <h2 className="mb-3 text-sm font-semibold">{t(($) => $.common.devices)}</h2>
       {renderDeviceList()}
     </section>

@@ -1,4 +1,7 @@
+import { terminalReminderIds } from "@kiteline/shared/protocol";
 import { useCallback, useEffect, useState } from "react";
+import type { DeviceSessions } from "../devices/workspace-status";
+import { currentGroup, type TerminalLayout } from "./groups";
 import {
   currentPath,
   currentRoute,
@@ -7,15 +10,37 @@ import {
 } from "../lib/navigation";
 
 // The notification worker has no page to message when it opens a new window.
-const notificationEntry = "#notification";
+function notificationEntry(): string | null {
+  return new URLSearchParams(window.location.hash.slice(1)).get("notification");
+}
 
 interface TerminalViewTarget extends WorkspaceTarget {
   sessionId?: string;
   focusInput?: boolean;
+  reportIds: string[];
 }
 
 export interface TerminalViewRequest extends TerminalViewTarget {
   tool?: WorkspaceTool;
+}
+
+// A workspace can reopen its saved group without a session in the URL.
+export function selectedReportIds(
+  target: { workspaceId: string; sessionId?: string },
+  roster: DeviceSessions | undefined,
+  layout?: TerminalLayout,
+): string[] {
+  if (!roster?.usableAsCurrent) {
+    return [];
+  }
+
+  const sessionId = target.sessionId ?? (layout && currentGroup(layout)?.active);
+
+  const session = roster.sessions.find(
+    (row) => row.workspaceId === target.workspaceId && row.id === sessionId,
+  );
+
+  return session && session.viewed !== "visited" ? terminalReminderIds(session) : [];
 }
 
 export function initialTerminalView(): TerminalViewRequest | undefined {
@@ -34,19 +59,22 @@ export function initialTerminalView(): TerminalViewRequest | undefined {
     return;
   }
 
+  const noticeId = notificationEntry();
+
   return {
     deviceId: route.deviceId!,
     workspaceId: route.workspaceId!,
     sessionId: route.query.session,
     tool: route.tool,
-    focusInput: window.location.hash === notificationEntry,
+    focusInput: noticeId !== null,
+    reportIds: noticeId ? [noticeId] : [],
   };
 }
 
 export function watchTerminalViews(
   setRequest: (change: (pending?: TerminalViewRequest) => TerminalViewRequest | undefined) => void,
 ): () => void {
-  if (window.location.hash === notificationEntry) {
+  if (notificationEntry() !== null) {
     history.replaceState(history.state, "", currentPath());
   }
 

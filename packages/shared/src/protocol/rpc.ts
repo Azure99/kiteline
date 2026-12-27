@@ -138,7 +138,7 @@ interface RpcMethods extends GitWriteMethods {
   "workspaces.remove": Contract<WorkspaceParams, { removed: boolean }>;
   "sessions.list": Contract<
     { workspaceId?: string },
-    { sessions: Session[]; ended?: EndedSession[] }
+    { sessions: Session[]; ended: EndedSession[] }
   >;
   "sessions.activity": Contract<SessionParams, TerminalActivity>;
   "sessions.create": Contract<

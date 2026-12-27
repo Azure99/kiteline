@@ -77,7 +77,13 @@ test("navigation with every intent and history traversal never creates a termina
 
 test("navigation preserves matching request identity and discards each mismatched target", () => {
   const page = browser();
-  const pending: TerminalViewRequest = { ...target, sessionId: "x", tool: "terminal" };
+
+  const pending: TerminalViewRequest = {
+    ...target,
+    sessionId: "x",
+    tool: "terminal",
+    reportIds: ["question"],
+  };
 
   page.request = pending;
   updateWorkspaceQuery(target, { file: undefined });
@@ -93,7 +99,7 @@ test("navigation preserves matching request identity and discards each mismatche
     expect(page.request).toBeUndefined();
   }
 
-  const workspaceRequest = { ...target, tool: "terminal" as const };
+  const workspaceRequest: TerminalViewRequest = { ...target, tool: "terminal", reportIds: [] };
 
   page.request = workspaceRequest;
   navigate(path("y"));
@@ -104,7 +110,7 @@ test("navigation preserves matching request identity and discards each mismatche
 test("hiding drops pending requests, but later hidden requests survive return", () => {
   const page = browser();
   const terminal = { ...target, sessionId: "x" };
-  const pending = { ...terminal, tool: "terminal" as const };
+  const pending: TerminalViewRequest = { ...terminal, tool: "terminal", reportIds: ["question"] };
 
   page.request = pending;
   page.document.hidden = true;
@@ -136,10 +142,13 @@ test("initial viewing requires a confirmed new, visible navigation to a terminal
     sessionId: "x",
     tool: "terminal",
     focusInput: false,
+    reportIds: [],
   });
 
   page.window.location.hash = "#notification";
-  expect(load("navigate")?.focusInput).toBe(true);
+  expect(load("navigate")).toMatchObject({ focusInput: true, reportIds: [] });
+  page.window.location.hash = "#notification=old%2Fquestion";
+  expect(load("navigate")).toMatchObject({ focusInput: true, reportIds: ["old/question"] });
 
   const unmount = watchTerminalViews(() => {});
 

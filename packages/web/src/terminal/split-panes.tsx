@@ -24,6 +24,7 @@ interface PaneEvents {
   actions(id: string, value: TerminalActions | null): void;
   capabilities(id: string, value: TerminalCapabilities | undefined): void;
   focus(id: string): void;
+  visit(id: string): void;
   input(id: string): void;
   close(id: string): void;
   requestFocus(id: string): void;
@@ -366,6 +367,7 @@ function TerminalPane({
   function select(event: { isTrusted: boolean }): void {
     if (event.isTrusted) {
       events.focus(id);
+      events.visit(id);
     }
   }
 

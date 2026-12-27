@@ -654,7 +654,7 @@ test("cwd target defaults are overridden per field for one call and ignore defau
       response,
       request.path === "/api/devices"
         ? { devices }
-        : { outcome: "succeeded", result: { sessions: [] } },
+        : { outcome: "succeeded", result: { sessions: [], ended: [] } },
     );
   });
 
@@ -832,7 +832,7 @@ test("UTF-8 BOM target defaults select the saved device and workspace", async ()
   await writeFile(path, original);
 
   const server = await fixture((_request, response) =>
-    json(response, { outcome: "succeeded", result: { sessions: [] } }),
+    json(response, { outcome: "succeeded", result: { sessions: [], ended: [] } }),
   );
 
   await save(root, server.url);
@@ -840,7 +840,11 @@ test("UTF-8 BOM target defaults select the saved device and workspace", async ()
   const reply = await cli(root, ["terminal", "list", "--json"]);
 
   expect(reply.code, reply.stdout + reply.stderr).toBe(0);
-  expect(JSON.parse(reply.stdout)).toEqual({ outcome: "succeeded", result: { sessions: [] } });
+
+  expect(JSON.parse(reply.stdout)).toEqual({
+    outcome: "succeeded",
+    result: { sessions: [], ended: [] },
+  });
 
   expect(server.requests).toMatchObject([
     { path: "/api/devices/device-full-id/rpc", authorization: "Bearer saved-token" },
@@ -1945,7 +1949,10 @@ test("terminal Web URL checks the selected workspace instead of guessing another
   );
 
   const server = await fixture((_request, response) =>
-    json(response, { outcome: "succeeded", result: { sessions: [{ id: "s", workspaceId: "w" }] } }),
+    json(response, {
+      outcome: "succeeded",
+      result: { sessions: [{ id: "s", workspaceId: "w" }], ended: [] },
+    }),
   );
 
   await save(root, server.url);

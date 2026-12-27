@@ -8,7 +8,7 @@ import { ApiError } from "../src/lib/api";
 import { TooltipProvider } from "../src/components/ui/tooltip";
 import { DraftStore } from "../src/files/drafts";
 import type { Device } from "@kiteline/shared/protocol";
-import { Home } from "../src/devices/device-views";
+import { Devices } from "../src/devices/device-views";
 import { setLanguagePreference } from "../src/i18n";
 
 interface FixtureConnection {
@@ -20,6 +20,9 @@ const connection = vi.hoisted(() => {
 
   return state;
 });
+
+vi.mock("../src/lib/use-can-hover", () => ({ useCanHover: () => true }));
+vi.mock("../src/lib/use-mobile", () => ({ useMobile: () => false }));
 
 vi.mock("../src/devices/use-device-connection-status", async () => {
   const { deviceDisplayState } = await import("../src/devices/device-display-state");
@@ -120,10 +123,9 @@ test("a pending first device list displays loading rather than no devices", asyn
 
   const page = () =>
     renderToStaticMarkup(
-      createElement(Home, {
+      createElement(Devices, {
         devices: [],
         loaded: false,
-        recents: [],
         onNavigate() {},
         onBind() {},
       }),
@@ -149,8 +151,7 @@ test.each([
       devices: [{ id: "d", name: "Device", status: example.status, lastSeenAt: null }],
       drafts: new DraftStore(),
       statuses: new Map(),
-      onOpenTerminal() {},
-      reportActions: { expand() {}, handle() {} },
+      rosterNavigation: { visits: [], open() {}, reports: { expand() {}, handle() {} } },
       onBind() {},
       actions: { navigate() {}, addWorkspace() {}, openAction() {}, openPort() {} },
     });

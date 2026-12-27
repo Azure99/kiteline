@@ -34,15 +34,15 @@ The server blocks duplicate submissions under the same login during the [protect
 
 ### Where settings are stored
 
-| Content                                                                                           | Storage                               |
-| ------------------------------------------------------------------------------------------------- | ------------------------------------- |
-| Language, appearance, recent workspaces, terminal font size, file font size, system notifications | Current browser                       |
-| Terminal groups, splits, compose drafts, review drafts and commit messages                        | Current browser tab                   |
-| Work-page tabs, content mode and Together layout                                                  | Current page, per workspace           |
-| Unsaved file changes and unfinished diff comments                                                 | Current page; lost on reload or close |
-| New-session scrollback lines, terminal shortcuts                                                  | Device; shared across origins         |
-| Device name                                                                                       | Server                                |
-| Workspace names and paths                                                                         | Device                                |
+| Content                                                                                        | Storage                               |
+| ---------------------------------------------------------------------------------------------- | ------------------------------------- |
+| Language, appearance, last workspace, terminal font size, file font size, system notifications | Current browser                       |
+| Terminal groups, splits, compose drafts, review drafts and commit messages                     | Current browser tab                   |
+| Work-page tabs, content mode and Together layout                                               | Current page, per workspace           |
+| Unsaved file changes and unfinished diff comments                                              | Current page; lost on reload or close |
+| New-session scrollback lines, terminal shortcuts                                               | Device; shared across origins         |
+| Device name                                                                                    | Server                                |
+| Workspace names and paths                                                                      | Device                                |
 
 ## Devices and workspaces
 
@@ -74,17 +74,27 @@ Press Ctrl+Shift+F6 in terminal input to move to the toolbar, then use Tab to na
 
 ### Online reports
 
-When a program sends OSC 7501 status records or OSC 9 or OSC 777 notifications, a badge appears beside its workspace in the sidebar. Hover over or tap the badge to see sources, and select a source to open its terminal. Sessions can report without an open display.
+Programs can report status with OSC 7501 or send notifications with OSC 9 or OSC 777, even when no display is open. “Running” means the program reported that it was working. Ordinary notifications leave that status unchanged. Check the terminal output to verify the result.
 
-Each terminal counts once, in the state its list row shows: error, waiting, done or running. A retained historical report counts as “done or notified” only when there is no such current state. Programs report their current state; historical reports keep earlier messages. Check terminal output to determine the task result. Reminders count terminals on online devices whose displayed state is error or waiting for input, or which have an uncleared notification. A done state alone does not count. The count appears in the browser tab title and the collapsed sidebar button.
+Waiting takes priority in each terminal. Otherwise, Kiteline shows the latest of the main program’s Running or Done reports and any program’s Error reports. Progress updates and repeated reports leave the order unchanged. When the main program’s newer report takes priority, earlier child errors appear only when you expand the entry while the device is online and the records are still available. An old error may reappear as unread when the main program’s Running or Done report goes away.
 
-Expand a notification in the workspace badge to read it. Mark it handled there, or send input to that terminal from the same page after expanding it. That clears only that notification across clients. A preview, opening a terminal or reconnecting leaves it pending. The program continues to report its current status separately.
+When the main program is running, completing a child task triggers no reminder. When the main program returns to Running, including after Waiting, Kiteline clears earlier child completions and keeps child Waiting and Error reports. When the shell explicitly reports a return to its prompt, Kiteline clears earlier Running and Waiting reports and child completions. Errors remain.
 
-Pending reports live in server memory and synchronize when a page returns or reconnects. A server restart loses them. Ended sessions retain historical reports; deleting a device removes them.
+The reminder list counts each terminal once, in priority order of Waiting, Error, Done and Notice. Solid numbers count unseen terminals. Once all have been seen, outlined numbers count the terminals still on the list. Known waits and errors stay on the list while a device is offline. Missing status is marked unknown.
+
+All clients share viewing status. Waiting and Error count as seen only when you visit the terminal after that report arrives. If you already have the terminal open, clicking or typing in it also counts. Both stay on the reminder list. Done and Notice count as seen when the terminal has focus in the foreground. They leave the list when you visit.
+
+A visit applies only to reminders that Kiteline can identify at the time of your action. Opening a terminal from a regular URL or switching to it while the device is offline does not count as a visit. Click the terminal once it appears. Opening a system notification registers a visit only for that notification.
+
+To clear an ordinary notification, clear it manually or expand it and send input to the terminal from the same page. The program updates its questions. Visiting the terminal or typing in it cannot confirm an answer.
+
+Restarting the server resets viewing status and pending notifications. For ended sessions still retained on the device, the program report just before exit and the last ordinary notification remain available as history without triggering a reminder. Only a known nonzero exit counts as a failure, and sessions stopped explicitly are excluded. A shell’s `exit` can return the previous command’s exit code.
 
 System notifications are off by default. Enabling them requires a browser that supports notifications, HTTPS or localhost, and browser notification permission. The operating system must also allow the browser to display notifications. The setting applies to all workspaces at this origin and synchronizes across tabs.
 
-When no workbench page is visible, program notices and reported waiting-for-input, done and error states appear as system notifications. Delivery depends on a signed-in workbench page that is still running: closing all pages stops delivery, and a page frozen by the browser no longer sends notifications.
+System notifications require at least one running, signed-in workbench page. They appear only when all workbench pages are in the background. Each terminal has at most one card. A Waiting report you have yet to visit takes priority over ordinary notifications and new Done or Error reports from the main program. Done and Error reports from child tasks do not trigger system notifications.
+
+The Waiting card closes when you visit the terminal for that question, the program stops waiting or the terminal exits. If several programs ask questions, an earlier question may trigger another alert while it still needs an answer. Resolving a question does not trigger another alert for an ordinary notification it covered. Opening or reloading a workbench page in the background can still trigger alerts for uncleared notifications.
 
 ### Create sessions and shortcuts
 
@@ -94,7 +104,7 @@ Ordinary Shell sessions without an explicit name use the first available name Sh
 
 Shortcuts run one command in the login shell; the session ends when that command exits. Install the AI CLI programs used by the default shortcuts yourself.
 
-"Close display" keeps a running session active. Reopen it through "Select terminal session". Once a session ends and leaves the list, copy any output you need before closing the display. You can no longer reopen it in the browser. On desktop, split and arrange sessions from the terminal area menu; the phone shows one terminal at a time.
+"Close display" keeps a running session active. Reopen it through "Select terminal session". When a session ends, copy any output you need before closing the display. After that, only the final screen is available, while the device still retains it. On desktop, split and arrange sessions from the terminal area menu; the phone shows one terminal at a time.
 
 ### Copy and paste
 
@@ -137,7 +147,7 @@ Terminal search covers currently loaded display content, including history, with
 
 Each session uses one grid size. Entering a terminal or typing fits it to the current device. Splitting panes, toggling a sidebar, resizing the window or rotating your phone fits all visible terminals on this page, even those in use on another device. Their displays reflow on other clients too, and selections may be cleared.
 
-Reloading, reconnecting, returning to the foreground and opening or closing the phone keyboard leave the grid size alone. If the display is clipped, click or tap the terminal to fit it. That click stays local.
+Reloading, reconnecting, returning to the foreground, automatically restoring the last workspace and opening or closing the phone keyboard leave the grid size alone. If the display is clipped, click or tap the terminal to fit it. That click stays local.
 
 If the keyboard covers a program control, close the keyboard, or long-press text and drag a selection handle to bring that area into view.
 
@@ -149,7 +159,7 @@ If the terminal list looks stale, use “Refresh sessions” to check it against
 
 Leaving a workspace releases its terminal connections and keeps only the last screen in the current page. Returning reconnects and restores the history; the old screen stays read-only until restoration finishes. Reloading the page clears these retained screens.
 
-Input is available after the session's display and history are restored. If a problem occurs:
+On desktop, text typed immediately after opening a terminal from the list is sent when its display and history have been restored. If the connection fails or you switch away, unsent text stays out of other terminals. Wait until the connection is ready before pasting or using shortcuts. If a problem occurs:
 
 - If you see "Connection closed", a visible terminal tries to restore the screen and scrollback when the device is online and the page has received a new message. If the page or device disconnects again, the terminal gets another attempt when the connection returns. Click "Reconnect" if recovery fails. While waiting or after a failed attempt, the last screen remains read-only and can still be scrolled, selected and copied. It is replaced once the new display is fully restored.
 - When output outpaces the display, the browser fetches a fresh screen and scrollback. Updates pause while you read history and resume when you return to the bottom. You can still press Ctrl+C to interrupt the program. Save output to a file if you need a complete record. Lines beyond the scrollback limit cannot be recovered.

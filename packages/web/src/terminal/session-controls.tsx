@@ -8,7 +8,8 @@ import { IconButton } from "../components/icon-button";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../components/ui/menu";
 import { members, type TerminalGroup } from "./groups";
 import { ShortcutIcon } from "./shortcut-icon";
-import { ReportMark, ReportSummary, type ReceivedReport } from "./reports";
+import { terminalPreview } from "../devices/workspace-status";
+import { ReportMark, ReportSummary } from "./reports";
 
 export type SessionPickerVariant = "icon" | "current" | "label";
 
@@ -19,7 +20,7 @@ export function SessionPicker({
   groups,
   retained,
   missing,
-  reports,
+  reported,
   name,
   refreshDisabled,
   onRefresh,
@@ -34,7 +35,7 @@ export function SessionPicker({
   groups: TerminalGroup[];
   retained: string[];
   missing: ReadonlySet<string>;
-  reports: ReadonlyMap<string, ReceivedReport>;
+  reported(id: string): boolean;
   name(id: string): string;
   refreshDisabled: boolean;
   onRefresh(): void;
@@ -50,11 +51,11 @@ export function SessionPicker({
   const other = [...available].filter((id) => !grouped.has(id));
   const label = t(($) => $.terminal.selectSession);
   // Another session needs attention even when its tab is not visible.
-  const elsewhere = [...reports.keys()].some((id) => id !== selected && available.has(id));
+  const elsewhere = sessions.some((session) => session.id !== selected && reported(session.id));
 
   function item(id: string): ReactElement {
     const session = sessions.find((value) => value.id === id);
-    const report = reports.get(id);
+    const report = session && terminalPreview(session);
 
     return (
       <div key={id} className="session-picker-row" role="none">
@@ -75,7 +76,7 @@ export function SessionPicker({
             </span>
             {report && <ReportSummary report={report} />}
           </span>
-          {report && <ReportMark />}
+          {reported(id) && <ReportMark />}
           {(missing.has(id) || session?.state === "starting") && (
             <span className="text-xs text-muted-foreground">
               {missing.has(id) ? t(($) => $.terminal.ended) : t(($) => $.terminal.starting)}

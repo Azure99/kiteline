@@ -102,7 +102,7 @@ kiteline here --name checkout -- claude --resume
 
 - With no arguments, enter a number to resume a live terminal or choose **New Shell** to start in the current directory. If multiple workspaces contain the directory, choose one first. If none does, confirm before registering the current directory as a workspace.
 - Passing a program and arguments after `--` starts a new terminal. Its name defaults to the program name. Use `--name` to change it. The program runs in the agent environment. Specify a path or use an executable on the agent's `PATH`. Shell aliases do not apply. On Windows, run `kiteline.ps1 here --name checkout '--' claude.exe --resume`. For a script, specify the interpreter, for example `pwsh.exe -File .\build.ps1`.
-- Press `Ctrl+B d` to leave the program running. Use the printed URL in the workbench or run `kiteline here` again in the same workspace. Resuming marks reminders from your selection as visited if they are still current.
+- Press `Ctrl+B d` to leave the program running. Use the printed URL in the workbench or run `kiteline here` again in the same workspace. Resuming with `here` marks reminders from your selection as visited if they are still current. Opening the URL follows the [workbench rules for visits](usage.en.md#online-reports).
 - If the launch subdirectory was removed or recreated, resume from another directory in the same workspace. If `here` detects that the workspace root moved or was replaced, it refuses to reconnect. Verify the original working tree and terminal before using the suggested `terminal attach` command to connect by ID.
 - Press Enter to cancel a selection. Cancelling or detaching normally returns 0. When the program exits, the CLI prints and returns its exit code. If that code is unknown, the CLI reports `unknown` and returns 3. Both stdin and stdout must be TTYs. This command does not accept `--json`.
 
@@ -131,6 +131,8 @@ kiteline terminal list --device DEVICE_ID --workspace WORKSPACE_ID
 ```
 
 `targets` lists full device and workspace IDs, names, online status and paths. Workspace paths for offline devices come from the last snapshot. `workspace list` lists one device's workspace metadata; `terminal list` requires an online device. Distinguish identical names by full IDs; the CLI does not guess by name.
+
+When taking over existing work, start with `terminal list --json` to see current reports and recent exits. See [fields and retention](reference.en.md#terminals-and-workspaces). If there was recent input or output, check the screen with `terminal snapshot`. Timestamps alone cannot tell you who was typing or whether a task is complete.
 
 Put `.kiteline.json` in the current directory to avoid repeating targets:
 

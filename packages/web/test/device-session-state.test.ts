@@ -156,7 +156,7 @@ test("a manual check can overtake a device replacement and its queued events", a
         JSON.stringify({
           id: request.id,
           outcome: "succeeded",
-          result: { sessions: [created] },
+          result: { sessions: [created], ended: [] },
           roster: replacement,
         }),
       );
@@ -199,7 +199,7 @@ test("an HTTP check after a server restart retires the stale event stream", asyn
         JSON.stringify({
           id: request.id,
           outcome: "succeeded",
-          result: { sessions: [created] },
+          result: { sessions: [created], ended: [] },
           roster: { epoch: "new server", revision: 2, sessions: [{ ...created, revision: 1 }] },
         }),
       );
@@ -344,3 +344,72 @@ test.each([
     );
   },
 );
+
+test("the roster follows ending, offline retention, reconnection and eviction of the last screen", async () => {
+  connection.start();
+  await Promise.resolve();
+  socket.open();
+
+  const ended = {
+    id: original.id,
+    workspaceId,
+    name: original.name,
+    exitCode: 2,
+    explicit: false,
+    endedAt: Date.now(),
+  };
+
+  const current = (): DeviceSessions => deviceSessions(connection.snapshot())[deviceId]!;
+
+  const changed = {
+    type: "sessions.changed",
+    deviceId,
+    workspaceId,
+    sessionId: original.id,
+    info: null,
+  };
+
+  const roster = { epoch: "recorder", revision: 1, sessions: [{ ...original, revision: 1 }] };
+
+  socket.receive(JSON.stringify({ type: "devices.changed", devices: [{ ...device, roster }] }));
+  socket.receive(JSON.stringify({ ...changed, revision: 2, ended }));
+  expect(current()).toMatchObject({ sessions: [], ended: [ended], valid: true });
+
+  const lastSeen = { ...roster, sessions: [], revision: 2, ended: [ended] };
+
+  const pendingNotice = {
+    state: "notice",
+    title: "Build",
+    body: "Review the log",
+    reportId: "last",
+    receivedAt: ended.endedAt,
+  };
+
+  const offline = {
+    ...device,
+    status: "offline",
+    roster: { ...lastSeen, ended: [{ ...ended, pendingNotice }], stale: true },
+  };
+
+  socket.receive(JSON.stringify({ type: "devices.changed", devices: [offline] }));
+  expect(current().ended?.[0]?.pendingNotice).toEqual(pendingNotice);
+  socket.receive(JSON.stringify({ ...changed, revision: 3, ended }));
+  expect(current().ended).toEqual([ended]);
+  expect(current()).toMatchObject({ loaded: true, valid: false });
+
+  socket.receive(
+    JSON.stringify({
+      type: "devices.changed",
+      devices: [{ ...offline, roster: { epoch: "after restart", revision: 0 } }],
+    }),
+  );
+
+  expect(current()).toMatchObject({ loaded: true, ended: [ended], usableAsCurrent: false });
+
+  socket.receive(
+    JSON.stringify({ type: "devices.changed", devices: [{ ...device, roster: lastSeen }] }),
+  );
+
+  socket.receive(JSON.stringify({ ...changed, revision: 3 }));
+  expect(current()).toMatchObject({ sessions: [], ended: [], valid: true });
+});

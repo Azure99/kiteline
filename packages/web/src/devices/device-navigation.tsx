@@ -1,12 +1,11 @@
-import type { ReportActions } from "../terminal/reports";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronRight, Circle, Plus, Search, Server, X } from "lucide-react";
 import { useRef, useState, type ReactElement } from "react";
 import type { Device } from "@kiteline/shared/protocol";
 import { IconButton } from "../components/icon-button";
 import { Input } from "../components/ui/input";
-import { WorkspaceBadge } from "./workspace-badge";
-import type { TerminalStatus, WorkspaceStatus } from "./workspace-status";
+import { TerminalRoster, type RosterNavigation } from "./workspace-badge";
+import type { WorkspaceStatus } from "./workspace-status";
 import { devicePath, workspaceDestination, type WorkspaceTool } from "../lib/navigation";
 import { isDirty, useDrafts, type DraftStore } from "../files/drafts";
 import type { DeviceActions } from "./device-actions";
@@ -21,8 +20,7 @@ export function DeviceNavigation({
   tool,
   drafts,
   statuses,
-  onOpenTerminal,
-  reportActions,
+  rosterNavigation,
   actions,
   onBind,
 }: {
@@ -32,8 +30,7 @@ export function DeviceNavigation({
   tool?: WorkspaceTool;
   drafts: DraftStore;
   statuses: ReadonlyMap<string, WorkspaceStatus>;
-  onOpenTerminal: (terminal: TerminalStatus) => void;
-  reportActions: ReportActions;
+  rosterNavigation: RosterNavigation;
   actions: DeviceActions;
   onBind: () => void;
 }): ReactElement {
@@ -228,18 +225,17 @@ export function DeviceNavigation({
                     onAction={actions.openAction}
                     accessory={
                       status && (
-                        <WorkspaceBadge
-                          name={w.name}
-                          status={status}
-                          onOpen={onOpenTerminal}
-                          reportActions={reportActions}
+                        <TerminalRoster
+                          workspace={w.name}
+                          terminals={status.terminals}
+                          navigation={rosterNavigation}
                         />
                       )
                     }
                   >
                     <button
                       aria-current={deviceId === d.id && workspaceId === w.id ? "page" : undefined}
-                      className={`flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded border-l-2 pl-3 pr-1 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring max-desk:min-h-11 ${deviceId === d.id && workspaceId === w.id ? "border-primary bg-primary-soft text-primary" : "border-transparent hover:bg-muted"} ${d.status === "online" ? "" : "text-muted-foreground/70"}`}
+                      className={`flex min-h-11 can-hover:min-h-7 min-w-0 flex-1 items-center gap-2 rounded border-l-2 pl-3 pr-1 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring ${deviceId === d.id && workspaceId === w.id ? "border-primary bg-primary-soft text-primary" : "border-transparent hover:bg-muted"} ${d.status === "online" ? "" : "text-muted-foreground/70"}`}
                       onClick={(event) => open(event.detail === 0)}
                     >
                       <span className="min-w-0 flex-1" title={w.name}>

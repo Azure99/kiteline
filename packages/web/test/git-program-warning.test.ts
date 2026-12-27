@@ -1,10 +1,14 @@
 import { expect, test } from "vitest";
-import type { AgentEnvironment, ProgramState, Workspace } from "@kiteline/shared/protocol";
+import type {
+  AgentEnvironment,
+  ProgramState,
+  TerminalReport,
+  Workspace,
+} from "@kiteline/shared/protocol";
 import type { TerminalStatus, WorkspaceStatus } from "../src/devices/workspace-status";
 import { programWarningMessage, programWarningTerminalNames } from "../src/git/program-warning";
 import { createInstance } from "i18next";
 import { resources } from "../src/i18n";
-import type { ReceivedReport } from "../src/terminal/reports";
 
 const deviceId = "development-device";
 
@@ -56,28 +60,30 @@ function terminal({
   workspaceId = application.id,
   device = deviceId,
   current = true,
-  report,
+  pendingNotice,
 }: {
   name: string;
   states?: ProgramState[];
   workspaceId?: string;
   device?: string;
   current?: boolean;
-  report?: ReceivedReport;
+  pendingNotice?: TerminalReport;
 }): TerminalStatus {
   return {
     deviceId: device,
+    deviceName: device,
+    workspaceName: application.name,
     workspaceId,
     sessionId: name,
     name,
     summary: states ? { states, records: states.length } : undefined,
     current,
-    report,
+    pendingNotice,
   };
 }
 
 function workspaceStatus(terminals: TerminalStatus[]): WorkspaceStatus {
-  return { terminals, stale: false, offline: false };
+  return { terminals };
 }
 
 test("any working or blocked program triggers a warning even when another state leads the terminal", () => {
@@ -118,8 +124,6 @@ test("previously reported working and waiting programs still warn when their sta
           terminal({ name: "Earlier build", states: ["working"], current: false }),
           terminal({ name: "Earlier approval", states: ["blocked"], current: false }),
         ],
-        stale: true,
-        offline: true,
       },
     ],
   ]);
@@ -135,24 +139,20 @@ test("previously reported working and waiting programs still warn when their sta
 });
 
 test("a notice without program status does not imply a program is working or waiting", () => {
-  const report: ReceivedReport = {
-    type: "terminal.notice",
-    deviceId,
-    workspaceId: application.id,
-    sessionId: "Earlier notice",
-    name: "Earlier notice",
-    noticeId: "permission-notice",
+  const pendingNotice: TerminalReport = {
+    state: "notice",
+    reportId: "permission-notice",
     receivedAt: Date.parse("2026-12-15T08:00:00Z"),
-    reportedAt: Date.parse("2026-12-15T08:00:00Z"),
-    notice: { state: "blocked", title: "Earlier permission request", body: "Approve the command?" },
+    title: "Earlier permission request",
+    body: "Approve the command?",
   };
 
   const statuses = new Map<string, WorkspaceStatus>([
     [
       `${deviceId}/${application.id}`,
       workspaceStatus([
-        terminal({ name: "Earlier notice", report }),
-        terminal({ name: "Completed with notice", states: ["done"], report }),
+        terminal({ name: "Earlier notice", pendingNotice }),
+        terminal({ name: "Completed with notice", states: ["done"], pendingNotice }),
       ]),
     ],
   ]);

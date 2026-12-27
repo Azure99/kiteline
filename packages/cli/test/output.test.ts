@@ -71,6 +71,51 @@ test("empty and absent status summaries have the same text meaning", () => {
   );
 });
 
+test("the list labels program reports and notices separately and distinguishes missing activity", (): void => {
+  const createdAt: string = "2026-12-09T00:00:00.000Z";
+
+  const session: Session = {
+    id: "review",
+    workspaceId: "project",
+    name: "Review",
+    createdAt,
+    historyLines: 100,
+    state: "running",
+    webStatus: "available",
+    lastInputAt: Date.parse(createdAt),
+    status: {
+      reportId: "question",
+      programId: "tests",
+      state: "blocked",
+      kind: "question",
+      app: "Runner",
+      receivedAt: Date.parse("2026-12-09T00:01:00Z"),
+      title: "Schedule",
+      body: "Run all tests?",
+    },
+    pendingNotice: {
+      reportId: "approval",
+      state: "notice",
+      receivedAt: Date.parse("2026-12-09T00:02:00Z"),
+      title: "Review",
+      body: "Check this file",
+    },
+  };
+
+  const text: string = sessionLines([session]);
+
+  expect(text).toContain(
+    'Waiting  child "tests"  "Runner"  question  2026-12-09T00:01:00.000Z  "Schedule"  "Run all tests?"',
+  );
+
+  expect(text).toContain('Pending notice  2026-12-09T00:02:00.000Z  "Review"  "Check this file"');
+  expect(text).toContain(`last input: ${createdAt}  last output: never`);
+
+  expect(
+    sessionLines([{ ...session, lastInputAt: undefined, activityUnavailable: true }]),
+  ).toContain("last input: unavailable  last output: unavailable");
+});
+
 test.each([false, true])("a recorded-screen diagnostic remains visible with JSON=%s", (json) => {
   const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
   const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);

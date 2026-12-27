@@ -77,7 +77,7 @@ test("an event received before failure cannot confirm health for that failure", 
   void health.then(settled);
   await vi.advanceTimersByTimeAsync(0);
   expect(settled).not.toHaveBeenCalled();
-  connection.socket.receive('{"type":"notices.reset"}');
+  connection.socket.receive('{"type":"tasks.changed","deviceId":"device"}');
   await expect(health).resolves.toBe(true);
 });
 

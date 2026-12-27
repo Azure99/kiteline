@@ -19,22 +19,22 @@ async function receive(message) {
     return;
   }
 
-  const report = message.report;
-  const tag = terminalKey(report);
-
-  if (message.type === "clear") {
-    for (const notification of notifications) {
-      // Older pages also send a target-only clear after HTTP success.
-      if (
-        report.noticeId &&
-        notification.tag === tag &&
-        notification.data.noticeId === report.noticeId
-      ) {
-        notification.close();
-      }
-    }
-
+  // Ignore single-card messages from pages left open during an upgrade.
+  if (message.type !== "sync") {
     return;
+  }
+
+  const keep = new Set(message.keep);
+  const existing = new Set();
+
+  for (const notification of notifications) {
+    const { noticeId, once } = notification.data;
+
+    if (once || keep.has(noticeId)) {
+      existing.add(noticeId);
+    } else {
+      notification.close();
+    }
   }
 
   const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
@@ -43,19 +43,17 @@ async function receive(message) {
     return;
   }
 
-  const current = notifications.find((notification) => notification.tag === tag);
-
-  if (current && current.data.receivedAt >= report.receivedAt) {
-    return;
+  for (const { report, once, title, body } of message.show) {
+    if (!existing.has(report.noticeId)) {
+      await self.registration.showNotification(title, {
+        body,
+        data: { ...report, once },
+        tag: terminalKey(report),
+        renotify: true,
+        silent: true,
+      });
+    }
   }
-
-  await self.registration.showNotification(message.title, {
-    body: message.body,
-    data: report,
-    tag,
-    renotify: true,
-    silent: true,
-  });
 }
 
 let receiving = Promise.resolve();
@@ -85,7 +83,7 @@ self.addEventListener("notificationclick", (event) => {
         await page.focus();
       } else {
         await self.clients.openWindow(
-          `/devices/${encodeURIComponent(report.deviceId)}/workspaces/${encodeURIComponent(report.workspaceId)}/terminal?session=${encodeURIComponent(report.sessionId)}#notification`,
+          `/devices/${encodeURIComponent(report.deviceId)}/workspaces/${encodeURIComponent(report.workspaceId)}/terminal?session=${encodeURIComponent(report.sessionId)}#notification=${encodeURIComponent(report.noticeId ?? "")}`,
         );
       }
     })(),

@@ -48,10 +48,7 @@ function parseProgramSummary(value: unknown): ProgramStatusSummary | undefined {
       ? []
       : parseProgramStates(summary.states);
 
-  const rootState =
-    summary.rootState === undefined ? undefined : parseProgramStates([summary.rootState]).at(0);
-
-  return { states, records, rootState };
+  return { states, records };
 }
 
 function parseActivity(source: Record<string, unknown>): TerminalActivity {
@@ -109,7 +106,7 @@ export function parseSessionChange(message: Record<string, unknown>): SessionCha
 }
 
 export function parseSessionList(value: unknown): { sessions: Session[]; ended: EndedSession[] } {
-  const { sessions, ended = [] } = record(value);
+  const { sessions, ended } = record(value);
 
   if (!Array.isArray(sessions) || !Array.isArray(ended)) {
     throw new AppError("invalid_argument", "Invalid terminal list");
@@ -243,10 +240,7 @@ export function parseTerminalNotice(
   if (
     typeof notice.title !== "string" ||
     typeof notice.body !== "string" ||
-    (notice.state !== undefined &&
-      notice.state !== "blocked" &&
-      notice.state !== "done" &&
-      notice.state !== "error")
+    (notice.state !== undefined && notice.state !== "done" && notice.state !== "error")
   ) {
     throw new AppError("invalid_argument", "Invalid terminal report");
   }

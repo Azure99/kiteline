@@ -7,9 +7,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type MouseEvent,
   type ReactNode,
-  type RefObject,
   type ReactElement,
 } from "react";
 import { useTranslation } from "react-i18next";
@@ -20,7 +18,6 @@ import { AppearanceOptions } from "./components/appearance-menu";
 import { LanguageOptions } from "./components/language-menu";
 import {
   LogOut,
-  Bell,
   WifiOff,
   Terminal,
   X,
@@ -36,7 +33,7 @@ import {
   Settings,
 } from "lucide-react";
 import {
-  retainsNotice,
+  terminalReminderIds,
   type BrowserEvent,
   type Device,
   type Workspace as WorkspaceInfo,
@@ -72,13 +69,15 @@ import {
 } from "./devices/device-actions";
 
 import { DeviceNavigation } from "./devices/device-navigation";
-import { Home, DeviceDetail } from "./devices/device-views";
-import { useRecentWorkspaces, type RecentWorkspace } from "./devices/recent-workspaces";
+import { Devices, DeviceDetail } from "./devices/device-views";
+import { useLastWorkspace } from "./devices/last-workspace";
 import { Workspace } from "./workspace/workspace";
 import { WorkspaceMemories, workspaceKey } from "./workspace/memory";
-import { reportKey, type ReceivedReport } from "./terminal/reports";
-import type { useTerminalView } from "./terminal/use-terminal-view";
-import { nextReminder, reminderTerminals, workspaceStatuses } from "./devices/workspace-status";
+import { reportKey, type ReportTarget } from "./terminal/reports";
+import { selectedReportIds, type useTerminalView } from "./terminal/use-terminal-view";
+import { reminderCount, workspaceStatuses, type TerminalStatus } from "./devices/workspace-status";
+import { TerminalRoster, type RosterNavigation } from "./devices/workspace-badge";
+import type { TerminalTarget } from "./terminal/display";
 import { GitActions } from "./git/actions";
 import { DraftStore, isDirty } from "./files/drafts";
 import { DraftView } from "./files/draft-view";
@@ -239,7 +238,7 @@ export function Workbench({
     }
   }, [memories, devices, devicesLoaded, connectionStatus]);
 
-  const recents = useRecentWorkspaces(route, devices, devicesLoaded, authenticated);
+  useLastWorkspace(route, devices, devicesLoaded && authenticated);
   const device = devices.find((d) => d.id === route.deviceId);
   const workspace = device?.snapshot?.workspaces.find((w) => w.id === route.workspaceId);
   let unavailable: string | undefined;
@@ -262,7 +261,7 @@ export function Workbench({
     }
   }
 
-  let contextTitle: string = t(($) => $.shell.home);
+  let contextTitle: string = t(($) => $.common.devices);
 
   if (!route.valid) {
     contextTitle = t(($) => $.shell.pageMissing);
@@ -313,7 +312,6 @@ export function Workbench({
       unavailable={unavailable}
       contextTitle={contextTitle}
       title={title}
-      recents={recents}
       drafts={drafts}
       tabDrafts={tabDrafts}
       gitActions={gitActions}
@@ -336,40 +334,28 @@ export function Workbench({
   );
 }
 
+const terminalVisitsKey = "kiteline.terminalVisits";
+
+function readTerminalVisits(): string[] {
+  try {
+    const keys: unknown = JSON.parse(sessionStorage.getItem(terminalVisitsKey) ?? "null");
+
+    if (Array.isArray(keys) && keys.every((key) => typeof key === "string")) {
+      return keys;
+    }
+  } catch {
+    // Per-tab navigation order is optional when browser storage is disabled.
+  }
+
+  return [];
+}
+
 function PageTitle({ title, reminderCount = 0 }: { title: string; reminderCount?: number }): null {
   useEffect(() => {
     document.title = `${reminderCount ? `(${reminderCount}) ` : ""}${title}`;
   }, [title, reminderCount]);
 
   return null;
-}
-
-function ReminderButton({
-  content,
-  onClick,
-}: {
-  content: RefObject<HTMLElement | null>;
-  onClick(event: MouseEvent<HTMLButtonElement>): void;
-}): ReactNode {
-  const { t } = useTranslation();
-  const trigger = useRef<HTMLButtonElement>(null);
-
-  useLayoutEffect(() => {
-    const button = trigger.current;
-    const main = content.current;
-
-    return () => {
-      if (button && document.activeElement === button) {
-        main?.focus({ preventScroll: true });
-      }
-    };
-  }, [content]);
-
-  return (
-    <IconButton ref={trigger} label={t(($) => $.status.nextReminder)} onClick={onClick}>
-      <Bell />
-    </IconButton>
-  );
 }
 
 type WorkbenchError =
@@ -385,7 +371,6 @@ interface SignedInWorkbenchProps {
   unavailable?: string;
   contextTitle: string;
   title: string;
-  recents: RecentWorkspace[];
   drafts: DraftStore;
   tabDrafts: TabDrafts;
   gitActions: GitActions;
@@ -410,7 +395,6 @@ function SignedInWorkbench({
   unavailable,
   contextTitle,
   title,
-  recents,
   drafts,
   tabDrafts,
   gitActions,
@@ -483,61 +467,8 @@ function SignedInWorkbench({
     action: FileAction;
   }>();
 
-  const [reports, setReports] = useState(new Map<string, ReceivedReport>());
   const [expanded, setExpanded] = useState(new Map<string, string>());
-  const clearing = useRef(new WeakSet<ReceivedReport>());
-
-  useEffect(function watchTerminalReports() {
-    const receiveTerminalReports = (event: WindowEventMap["kiteline:event"]) => {
-      const message = event.detail;
-
-      if (message.type === "notices.reset") {
-        setReports(new Map());
-      }
-
-      if (message.type === "terminal.notice" && retainsNotice(message.notice)) {
-        setReports((previous) => new Map(previous).set(reportKey(message), message));
-      }
-
-      if (message.type === "notice.cleared") {
-        setExpanded((current) => {
-          const next = new Map(current);
-
-          next.delete(reportKey(message));
-
-          return next;
-        });
-
-        setReports((previous) => {
-          const key = reportKey(message);
-
-          if (previous.get(key)?.noticeId !== message.noticeId) {
-            return previous;
-          }
-
-          const next = new Map(previous);
-
-          next.delete(key);
-
-          return next;
-        });
-      }
-    };
-
-    window.addEventListener("kiteline:event", receiveTerminalReports);
-
-    return () => window.removeEventListener("kiteline:event", receiveTerminalReports);
-  }, []);
-
-  const navigationReports = [...reports.values()]
-    .filter((report) =>
-      devices.some(
-        (device) =>
-          device.id === report.deviceId &&
-          device.snapshot?.workspaces.some((workspace) => workspace.id === report.workspaceId),
-      ),
-    )
-    .sort((a, b) => b.receivedAt - a.receivedAt);
+  const clearing = useRef(new Set<string>());
 
   const notificationPreference = useBrowserNotificationPreference();
 
@@ -554,49 +485,139 @@ function SignedInWorkbench({
     }
   }
 
-  function expandReport(report: ReceivedReport): void {
-    setExpanded((current) => new Map(current).set(reportKey(report), report.noticeId));
+  function expandReport(report: ReportTarget): void {
+    setExpanded((current) => {
+      const next = new Map<string, string>();
+
+      for (const terminal of terminals) {
+        if (terminal.pendingNotice) {
+          const key = reportKey(terminal);
+          const { reportId } = terminal.pendingNotice;
+
+          if (current.get(key) === reportId) {
+            next.set(key, reportId);
+          }
+        }
+      }
+
+      next.set(reportKey(report), report.noticeId);
+
+      return next;
+    });
   }
 
-  function handleReport(report: ReceivedReport): void {
-    if (clearing.current.has(report)) {
+  function handleReport(report: ReportTarget): void {
+    const { deviceId, workspaceId, sessionId, noticeId } = report;
+
+    if (clearing.current.has(noticeId)) {
       return;
     }
 
-    clearing.current.add(report);
-    const { deviceId, workspaceId, sessionId, noticeId } = report;
+    clearing.current.add(noticeId);
 
     void post(`/api/devices/${encodeURIComponent(deviceId)}/notices/activate`, {
       workspaceId,
       sessionId,
       noticeId,
-    }).catch((cause: unknown) => {
-      clearing.current.delete(report);
-      setError({ cause });
-    });
+    })
+      .catch((cause: unknown) => setError({ cause }))
+      .finally(() => clearing.current.delete(noticeId));
   }
 
   // Pending compose replies use the report and the expanded IDs from the time of submission.
-  function handleAfterInput(report: ReceivedReport): void {
+  function handleAfterInput(report: ReportTarget): void {
     if (expanded.get(reportKey(report)) === report.noticeId) {
       handleReport(report);
     }
   }
 
   const deviceSessions = control.sessions;
-  const statuses = workspaceStatuses(devices, deviceSessions, navigationReports);
-  const reminders = reminderTerminals(statuses);
-  const reminderCount = reminders.length;
+  const statuses = workspaceStatuses(devices, deviceSessions);
+  const terminals = [...statuses.values()].flatMap((status) => status.terminals);
+  const count = reminderCount(terminals);
+  const [visits, setVisits] = useState<string[]>(readTerminalVisits);
+  const reporting = useRef(new Map<string, "seen" | "visited">());
 
-  function openTerminal(
-    terminal: { deviceId: string; workspaceId: string; sessionId: string },
-    keyboard = false,
+  const viewing =
+    route.deviceId && route.workspaceId && route.query.session && route.tool === "terminal"
+      ? reportKey({
+          deviceId: route.deviceId,
+          workspaceId: route.workspaceId,
+          sessionId: route.query.session,
+        })
+      : undefined;
+
+  function recordView(
+    target: TerminalTarget,
+    reportIds: string[],
+    viewed: "seen" | "visited",
   ): void {
-    choose(workspaceDestination(terminal, "terminal", { session: terminal.sessionId }), {
-      keyboard,
-      focusInput: true,
-    });
+    if (viewed === "visited") {
+      const key = reportKey(target);
+
+      if (visits.at(-1) !== key) {
+        const known = new Set(terminals.map(reportKey));
+        const next = visits.filter((item) => item !== key && known.has(item));
+
+        next.push(key);
+        setVisits(next);
+        try {
+          sessionStorage.setItem(terminalVisitsKey, JSON.stringify(next));
+        } catch {
+          // The current page still remembers which terminal it visited last.
+        }
+      }
+    }
+
+    if (!reportIds.length) {
+      return;
+    }
+
+    const { deviceId, workspaceId, sessionId } = target;
+    const viewKey = JSON.stringify(reportIds);
+    const pending = reporting.current.get(viewKey);
+
+    // Selection, focus and input can arrive together before the server publishes this visit.
+    if (pending === viewed || pending === "visited") {
+      return;
+    }
+
+    reporting.current.set(viewKey, viewed);
+
+    void post(`/api/devices/${encodeURIComponent(deviceId)}/sessions/view`, {
+      workspaceId,
+      sessionId,
+      reportIds,
+      viewed,
+    })
+      .catch((cause: unknown) => setError({ cause }))
+      .finally(() => {
+        if (reporting.current.get(viewKey) === viewed) {
+          reporting.current.delete(viewKey);
+        }
+      });
   }
+
+  const rosterNavigation: RosterNavigation = {
+    viewing,
+    visits,
+    reports: { expand: expandReport, handle: handleReport },
+    open(terminal: TerminalStatus): void {
+      if (device && workspace) {
+        const workspaceLayout = memories.get({
+          deviceId: device.id,
+          workspaceId: workspace.id,
+        })?.presentation;
+
+        history.replaceState({ ...history.state, workspaceLayout }, "");
+      }
+
+      choose(workspaceDestination(terminal, "terminal", { session: terminal.sessionId }), {
+        focusInput: true,
+        reportIds: terminalReminderIds(terminal),
+      });
+    },
+  };
 
   useNotificationTarget(() => showContent({ keyboard: false }));
 
@@ -642,7 +663,13 @@ function SignedInWorkbench({
       restoreWorkspace = true,
       keyboard = false,
       focusInput = false,
-    }: { restoreWorkspace?: boolean; keyboard?: boolean; focusInput?: boolean } = {},
+      reportIds,
+    }: {
+      restoreWorkspace?: boolean;
+      keyboard?: boolean;
+      focusInput?: boolean;
+      reportIds?: string[];
+    } = {},
   ): void {
     const destination = parseRoute(new URL(path, window.location.origin));
 
@@ -661,11 +688,22 @@ function SignedInWorkbench({
     const next = currentRoute();
 
     if (next.tool === "terminal") {
-      terminalView.requestView({
+      const selection = {
         deviceId: next.deviceId!,
         workspaceId: next.workspaceId!,
         sessionId: next.query.session,
+      };
+
+      terminalView.requestView({
+        ...selection,
         focusInput,
+        reportIds:
+          reportIds ??
+          selectedReportIds(
+            selection,
+            deviceSessions[selection.deviceId],
+            memories.get(selection)?.terminalLayout,
+          ),
       });
     }
 
@@ -705,8 +743,7 @@ function SignedInWorkbench({
 
   const navigationProps = {
     statuses,
-    onOpenTerminal: openTerminal,
-    reportActions: { expand: expandReport, handle: handleReport },
+    rosterNavigation,
     devices,
     drafts,
     actions: deviceActions,
@@ -716,8 +753,6 @@ function SignedInWorkbench({
     onBind: openBinding,
   };
 
-  const navigationReminders = !navigationVisible ? reminderCount : 0;
-
   const navigationLabel = navigationVisible
     ? t(($) => $.shell.collapseSidebar)
     : t(($) => $.shell.expandSidebar);
@@ -725,11 +760,7 @@ function SignedInWorkbench({
   const navigationButton = (
     <IconButton
       ref={navigationToggle}
-      label={
-        navigationReminders > 0
-          ? `${navigationLabel} · ${t(($) => $.status.reminders, { count: navigationReminders })}`
-          : navigationLabel
-      }
+      label={navigationLabel}
       aria-expanded={navigationVisible}
       aria-controls="device-sidebar"
       className="relative"
@@ -746,11 +777,6 @@ function SignedInWorkbench({
       }}
     >
       {navigationVisible ? <PanelLeftClose /> : <PanelLeftOpen />}
-      {navigationReminders > 0 && (
-        <span className="absolute top-0 right-0 rounded-full bg-primary px-1 text-[10px] text-primary-foreground">
-          {navigationReminders}
-        </span>
-      )}
     </IconButton>
   );
 
@@ -772,10 +798,9 @@ function SignedInWorkbench({
 
     if (!route.deviceId) {
       return (
-        <Home
+        <Devices
           devices={devices}
           loaded={devicesLoaded}
-          recents={recents}
           onNavigate={choose}
           onBind={openBinding}
         />
@@ -839,9 +864,9 @@ function SignedInWorkbench({
             onLayout={memories.saveTerminalLayout}
             onOpenWorkspace={openWorkspace}
             onReportInput={handleAfterInput}
+            onTerminalView={recordView}
             terminalView={terminalView}
             focusMode={terminalFocus}
-            reports={navigationReports}
             programStatuses={statuses}
             deviceSessions={deviceSessions[device.id]}
             onCliAttach={(target) => setCliDialog({ target })}
@@ -895,7 +920,7 @@ function SignedInWorkbench({
 
   return (
     <ComposeProvider drafts={tabDrafts} uploads={uploads}>
-      <PageTitle title={title} reminderCount={reminderCount} />
+      <PageTitle title={title} reminderCount={count.unseen} />
       <a
         href="#workbench-main"
         onClick={(event) => {
@@ -957,7 +982,7 @@ function SignedInWorkbench({
               onClick={(event) => choose("/devices", { keyboard: event.detail === 0 })}
             >
               <LayoutDashboard />
-              {t(($) => $.shell.home)}
+              {t(($) => $.common.devices)}
             </Button>
             <Button
               variant="ghost"
@@ -1129,8 +1154,9 @@ function SignedInWorkbench({
           <ReleaseNotice />
           <WriteResults />
           <header
-            hidden={terminalFocus.active}
-            className="flex min-h-10 shrink-0 items-center gap-2 border-b border-border bg-background px-1 max-desk:min-h-11"
+            hidden={terminalFocus.active && mobile}
+            data-terminal-focus={terminalFocus.active || undefined}
+            className="workbench-title hide-on-keyboard flex min-h-10 shrink-0 items-center gap-2 border-b border-border bg-background px-1 max-desk:min-h-11"
           >
             {!terminalFocus.active && navigationButton}
             {workspace && (
@@ -1158,22 +1184,11 @@ function SignedInWorkbench({
                 <TooltipContent>{t(($) => $.common.eventDisconnected)}</TooltipContent>
               </Tooltip>
             )}
-            {reminderCount > 0 && (
-              <ReminderButton
-                content={mainContent}
-                onClick={(event) => {
-                  const next = nextReminder(reminders, {
-                    deviceId: route.deviceId,
-                    workspaceId: route.workspaceId,
-                    sessionId: route.query.session,
-                  });
-
-                  if (next) {
-                    openTerminal(next, event.detail === 0);
-                  }
-                }}
-              />
-            )}
+            <TerminalRoster
+              terminals={terminals}
+              navigation={rosterNavigation}
+              unknownDevices={devices.filter((entry) => !deviceSessions[entry.id]?.loaded)}
+            />
             <div ref={setWorkspaceControls} className="flex shrink-0 items-center gap-1" />
           </header>
           <div className="relative flex min-h-0 flex-1 flex-col">

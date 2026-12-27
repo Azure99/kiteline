@@ -28,7 +28,6 @@ export type ProgramStatusReport = ProgramStatusRecord | { id: string; state: "cl
 export interface ProgramStatusSummary {
   states: ProgramState[];
   records: number;
-  rootState?: ProgramState;
 }
 
 function decodeText(value: string, decodedLimit: number): string | undefined {
@@ -329,6 +328,5 @@ export function summarizeProgramStatus(records: ProgramStatusRecord[]): ProgramS
   return {
     states: appeared,
     records: records.length,
-    rootState: records.find((record) => record.id === "")?.state,
   };
 }

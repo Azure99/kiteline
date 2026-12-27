@@ -637,7 +637,7 @@ test("file Web links validate the selected workspace and ignore its default sess
   const server = await fixture((_request, response) =>
     json(response, {
       outcome: "succeeded",
-      result: { sessions: [] },
+      result: { sessions: [], ended: [] },
     }),
   );
 
@@ -681,7 +681,7 @@ test
 
     const server = await fixture((request, response) => {
       if (request.url.pathname.endsWith("/rpc")) {
-        return json(response, { outcome: "succeeded", result: { sessions: [] } });
+        return json(response, { outcome: "succeeded", result: { sessions: [], ended: [] } });
       }
 
       json(

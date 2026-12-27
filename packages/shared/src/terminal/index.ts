@@ -271,16 +271,28 @@ export function adaptTerminalProfile(terminal: AdaptableTerminal) {
   });
 }
 
-export function forwardUserInput(terminal: AdaptableTerminal, send: (data: string) => void) {
+export function forwardUserInput(
+  terminal: AdaptableTerminal,
+  send: (data: string, onSent?: () => void) => void,
+): (data: string, onSent: () => void) => void {
   const service = core(terminal).coreService;
   const original = service.triggerDataEvent;
 
-  service.triggerDataEvent = function (data, wasUserInput) {
+  function forward(data: string, wasUserInput?: boolean, onSent?: () => void): void {
     if (wasUserInput === true && !terminal.options.disableStdin) {
-      send(data);
+      send(data, onSent);
     }
 
-    original.call(this, data, wasUserInput);
+    original.call(service, data, wasUserInput);
+  }
+
+  // Terminal.input delegates to this same hook. Buffered text carries its own send callback.
+  service.triggerDataEvent = forward;
+
+  return (data: string, onSent: () => void): void => {
+    const wasUserInput = true;
+
+    forward(data, wasUserInput, onSent);
   };
 }
 

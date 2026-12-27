@@ -362,9 +362,13 @@ test("a session list retains its published result through a silent HTTP reread f
           return;
         }
 
-        response
-          .writeHead(200)
-          .end(JSON.stringify({ id: "list", outcome: "succeeded", result: { sessions: [] } }));
+        response.writeHead(200).end(
+          JSON.stringify({
+            id: "list",
+            outcome: "succeeded",
+            result: { sessions: [], ended: [] },
+          }),
+        );
       });
     },
     async () => {
@@ -384,16 +388,21 @@ test("a session list retains its published result through a silent HTTP reread f
 
         await vi.waitFor(() => expect(requests).toBe(2));
         expect(reader.snapshot().busy).toBe(true);
-        expect(values).toEqual([{ sessions: [] }]);
+        expect(values).toEqual([{ sessions: [], ended: [] }]);
         failRead!();
         await reread;
         expect(reader.snapshot().busy).toBe(false);
         expect(reader.snapshot().error).toBeUndefined();
-        expect(values).toEqual([{ sessions: [] }]);
+        expect(values).toEqual([{ sessions: [], ended: [] }]);
         await reader.refresh();
         expect(reader.snapshot().busy).toBe(false);
         expect(reader.snapshot().error).toBeUndefined();
-        expect(values).toEqual([{ sessions: [] }, { sessions: [] }]);
+
+        expect(values).toEqual([
+          { sessions: [], ended: [] },
+          { sessions: [], ended: [] },
+        ]);
+
         expect(requests).toBe(3);
       } finally {
         reader.detach();
@@ -698,7 +707,11 @@ test("recovery releases a hung JSON body and lets the serial workspace reader re
       response.writeHead(200, { "content-type": "application/json" });
       if (healthy) {
         response.end(
-          JSON.stringify({ id: "reply", outcome: "succeeded", result: { sessions: [] } }),
+          JSON.stringify({
+            id: "reply",
+            outcome: "succeeded",
+            result: { sessions: [], ended: [] },
+          }),
         );
       } else {
         response.write('{"id":');
@@ -720,7 +733,7 @@ test("recovery releases a hung JSON body and lets the serial workspace reader re
         await setImmediate();
         healthy = true;
         events.dispatchEvent(new Event("kiteline:connected"));
-        await vi.waitFor(() => expect(values).toEqual([{ sessions: [] }]));
+        await vi.waitFor(() => expect(values).toEqual([{ sessions: [], ended: [] }]));
         expect(requests).toBe(2);
         expect(reader.snapshot().error).toBeUndefined();
       } finally {

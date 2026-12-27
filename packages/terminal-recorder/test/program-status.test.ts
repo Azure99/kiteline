@@ -29,7 +29,6 @@ test("reports replace whole records, resolve ancestor app and clear path subtree
   expect(store.summary()).toEqual({
     states: ["working", "done", "blocked", "idle"],
     records: 4,
-    rootState: "idle",
   });
 
   const child = store.snapshot().find((record) => record.id === "worker")!;
@@ -96,45 +95,25 @@ test("unknown and malformed fields have protocol semantics and invalid text reje
   }
 });
 
-test("blocked notices follow new appearances and survive later record changes", async () => {
+test("a question keeps its identity until it changes or is withdrawn and never emits a notice", async (): Promise<void> => {
   const { target, notices } = await model();
+  const question = osc(`state=blocked:kind=question:msg=${base64("Continue?")}`);
+  const store = target.model.programStatus;
 
-  const blocked = osc(`state=blocked:title=${base64("Question")}:msg=${base64("Continue?")}`);
+  await target.write(question);
+  const first = store.currentReport();
 
-  await target.write(blocked + blocked);
+  expect(first).toMatchObject({ state: "blocked", kind: "question", body: "Continue?" });
+  await target.write(question);
+  expect(store.currentReport()).toEqual(first);
 
-  expect(notices).toEqual([
-    { title: "Question", body: "Continue?", state: "blocked", programId: "" },
-  ]);
-
-  await target.write(osc(`state=blocked:msg=${base64("Another question?")}`));
-  expect(notices).toHaveLength(2);
-
-  expect(notices[1]).toEqual({
-    title: "",
-    body: "Another question?",
-    state: "blocked",
-    programId: "",
-  });
-
-  await target.write(osc("state=working") + blocked);
-  expect(notices).toHaveLength(3);
+  await target.write(osc(`state=blocked:kind=permission:msg=${base64("Continue?")}`));
+  expect(store.currentReport()?.reportId).not.toBe(first?.reportId);
   await target.write(osc("state=clear"));
-  expect(notices).toHaveLength(3);
-  expect(target.model.programStatus.summary()).toEqual({ states: [], records: 0 });
-  await target.write(blocked);
-  expect(notices).toHaveLength(4);
-});
-
-test("a blocked kind change alone creates another notice", async () => {
-  const { target, notices } = await model();
-
-  await target.write(osc("state=blocked:kind=question") + osc("state=blocked:kind=permission"));
-  expect(notices).toHaveLength(2);
-
-  expect(target.model.programStatus.snapshot()).toMatchObject([
-    { id: "", state: "blocked", kind: "permission" },
-  ]);
+  expect(store.currentReport()).toBeUndefined();
+  await target.write(question);
+  expect(store.currentReport()?.reportId).not.toBe(first?.reportId);
+  expect(notices).toEqual([]);
 });
 
 test.each([
@@ -150,7 +129,6 @@ test.each([
     expect(target.model.programStatus.summary()).toEqual({
       states: [child, root],
       records: 2,
-      rootState: root,
     });
 
     expect(target.model.programStatus.currentReport()).toMatchObject({
@@ -299,7 +277,7 @@ test("screen recovery and final output stay separate from JSON program status", 
     ]);
 
     expect(viewer.buffer.active.getLine(1)!.translateToString(true)).toBe("FINAL_TAIL_23");
-    expect(notices).toHaveLength(1);
+    expect(notices).toEqual([]);
     expect(replies).toEqual([]);
     displayLifetime.abort();
   } finally {

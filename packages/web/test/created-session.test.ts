@@ -11,6 +11,7 @@ import {
   type TerminalScreen,
 } from "@kiteline/shared/protocol";
 import { ApiError } from "../src/lib/api";
+import { deviceSessions } from "../src/devices/workspace-status";
 import { BrowserConnection } from "../src/lib/browser-connection";
 import type { DisplayState, TerminalTarget } from "../src/terminal/display";
 import { TerminalScreens, type TerminalScreenSnapshot } from "../src/terminal/screens";
@@ -22,7 +23,7 @@ import {
   type EndResultCheck,
 } from "../src/terminal/use-sessions";
 import { deferred, FakeSocket } from "./connection-transport";
-import { createRpcServer, serveHttp, succeed, type RpcRequest } from "./support/rpc-http";
+import { createRpcServer, serveHttp, serveRpc, succeed, type RpcRequest } from "./support/rpc-http";
 
 vi.hoisted(() => {
   vi.stubGlobal("matchMedia", () => ({ matches: true }));
@@ -444,6 +445,49 @@ test.each([
     );
   },
 );
+
+test("an old roster in a write receipt stays stale while the device reconnects", async (): Promise<void> => {
+  const socket = new FakeSocket();
+  const connection = await connectDevice(socket);
+  const { deviceId, workspaceId, sessionId } = target;
+  const device = { id: deviceId, name: "Device", status: "online", lastSeenAt: null };
+
+  const roster = {
+    epoch: "server",
+    revision: 2,
+    sessions: [{ ...session, revision: 1 }],
+    stale: true,
+  };
+
+  try {
+    socket.receive(JSON.stringify({ type: "devices.changed", devices: [{ ...device, roster }] }));
+
+    await serveRpc(
+      (request, response) => {
+        response.end(
+          JSON.stringify({
+            id: request.id,
+            outcome: "unknown",
+            error: { code: "offline", message: "Lost the connection" },
+            roster,
+          }),
+        );
+      },
+      async () => {
+        await expect(
+          connection.sessionRpc(deviceId, "sessions.end", { workspaceId, sessionId }),
+        ).rejects.toMatchObject({ code: "offline" });
+      },
+    );
+
+    expect(deviceSessions(connection.snapshot())[deviceId]).toMatchObject({
+      sessions: [session],
+      usableAsCurrent: false,
+    });
+  } finally {
+    connection.dispose();
+  }
+});
 
 test.each([busyReply, missingReply])(
   "a starting session opened before creation succeeds checks the first HTTP $status attachment",

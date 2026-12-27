@@ -8,7 +8,7 @@ import {
 } from "../../protocol/index.js";
 import { ApiError } from "../../protocol/client.js";
 import type { CreatePlan, Transport } from "./options.js";
-import { writeResult, writeScreenResult, sessionLines, reportFailure } from "./output.js";
+import { writeResult, writeScreenResult, sessionDescription, reportFailure } from "./output.js";
 import { waitForTerminalEnd, type TerminalObserverRpc } from "./terminal-observe.js";
 import { waitContinuation, type SelectedTarget } from "./verification.js";
 
@@ -23,7 +23,7 @@ export async function createTerminalCommand(
   const session = await rpc.create({ workspaceId, ...plan.params });
 
   if (!plan.wait) {
-    return writeResult(session, sessionLines([session]), { json: plan.json });
+    return writeResult(session, sessionDescription(session), { json: plan.json });
   }
 
   process.stderr.write(`sessionId=${session.id}\n`);

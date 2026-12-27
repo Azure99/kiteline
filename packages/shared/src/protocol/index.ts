@@ -410,10 +410,7 @@ export interface TerminalNotice {
   app?: string;
   title: string;
   body: string;
-  state?: "blocked" | "done" | "error";
-}
-export function retainsNotice(notice: TerminalNotice) {
-  return notice.state !== "done" && notice.state !== "error";
+  state?: "done" | "error";
 }
 
 export function noticeReport(
@@ -515,7 +512,6 @@ export type ServerControlMessage =
   | { type: "channel.cancel"; channelId: string };
 export type BrowserControlMessage =
   | { type: "ping" }
-  | { type: "notices.sync" }
   | {
       type: "watch.set";
       targets: BrowserWatchTarget[];
@@ -525,19 +521,7 @@ export type BrowserEvent =
   | { type: "devices.changed"; devices: Device[] }
   | { type: "tasks.changed"; deviceId: string }
   | (SessionChange & { deviceId: string; revision: number })
-  | (Exclude<AgentEvent, SessionChange | { type: "terminal.notice" }> & { deviceId: string })
-  | (Extract<AgentEvent, { type: "terminal.notice" }> & {
-      deviceId: string;
-      receivedAt: number;
-    })
-  | { type: "notices.reset" }
-  | {
-      type: "notice.cleared";
-      deviceId: string;
-      workspaceId: string;
-      sessionId: string;
-      noticeId: string;
-    }
+  | (Exclude<AgentEvent, SessionChange> & { deviceId: string })
   | {
       type: "channel.failed";
       channelId: string;

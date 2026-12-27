@@ -1,11 +1,13 @@
 import { serverUnreachable } from "../lib/api";
 import { useEffect, useEffectEvent, useRef } from "react";
 import {
+  noticeReport,
   reportKey,
-  retainsNotice,
-  type BrowserEvent,
   type Device,
+  type SessionRoster,
+  type TerminalReport,
 } from "@kiteline/shared/protocol";
+import { browserConnection, type BrowserConnectionSnapshot } from "../lib/browser-connection";
 import { i18n } from "../i18n";
 import { emit } from "../lib/events";
 import { navigate, workspaceDestination } from "../lib/navigation";
@@ -14,23 +16,33 @@ import type { useTerminalView } from "./use-terminal-view";
 
 type TerminalTarget = WindowEventMap["kiteline:notification-target"]["detail"];
 
-// Preserve server show/clear order across preference changes and authentication remounts.
+type WorkerReply =
+  | { type: "open-terminal"; report: TerminalTarget & { noticeId?: string } }
+  | { type: "notification-error"; error: string };
+
+// Keep snapshots in order even while the worker is being installed.
 let serverEventDelivery = Promise.resolve();
 
 export function useNotificationClick(
   requestView: ReturnType<typeof useTerminalView>["requestView"],
 ): void {
   useEffect(() => {
-    const receive = ({ data }: MessageEvent) => {
+    const receive = ({ data }: MessageEvent<WorkerReply>) => {
       if (data?.type !== "open-terminal") {
         return;
       }
 
-      const target: TerminalTarget = data.report;
+      const target = data.report;
 
       navigate(workspaceDestination(target, "terminal", { session: target.sessionId }));
+
       // App receives clicks even before login or the lazy Workbench has finished loading.
-      requestView({ ...target, focusInput: true });
+      requestView({
+        ...target,
+        focusInput: true,
+        reportIds: target.noticeId ? [target.noticeId] : [],
+      });
+
       emit("kiteline:notification-target", target);
     };
 
@@ -52,12 +64,18 @@ export function useNotificationTarget(opened: () => void) {
   }, []);
 }
 
-async function registration() {
-  const current = await navigator.serviceWorker.register("/notification-worker/sw.js");
+// Older workers expect individual notifications instead of a complete set.
+const workerPath = "/notification-worker/sw.js?identity=2";
 
-  if (!current.active) {
-    const worker = current.installing || current.waiting!;
+async function registerNotificationWorker(): Promise<ServiceWorker> {
+  const current = await navigator.serviceWorker.register(workerPath);
+  const worker = current.installing ?? current.waiting ?? current.active;
 
+  if (!worker?.scriptURL.endsWith(workerPath) || worker.state === "redundant") {
+    throw new Error("Notification worker failed to install");
+  }
+
+  if (worker.state !== "activated") {
     await new Promise<void>((resolve, reject) => {
       worker.addEventListener("statechange", () => {
         if (worker.state === "activated") {
@@ -71,7 +89,7 @@ async function registration() {
     });
   }
 
-  return current;
+  return worker;
 }
 
 export async function enableSystemNotifications() {
@@ -85,21 +103,61 @@ export async function enableSystemNotifications() {
     throw new Error(i18n.t(($) => $.shell.notificationsPermissionRequired));
   }
 
-  await registration();
+  await registerNotificationWorker();
 }
 
-async function clearNotifications(
-  message:
-    | { type: "clear-all" }
-    | { type: "clear"; report: Extract<BrowserEvent, { type: "notice.cleared" }> },
-): Promise<void> {
+export async function closeSystemNotifications(): Promise<void> {
   const current = await navigator.serviceWorker?.getRegistration("/notification-worker/");
 
-  current?.active?.postMessage(message);
+  current?.active?.postMessage({ type: "clear-all" });
 }
 
-export async function closeSystemNotifications() {
-  await clearNotifications({ type: "clear-all" });
+interface Card extends TerminalTarget {
+  name: string;
+  report: TerminalReport;
+}
+
+function notificationCards(
+  rosters: Record<string, SessionRoster>,
+  completion?: ReceivedReport,
+): { reports: Set<string>; cards: Map<string, Card> } {
+  const reports = new Set<string>();
+  const cards = new Map<string, Card>();
+
+  if (completion) {
+    cards.set(reportKey(completion), { ...completion, report: noticeReport(completion) });
+  }
+
+  for (const [deviceId, { sessions = [], ended = [] }] of Object.entries(rosters)) {
+    for (const session of [...sessions, ...ended]) {
+      const { id: sessionId, workspaceId, name, status, pendingNotice } = session;
+
+      const waiting = "state" in session && status?.state === "blocked" && !session.programVisited;
+
+      if (!waiting && !pendingNotice) {
+        continue;
+      }
+
+      const target = { deviceId, workspaceId, sessionId, name };
+      const key = reportKey(target);
+
+      // An ordinary notice stays known while covered, so uncovering it won't alert again.
+      if (pendingNotice) {
+        reports.add(pendingNotice.reportId);
+
+        if (!cards.has(key)) {
+          cards.set(key, { ...target, report: pendingNotice });
+        }
+      }
+
+      if (waiting) {
+        reports.add(status.reportId);
+        cards.set(key, { ...target, report: status });
+      }
+    }
+  }
+
+  return { reports, cards };
 }
 
 export function useSystemNotifications(
@@ -108,33 +166,35 @@ export function useSystemNotifications(
   onError: (cause: unknown) => void,
 ): void {
   const reportError = useEffectEvent(onError);
-  const seen = useRef(new Map<string, string>());
+  const previous = useRef<{ reports: Set<string>; connected: boolean }>(undefined);
 
-  const content = useEffectEvent((report: ReceivedReport) => {
+  const content = useEffectEvent(({ deviceId, workspaceId, sessionId, name, report }: Card) => {
     const workspace = devices
-      .find((device) => device.id === report.deviceId)
-      ?.snapshot?.workspaces.find((workspace) => workspace.id === report.workspaceId);
+      .find((device) => device.id === deviceId)
+      ?.snapshot?.workspaces.find((workspace) => workspace.id === workspaceId);
 
     const title =
-      report.notice.body ||
-      report.notice.title ||
+      report.body ||
+      report.title ||
       i18n.t(($) => {
-        if (report.notice.state === "blocked") {
+        if (report.state === "blocked") {
           return $.reports.blocked;
         }
 
-        if (report.notice.state === "done") {
+        if (report.state === "done") {
           return $.reports.done;
         }
 
-        return report.notice.state === "error" ? $.reports.error : $.reports.notification;
+        return report.state === "error" ? $.reports.error : $.reports.notification;
       });
 
-    const source = workspace ? `${workspace.name} · ${report.name}` : report.name;
+    const source = workspace ? `${workspace.name} · ${name}` : name;
 
     return {
+      report: { deviceId, workspaceId, sessionId, noticeId: report.reportId },
+      once: report.state === "done" || report.state === "error",
       title,
-      body: [report.notice.body && report.notice.title, source, noticeTime(report.receivedAt)]
+      body: [report.body && report.title, source, noticeTime(report.receivedAt)]
         .filter(Boolean)
         .join("\n"),
     };
@@ -165,7 +225,13 @@ export function useSystemNotifications(
 
       void navigator.serviceWorker
         ?.getRegistration("/notification-worker/")
-        .then((current) => current?.update())
+        .then(async (current) => {
+          if (current?.active && !current.active.scriptURL.endsWith(workerPath)) {
+            await registerNotificationWorker();
+          } else {
+            await current?.update();
+          }
+        })
         .catch(failed);
     };
 
@@ -183,40 +249,69 @@ export function useSystemNotifications(
       updateWorker();
     }
 
-    const receive = async ({ detail: message }: WindowEventMap["kiteline:event"]) => {
-      if (message.type === "notice.cleared") {
-        await clearNotifications({ type: "clear", report: message });
-      } else if (message.type === "terminal.notice") {
-        // Only retained reports replay; live done/error must not replace their seen identity.
-        if (retainsNotice(message.notice)) {
-          const key = reportKey(message);
+    const sendCards = async (
+      { status, rosters }: BrowserConnectionSnapshot,
+      completion?: ReceivedReport,
+    ): Promise<void> => {
+      if (!rosters) {
+        return;
+      }
 
-          if (seen.current.get(key) === message.noticeId) {
-            return;
-          }
+      const { reports, cards } = notificationCards(rosters, completion);
+      const known = previous.current?.reports;
+      const sameReports = known?.size === reports.size && [...reports].every((id) => known.has(id));
+
+      // Another tab may replace a card even before our first successful handshake.
+      const connected = status === "connected";
+      const justConnected = connected && !previous.current?.connected;
+      const needsSync = justConnected || !sameReports || completion !== undefined;
+
+      if (enabled && subscribed && needsSync) {
+        const worker = await registerNotificationWorker();
+
+        if (!subscribed) {
+          return;
         }
 
-        if (enabled) {
-          const current = await registration();
+        const selected = [...cards.values()];
 
-          if (subscribed) {
-            current.active!.postMessage({ type: "notice", report: message, ...content(message) });
+        const candidates = selected.filter(({ report }) => {
+          if (justConnected && report.state === "blocked") {
+            return true;
           }
 
-          if (retainsNotice(message.notice)) {
-            seen.current.set(reportKey(message), message.noticeId);
-          }
-        } else if (retainsNotice(message.notice)) {
-          seen.current.set(reportKey(message), message.noticeId);
-        }
+          return !known?.has(report.reportId);
+        });
+
+        worker.postMessage({
+          type: "sync",
+          keep: selected.map(({ report }) => report.reportId),
+          show: candidates.map(content),
+        });
+      }
+
+      previous.current = { reports, connected };
+    };
+
+    const sync = (completion?: ReceivedReport): void => {
+      const snapshot = browserConnection.snapshot();
+
+      serverEventDelivery = serverEventDelivery
+        .then(() => sendCards(snapshot, completion))
+        .catch(failed);
+    };
+
+    const receiveEvent = ({ detail }: WindowEventMap["kiteline:event"]): void => {
+      if (detail.type === "terminal.notice") {
+        sync(detail);
       }
     };
 
-    const receiveEvent = (event: WindowEventMap["kiteline:event"]) => {
-      serverEventDelivery = serverEventDelivery.then(() => receive(event)).catch(failed);
-    };
+    const unsubscribe = browserConnection.subscribe(sync);
 
-    const workerError = ({ data }: MessageEvent) => {
+    sync();
+
+    const workerError = ({ data }: MessageEvent<WorkerReply>) => {
       if (data?.type === "notification-error") {
         failed(new Error(data.error));
       }
@@ -228,6 +323,7 @@ export function useSystemNotifications(
 
     return () => {
       subscribed = false;
+      unsubscribe();
       window.removeEventListener("kiteline:connected", recovered);
       window.removeEventListener("kiteline:event", receiveEvent);
       navigator.serviceWorker?.removeEventListener("message", workerError);

@@ -62,7 +62,7 @@ interface DisplayOptions {
   events: {
     state: (state: DisplayState) => void;
     inputChanged?: () => void;
-    input?: () => void;
+    input?: (onSent?: () => void) => void;
     opened?: (terminal: Terminal) => void;
     title?: (title: string) => void;
     reading?: (value: boolean) => void;
@@ -73,6 +73,7 @@ interface DisplayOptions {
 
 export class TerminalDisplay {
   terminal?: Terminal;
+  sendEntry?: ReturnType<typeof forwardUserInput>;
   private fitAddon = new FitAddon();
   private socket?: WebSocket;
   private connection: TerminalConnection;
@@ -412,11 +413,11 @@ export class TerminalDisplay {
         terminal.loadAddon(new WebLinksAddon(openLink, { hover: hoverLink, leave: leaveLink }));
         adaptTerminalProfile(terminal);
 
-        forwardUserInput(terminal, (text) => {
+        this.sendEntry = forwardUserInput(terminal, (text, onSent) => {
           const value = this.auxiliary ? this.auxiliary.forward(text) : text;
 
           if (value !== undefined) {
-            this.bytes(new TextEncoder().encode(value));
+            this.bytes(new TextEncoder().encode(value), onSent);
           }
         });
 
@@ -695,7 +696,7 @@ export class TerminalDisplay {
     this.socket.send(text);
   }
 
-  private bytes(data: Uint8Array) {
+  private bytes(data: Uint8Array, onSent?: () => void): void {
     const socket = this.syncViewportAndInput();
 
     if (!socket || data.length === 0) {
@@ -725,7 +726,7 @@ export class TerminalDisplay {
 
     socket.send(data);
     if (!passive) {
-      this.options.events.input?.();
+      this.options.events.input?.(onSent);
     }
   }
 
@@ -758,7 +759,7 @@ export class TerminalDisplay {
     this.takeOver();
   }
 
-  paste(text: string) {
+  paste(text: string, onSent?: () => void): void {
     if (!this.acceptsInput || this.terminal?.options.disableStdin || !this.meta) {
       return;
     }
@@ -782,7 +783,7 @@ export class TerminalDisplay {
 
       this.requestFit();
       this.send({ type: "paste", text });
-      this.options.events.input?.();
+      this.options.events.input?.(onSent);
       this.scrollToBottom();
     } catch (error) {
       this.change({ ...this.state, error, notice: undefined });

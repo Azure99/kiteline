@@ -20,11 +20,8 @@
   --color-danger-soft: #fceced;
   --color-warning-soft: #fff4db;
   --color-warning: #805800;
-  --color-attention: #b45f06;
-  --color-attention-foreground: #fff;
   --color-success: #276749;
   --color-status-done: #215c3b;
-  --color-status-done-soft: #d7eadc;
   --color-search-match: #f7e8b7;
   --color-ring: var(--color-primary);
 }
@@ -100,11 +97,8 @@
   --color-danger-soft: #41252b;
   --color-warning-soft: #3b3021;
   --color-warning: #f0cc8a;
-  --color-attention: #f2b84b;
-  --color-attention-foreground: #2b1d05;
   --color-success: #9be6b1;
   --color-status-done: #7ed39b;
-  --color-status-done-soft: #1b3f2b;
   --color-search-match: #443719;
   --code-selection: #2b405a;
   --code-active: #202c3a40;
@@ -754,276 +748,371 @@ body {
   display: contents !important;
 }
 
-/* Workspace program status: one quiet mark at the end of the existing row. */
+/* Both entry points use the same status shapes and counts. */
+.reminder-bell,
 .workspace-badge {
   display: inline-flex;
-  flex: none;
   align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 44px;
+  height: 44px;
   gap: 4px;
-  min-height: 20px;
-  padding: 0 4px;
+  padding-inline: 4px;
   border-radius: 4px;
   font-size: 11px;
-  line-height: 16px;
   font-variant-numeric: tabular-nums;
-  outline: none;
-  cursor: default;
 }
-.workspace-badge:hover,
-.workspace-badge[data-popup-open] {
-  background: var(--muted);
+.reminder-bell {
+  width: 60px;
 }
-.workspace-badge:focus-visible {
-  box-shadow: 0 0 0 2px var(--color-ring);
+@variant desk {
+  .reminder-bell {
+    position: fixed;
+    top: calc(env(safe-area-inset-top) + var(--app-top, 0px));
+    right: calc(env(safe-area-inset-right) + 4px);
+    z-index: 20;
+  }
+  .workbench-title[data-terminal-focus] {
+    display: contents;
+
+    > :not(.reminder-bell) {
+      display: none;
+    }
+  }
+  .workspace-tool-tabs,
+  .workbench-shell[data-terminal-focus] .terminal-toolbar {
+    padding-right: 68px;
+  }
+  .workbench-shell:not(:has(.workbench-tools[data-open])) .workbench-title {
+    padding-right: 68px;
+  }
 }
-.workspace-badge[data-stale] {
-  filter: grayscale(1);
-  opacity: 0.55;
+:root[data-can-hover] {
+  .reminder-bell,
+  .workspace-badge {
+    height: 28px;
+  }
+  .workspace-badge {
+    min-width: 24px;
+  }
 }
-/* Each terminal counts once, in the category of its list item's lead. */
+:is(.reminder-bell, .workspace-badge):is(:hover, [aria-expanded="true"]) {
+  background: var(--background);
+}
+:is(.reminder-bell, .workspace-badge, .status-popup button):focus-visible {
+  outline: 2px solid var(--color-ring);
+  outline-offset: -2px;
+}
 .status-count {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   min-width: 16px;
   height: 16px;
-  padding: 0 4px;
+  padding-inline: 4px;
   border-radius: 8px;
   font-weight: 600;
 }
-.status-count[data-bucket="error"] {
-  color: var(--color-destructive-foreground);
-  background: var(--color-destructive);
-}
 .status-count[data-bucket="blocked"] {
-  color: var(--color-attention-foreground);
-  background: var(--color-attention);
+  --count-unseen-fill: #f5b83d;
+  --count-unseen-text: #3d2600;
+  --count-seen-text: #656257;
+  --count-seen-edge: #a88542;
+}
+.status-count[data-bucket="error"] {
+  --count-unseen-fill: #d23f4b;
+  --count-unseen-text: #ffffff;
+  --count-seen-text: #705866;
+  --count-seen-edge: #cb7078;
 }
 .status-count[data-bucket="done"] {
-  color: var(--color-status-done);
-  background: var(--color-status-done-soft);
+  --count-unseen-fill: #b5dfc6;
+  --count-unseen-text: #154a2d;
+  --count-seen-text: #4e6669;
+  --count-seen-edge: #67947b;
 }
-.status-count[data-bucket="working"] {
-  color: var(--color-primary);
-  background: var(--color-primary-soft);
+.status-count[data-bucket="notice"] {
+  --count-unseen-fill: #bfd5f8;
+  --count-unseen-text: #1f4682;
+  --count-seen-text: #516480;
+  --count-seen-edge: #6d8cbb;
 }
+:root[data-theme="dark"] {
+  .status-count[data-bucket="blocked"] {
+    --count-unseen-fill: #f2b84b;
+    --count-unseen-text: #2b1d05;
+    --count-seen-text: #b5b6b2;
+    --count-seen-edge: #8e7c5b;
+  }
+  .status-count[data-bucket="error"] {
+    --count-unseen-fill: #f27a85;
+    --count-unseen-text: #2d0a10;
+    --count-seen-text: #b8aab8;
+    --count-seen-edge: #ab6e75;
+  }
+  .status-count[data-bucket="done"] {
+    --count-unseen-fill: #2c6146;
+    --count-unseen-text: #c6f3d5;
+    --count-seen-text: #98b7b6;
+    --count-seen-edge: #54896b;
+  }
+  .status-count[data-bucket="notice"] {
+    --count-unseen-fill: #34558a;
+    --count-unseen-text: #d3e3ff;
+    --count-seen-text: #9cb0cf;
+    --count-seen-edge: #6280b2;
+  }
+}
+.status-count[data-hollow="true"] {
+  color: var(--count-seen-text);
+  box-shadow: inset 0 0 0 1px var(--count-seen-edge);
+}
+.status-count[data-hollow="false"] {
+  color: var(--count-unseen-text);
+  background: var(--count-unseen-fill);
+}
+
 [data-level-text="blocked"] {
-  color: var(--color-warning);
+  --status-color: var(--color-warning);
 }
 [data-level-text="error"] {
-  color: var(--color-destructive);
-}
-[data-level-text="done"] {
-  color: var(--color-status-done);
+  --status-color: #aa2833;
 }
 [data-level-text="notice"] {
-  color: var(--color-primary);
+  --status-color: #345d9b;
 }
-[data-level-text="working"] {
-  color: var(--color-primary);
+[data-level-text="done"] {
+  --status-color: var(--color-status-done);
 }
-[data-level-text="idle"] {
-  color: var(--muted-foreground);
+:root[data-theme="dark"] {
+  [data-level-text="error"] {
+    --status-color: var(--color-destructive);
+  }
+  [data-level-text="notice"] {
+    --status-color: var(--color-primary);
+  }
 }
-.status-row[data-stale] > .status-row-main,
-.status-record[data-stale] {
-  filter: grayscale(1);
-  opacity: 0.55;
+[data-level-text] {
+  color: var(--status-color, var(--muted-foreground));
 }
+
 .status-popup {
-  width: 300px;
+  display: flex;
+  flex-direction: column;
+  width: 360px;
   max-width: calc(100vw - 16px);
   max-height: var(--available-height);
-  overflow-y: auto;
   padding: 4px;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--background);
   color: var(--foreground);
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.14);
+  font-size: 13px;
   outline: none;
+}
+.roster-sheet {
+  inset: auto 0 calc(100dvh - var(--app-top, 0px) - var(--app-height, 100dvh)) !important;
+  z-index: 50;
+  transform: none !important;
+}
+.roster-sheet .status-popup {
+  width: 100vw;
+  max-width: none;
+  max-height: none;
+  height: calc(var(--app-height, 100dvh) * 0.8);
+  padding: 0 max(8px, env(safe-area-inset-right)) var(--app-safe-bottom)
+    max(8px, env(safe-area-inset-left));
+  border-radius: 12px 12px 0 0;
+}
+.status-title,
+.status-groups,
+.status-groups button,
+.status-title button {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  gap: 6px;
+  color: var(--muted-foreground);
+}
+.status-title,
+.status-groups {
+  justify-content: space-between;
+  flex-shrink: 0;
+  padding-inline: 8px;
+}
+.status-title button,
+.status-groups button {
+  justify-content: center;
+  min-width: 44px;
+}
+.status-title button[data-level-text] {
+  color: var(--status-color);
+}
+.status-groups {
+  border-top: 1px solid var(--border);
 }
 .status-row {
-  display: flex;
-  align-items: stretch;
-  border-radius: 4px;
-  font-size: 13px;
-}
-/* Reserve the preview line during a read; populated rows then keep the same height. */
-.status-row[data-lines="2"] {
-  min-height: 46px;
-}
-/* The detail column keeps › aligned when preview text wraps to a new row. */
-.status-row-main {
   display: grid;
-  flex: 1;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-content: start;
-  column-gap: 8px;
-  min-width: 0;
-  padding: 5px 4px 5px 8px;
-  border-radius: 4px 0 0 4px;
-  text-align: left;
-  line-height: 18px;
-  outline: none;
+  grid-template-columns: minmax(0, 1fr) 44px;
+  border-radius: 4px;
+  color: var(--foreground);
 }
-.status-row-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.status-row-state {
-  font-size: 12px;
-  white-space: nowrap;
-}
-.status-row-preview {
-  grid-column: 1 / -1;
-  overflow: hidden;
-  font-size: 12px;
-  color: var(--muted-foreground);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-/* › and the "+x" count below it share one narrow column, so the state sits close to ›. */
-.status-row-detail {
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  align-items: flex-end;
-  width: 36px;
-  padding: 5px 8px 5px 0;
-  border-left: 1px solid transparent;
-  border-radius: 0 4px 4px 0;
-  color: var(--muted-foreground);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  line-height: 18px;
-  white-space: nowrap;
-  outline: none;
-}
-.status-row-detail svg {
-  flex: none;
-  width: 16px;
-  height: 16px;
-  margin: 1px 0;
-}
-.status-row:hover {
+.status-row:is(:hover, [data-expanded="true"]),
+.status-groups button:hover,
+.status-title button:hover {
   background: var(--muted);
 }
-.status-row:hover .status-row-detail {
-  border-left-color: var(--border);
+.status-row[data-active="true"],
+.status-expand:hover {
+  background: var(--color-primary-soft);
 }
-.status-row-main:hover,
-.status-row-main:focus-visible,
-.status-row-detail:hover,
-.status-row-detail:focus-visible {
-  background: var(--border);
-  color: inherit;
+.status-row-main {
+  display: flex;
+  flex-direction: column;
+  min-height: 56px;
+  padding: 8px 0 8px 8px;
+  text-align: left;
+  font-size: 15px;
 }
-.status-detail {
+.status-row-label {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  line-height: 20px;
+  white-space: nowrap;
+}
+.status-row-label strong {
+  font-weight: 600;
+}
+.status-mark {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+}
+.status-mark[data-state="blocked"] {
+  transform: rotate(45deg);
+  border-radius: 1px;
+}
+.status-mark[data-state="error"] {
+  border-radius: 1px;
+}
+.status-mark[data-solid="true"] {
+  background: currentColor;
+}
+.status-mark:not([data-state]),
+.status-mark[data-state="working"] {
+  height: 1px;
+  border: none;
+  background: currentColor;
+}
+.status-project,
+.status-word {
+  font-size: 13px;
+}
+.status-names {
   display: grid;
-  /* The column follows the panel, so a long terminal name truncates instead of widening it. */
-  grid-template-columns: minmax(0, 1fr);
-  gap: 10px;
-  padding-bottom: 6px;
+  min-width: 0;
+  flex: 1;
+  grid-template-columns: repeat(2, minmax(0, max-content));
+}
+.status-project {
+  min-width: 0;
+  padding-left: 6px;
+  color: var(--muted-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.status-word {
+  margin-left: auto;
+  flex: none;
+}
+.status-preview:not([hidden]) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 20px;
+  margin-left: 14px;
+  color: var(--muted-foreground);
+}
+.status-row[data-offline="true"] .status-row-main {
+  color: var(--muted-foreground);
+}
+.status-expand {
+  display: flex;
+  justify-content: center;
+  padding-top: 12px;
+  color: var(--muted-foreground);
+  border-radius: 4px;
+}
+.status-expand svg {
+  width: 16px;
+  height: 16px;
+}
+.status-details {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-auto-rows: max-content;
+  align-content: start;
+  gap: 6px;
+  padding: 0 10px 8px 22px;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 20px;
   user-select: text;
 }
-.status-detail-head {
-  position: sticky;
-  top: -4px;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 32px;
-  padding-right: 4px;
-  background: var(--background);
-  font-size: 13px;
-}
-.status-back {
-  display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  align-self: stretch;
-  width: 28px;
-  border-radius: 4px;
-  color: var(--muted-foreground);
-  outline: none;
-}
-.status-back svg {
-  width: 16px;
-  height: 16px;
-}
-.status-back:hover,
-.status-back:focus-visible {
-  background: var(--border);
-  color: inherit;
-}
-.status-open {
-  flex: none;
-  padding: 2px 8px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  font-size: 12px;
-  outline: none;
-}
-.status-open:hover,
-.status-open:focus-visible {
-  background: var(--muted);
-}
-.status-record {
-  display: grid;
-  gap: 2px;
-  padding: 0 8px;
-  font-size: 13px;
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
-.status-message {
-  display: block;
-  width: 100%;
-  min-width: 0;
-  overflow: hidden;
-  resize: none;
-  border: 0;
-  padding: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-}
-@variant max-desk {
-  .status-popup {
-    width: min(340px, calc(100vw - 16px));
+:root[data-can-hover] {
+  .status-title,
+  .status-groups,
+  .status-groups button,
+  .status-title button {
+    min-height: 24px;
+    font-size: 12px;
   }
-  /* Both buttons share the top padding so › stays on the first text line. */
-  .status-row[data-lines="1"] > .status-row-main,
-  .status-row[data-lines="1"] > .status-row-detail {
-    padding-top: 13px;
-    padding-bottom: 13px;
+  .status-groups {
+    margin-top: 4px;
   }
-  .status-row[data-lines="2"] > .status-row-main,
-  .status-row[data-lines="2"] > .status-row-detail {
-    padding-top: 8px;
-    padding-bottom: 8px;
+  .status-row {
+    grid-template-columns: minmax(0, 1fr) 24px;
   }
-  .status-row[data-lines="2"] {
-    min-height: 52px;
+  .status-row-main {
+    padding-block: 4px;
+    min-height: 28px;
+    font-size: 13px;
   }
-  .status-detail-head {
-    min-height: 44px;
+  .status-row[data-compact="true"] .status-row-main {
+    padding-block: 1px;
+    min-height: 22px;
   }
-  .status-back {
-    width: 44px;
+  .status-row[data-compact="true"] strong {
+    font-weight: normal;
   }
-  .status-open {
-    min-height: 36px;
+  .status-project,
+  .status-word,
+  .status-preview:not([hidden]) {
+    font-size: 12px;
   }
-  .workspace-badge {
-    min-height: 32px;
-    padding: 0 8px;
+  .status-preview:not([hidden]) {
+    line-height: 18px;
+  }
+  .status-expand {
+    padding-top: 6px;
+  }
+  .status-row[data-compact="true"] .status-expand {
+    padding-top: 3px;
+  }
+  .status-details {
+    font-size: 13px;
+    line-height: 18px;
   }
 }
-
 .terminal-surface[data-program-copy] .terminal-notices {
   right: 50%;
 }
@@ -1123,7 +1212,9 @@ body {
 }
 /* A landscape phone may have room for only one row above the keyboard. */
 @media (max-height: 180px) {
-  :root:not([data-can-hover]) .workbench-tools:has(.commit-strip:focus-within) .git-toolbar {
+  :root:not([data-can-hover])
+    .workbench-tools:has(.commit-strip:focus-within)
+    :is(.workspace-tool-tabs, .git-toolbar) {
     display: none;
   }
 }

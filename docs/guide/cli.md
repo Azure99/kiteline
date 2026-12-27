@@ -102,7 +102,7 @@ kiteline here --name checkout -- claude --resume
 
 - 不带参数时，按编号接回一个活着的终端，或选 **New Shell** 从当前目录启动。目录属于多个工作区时先选工作区。目录尚未登记时，确认后才把当前目录登记为工作区。
 - 在 `--` 后指定程序和参数会直接新建终端。默认用程序名命名，可用 `--name` 改名。程序使用 agent 的环境，按 agent 的 `PATH` 或指定路径查找，不展开 Shell 别名。Windows 上用 `kiteline.ps1 here --name checkout '--' claude.exe --resume`。运行脚本时请写出解释器，例如 `pwsh.exe -File .\build.ps1`。
-- 按 `Ctrl+B d` 离开，程序继续运行。用打印的网址在工作台接手，或在同一工作区重新执行 `kiteline here`。成功接回后，选择时已有且仍然有效的提醒会标为已进入。
+- 按 `Ctrl+B d` 离开，程序继续运行。用打印的网址在工作台接手，或在同一工作区重新执行 `kiteline here`。通过 `here` 成功接回后，选择时已有且仍然有效的提醒会标为已到访。用网址打开时，按[工作台的到访规则](usage.md#在线报告)处理。
 - 原启动子目录删除或重建后，可从同一工作区的其他目录接回。发现工作区根目录被移走或替换时，`here` 会拒绝接回。确认原工作树和终端后，可用提示的 `terminal attach` 命令按 ID 进入原终端。
 - 在选择时按回车取消或正常离开都返回 0。程序结束时打印并返回其退出码。无法确认退出码时显示 `unknown` 并返回 3。交互命令要求 stdin 和 stdout 都是 TTY，不接受 `--json`。
 
@@ -131,6 +131,8 @@ kiteline terminal list --device DEVICE_ID --workspace WORKSPACE_ID
 ```
 
 `targets` 列出设备和工作区的完整 ID、名称、在线状态和路径；离线设备的工作区路径来自最后一次快照。`workspace list` 列出一个设备的工作区元数据；`terminal list` 需要设备在线。名称相同时用完整 ID 区分，CLI 不按名称猜测。
+
+接手已有任务时，先用 `terminal list --json` 查看当前报告和最近的退出结果。查看[字段含义和保留范围](reference.md#终端与工作区)。最近有输入或输出时，先用 `terminal snapshot` 看清画面。单看时间无法判断是谁在操作，或任务是否已经完成。
 
 在当前目录放一个 `.kiteline.json`，可以省去反复输入目标：
 

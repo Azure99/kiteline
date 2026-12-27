@@ -151,7 +151,7 @@ Commands:
   workspace add          Register an existing directory
   workspace remove       Remove a workspace registration
   shortcuts list         List terminal shortcuts
-  terminal list          List terminals and reported program status
+  terminal list          List active and recently ended terminals
   terminal create        Create a terminal; optionally wait for its exit
   terminal end           End an explicitly selected terminal without confirmation
   terminal snapshot      Read the screen and reported program status
@@ -245,7 +245,19 @@ Use --json for structured results. Help works offline.
 ",
     "terminal list": "terminal list
 Use --workspace W to list one workspace; omitting it lists all local terminals.
-List all local terminals, or only the selected workspace, with registration state, recording state and reported program status.
+Both sessions (registered) and ended (recent exits) list id, workspaceId and name.
+In sessions, state tracks the terminal and webStatus tracks recording. A terminal
+with state=ended still occupies a slot until cleanup finishes.
+status is the program report, with state, title, body, receivedAt and optional app.
+An empty programId means the main program. Other IDs identify subtasks.
+In sessions, programStatus=null or programStatus.records=0 means no current report.
+In ended, status is history. There is no question left to answer. Check endedAt,
+exitCode (null if unknown) and explicit (true if the pane was alive when
+the session was explicitly ended).
+lastInputAt and lastOutputAt show the latest activity. In sessions, a missing time
+means "never" unless activityUnavailable is true. Activity, report and exit times
+use UTC in text and the device's Unix timestamps in milliseconds in JSON.
+lastNotice is history and may already have been cleared.
 
 Use --json for structured results. Help works offline.
 ",
@@ -345,7 +357,7 @@ Use --json for structured results. Help works offline.
 ",
     "workspace remove": "workspace remove --workspace W
 Requires explicit --workspace W.
-Remove only the registration and keep the files. Returns busy while the workspace lists any sessions.
+Remove only the registration and keep the files. Returns busy while the workspace has registered terminals.
 
 Use --json for structured results. Help works offline.
 ",
@@ -361,7 +373,7 @@ Commands:
   guide                  Read the agent workflow guide
   workspace list         List workspaces
   shortcuts list         List terminal shortcuts
-  terminal list          List terminals and reported program status
+  terminal list          List active and recently ended terminals
   terminal create        Create a terminal; optionally wait for its exit
   terminal end           End an explicitly selected terminal without confirmation
   here                   Start or resume a terminal in the current local project
@@ -498,8 +510,21 @@ Use --json for structured results. Help works offline.
 ",
     "terminal list": "terminal list
 Use --device D --workspace W, or defaults in cwd .kiteline.json.
-List terminals with registration state and recorder webStatus.
-Ignores a cwd default session; rejects explicit --session.
+Ignores a cwd default session and rejects explicit --session.
+Both sessions (registered) and ended (recent exits) list id, workspaceId and name.
+In sessions, state tracks the terminal and webStatus tracks recording. A terminal
+with state=ended still occupies a slot until cleanup finishes.
+status is the program report, with state, title, body, receivedAt and optional app.
+An empty programId means the main program. Other IDs identify subtasks.
+In sessions, programStatus=null or programStatus.records=0 means no current report.
+In ended, status is history. There is no question left to answer. Check endedAt,
+exitCode (null if unknown) and explicit (true if the pane was alive when
+the session was explicitly ended).
+lastInputAt and lastOutputAt show the latest activity. In sessions, a missing time
+means "never" unless activityUnavailable is true. Activity, report and exit times
+use UTC in text and the device's Unix timestamps in milliseconds in JSON.
+In sessions, pendingNotice is an outstanding notification. In ended, lastNotice
+is history and may already have been cleared.
 
 Use --json for structured results. Help works offline.
 ",

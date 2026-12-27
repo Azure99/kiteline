@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { expect, onTestFinished, test, vi } from "vitest";
 import headless from "@xterm/headless";
-import { AppError, type TerminalNotice, type TerminalScreen } from "@kiteline/shared/protocol";
+import { AppError, type TerminalScreen } from "@kiteline/shared/protocol";
 import {
   recorderShutdown,
   type RecorderMessage,
@@ -367,19 +367,14 @@ test.skipIf(process.platform === "win32").each([
   await started;
   await target.compare(session);
 
-  const notices = () =>
-    target.messages
-      .filter((message) => message.type === "notice")
-      .map((message) => message.notice as TerminalNotice);
+  const question = session.model.programStatus.currentReport();
 
   if (sample.mode === "tail") {
-    expect(notices()).toHaveLength(1);
-    expect(notices()[0]).toMatchObject({ state: "blocked", title: "", body: "" });
+    expect(question).toMatchObject({ state: "blocked", kind: "question" });
 
     expect(session.model.programStatus.summary()).toEqual({
       states: ["blocked"],
       records: 1,
-      rootState: "blocked",
     });
 
     await target.send("r");
@@ -422,7 +417,8 @@ test.skipIf(process.platform === "win32").each([
   }
 
   if (sample.mode === "tail") {
-    expect(notices()).toHaveLength(1);
+    expect(session.model.programStatus.currentReport()).toEqual(question);
+    expect(target.messages.some((message) => message.type === "notice")).toBe(false);
   }
 
   await target.alive();

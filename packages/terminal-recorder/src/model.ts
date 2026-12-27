@@ -125,11 +125,7 @@ export class Model {
         }
       }
 
-      if (
-        appeared &&
-        (appeared.state === "blocked" ||
-          (appeared.id === "" && (appeared.state === "done" || appeared.state === "error")))
-      ) {
+      if (appeared?.id === "" && (appeared.state === "done" || appeared.state === "error")) {
         this.events.notice?.(
           limitTerminalNotice({
             title: appeared.title ?? "",

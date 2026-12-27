@@ -72,7 +72,7 @@ function fixture(
     },
     show: () => {
       visible = true;
-      connection.probeAndSyncNotices();
+      connection.refreshWatchesAndProbe();
     },
   };
 }
@@ -106,7 +106,7 @@ test("every inbound frame clears the deadline but only pong is reported as pong"
   const socket = await opened(f);
 
   await vi.advanceTimersByTimeAsync(elapsedBeforeEarlyProbeMs);
-  socket.receive('{"type":"notices.reset"}');
+  socket.receive('{"type":"tasks.changed","deviceId":"device"}');
   await vi.advanceTimersByTimeAsync(pingIntervalMs - elapsedBeforeEarlyProbeMs);
   expect(socket.close).not.toHaveBeenCalled();
   expect(socket.send.mock.calls.filter(([data]) => data === '{"type":"ping"}')).toHaveLength(2);
@@ -144,6 +144,20 @@ test("an explicit event close only reconnects events, retains devices, and ignor
   expect(f.sockets[1]!.send).toHaveBeenLastCalledWith(
     '{"type":"watch.set","targets":[{"deviceId":"d","workspaceId":"w","path":"."}]}',
   );
+});
+
+test("an initial fetch failure keeps rosters unknown until a successful empty response", async (): Promise<void> => {
+  const load = vi.fn(async (_signal: AbortSignal) => ({ devices: [] }));
+
+  load.mockRejectedValueOnce(new TypeError("No connection"));
+  const { connection } = fixture(load);
+
+  await vi.advanceTimersByTimeAsync(0);
+  expect(connection.snapshot().status).toBe("disconnected");
+  expect(connection.snapshot().rosters).toBeUndefined();
+
+  await vi.advanceTimersByTimeAsync(reconnectDelayMs);
+  expect(connection.snapshot().rosters).toEqual({});
 });
 
 test("both event establishment steps time out and late HTTP results cannot replace snapshots", async () => {

@@ -9,11 +9,10 @@ import {
   type SnapshotResult,
   type TerminalScreen,
 } from "@kiteline/shared/protocol";
-import { ApiError } from "../src/lib/api";
 import { type ReadHandle } from "../src/lib/read-controller";
 import { discardReviewOptions } from "../src/git/change-actions";
 import { WorkspaceGitState } from "../src/git/use-repos";
-import { ProgramRecordsEntry, type RecordsReading } from "../src/devices/workspace-badge";
+import { programRecords, type RecordsReading } from "../src/devices/workspace-status-entries";
 import type { TerminalStatus } from "../src/devices/workspace-status";
 import { deferred } from "./connection-transport";
 
@@ -98,6 +97,8 @@ const terminal: TerminalStatus = {
   workspaceId: target.workspaceId,
   sessionId: session.id,
   name: session.name,
+  workspaceName: "Shop",
+  deviceName: "Laptop",
   current: true,
 };
 
@@ -225,7 +226,6 @@ test("discard preview retains old data but loses confirmation permission after a
 test("fixed program records survive ordinary visible reads and replace only after recovery, preserving snapshotError", async () => {
   const host = readerHost();
   let details: ReadHandle;
-  const entryReading = new ProgramRecordsEntry();
   let reading: RecordsReading | undefined;
   let mode: "connection" | "success" | "ended" = "connection";
   let snapshots = 0;
@@ -255,12 +255,8 @@ test("fixed program records survive ordinary visible reads and replace only afte
     },
     async () => {
       details = host.register(
-        entryReading.readOptions({
-          terminal,
-          revision: "",
-          receive(value) {
-            reading = value;
-          },
+        programRecords(terminal, (value) => {
+          reading = value;
         }),
       );
 
@@ -274,12 +270,8 @@ test("fixed program records survive ordinary visible reads and replace only afte
       expect(snapshots).toBe(2);
 
       details.update(
-        entryReading.readOptions({
-          terminal,
-          revision: "",
-          receive(value) {
-            reading = value;
-          },
+        programRecords(terminal, (value) => {
+          reading = value;
         }),
       );
 
@@ -296,52 +288,11 @@ test("fixed program records survive ordinary visible reads and replace only afte
       expect(snapshots).toBe(3);
       expect(reading).toBe(accepted);
       expect(details.snapshot().error).toBeUndefined();
-      expect(entryReading.current).toBeUndefined();
       mode = "ended";
       host.recover();
       await details.idle();
       expect(reading?.records?.[0]?.msg).toBe("Body B");
       expect(reading?.error).toMatchObject({ code: "recording_unavailable" });
-      expect(details.snapshot().valid).toBe(true);
-      expect(details.snapshot().error).toBeUndefined();
-      expect(entryReading.current).toBe(reading);
-    },
-  );
-});
-
-test("opening a fixed detail adopts its accepted row payload and business diagnostic without another snapshot", async () => {
-  const host = readerHost();
-  let details: ReadHandle;
-
-  const seed: RecordsReading = {
-    records: [{ id: "root", state: "working", msg: "Accepted row" }],
-    error: new ApiError("recording_unavailable", "A trusted ended snapshot was incomplete"),
-  };
-
-  const entryReading = new ProgramRecordsEntry(seed);
-  let reading: RecordsReading | undefined;
-  const methods: string[] = [];
-
-  await serveRpc(
-    (request, response) => {
-      methods.push(request.method);
-      succeed(response, request, { sessions: [session] });
-    },
-    async () => {
-      details = host.register(
-        entryReading.readOptions({
-          terminal,
-          revision: "",
-          receive(value) {
-            reading = value;
-          },
-        }),
-      );
-
-      await details.idle();
-      expect(methods).toEqual([]);
-      expect(reading).toBe(seed);
-      expect(reading?.error).toBe(seed.error);
       expect(details.snapshot().valid).toBe(true);
       expect(details.snapshot().error).toBeUndefined();
     },

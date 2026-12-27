@@ -139,7 +139,9 @@ async function createScreens({
   socket.open();
 
   const inbound = (pong: boolean) =>
-    socket.receive(JSON.stringify({ type: pong ? "pong" : "notices.reset" }));
+    socket.receive(
+      JSON.stringify(pong ? { type: "pong" } : { type: "tasks.changed", deviceId: "device" }),
+    );
 
   const snapshots: TerminalScreenSnapshot[] = [];
 

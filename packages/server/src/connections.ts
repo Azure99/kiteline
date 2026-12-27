@@ -11,7 +11,6 @@ import {
   record,
   reportKey,
   noticeReport,
-  retainsNotice,
   terminalReminderIds,
   terminalNoticeBodyBytes,
   terminalNoticeTitleBytes,
@@ -108,7 +107,6 @@ interface Browser {
   socket: WebSocket;
   login: Login;
   targets: BrowserWatchTarget[];
-  syncing?: boolean;
 }
 
 type Report = Extract<BrowserEvent, { type: "terminal.notice" }>;
@@ -116,8 +114,8 @@ type Report = Extract<BrowserEvent, { type: "terminal.notice" }>;
 export class Connections {
   readonly channels: Channels;
   readonly receipts = new WriteReceipts();
+  // A notice can arrive before sessions.ready or outlive the active session.
   private readonly reports = new Map<string, Report>();
-  private reportTime = 0;
   private readonly agents = new Map<string, OnlineAgentConnection>();
   private readonly sessionEpoch = randomUUID();
   private readonly sessionRevisions = new Map<string, number>();
@@ -193,7 +191,7 @@ export class Connections {
     const { workspaceId, id: sessionId } = session;
     const report = this.reports.get(reportKey({ deviceId, workspaceId, sessionId }));
 
-    return report && !report.notice.state ? noticeReport(report) : undefined;
+    return report && noticeReport(report);
   }
 
   private sessionInfo(deviceId: string, session: SessionObservation): SessionInfo {
@@ -279,7 +277,7 @@ export class Connections {
       const ended = roster.ended.get(sessionId);
 
       if (live?.row.workspaceId !== workspaceId && ended?.workspaceId !== workspaceId) {
-        this.clearReport(report);
+        this.reports.delete(reportKey(report));
       }
     }
 
@@ -373,11 +371,7 @@ export class Connections {
     }
 
     if (!info && !ended) {
-      const report = this.reports.get(reportKey({ deviceId: id, workspaceId, sessionId }));
-
-      if (report) {
-        this.clearReport(report);
-      }
+      this.reports.delete(reportKey({ deviceId: id, workspaceId, sessionId }));
     }
 
     this.publishSession(id, event, revision);
@@ -443,6 +437,7 @@ export class Connections {
 
     const { status } = session.row;
     const pendingNotice = this.pendingNotice(deviceId, session.row);
+    const requiresVisit = status?.state === "blocked" || status?.state === "error";
     let changed = false;
 
     for (const reportId of terminalReminderIds({ status, pendingNotice })) {
@@ -451,6 +446,11 @@ export class Connections {
       }
 
       const field = reportId === status?.reportId ? "programView" : "noticeView";
+
+      if (field === "programView" && requiresVisit && viewed === "seen") {
+        continue;
+      }
+
       const previous = session[field];
 
       if (previous?.reportId === reportId) {
@@ -699,13 +699,7 @@ export class Connections {
           case "terminal.notice": {
             const received = parseTerminalNotice(message);
 
-            this.reportTime = Math.max(Date.now(), this.reportTime + 1);
-
-            const event: BrowserEvent = {
-              receivedAt: this.reportTime,
-              deviceId: id,
-              ...received,
-            };
+            const event: Report = { deviceId: id, ...received };
 
             if (
               Buffer.byteLength(received.notice.title) > terminalNoticeTitleBytes ||
@@ -722,9 +716,10 @@ export class Connections {
               break;
             }
 
-            if (retainsNotice(event.notice)) {
+            if (!event.notice.state) {
               this.reports.set(reportKey(event), event);
               this.publishNoticeChange(event);
+              break;
             }
 
             for (const browser of this.browsers) {
@@ -837,70 +832,9 @@ export class Connections {
     const current = this.reports.get(reportKey({ deviceId, workspaceId, sessionId }));
 
     if (current?.noticeId === noticeId) {
-      this.clearReport(current);
+      this.reports.delete(reportKey(current));
       this.publishNoticeChange(current);
     }
-  }
-
-  private clearReport(report: Report) {
-    this.reports.delete(reportKey(report));
-    const { deviceId, workspaceId, sessionId, noticeId } = report;
-
-    for (const browser of this.browsers) {
-      if (permitsDevice(browser.login, deviceId)) {
-        this.send(browser.socket, {
-          type: "notice.cleared",
-          deviceId,
-          workspaceId,
-          sessionId,
-          noticeId,
-        });
-      }
-    }
-  }
-
-  private syncReports(browser: Browser) {
-    if (browser.syncing) {
-      return;
-    }
-
-    browser.syncing = true;
-    this.send(browser.socket, { type: "notices.reset" });
-    const keys = [...this.reports.keys()];
-    let cursor = 0;
-
-    const next = () => {
-      while (cursor < keys.length) {
-        const report = this.reports.get(keys[cursor++]!);
-
-        if (!report || !permitsDevice(browser.login, report.deviceId)) {
-          continue;
-        }
-
-        if (!controlWritable(browser.socket)) {
-          browser.syncing = false;
-
-          return;
-        }
-
-        // Reports were size-checked before entering the table; this callback paces the replay.
-        browser.socket.send(JSON.stringify(report), (error) => {
-          if (error) {
-            browser.syncing = false;
-            console.error(error);
-            browser.socket.close(1011, "snapshot_send_failed");
-          } else {
-            next();
-          }
-        });
-
-        return;
-      }
-
-      browser.syncing = false;
-    };
-
-    next();
   }
 
   acceptBrowser(socket: WebSocket, login: Login): void {
@@ -913,8 +847,6 @@ export class Connections {
       type: "devices.changed",
       devices: this.devices(login, { sessions: true }),
     } satisfies BrowserEvent);
-
-    this.syncReports(browser);
 
     socket.on("message", (data, binary) => {
       try {
@@ -930,10 +862,6 @@ export class Connections {
 
         if (message.type === "ping") {
           return this.send(socket, { type: "pong" });
-        }
-
-        if (message.type === "notices.sync") {
-          return this.syncReports(browser);
         }
 
         if (
@@ -964,7 +892,6 @@ export class Connections {
     });
 
     socket.on("close", () => {
-      browser.syncing = false;
       this.browsers.delete(browser);
       for (const deviceId of new Set(browser.targets.map((target) => target.deviceId))) {
         this.updateWatch(deviceId);
@@ -1137,7 +1064,7 @@ export class Connections {
     this.receipts.forget({ deviceId });
     for (const report of this.reports.values()) {
       if (report.deviceId === deviceId) {
-        this.clearReport(report);
+        this.reports.delete(reportKey(report));
       }
     }
 

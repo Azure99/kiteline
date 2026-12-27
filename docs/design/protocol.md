@@ -191,33 +191,34 @@ Web owner 在 `POST /api/credentials` 提交 `{id, name, deviceIds, expiresAt}`�
 
 ### 浏览器事件
 
-连接建立后，server 立即发送一次 `devices.changed`，再同步待处理终端报告。浏览器用 `watch.set` 替换本页的[监听列表](files.md#变化监听)，传空列表即可取消全部监听。发送 `notices.sync` 可以请求重新同步报告。浏览器还可发送 `ping`，server 回 `pong`。消息定义见 `BrowserControlMessage`。监听目标无效、数量超限或收到其他消息时，server 以 1008 `invalid_event_message` 关闭连接。
+连接建立后，server 立即发送包含[会话名单](#会话名单)的 `devices.changed`。浏览器用 `watch.set` 替换本页的[监听列表](files.md#变化监听)，传空列表即可取消全部监听。浏览器还可发送 `ping`，server 回 `pong`。消息定义见 `BrowserControlMessage`。监听目标无效、数量超限或收到其他消息时，server 以 1008 `invalid_event_message` 关闭连接。
 
 | 事件                                            | 接收者                     |
 | ----------------------------------------------- | -------------------------- |
 | `devices.changed`（当前登录可见的完整设备列表） | 所有浏览器                 |
 | `tasks.changed`、`sessions.changed`             | 有该设备权限的浏览器       |
-| `terminal.notice`、`notice.cleared`             | 有该设备权限的浏览器       |
-| `notices.reset`                                 | 正在同步报告的浏览器       |
+| `terminal.notice`（主程序完成或出错）           | 有该设备权限的浏览器       |
 | `workspace.changed`                             | 订阅该工作区内目标的浏览器 |
 | `request.progress`                              | 发起请求的登录             |
 | `channel.failed`                                | 发起文件读取的登录         |
 
-重连和页面恢复时同步尚待处理的终端报告，其他断线期间的事件不补发。
+重连以当前名单为准，断线期间的事件不补发。
 
 ### 在线终端报告
 
-recorder 接收 OSC 9 通知、`OSC 777;notify;title;body`，并将合法 OSC 7501 中新出现的 blocked、根记录 done/error 并入同一 notice 通路。`TerminalNotice.state` 只携带 blocked/done/error，普通通知不带 state；不解析文案推断状态。当前记录的替换、清除和其他状态不会撤销已经收到的历史报告。发出 notice 前统一去除 Unicode 方向控制字符，并按[通知限额](../guide/reference.md#限额)截取完整 UTF-8 前缀。网页为程序状态的标题和正文生成展示副本，复用同一字符清洗函数。相同文案的不同记录和通知保持独立。终端网格、原始程序状态记录及 CLI 数据保持协议内容。
+程序通过 OSC 7501 更新[当前记录](#程序当前记录)。等待只随名单里的程序报告变化。recorder 用 `terminal.notice` 通路传递两种消息。OSC 9 和 `OSC 777;notify;title;body` 是普通通知，不带 `state`。主程序新报告完成或出错时，另发带 `done` 或 `error` 的实时事件，只供已连接的浏览器弹卡，不保留或补发。两种消息都独立于终端显示和工作区 watch。
 
-报告独立于终端显示和工作区 watch。recorder 给每次新出现的报告分配独立身份和设备收到时的 Unix 毫秒时间。一次输出可能包含多条报告，不能用屏幕位置或时刻作为身份。程序状态引发的通知以同一身份和时间填写 `noticeId` 和 `reportedAt`。agent 从会话记录补工作区和会话名称，server 按已认证的连接补设备 ID。通知事件的 `receivedAt` 是 server 进程内严格递增的毫秒时间，只供系统通知卡排序。server 检查补齐字段后的完整 `terminal.notice` 事件不超过 `controlMessageBytes`，再按设备权限分发。不信任程序提供的 app、id 或路径作为来源。恢复 capture 不产生新报告。报告超限时丢弃并记录原因，不中断终端记录；未到达 server 的消息不补发。
+recorder 给每次新出现的报告分配独立身份和设备收到时的 Unix 毫秒时间。一次输出可能包含多条报告，不能用屏幕位置、时刻或文案作为身份。主程序事件复用程序报告的身份和时间。恢复 capture 不产生新报告。发出通知前去除 Unicode 方向控制字符，按[通知限额](../guide/reference.md#限额)保留完整 UTF-8 前缀。agent 从会话记录补工作区和会话名称，server 按已认证的连接补设备 ID，按设备权限分发。不能用程序提供的 app、id 或路径作为来源。通知超限时丢弃并记录原因，不中断终端记录。
 
-server 在内存中保留每个设备/工作区/session 的最新普通或 blocked 待处理报告，重启后丢失；done/error 只实时分发，不替换历史报告。会话结束或设备断线保留历史。设备淘汰结束结果、再次给出完整名单确认终端已不在或删除设备时，server 同时移除对应的报告。浏览器初接或请求 `notices.sync` 时先收到 `notices.reset`，再收到有权限查看的当前报告。同步不会恢复已清除的旧报告，期间实时新增和清除仍正常生效。`notice.cleared` 只移除 ID 匹配的报告。
+server 在内存中按设备、工作区和会话保留最新一条待处理的普通通知。通知可能先于首份名单到达，也可能在会话结束或设备断线后仍待处理。设备淘汰终端或结束结果、删除设备和 server 重启都会移除相应通知。
 
-处理通知使用 `POST /api/devices/:deviceId/notices/activate`，正文为 `{workspaceId, sessionId, noticeId}`，网页端发送规则见[工作区程序状态](interaction.md#工作区程序状态)。server 只清除 ID 匹配的报告并分发 `notice.cleared`。没有匹配项时同样返回 `{}`，不发清除事件。显示以 server 事件或后续同步为准。
+网页用 `POST /api/devices/:deviceId/notices/activate` 提交 `{workspaceId, sessionId, noticeId}`，发送规则见[工作区程序状态](interaction.md#工作区程序状态)。server 只清除身份仍匹配的普通通知并更新名单。不匹配时也返回 `{}`。
 
-主动退出成功后清本页显示，并请求关闭本浏览器的全部系统通知卡；登录失效只清本页显示。两者都不清除 server 上的报告。报告表示历史消息，不表示程序当前仍在等待。
+**系统通知卡。** 每个终端至多一张。网页从已接纳的名单选取当前未到访的等待，优先于主程序的实时事件和待处理普通通知。网页比较前后两份名单的报告身份，被等待盖住的普通通知也参与比较，避免解除等待时重新弹出。旧提问重新成为当前问题时，只有它的到访身份还在才能抑制再次提醒。
 
-浏览器系统通知复用该 notice 通路。系统通知开关的保存位置见[状态归属](architecture.md#状态归属)，实际开启值结合实时权限派生；worker 负责可见工作台抑制、当前卡片的接收时间比较和按终端与通知 ID 清卡。工作台加载且系统通知开启时检查 worker 更新；页面与 worker 的消息须容忍相差一个版本，更新期间新页面可能仍与旧 worker 通信。
+网页取到名单后，把整组目标身份和新增卡片一起交给 worker。断线时别的页面可能换过系统卡，重连后即使本页的报告身份没变，也会重新核对当前等待。worker 收回已不在目标中的等待和普通通知卡，没有可见工作台时才补上缺少的卡片。主程序实时事件的卡片可以保留到被替换或关闭。系统通知开关的保存位置见[状态归属](architecture.md#状态归属)。实际开启值还取决于实时权限。页面与 worker 可能在更新期间交错，启用时在原 scope 更新脚本，等新 worker 激活后再同步。
+
+主动退出登录成功后清本页显示，并请求关闭本浏览器的全部系统通知卡。登录失效只清本页显示。两者都保留 server 上的待处理通知。
 
 ### 会话名单
 
@@ -231,15 +232,15 @@ server 只在收齐后替换上次完整名单。离线或收齐前，最后的�
 
 查询名单以及创建、改名、结束会话的网页响应附带 server 当前名单，回查写入时也取当时的名单，避免只靠事件连接等候变化。业务结果只用于这次操作。网页按 server 实例和每台设备跨重连递增的版本接纳名单，迟到的回执不能把旧名称或已删除的会话写回去。两个通道中 HTTP 先遇到重启后的 server 时，网页关闭旧事件流并重连。
 
-客户端用 `POST /api/devices/:deviceId/sessions/view` 提交 `{workspaceId, sessionId, reportIds, viewed}`。身份取自进入时已知的程序提醒和普通通知，各至多一个。server 对仍匹配的每一项记录 `seen` 或 `visited`。迟到的看过不能覆盖到访。到访不清除通知，清除通知不抹去程序报告的访问记录。设备断线保留这些标记，活动登记移除或 server 重启后失效。
+网页和 here 用 `POST /api/devices/:deviceId/sessions/view` 提交 `{workspaceId, sessionId, reportIds, viewed}`。身份取自[操作时确认的提醒](interaction.md#工作区程序状态)，程序报告和普通通知各至多一个。系统通知卡只带自己的 ID。server 逐项核对身份，只对仍匹配的提醒记录 `visited`（主动到访）。`seen`（前台聚焦）只对完成和普通通知生效，不能覆盖到访。等待和出错必须到访才算看过。到访不清除通知，清除通知不抹去程序报告的访问记录。设备断线保留这些标记，活动登记移除或 server 重启后失效。
 
-server 按等待、出错、未到访的完成、未到访的普通通知依次确定网页名单里的 `reminder`。只有当前各项都看过才有 `viewed`，都到过才为 `visited`。普通通知可以在等待期间到达，所以名单用 `programVisited` 单独核对这次程序报告是否已到访。通知、阅读和处理引起的名单变化也通过带版本的 `sessions.changed` 发布，设备离线期间的更新保留 `stale`。
+server 按等待、出错、未到访的完成、未到访的普通通知依次确定网页名单里的 `reminder`。只有当前各项都看过才有 `viewed`，都到过才为 `visited`。普通通知可以在等待期间到达，所以网页判断等待卡时用 `programVisited` 单独核对这次程序报告是否已到访。通知、阅读和处理引起的名单变化也通过带版本的 `sessions.changed` 发布，设备离线期间的更新保留 `stale`。
 
 ### 程序当前记录
 
-`sessions.list` 的 `Session.programStatus` 包含按各类别最近一次出现从新到旧排列的去重 `states`、记录总数 `records` 和主程序状态 `rootState`，保留同终端同时存在的状态，不解释为 agent 数量。摘要变化会触发 `sessions.changed`；同类别记录之间的次序、正文或进度变化可能不改变摘要，不保证广播。缺少摘要或空记录表示没有可用报告，不能推断 idle、unsupported 或任务完成。`sessions.snapshot` 的完整结果及 `sessions.wait` 的完整 screen 带按状态出现顺序从早到晚排列的 `programStatus` 记录数组。出现的判定、记录字段和生命周期见[程序报告状态](terminal.md#程序报告状态)。
+`sessions.list` 的 `Session.programStatus` 包含按各类别最近一次出现从新到旧排列的去重 `states` 和记录总数 `records`，保留同终端同时存在的状态，不解释为 agent 数量。摘要变化会触发 `sessions.changed`；同类别记录之间的次序、正文或进度变化可能不改变摘要，不保证广播。缺少摘要或空记录表示没有可用报告，不能推断 idle、unsupported 或任务完成。`sessions.snapshot` 的完整结果及 `sessions.wait` 的完整 screen 带按状态出现顺序从早到晚排列的 `programStatus` 记录数组。出现的判定、记录字段和生命周期见[程序报告状态](terminal.md#程序报告状态)。
 
-设备只选一条程序报告 `status`，正文、来源、`reportId` 和 `receivedAt` 取自同一次出现。优先取最近出现的等待。没有等待时，在主程序的运行、完成和所有程序的出错中取最近出现的一条。都没有时，先取最近出现的子任务运行，再取最近出现的子任务完成。网页名单和远程 `sessions.list` 的登记另带待处理普通通知 `pendingNotice`。本机命令无须连接 server。工作台用 `sessions.snapshot` 按需读取全部当前记录，见[工作区程序状态](interaction.md#工作区程序状态)。
+设备只选一条程序报告 `status`，网页与两种命令行共用它的正文、来源、`reportId` 和 `receivedAt`。优先取最近出现的等待。没有等待时，在主程序的运行、完成和所有程序的出错中取最近出现的一条。都没有时，先取最近出现的子任务运行，再取最近出现的子任务完成。网页名单和远程 `sessions.list` 的登记另带待处理普通通知 `pendingNotice`。本机命令无须连接 server。工作台用 `sessions.snapshot` 按需读取全部当前记录，见[工作区程序状态](interaction.md#工作区程序状态)。
 
 recorder 通过 IPC `program.status` 发送摘要和选中报告，同一终端未送出的旧摘要被新摘要替代。recorder 故障保留已观察摘要并将 recording 标为 unavailable。当前记录不持久化。完整 JSON 仍受 `controlMessageBytes` 限制；超限读取明确返回 `failed/limit_exceeded`，不裁剪 records，之后缩小记录仍可读取。
 
@@ -259,7 +260,6 @@ recorder 通过 IPC `program.status` 发送摘要和选中报告，同一终端�
 | 1008   | `hello_timeout`           | server          | agent 重连                     |
 | 1008   | `invalid_control_message` | server 或 agent | agent 重连                     |
 | 1008   | `invalid_event_message`   | server          | 工作台重连                     |
-| 1011   | `snapshot_send_failed`    | server          | 工作台重连                     |
 | 1013   | `control_backpressure`    | server 或 agent | 重连                           |
 | 4001   | `connection_replaced`     | server          | agent 停止重连                 |
 | 4003   | `session_expired`         | server          | 工作台重读登录状态，回到登录页 |

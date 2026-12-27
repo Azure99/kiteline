@@ -20,16 +20,16 @@ export function useBrowserControlConnection(authenticated: boolean): {
       return;
     }
 
-    const probeAndSyncNotices = () => browserConnection.probeAndSyncNotices();
+    const refreshWatchesAndProbe = () => browserConnection.refreshWatchesAndProbe();
 
-    document.addEventListener("visibilitychange", probeAndSyncNotices);
-    window.addEventListener("pageshow", probeAndSyncNotices);
+    document.addEventListener("visibilitychange", refreshWatchesAndProbe);
+    window.addEventListener("pageshow", refreshWatchesAndProbe);
     window.addEventListener("online", browserConnection.probe);
     browserConnection.start();
 
     return () => {
-      document.removeEventListener("visibilitychange", probeAndSyncNotices);
-      window.removeEventListener("pageshow", probeAndSyncNotices);
+      document.removeEventListener("visibilitychange", refreshWatchesAndProbe);
+      window.removeEventListener("pageshow", refreshWatchesAndProbe);
       window.removeEventListener("online", browserConnection.probe);
       browserConnection.dispose();
     };

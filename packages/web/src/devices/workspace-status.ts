@@ -1,27 +1,33 @@
-import type { Device, ProgramStatusSummary, SessionRoster } from "@kiteline/shared/protocol";
+import {
+  reportKey,
+  type Device,
+  type EndedSession,
+  type ProgramStatusSummary,
+  type SessionInfo,
+  type SessionRoster,
+  type TerminalReport,
+} from "@kiteline/shared/protocol";
 import type { BrowserConnectionSnapshot } from "../lib/browser-connection";
-import type { ReceivedReport } from "../terminal/reports";
+import type { TerminalTarget } from "../terminal/display";
 
-export interface TerminalStatus {
-  deviceId: string;
-  workspaceId: string;
-  sessionId: string;
+export interface TerminalStatus
+  extends TerminalTarget,
+    Pick<SessionInfo, "status" | "viewed" | "reminder" | "pendingNotice"> {
   name: string;
+  deviceName: string;
+  workspaceName: string;
   summary?: ProgramStatusSummary;
   current: boolean;
-  report?: ReceivedReport;
-  revision?: number;
+  ended?: EndedSession;
 }
 
 export interface WorkspaceStatus {
-  device?: Device;
   terminals: TerminalStatus[];
-  stale: boolean;
-  offline: boolean;
 }
 
 export interface DeviceSessions {
   sessions: NonNullable<SessionRoster["sessions"]>;
+  ended?: EndedSession[];
   loaded: boolean;
   valid: boolean;
   usableAsCurrent: boolean;
@@ -34,10 +40,11 @@ export function deviceSessions(
 
   for (const { id, status } of connection.devices ?? []) {
     const roster = connection.rosters?.[id];
-    const valid = roster?.valid ?? false;
+    const valid = roster?.sessions !== undefined && !roster.stale;
 
     result[id] = {
       sessions: roster?.sessions ?? [],
+      ended: roster?.ended,
       loaded: roster?.sessions !== undefined,
       valid,
       usableAsCurrent: valid && status === "online" && connection.status === "connected",
@@ -47,151 +54,251 @@ export function deviceSessions(
   return result;
 }
 
-/** Badge buckets in display order; terminals in a list follow the same order. */
-export const badgeBuckets = ["error", "blocked", "done", "working"] as const;
-export type BadgeBucket = (typeof badgeBuckets)[number];
-
-type State = ProgramStatusSummary["states"][number];
-
-/** A wait or an error leads until the program clears it. */
-export const isOpen = (state: State | undefined) => state === "error" || state === "blocked";
-
-/**
- * The state a terminal shows, from states listed newest first: the newest open wait or error,
- * otherwise the root then the newest non-idle state. The list's lead record follows the same rule.
- */
-export function leadState(summary?: ProgramStatusSummary): BadgeBucket | undefined {
-  if (!summary) {
-    return;
-  }
-
-  const { states, rootState } = summary;
-  const activeRoot = rootState === "idle" ? undefined : rootState;
-
-  return states.find(isOpen) ?? activeRoot ?? states.find((state) => state !== "idle");
-}
-
-/**
- * Each terminal counts once, in the state its list row shows. An unread notification selects
- * "done" only when the program reports no non-idle state.
- */
-export function terminalBucket(terminal: TerminalStatus): BadgeBucket | undefined {
-  return leadState(terminal.summary) ?? (terminal.report && "done");
-}
-
-export function badgeCounts(status: WorkspaceStatus) {
-  const counts = Object.fromEntries(badgeBuckets.map((bucket) => [bucket, 0])) as Record<
-    BadgeBucket,
-    number
-  >;
-
-  for (const terminal of status.terminals) {
-    const bucket = terminalBucket(terminal);
-
-    if (bucket) {
-      counts[bucket]++;
-    }
-  }
-
-  return counts;
-}
-
-export function reminderTerminals(
-  statuses: ReadonlyMap<string, WorkspaceStatus>,
-): TerminalStatus[] {
-  return [...statuses.values()].flatMap((status) =>
-    status.offline
-      ? []
-      : status.terminals.filter(
-          (terminal) => terminal.report || isOpen(leadState(terminal.summary)),
-        ),
-  );
-}
-
-export function nextReminder(
-  terminals: readonly TerminalStatus[],
-  current: { deviceId?: string; workspaceId?: string; sessionId?: string },
-): TerminalStatus | undefined {
-  const index = terminals.findIndex(
-    (terminal) =>
-      terminal.deviceId === current.deviceId &&
-      terminal.workspaceId === current.workspaceId &&
-      terminal.sessionId === current.sessionId,
-  );
-
-  return terminals[(index + 1) % terminals.length];
-}
-
 export function workspaceStatuses(
   devices: Device[],
-  lists: Record<string, Pick<DeviceSessions, "sessions" | "usableAsCurrent">>,
-  reports: ReceivedReport[],
+  lists: Record<string, DeviceSessions>,
 ): Map<string, WorkspaceStatus> {
   const result = new Map<string, WorkspaceStatus>();
 
   for (const device of devices) {
     const list = lists[device.id];
-    const offline = device.status !== "online";
-    const stale = offline || !list?.usableAsCurrent;
+
+    if (!list) {
+      continue;
+    }
 
     for (const workspace of device.snapshot?.workspaces ?? []) {
       const terminals: TerminalStatus[] = [];
 
-      const workspaceReports = reports.filter(
-        (report) => report.deviceId === device.id && report.workspaceId === workspace.id,
-      );
+      const location = {
+        deviceId: device.id,
+        deviceName: device.name,
+        workspaceId: workspace.id,
+        workspaceName: workspace.name,
+      };
 
-      for (const session of list?.sessions ?? []) {
+      for (const session of list.sessions) {
         if (session.workspaceId !== workspace.id) {
           continue;
         }
 
-        const report = workspaceReports.find((item) => item.sessionId === session.id);
-
-        if (!session.programStatus?.states.length && !report) {
-          continue;
-        }
+        const target = { ...location, sessionId: session.id };
 
         terminals.push({
-          deviceId: device.id,
-          workspaceId: workspace.id,
-          sessionId: session.id,
+          ...target,
           name: session.name,
           summary: session.programStatus,
-          current: !stale && session.webStatus === "available",
-          report,
-          revision: session.revision,
+          current: list.usableAsCurrent && session.webStatus === "available",
+          status: session.status,
+          viewed: session.viewed,
+          pendingNotice: session.pendingNotice,
+          reminder: session.reminder,
         });
       }
 
-      for (const report of workspaceReports) {
-        if (!terminals.some((terminal) => terminal.sessionId === report.sessionId)) {
-          terminals.push({ ...report, current: false, report });
+      for (const ended of list.ended ?? []) {
+        if (ended.workspaceId !== workspace.id) {
+          continue;
         }
+
+        const target = { ...location, sessionId: ended.id };
+
+        terminals.push({
+          ...target,
+          name: ended.name,
+          current: list.usableAsCurrent,
+          pendingNotice: ended.pendingNotice,
+          ended,
+        });
       }
 
-      if (!terminals.length) {
-        continue;
-      }
-
-      const rank = (terminal: TerminalStatus) => {
-        const bucket = terminalBucket(terminal);
-
-        return bucket ? badgeBuckets.indexOf(bucket) : badgeBuckets.length;
-      };
-
-      terminals.sort((a, b) => rank(a) - rank(b));
-
-      result.set(`${device.id}/${workspace.id}`, {
-        device,
-        terminals,
-        stale:
-          stale ||
-          terminals.some((terminal) => terminal.summary?.states.length && !terminal.current),
-        offline,
-      });
+      result.set(`${device.id}/${workspace.id}`, { terminals });
     }
   }
 
   return result;
+}
+
+export const badgeBuckets = ["blocked", "error", "done", "notice"] as const;
+export type BadgeBucket = (typeof badgeBuckets)[number];
+
+export function terminalPreview(
+  terminal: Pick<SessionInfo, "status" | "pendingNotice" | "reminder">,
+): TerminalReport | undefined {
+  const { status, pendingNotice, reminder } = terminal;
+
+  if (pendingNotice && (!status || reminder === "notice")) {
+    return pendingNotice;
+  }
+
+  return status;
+}
+
+export function needsAttention(terminal: Pick<SessionInfo, "reminder" | "viewed">): boolean {
+  return terminal.viewed === undefined && terminal.reminder !== undefined;
+}
+
+export interface TerminalCount {
+  count: number;
+  unseen: number;
+}
+
+export function reminderCount(terminals: readonly TerminalStatus[]): TerminalCount {
+  let count = 0;
+  let unseen = 0;
+
+  for (const terminal of terminals) {
+    if (terminal.reminder) {
+      count++;
+      if (terminal.current && needsAttention(terminal)) {
+        unseen++;
+      }
+    }
+  }
+
+  return { count, unseen };
+}
+
+export function failedSession({ explicit, exitCode }: EndedSession): boolean {
+  return !explicit && exitCode !== null && exitCode !== 0;
+}
+
+type Reminder = TerminalStatus & { reminder: BadgeBucket };
+
+type EndedTerminal = TerminalStatus & { ended: EndedSession };
+
+function isReminder(terminal: TerminalStatus): terminal is Reminder {
+  return terminal.reminder !== undefined;
+}
+
+function hasEnded(terminal: TerminalStatus): terminal is EndedTerminal {
+  return terminal.ended !== undefined;
+}
+
+export interface Roster {
+  reminders: Reminder[];
+  others: TerminalStatus[];
+  ended: EndedTerminal[];
+}
+
+export function roster(
+  terminals: readonly TerminalStatus[],
+  viewing: string | undefined,
+  visits: readonly string[],
+): Roster {
+  const result: Roster = { reminders: [], others: [], ended: [] };
+
+  for (const terminal of terminals) {
+    if (hasEnded(terminal)) {
+      result.ended.push(terminal);
+    } else if (isReminder(terminal)) {
+      result.reminders.push(terminal);
+    } else {
+      result.others.push(terminal);
+    }
+  }
+
+  const seen = badgeBuckets.length;
+  const offlineUnresolved = seen + 1;
+  const offlineOther = offlineUnresolved + 1;
+  const selected = offlineOther + 1;
+
+  const priority = (terminal: Reminder): number => {
+    if (!terminal.current) {
+      const unresolved = terminal.reminder === "blocked" || terminal.reminder === "error";
+
+      return unresolved ? offlineUnresolved : offlineOther;
+    }
+
+    if (reportKey(terminal) === viewing) {
+      return selected;
+    }
+
+    if (terminal.viewed) {
+      return seen;
+    }
+
+    return badgeBuckets.indexOf(terminal.reminder);
+  };
+
+  result.reminders.sort((left, right) => {
+    const difference = priority(left) - priority(right);
+
+    if (difference) {
+      return difference;
+    }
+
+    if (!left.current || left.viewed) {
+      const visitOrder = visits.indexOf(reportKey(left)) - visits.indexOf(reportKey(right));
+
+      if (visitOrder) {
+        return visitOrder;
+      }
+    }
+
+    const leftReport = terminalPreview(left);
+    const rightReport = terminalPreview(right);
+
+    return leftReport && rightReport ? leftReport.receivedAt - rightReport.receivedAt : 0;
+  });
+
+  result.others.sort(
+    (left, right) =>
+      Number(right.status?.state === "working") - Number(left.status?.state === "working"),
+  );
+
+  result.ended.sort((left, right) => right.ended.endedAt - left.ended.endedAt);
+
+  return result;
+}
+
+// While the list is open its positions belong to the original terminal identities.
+export function updateRows(
+  rows: readonly TerminalStatus[],
+  latest: ReadonlyMap<string, TerminalStatus>,
+): TerminalStatus[] {
+  return rows.map(
+    (row) =>
+      latest.get(reportKey(row)) ?? {
+        ...row,
+        current: false,
+        status: undefined,
+        pendingNotice: undefined,
+        reminder: undefined,
+      },
+  );
+}
+
+// Summary counts describe the terminals outside the fixed reminder rows. A change of
+// group updates the controls without moving a terminal that was already expanded.
+export function rosterSummary({
+  latest,
+  reminders,
+  expanded,
+}: {
+  latest: ReadonlyMap<string, TerminalStatus>;
+  reminders: readonly TerminalStatus[];
+  expanded: readonly TerminalStatus[];
+}): Roster & { visible: TerminalStatus[] } {
+  const listed = new Set(reminders.map(reportKey));
+  const outsideReminders = (row: TerminalStatus): boolean => !listed.has(reportKey(row));
+  const remaining = [...latest.values()].filter(outsideReminders);
+  const visible = updateRows(expanded.filter(outsideReminders), latest);
+
+  return { ...roster(remaining, undefined, []), visible };
+}
+
+export function nextReminder(
+  rows: readonly TerminalStatus[],
+  after?: string,
+): TerminalStatus | undefined {
+  const index = rows.findIndex((row) => reportKey(row) === after);
+
+  for (let offset = 1; offset <= rows.length; offset++) {
+    const row = rows[(index + offset) % rows.length];
+
+    if (row?.current && row.reminder) {
+      return row;
+    }
+  }
 }

@@ -401,9 +401,9 @@ export class TerminalScreens {
         events: {
           state: (state) => this.stateChanged(screen, state),
           inputChanged: publishIfCurrent,
-          input: () => {
+          input: (onSent = this.onInput) => {
             if (screen === this.current && this.visible) {
-              this.onInput?.();
+              onSent?.();
             }
           },
           opened: publishIfCurrent,

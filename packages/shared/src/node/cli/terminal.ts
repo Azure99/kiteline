@@ -7,6 +7,7 @@ import type { TerminalPlan, Transport, WorkspaceSelection, SessionSelection } fr
 import {
   writeResult,
   sessionResult,
+  sessionDescription,
   sessionLines,
   describeFailure,
   reportFailure,
@@ -68,7 +69,9 @@ export async function executeTerminalCommand(
         workspaceId: selected.workspaceId,
       });
 
-      return writeResult(sessionResult(reply.sessions), sessionLines(reply.sessions), plan);
+      const { sessions, ended } = reply;
+
+      return writeResult(sessionResult(sessions, ended), sessionLines(sessions, ended), plan);
     } catch (error) {
       return reportFailure(error, {
         json: plan.json,
@@ -167,7 +170,7 @@ export async function executeTerminalCommand(
 
         return writeResult(
           reply,
-          `${sessionLines([reply])}\nUse terminal list or snapshot to observe recovery.`,
+          `${sessionDescription(reply)}\nUse terminal list or snapshot to observe recovery.`,
           plan,
         );
       }
