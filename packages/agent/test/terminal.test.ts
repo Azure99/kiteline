@@ -1002,17 +1002,7 @@ test("recorder death exits the old control client and recovery restores input an
 
   await tmux(identity.socket, ["send-keys", "-l", pendingCommand]);
 
-  await tmux(identity.socket, [
-    "set-buffer",
-    "-b",
-    "user-copy",
-    "keep",
-    ";",
-    "set-buffer",
-    "-b",
-    "kiteline-web-input",
-    "stale",
-  ]);
+  await tmux(identity.socket, ["set-buffer", "-b", "user-copy", "keep"]);
 
   const before = await pane();
   const controlRunning = await observeControlProcess(identity.socket);
@@ -1054,10 +1044,6 @@ test("recorder death exits the old control client and recovery restores input an
 
   expect(await pane()).toBe(before);
   expect(await tmux(identity.socket, ["show-buffer", "-b", "user-copy"])).toBe("keep");
-
-  await expect(
-    tmux(identity.socket, ["show-buffer", "-b", "kiteline-web-input"]),
-  ).rejects.toThrow();
 
   await agent.sessions.recorder.request({
     type: "attach",

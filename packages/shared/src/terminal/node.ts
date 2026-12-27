@@ -269,25 +269,16 @@ class TmuxClientInterrupted extends AppError {
   }
 }
 
-type TmuxCommand =
-  | { deadline?: AbortSignal; input?: undefined; outputLimit?: number; mode?: "control" }
-  | { deadline: AbortSignal; input: Uint8Array; cancelInput: AbortSignal };
+interface TmuxCommand {
+  deadline?: AbortSignal;
+  outputLimit?: number;
+  mode?: "control";
+  stdin?: string;
+}
 
-function waitForTmuxClient(
-  child: ChildProcessWithoutNullStreams,
-  options: TmuxCommand,
-): Promise<number | null> {
+function waitForTmuxClient(child: ChildProcessWithoutNullStreams): Promise<number | null> {
   return new Promise<number | null>((resolve, reject) => {
     let failure: Error | undefined;
-
-    // A stopped input client cannot act on SIGTERM. Its own deadline still bounds the wait.
-    const forceExit = (): void => {
-      child.kill("SIGKILL");
-    };
-
-    if (options.input) {
-      options.deadline.addEventListener("abort", forceExit, { once: true });
-    }
 
     child.once("error", (error: Error): void => {
       failure = error;
@@ -305,9 +296,8 @@ function waitForTmuxClient(
       }
     });
 
-    // Abort can emit error before the client exits. Input capacity stays in use until close.
+    // Abort can emit error before the client exits.
     child.once("close", (code: number | null): void => {
-      options.deadline?.removeEventListener("abort", forceExit);
       if (failure) {
         reject(failure);
       } else {
@@ -315,7 +305,7 @@ function waitForTmuxClient(
       }
     });
 
-    child.stdin.end(options.input);
+    child.stdin.end();
   });
 }
 
@@ -348,12 +338,10 @@ export async function tmux(
 ): Promise<string> {
   let child;
 
-  const signal: AbortSignal | undefined = options.input
-    ? AbortSignal.any([options.cancelInput, options.deadline])
-    : options.deadline;
+  const signal = options.deadline;
 
   signal?.throwIfAborted();
-  const control = !options.input && options.mode === "control";
+  const control = options.mode === "control";
 
   if (process.platform === "win32") {
     if (control) {
@@ -368,13 +356,11 @@ export async function tmux(
       env: { ...tmuxEnvironment(), LC_ALL: "C.UTF-8" },
       stdio: "pipe",
       signal,
-      killSignal: options.input ? "SIGTERM" : "SIGKILL",
+      killSignal: "SIGKILL",
     });
   }
 
-  const outputLimit = options.input
-    ? limits.controlMessageBytes
-    : (options.outputLimit ?? limits.controlMessageBytes);
+  const outputLimit = options.outputLimit ?? limits.controlMessageBytes;
 
   const stdout: Buffer[] = [];
   const stderr = new BytePrefix(8192);
@@ -392,6 +378,11 @@ export async function tmux(
   });
 
   child.stdin!.on("error", () => {});
+
+  if (options.stdin !== undefined && !signal?.aborted) {
+    child.stdin!.write(options.stdin);
+  }
+
   let code: number | null;
 
   if (child instanceof JobChild) {
@@ -410,7 +401,7 @@ export async function tmux(
       stop();
     }
 
-    job.stdin!.end(options.input ?? Buffer.alloc(0));
+    job.stdin!.end();
     try {
       ({ code } = await job.exited);
     } finally {
@@ -421,7 +412,7 @@ export async function tmux(
 
     signal?.throwIfAborted();
   } else {
-    code = await waitForTmuxClient(child, options);
+    code = await waitForTmuxClient(child);
   }
 
   if (outputBytes > outputLimit) {

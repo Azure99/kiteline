@@ -118,8 +118,8 @@ test.skipIf(process.platform !== "linux").each<StalledCommand>([
 );
 
 test.skipIf(process.platform !== "linux")(
-  "a late cleanup failure reaches Agent stderr without replacing a later recorder exit reason",
-  async () => {
+  "a send times out once and a later recorder failure reports the actual exit reason",
+  async (): Promise<void> => {
     const directory = await mkdtemp(join(tmpdir(), "kiteline-terminal-diagnostics-"));
 
     const child = fork(
@@ -134,6 +134,7 @@ test.skipIf(process.platform !== "linux")(
 
     child.on("message", (message: Message) => messages.push(message));
     child.stderr!.on("data", (data: Buffer) => (stderr += data.toString()));
+
     let stoppedServer: number | undefined;
     let stoppedRecorder: number | undefined;
     const polling: { interval: number; timeout: number } = { timeout: 5000, interval: 20 };
@@ -162,36 +163,18 @@ test.skipIf(process.platform !== "linux")(
       });
 
       await expect
-        .poll(
-          (): Promise<number | undefined> => readTmuxClientPid(recorderPid, socket, "load-buffer"),
-          {
-            timeout: 1000,
-            interval: 10,
-          },
-        )
-        .toBeDefined();
-
-      await expect
         .poll(() => messages.find((message) => message.id === "timed-out-send"), polling)
         .toMatchObject({
           error: { code: "timeout", outcome: "unknown" },
         });
 
-      process.kill(serverPid, "SIGKILL");
+      process.kill(serverPid, "SIGCONT");
       stoppedServer = undefined;
-      const diagnostic: string = `Could not delete input buffer kiteline-web-input on ${socket}: `;
+      child.send({ type: "send", id: "after-timeout", text: "true", timeoutMs: 3000 });
 
-      // The delete-buffer client can connect just before SIGKILL or find the server already gone.
       await expect
-        .poll(
-          (): string | undefined =>
-            stderr.split("\n").find((line: string): boolean => line.startsWith(diagnostic)),
-          polling,
-        )
-        .toBeOneOf([
-          `${diagnostic}no server running on ${socket}`,
-          `${diagnostic}server exited unexpectedly`,
-        ]);
+        .poll(() => messages.find((message) => message.id === "after-timeout"), polling)
+        .toHaveProperty("result");
 
       expect(child.exitCode).toBe(null);
       expect((): boolean => process.kill(recorderPid, 0)).not.toThrow();
@@ -239,7 +222,7 @@ test.skipIf(process.platform !== "linux")(
       }
 
       try {
-        expect(await closed).toEqual([0, null]);
+        expect(await closed, stderr).toEqual([0, null]);
       } finally {
         await rm(directory, { recursive: true, force: true });
       }

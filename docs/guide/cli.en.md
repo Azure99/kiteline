@@ -175,7 +175,7 @@ Each call is a separate short command; terminal and shell state remain on the de
 
 For a finite command, use `kiteline terminal create --command './ci-check.sh' --wait --json`. The CLI also exits 0 if the command fails or the wait times out with a screen. Check that `result.reason` is `ended` before reading `result.exitCode`. See the [reference](reference.en.md#terminals-and-workspaces) for management call exit codes. If observation fails after creation but before confirmed exit, keep the `partial` result's session ID and observe it instead of starting another command.
 
-- A successful `terminal send` queues the input. Use `snapshot` or `wait` to check the result. On Windows, a large paste can still arrive with Enter after a timeout returns `unknown`. The CLI does not resend input automatically. An unchanged screen alone is no reason to send again.
+- A successful `terminal send` queues the input. Use `snapshot` or `wait` to check the result. If a timeout returns `unknown`, even a single character and an appended Enter can still arrive later. The CLI does not resend input automatically. Check the screen and the actual result before sending anything again.
 - `terminal wait` waits for process exit by default. On timeout, execute the printed verification command unchanged until ended. For a long-lived program, use `--after` or `--any` to check for new activity.
 - `terminal resize` changes the shared terminal size for every client.
 - Remote `kiteline` has no Git or scheduled-task commands. Use Git and `kiteline-agent schedule` in a terminal on the device.

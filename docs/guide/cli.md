@@ -175,7 +175,7 @@ kiteline web url
 
 一次性命令可用 `kiteline terminal create --command './ci-check.sh' --wait --json`。命令失败或超时但收到画面时，CLI 也返回 0。先确认 `result.reason` 为 `ended`，再检查 `result.exitCode`。管理调用退出码规则见[参考](reference.md#终端与工作区)。创建成功、尚未确认结束时观察失败，应保留 `partial` 结果中的会话 ID 并继续观察，不要重新启动同一命令。
 
-- `terminal send` 成功表示输入已进入终端队列。用 `snapshot` 或 `wait` 观察执行结果。Windows 上的大段粘贴即使超时返回 `unknown`，稍后仍可能连同回车一起提交。CLI 不会自动重发，看到画面没变化也不要直接重发。
+- `terminal send` 成功表示输入已进入终端队列。用 `snapshot` 或 `wait` 观察执行结果。超时返回 `unknown` 时，即使只发了一个字，输入和附加的回车也可能稍后生效。CLI 不会自动重发。请先核对画面和实际结果，不要直接重发。
 - `terminal wait` 默认等程序退出；总时限到后，原样执行打印的核查命令直到 `ended`。等待常驻程序的新动静时，用 `--after` 或 `--any`。
 - `terminal resize` 会改变所有客户端共享的终端尺寸。
 - 远程 `kiteline` 不提供 Git 和定时任务命令。请在设备终端中使用 Git 和 `kiteline-agent schedule`。

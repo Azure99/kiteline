@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { expect, onTestFinished, test } from "vitest";
 import { startObservation, type ObservationFixture } from "./support/observation.js";
 import { InputQueue } from "../src/input.js";
-import { RecorderShutdown } from "../src/shutdown.js";
 import type { TerminalFrame } from "@kiteline/shared/protocol/ipc";
 import type { InputPosition, SessionInput } from "@kiteline/shared/protocol";
 
@@ -16,13 +15,12 @@ async function inputs(): Promise<{
 }> {
   const terminal = await startObservation();
   const errors: TerminalFrame[] = [];
-  const capacity = 64;
+  const capacity = 256 * 1024;
 
   const queue = new InputQueue(
     terminal.control,
     terminal.model,
     { terminalInputBytes: capacity },
-    new RecorderShutdown(),
     (_id, frame) => errors.push(frame),
     (id: string): void => queue.applyInputDecision(id, "start"),
   );
@@ -113,6 +111,27 @@ test("competing senders receive their own sequence or a definitive refusal witho
   await expect.poll(terminal.received).toBe("ab\x1b[200~draft\x1b[201~\r");
 });
 
+test("one full-size paste arrives with a single Enter after the closing bracket", async (): Promise<void> => {
+  const { terminal, send, position, capacity } = await inputs();
+  const before = await position();
+  const text = "x".repeat(capacity - 1);
+  const paste: SessionInput = { type: "paste", text, enter: true, requireBracketed: true };
+  const after = { epoch: before.epoch, inputSeq: before.inputSeq + 1 };
+
+  await expect(send(paste, before)).rejects.toMatchObject({
+    code: "unsupported",
+    outcome: "failed",
+  });
+
+  await terminal.write("\x1b[?2004h");
+  await expect(send(paste, before)).resolves.toMatchObject({ input: after });
+  await expect(send(paste, before)).rejects.toMatchObject({ code: "conflict", outcome: "failed" });
+
+  // A Windows console can take nine seconds to drain a paste after tmux accepts it.
+  await expect.poll(terminal.received, { timeout: 20000 }).toBe("\x1b[200~" + text + "\x1b[201~\r");
+  expect(await position()).toEqual(after);
+}, 30000);
+
 test("tmux input disabled refuses the entire paste without advancing the position", async () => {
   const { terminal, send, position } = await inputs();
   const before = await position();
@@ -128,4 +147,29 @@ test("tmux input disabled refuses the entire paste without advancing the positio
   });
 
   expect(await position()).toEqual(before);
+});
+
+test("tmux rejects stale and malformed input and keeps input out of its message log", async (): Promise<void> => {
+  const { terminal, send, position } = await inputs();
+  const before = await position();
+  const rejectedBase64 = Buffer.from("REJECTED").toString("base64");
+  const acceptedText = "accepted";
+  const control = terminal.control;
+
+  await expect(
+    control.command(`paste-buffer -G previous -e -A ${rejectedBase64}`),
+  ).resolves.toEqual(["refused conflict"]);
+
+  await expect(
+    control.command(`paste-buffer -G ${control.epoch} -e -A ${rejectedBase64}!`),
+  ).rejects.toMatchObject({ code: "command_failed" });
+
+  expect(await position()).toEqual(before);
+  await send({ type: "text", text: acceptedText }, before);
+  await expect.poll(terminal.received).toBe(acceptedText);
+
+  const messages = (await control.command("show-messages")).join("\n");
+
+  expect(messages).not.toContain(rejectedBase64);
+  expect(messages).not.toContain(Buffer.from(acceptedText).toString("base64"));
 });

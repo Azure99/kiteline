@@ -153,29 +153,45 @@ test.skipIf(process.platform === "win32").each([false, true])(
   10000,
 );
 
-// The receiver uses POSIX stty raw mode.
+// The byte receiver uses POSIX raw mode.
 test.skipIf(process.platform === "win32")(
-  "a full-size paste delivers one Enter after the closing bracket",
-  async () => {
+  "a full web input preserves arbitrary bytes and leaves tmux paste buffers untouched",
+  async (): Promise<void> => {
     const terminalInputBytes = 256 * 1024;
-    const fixture = await receiver({ bracketedPaste: true, terminalInputBytes });
-    const text = "x".repeat(terminalInputBytes - 1);
+    const fixture = await receiver({ terminalInputBytes });
+    const { session } = fixture;
 
     onTestFinished(fixture.close, 30000);
     await fixture.ready();
 
-    await fixture.session.input.operation({
+    const socket = session.options.socket;
+    const userCopy = "copied by the user";
+
+    await tmux(socket, ["set-buffer", "-b", "user-copy", userCopy]);
+
+    const everyByte = Buffer.from(Array.from({ length: 256 }, (_, byte) => byte));
+    const input = Buffer.alloc(terminalInputBytes, everyByte);
+
+    input.write("\0\n; delete-buffer -b user-copy\n%end\n");
+    session.input.input("web", input);
+
+    const position = await session.input.operation({
       id: randomUUID(),
       type: "session.send",
-      input: { type: "paste", text, enter: true },
+      input: { type: "text", text: "" },
       deadline: Date.now() + 5000,
     });
 
-    const expected = "\x1b[200~" + text + "\x1b[201~\r";
+    expect(position).toMatchObject({ input: { inputSeq: 1 } });
+    await tmux(socket, ["paste-buffer", "-b", "user-copy"]);
+
+    const expected = Buffer.concat([input, Buffer.from(userCopy)]);
 
     await expect
-      .poll(() => readFile(fixture.directory + "/received", "utf8"), { timeout: 5000 })
-      .toBe(expected);
+      .poll(async () => (await readFile(fixture.directory + "/received")).equals(expected), {
+        timeout: 5000,
+      })
+      .toBe(true);
   },
   15000,
 );
@@ -337,130 +353,52 @@ test.skipIf(process.platform === "win32")(
   10000,
 );
 
-test.skipIf(process.platform !== "linux")(
-  "an unknown send retains its actual client and capacity until queued expiry and later input",
-  async () => {
-    const inputCapacity = 64;
-    const requestBytes = inputCapacity / 2;
-    const fixture = await receiver({ terminalInputBytes: inputCapacity });
+// Holding the actual control reply lets the program read the input before its caller times out.
+test.skipIf(process.platform === "win32")(
+  "an unconfirmed send stays charged until tmux replies and a queued timeout sends nothing",
+  async (): Promise<void> => {
+    const first = "FIRST";
+    const second = "SECOND";
+    const fixture = await receiver({ terminalInputBytes: first.length + second.length });
     const { session } = fixture;
-    const firstText = "FIRST".padEnd(requestBytes, "1");
-    const secondText = "SECOND".padEnd(requestBytes, "2");
-    let serverPid: number | undefined = undefined;
-    let serverStopped = false;
-    let clientPid: number | undefined;
-    let clientStopped = false;
-    let first: Promise<unknown> | undefined = undefined;
 
-    onTestFinished(async () => {
-      try {
-        if (serverStopped) {
-          process.kill(serverPid!, "SIGCONT");
-        }
+    onTestFinished(fixture.close, 30000);
 
-        if (clientStopped) {
-          process.kill(clientPid!, "SIGCONT");
-        }
+    const { output } = await startWithControlOutput(() => fixture.ready());
 
-        await first?.catch(() => {});
-      } finally {
-        await fixture.close();
-      }
-    }, 30000);
+    output.pause();
 
-    await fixture.ready();
-
-    serverPid = Number(
-      (await tmux(session.options.socket, ["display-message", "-p", "#{pid}"])).trim(),
-    );
-
-    process.kill(serverPid, "SIGSTOP");
-    serverStopped = true;
-    const deadline = Date.now() + 1500;
-
-    first = session.input.operation({
-      id: randomUUID(),
-      type: "session.send",
-      input: { type: "text", text: firstText },
-      deadline,
+    onTestFinished(() => {
+      output.resume();
     });
 
-    const expiredFirst = expect(first).rejects.toMatchObject({
-      code: "timeout",
-      outcome: "unknown",
-    });
-
-    await expect
-      .poll(
-        async () => {
-          const ids = (await readFile(`/proc/${process.pid}/task/${process.pid}/children`, "utf8"))
-            .trim()
-            .split(/\s+/)
-            .filter(Boolean);
-
-          for (const id of ids) {
-            const args = (await readFile(`/proc/${id}/cmdline`, "utf8")).split("\0");
-
-            if (args.includes(session.options.socket) && args.includes("load-buffer")) {
-              clientPid = Number(id);
-            }
-          }
-
-          return clientPid !== undefined;
-        },
-        { timeout: 1000 },
-      )
-      .toBe(true);
-
-    process.kill(clientPid!, "SIGSTOP");
-    clientStopped = true;
-
-    const clientState = async () =>
-      (await readFile(`/proc/${clientPid}/stat`, "utf8")).split(") ")[1]![0];
-
-    await expect.poll(clientState, { timeout: 1000 }).toBe("T");
-    expect(Date.now()).toBeLessThan(deadline);
-    process.kill(serverPid, "SIGCONT");
-    serverStopped = false;
-    await expiredFirst;
-    expect(await clientState()).toBe("T");
-
-    const second = session.input.operation({
-      id: randomUUID(),
-      type: "session.send",
-      input: { type: "text", text: secondText },
-      deadline: Date.now() + 100,
-    });
-
-    await expect(
+    const send = (text: string, timeoutMs: number): ReturnType<typeof session.input.operation> =>
       session.input.operation({
         id: randomUUID(),
         type: "session.send",
-        input: { type: "text", text: "EXCESS" },
-        deadline: Date.now() + 2000,
-      }),
-    ).rejects.toMatchObject({ code: "limit_exceeded" });
+        input: { type: "text", text },
+        deadline: Date.now() + timeoutMs,
+      });
 
-    await expect(second).rejects.toMatchObject({ code: "timeout", outcome: "failed" });
-    expect(await clientState()).toBe("T");
-    expect((await readFile(fixture.directory + "/received")).includes(secondText)).toBe(false);
-    process.kill(clientPid!, "SIGCONT");
-    clientStopped = false;
+    await expect(send(first, 100)).rejects.toMatchObject({ code: "timeout", outcome: "unknown" });
 
-    await session.input.operation({
-      id: randomUUID(),
-      type: "session.send",
-      input: { type: "text", text: "AFTER" },
-      deadline: Date.now() + 2000,
+    const readReceivedText = (): Promise<string> =>
+      readFile(fixture.directory + "/received", "utf8");
+
+    await expect.poll(readReceivedText).toBe(first);
+
+    const expired = expect(send(second, 100)).rejects.toMatchObject({
+      code: "timeout",
+      outcome: "failed",
     });
 
-    await expect
-      .poll(async () => (await readFile(fixture.directory + "/received")).subarray(-5), {
-        timeout: 2000,
-      })
-      .toEqual(Buffer.from("AFTER"));
+    await expect(send("!", 2000)).rejects.toMatchObject({ code: "limit_exceeded" });
+    await expired;
+    expect(await readReceivedText()).toBe(first);
 
-    expect((await readFile(fixture.directory + "/received")).includes(secondText)).toBe(false);
+    output.resume();
+    await expect(send("AFTER", 2000)).resolves.toMatchObject({ input: { inputSeq: 2 } });
+    await expect.poll(readReceivedText).toBe(first + "AFTER");
   },
   10000,
 );

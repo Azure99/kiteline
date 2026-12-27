@@ -76,7 +76,7 @@ async function prepareReplay(chunks: Transcript): Promise<Replay> {
 
   const stdin = new Writable({
     write(data: Buffer, _encoding: BufferEncoding, callback: (error?: Error | null) => void): void {
-      if (data.toString().startsWith("set-option -p -t ")) {
+      if (data.toString().startsWith("set-option ")) {
         stdout.write("%begin 1 5 0\n%end 1 5 0\n");
         callback();
 

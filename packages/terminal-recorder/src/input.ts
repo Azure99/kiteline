@@ -7,20 +7,12 @@ import type {
 import { AppError, OperationError, asError } from "@kiteline/shared/protocol";
 import { setTimeout as delay } from "node:timers/promises";
 import { normalizePaste } from "@kiteline/shared/terminal";
-import { tmux } from "@kiteline/shared/terminal/node";
 import type { InputDecision, RecorderConfig, TerminalFrame } from "@kiteline/shared/protocol/ipc";
 import type { Control } from "./control.js";
 import type { Model } from "./model.js";
-import type { RecorderShutdown } from "./shutdown.js";
 
-export const webInputBuffer = "kiteline-web-input";
-export function isMissingInputBuffer(error: unknown) {
-  return (
-    error instanceof AppError &&
-    error.code === "command_failed" &&
-    error.message === `unknown buffer: ${webInputBuffer}`
-  );
-}
+const inputConflictMessage: string =
+  "Terminal input position changed. Nothing was sent. Check the screen and who is typing before sending anything else.";
 
 interface BytesRequest {
   type: "bytes";
@@ -104,7 +96,6 @@ export class InputQueue {
     private control: Control,
     private model: Model,
     private config: RecorderConfig,
-    private shutdown: RecorderShutdown,
     private report: (id: string, frame: TerminalFrame) => void,
     private requestStart: (id: string) => void,
   ) {}
@@ -272,71 +263,49 @@ export class InputQueue {
     const condition = options.ifInput;
 
     if (condition && condition.epoch !== epoch) {
-      throw new OperationError("conflict", "Terminal input position has changed", "failed");
+      throw new OperationError("conflict", inputConflictMessage, "failed");
     }
 
-    try {
-      // load-buffer needs its own stdin; the persistent control client cannot supply it.
-      const args: string[] = [];
+    const args = ["paste-buffer", "-r", "-G", epoch, "-t", identity.paneId];
 
-      if (data.length) {
-        args.push("load-buffer", "-b", webInputBuffer, "-", ";");
-      }
-
-      args.push("paste-buffer", "-r", "-d", "-G", epoch, "-t", identity.paneId);
-      if (data.length) {
-        args.push("-b", webInputBuffer);
-      }
-
-      if (condition) {
-        args.push("-I", String(condition.inputSeq));
-      }
-
-      if (options.requireBracketed) {
-        args.push("-B");
-      }
-
-      if (options.paste) {
-        args.push("-p");
-      }
-
-      if (options.enter) {
-        args.push("-e");
-      }
-
-      const reply = await tmux(identity.socket, args, {
-        input: data,
-        cancelInput: signal,
-        deadline: this.shutdown.commandDeadline(),
-      });
-
-      switch (reply.trim()) {
-        case "refused conflict":
-          throw new OperationError("conflict", "Terminal input position has changed", "failed");
-        case "refused bracketed-paste-required":
-          throw new OperationError("unsupported", "Bracketed paste is disabled", "failed");
-        case "refused input-disabled":
-          throw new OperationError("unsupported", "Terminal input is disabled", "failed");
-      }
-
-      if (!/^\d+$/.test(reply.trim()) || !Number.isSafeInteger(Number(reply))) {
-        throw new AppError("io_error", "tmux did not return the input position");
-      }
-
-      return { epoch, inputSeq: Number(reply) };
-    } catch (error) {
-      await tmux(identity.socket, ["delete-buffer", "-b", webInputBuffer], {
-        deadline: this.shutdown.commandDeadline(),
-      }).catch((cleanupError: unknown) => {
-        if (!isMissingInputBuffer(cleanupError)) {
-          console.error(
-            `Could not delete input buffer ${webInputBuffer} on ${identity.socket}: ${asError(cleanupError).message}`,
-          );
-        }
-      });
-
-      throw error;
+    // Base64 keeps even NUL and newlines inside a single tmux control argument.
+    if (data.length) {
+      args.push("-A", data.toString("base64"));
     }
+
+    if (condition) {
+      args.push("-I", String(condition.inputSeq));
+    }
+
+    if (options.requireBracketed) {
+      args.push("-B");
+    }
+
+    if (options.paste) {
+      args.push("-p");
+    }
+
+    if (options.enter) {
+      args.push("-e");
+    }
+
+    signal.throwIfAborted();
+    const reply = await this.control.inputCommand(args.join(" "), data.length);
+
+    switch (reply) {
+      case "refused conflict":
+        throw new OperationError("conflict", inputConflictMessage, "failed");
+      case "refused bracketed-paste-required":
+        throw new OperationError("unsupported", "Bracketed paste is disabled", "failed");
+      case "refused input-disabled":
+        throw new OperationError("unsupported", "Terminal input is disabled", "failed");
+    }
+
+    if (!/^\d+$/.test(reply) || !Number.isSafeInteger(Number(reply))) {
+      throw new AppError("io_error", "tmux did not return the input position");
+    }
+
+    return { epoch, inputSeq: Number(reply) };
   }
 
   operation(operation: TerminalOperation & { id: string }): Promise<RpcResult> {
@@ -511,7 +480,7 @@ export class InputQueue {
 
   private expireRpc(item: RpcInput): void {
     this.removeQueued(item);
-    // A reply can expire while drain still awaits the actual tmux client and its cleanup.
+    // Keep the input charged until tmux replies, even if the caller has timed out.
     const error = new AppError("timeout", "Terminal operation deadline expired");
 
     item.completion.abort.abort(error);

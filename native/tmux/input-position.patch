@@ -39,31 +39,55 @@
  static void
 --- a/cmd-paste-buffer.c
 +++ b/cmd-paste-buffer.c
-@@ -33,8 +33,8 @@
+@@ -18,6 +18,8 @@
+ 
+ #include <sys/types.h>
+ 
++#include <netinet/in.h>
++#include <resolv.h>
+ #include <stdlib.h>
+ #include <string.h>
+ 
+@@ -33,8 +35,9 @@
  	.name = "paste-buffer",
  	.alias = "pasteb",
  
 -	.args = { "db:eprs:t:", 0, 0, NULL },
 -	.usage = "[-depr] [-s separator] " CMD_BUFFER_USAGE " "
-+	.args = { "Bb:deG:I:prs:t:", 0, 0, NULL },
-+	.usage = "[-Bdepr] [-G epoch] [-I input] [-s separator] " CMD_BUFFER_USAGE " "
++	.args = { "A:Bb:deG:I:prs:t:", 0, 0, NULL },
++	.usage = "[-Bdepr] [-G epoch [-A base64]] [-I input] "
++		 "[-s separator] " CMD_BUFFER_USAGE " "
  		 CMD_TARGET_PANE_USAGE,
  
  	.target = { 't', CMD_FIND_PANE, 0 },
-@@ -53,12 +53,40 @@
+@@ -49,21 +52,69 @@
+ 	struct args		*args = cmd_get_args(self);
+ 	struct cmd_find_state	*target = cmdq_get_target(item);
+ 	struct window_pane	*wp = target->wp;
+-	struct paste_buffer	*pb;
++	struct paste_buffer	*pb = NULL;
  	const char		*sepstr, *bufname, *bufdata, *bufend, *line;
  	size_t			 seplen, bufsize;
  	int			 bracket = args_has(args, 'p');
 +	const char		*epoch = args_get(args, 'G');
 +	const char		*expected = args_get(args, 'I');
 +	const char		*generation = "@kiteline-epoch";
++	const char		*encoded = args_get(args, 'A');
 +	char			 position[32];
++	u_char			*decoded = NULL;
++	int			 length;
  
  	if (window_pane_exited(wp)) {
  		cmdq_error(item, "target pane has exited");
  		return (CMD_RETURN_ERROR);
  	}
  
++	if ((encoded != NULL && epoch == NULL) ||
++	    (epoch != NULL && args_has(args, 'b'))) {
++		cmdq_error(item, "invalid input source");
++		return (CMD_RETURN_ERROR);
++	}
++
 +	/* Validate before queueing any bytes, including a bracket or Enter. */
 +	if (epoch != NULL) {
 +		xsnprintf(position, sizeof position, "%llu", wp->input_seq);
@@ -82,7 +106,7 @@
 +			return (CMD_RETURN_NORMAL);
 +		}
 +		/* An empty send checks its condition without pasting the top buffer. */
-+		if (!args_has(args, 'b')) {
++		if (encoded == NULL) {
 +			cmdq_print(item, "%s", position);
 +			return (CMD_RETURN_NORMAL);
 +		}
@@ -91,7 +115,43 @@
  	bufname = NULL;
  	if (args_has(args, 'b'))
  		bufname = args_get(args, 'b');
-@@ -108,6 +136,9 @@
+ 
+-	if (bufname == NULL)
++	if (encoded != NULL) {
++		bufsize = strlen(encoded) + 1;
++		decoded = xmalloc(bufsize);
++		length = b64_pton(encoded, decoded, bufsize);
++		if (length <= 0) {
++			free(decoded);
++			cmdq_error(item, "bad input data");
++			return (CMD_RETURN_ERROR);
++		}
++		bufdata = (char *)decoded;
++		bufsize = length;
++	} else if (bufname == NULL)
+ 		pb = paste_get_top(NULL);
+ 	else {
+ 		pb = paste_get_name(bufname);
+@@ -73,7 +124,7 @@
+ 		}
+ 	}
+ 
+-	if (pb != NULL && ~wp->flags & PANE_INPUTOFF) {
++	if ((decoded != NULL || pb != NULL) && ~wp->flags & PANE_INPUTOFF) {
+ 		sepstr = args_get(args, 's');
+ 		if (sepstr == NULL) {
+ 			if (args_has(args, 'r'))
+@@ -86,7 +137,8 @@
+ 		if (bracket && (wp->base.mode & MODE_BRACKETPASTE))
+ 			bufferevent_write(wp->event, "\033[200~", 6);
+ 
+-		bufdata = paste_buffer_data(pb, &bufsize);
++		if (pb != NULL)
++			bufdata = paste_buffer_data(pb, &bufsize);
+ 		bufend = bufdata + bufsize;
+ 
+ 		for (;;) {
+@@ -108,8 +160,12 @@
  		/* Queue Enter outside the paste before the client can time out. */
  		if (args_has(args, 'e'))
  			bufferevent_write(wp->event, "\r", 1);
@@ -100,4 +160,7 @@
 +			cmdq_print(item, "%llu", wp->input_seq);
  	}
  
++	free(decoded);
  	if (pb != NULL && args_has(args, 'd'))
+ 		paste_free(pb);
+ 

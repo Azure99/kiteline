@@ -30,6 +30,7 @@ import {
 } from "@kiteline/shared/protocol/ipc";
 
 const launchCheckIntervalMs = 10;
+const windowsControlInputBytes = 256;
 
 class ControlDisconnected extends Error {}
 
@@ -380,6 +381,8 @@ export class Control {
       }
     });
 
+    // tmux logs the full input argument even when it refuses the paste.
+    await this.command("set-option -s message-limit 0");
     await this.command(`set-option -p -t ${this.identity.paneId} @kiteline-epoch ${this.epoch}`);
 
     await this.command(`refresh-client -B 'life:%*:${this.lifeFormat}'`, (): void => {
@@ -457,12 +460,14 @@ export class Control {
     }
   }
 
-  private enqueueReply(reply: Omit<Pending, "cancel">): void {
-    const cancel = this.schedule(() =>
+  private scheduleCommandTimeout(): () => void {
+    return this.schedule(() =>
       this.fail(new AppError("timeout", "tmux control command timed out")),
     );
+  }
 
-    this.pending.push({ ...reply, cancel });
+  private enqueueReply(reply: Omit<Pending, "cancel">): void {
+    this.pending.push({ ...reply, cancel: this.scheduleCommandTimeout() });
   }
 
   private expect(consumeReply?: (lines: string[]) => void): Promise<string[]> {
@@ -485,6 +490,33 @@ export class Control {
     this.stdin!.write(value + "\n");
 
     return result;
+  }
+
+  async inputCommand(command: string, bodyBytes: number): Promise<string> {
+    if (process.platform !== "win32" || bodyBytes <= windowsControlInputBytes) {
+      return (await this.command(command)).join("\n");
+    }
+
+    // Long lines can stall in the MSYS control PTY. The separate client reads a pipe.
+    // source-file accepts EOF as a newline, so require a complete closing directive.
+    const cancel = this.scheduleCommandTimeout();
+
+    try {
+      const output = await tmux(this.options.socket, ["source-file", "-"], {
+        stdin: `%if 1\n${command}\n%endif`,
+        deadline: this.signal,
+      });
+
+      const reply = /^([^\r\n]+)\r?\n$/.exec(output)?.[1];
+
+      if (!reply) {
+        throw new AppError("io_error", "Expected one complete tmux input reply");
+      }
+
+      return reply;
+    } finally {
+      cancel();
+    }
   }
 
   async resize(cols: number, rows: number, signal?: AbortSignal) {

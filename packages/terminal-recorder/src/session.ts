@@ -19,7 +19,7 @@ import { Control } from "./control.js";
 import { prepareReplay } from "./capture.js";
 import { Model } from "./model.js";
 import { Attachment } from "./attachment.js";
-import { InputQueue, isMissingInputBuffer, webInputBuffer } from "./input.js";
+import { InputQueue } from "./input.js";
 import { RecorderShutdown } from "./shutdown.js";
 
 type History = "retained" | "screen";
@@ -85,7 +85,6 @@ export class RecordedSession {
       this.control,
       this.model,
       config,
-      shutdown,
       (id: string, frame: TerminalFrame): void => {
         this.frame(id, frame);
       },
@@ -209,12 +208,6 @@ export class RecordedSession {
     const identity = await this.control.start();
 
     if (this.options.type === "recover" && !this.naturalEnd) {
-      await this.control.command(`delete-buffer -b ${webInputBuffer}`).catch((error: unknown) => {
-        if (!isMissingInputBuffer(error)) {
-          throw error;
-        }
-      });
-
       this.model.publishProgramStatus();
     }
 
