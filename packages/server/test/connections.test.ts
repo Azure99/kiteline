@@ -1,3 +1,4 @@
+import { parseSessionChange, parseSessionList } from "../src/agent-messages.js";
 import { serverLimits } from "../src/limits.js";
 import {
   appVersion,
@@ -76,6 +77,38 @@ test("RPC preserves UTF-8 parameters at the envelope limit and rejects an extra 
 
   peer.socket.send(JSON.stringify({ type: "rpc.result", reply }));
   expect(await pending).toEqual(reply);
+});
+
+test("terminal lists and changes distinguish an ended program from an available recording", (): void => {
+  const registration: Session = {
+    id: "shell",
+    workspaceId: "project",
+    name: "Shell",
+    createdAt: "2026-12-09T00:00:00Z",
+    historyLines: 100,
+    state: "ended",
+    webStatus: "unavailable",
+  };
+
+  const change: SessionChange = {
+    type: "sessions.changed",
+    workspaceId: registration.workspaceId,
+    sessionId: registration.id,
+    info: registration,
+  };
+
+  expect(parseSessionList({ sessions: [registration], ended: [] }).sessions).toEqual([
+    registration,
+  ]);
+
+  expect(parseSessionChange({ ...change }).info).toMatchObject({
+    state: "ended",
+    webStatus: "unavailable",
+  });
+
+  expect(() =>
+    parseSessionChange({ ...change, info: { ...registration, webStatus: "available" } }),
+  ).toThrow("An ended terminal cannot accept recording connections");
 });
 
 test("only a complete device list repairs a missed rename and removal before its HTTP response", async (): Promise<void> => {

@@ -1,22 +1,11 @@
 import { afterEach, expect, test, vi } from "vitest";
 import type { ServerResponse } from "node:http";
-import type {
-  Device,
-  KitelineError,
-  Session,
-  TerminalEndedResult,
-} from "@kiteline/shared/protocol";
+import type { Device, KitelineError, Session } from "@kiteline/shared/protocol";
 import { BrowserConnection } from "../src/lib/browser-connection";
 import { FakeSocket, deferred } from "./connection-transport";
 import { deviceSessions, type DeviceSessions } from "../src/devices/workspace-status";
-import {
-  createSession,
-  readEndResult,
-  CreatedSessionChecks,
-  type CheckedSessionCreation,
-  type SessionCreation,
-} from "../src/terminal/use-sessions";
-import { serveRpc, succeed, type RpcRequest } from "./support/rpc-http";
+import { createSession, type SessionCreation } from "../src/terminal/use-sessions";
+import { serveRpc, type RpcRequest } from "./support/rpc-http";
 
 const workspaceId = "workspace";
 
@@ -63,7 +52,7 @@ test("a missing baseline keeps the previous list stale until the current device 
   receive([
     {
       ...device,
-      roster: { epoch: "one", revision: 1, sessions: [{ ...original, revision: 1 }] },
+      roster: { epoch: "one", revision: 1, sessions: [original] },
     },
   ]);
 
@@ -109,7 +98,7 @@ test("a late create receipt cannot put a removed terminal back after an event", 
             id: request.id,
             outcome: "succeeded",
             result: created,
-            roster: { epoch, revision: 1, sessions: [{ ...created, revision: 1 }] },
+            roster: { epoch, revision: 1, sessions: [created] },
           }),
         ),
       );
@@ -128,7 +117,7 @@ test("a late create receipt cannot put a removed terminal back after an event", 
       expect(sessions()).toMatchObject([{ id: created.id }]);
       socket.receive(JSON.stringify({ ...change, revision: 2, info: null }));
       release.resolve();
-      expect(await creation).toEqual({ session: created });
+      expect(await creation).toEqual({ sessionId: created.id });
       expect(sessions()).toEqual([]);
     },
   );
@@ -145,8 +134,8 @@ test("a manual check can overtake a device replacement and its queued events", a
     socket.receive(JSON.stringify({ type: "devices.changed", devices: [device] }));
   }
 
-  const old = { epoch, revision: 1, sessions: [{ ...original, revision: 1 }] };
-  const replacement = { epoch, revision: 5, sessions: [{ ...created, revision: 4 }] };
+  const old = { epoch, revision: 1, sessions: [original] };
+  const replacement = { epoch, revision: 5, sessions: [created] };
 
   receive({ ...device, roster: old });
 
@@ -183,7 +172,7 @@ test("an HTTP check after a server restart retires the stale event stream", asyn
   const previous = {
     epoch: "previous server",
     revision: 8,
-    sessions: [{ ...original, revision: 7 }],
+    sessions: [original],
   };
 
   const stale = JSON.stringify({
@@ -200,7 +189,7 @@ test("an HTTP check after a server restart retires the stale event stream", asyn
           id: request.id,
           outcome: "succeeded",
           result: { sessions: [created], ended: [] },
-          roster: { epoch: "new server", revision: 2, sessions: [{ ...created, revision: 1 }] },
+          roster: { epoch: "new server", revision: 2, sessions: [created] },
         }),
       );
     },
@@ -217,96 +206,45 @@ test("an HTTP check after a server restart retires the stale event stream", asyn
   );
 });
 
-test("an unconfirmed startup keeps the rejection and ID after an empty list check", async (): Promise<void> => {
-  const requests: RpcRequest[] = [];
-
-  await serveRpc(
-    (request: RpcRequest, response: ServerResponse): void => {
-      requests.push(request);
-
-      if (request.method === "sessions.create") {
-        response.end(
-          JSON.stringify({
-            id: request.id,
-            outcome: "unknown",
-            error: { code: "unsupported", message: "tmux configuration failed" },
-            result: { sessionId: created.id },
-          }),
-        );
-      } else {
-        succeed(response, request, { sessions: [] });
-      }
-    },
-    async (): Promise<void> => {
-      const result: SessionCreation = await createSession(connection, { deviceId, workspaceId });
-
-      expect(result.error).toMatchObject({
-        code: "unsupported",
-        message: "tmux configuration failed",
-        outcome: "unknown",
-        result: { sessionId: created.id },
-      });
-
-      expect(result.session).toBeUndefined();
-
-      expect(requests).toMatchObject([
-        { method: "sessions.create", params: { workspaceId } },
-        { method: "sessions.list", params: {} },
-      ]);
-    },
-  );
-});
-
 test.each([
   { code: "unsupported", message: "Startup check failed" },
   { code: "timeout", message: "Creation could not be confirmed" },
 ] satisfies KitelineError[])(
-  "an unconfirmed shortcut with $code and no live session reads its end result by ID",
+  "an unconfirmed shortcut with $code keeps its error and ID without another request",
   async (error: KitelineError): Promise<void> => {
-    const checks: CreatedSessionChecks = new CreatedSessionChecks();
     const requests: RpcRequest[] = [];
     const shortcutId: string = "print-last";
-    const ended: TerminalEndedResult = { reason: "ended", exitCode: 17, explicit: false };
 
     await serveRpc(
       (request: RpcRequest, response: ServerResponse): void => {
         requests.push(request);
-        if (request.method === "sessions.create") {
-          response.end(
-            JSON.stringify({
-              id: request.id,
-              outcome: "unknown",
-              error,
-              result: { sessionId: created.id },
-            }),
-          );
-        } else if (request.method === "sessions.list") {
-          succeed(response, request, { sessions: [original] });
-        } else {
-          succeed(response, request, ended);
-        }
+
+        response.end(
+          JSON.stringify({
+            id: request.id,
+            outcome: "unknown",
+            error,
+            result: { sessionId: created.id },
+          }),
+        );
       },
       async (): Promise<void> => {
-        const creation: CheckedSessionCreation = await checks.trackCreation(
+        const creation: SessionCreation = await createSession(
+          connection,
           { deviceId, workspaceId },
-          createSession(connection, { deviceId, workspaceId }, shortcutId),
+          shortcutId,
         );
 
-        if (!creation.endResultTarget) {
-          throw new Error("No lookup target for the unconfirmed creation");
-        }
+        expect(creation.error).toMatchObject({
+          ...error,
+          outcome: "unknown",
+          result: { sessionId: created.id },
+        });
 
-        await expect(readEndResult(creation.endResultTarget)).resolves.toEqual(ended);
-        expect(creation.error).toMatchObject({ ...error, outcome: "unknown" });
-        expect(creation.session).toBeUndefined();
+        expect(creation.sessionId).toBe(created.id);
 
         expect(requests).toMatchObject([
           { method: "sessions.create", params: { workspaceId, shortcutId } },
-          { method: "sessions.list", params: {} },
-          {
-            method: "sessions.snapshot",
-            params: { workspaceId, sessionId: created.id, attrs: true },
-          },
         ]);
       },
     );
@@ -323,7 +261,6 @@ test.each([
 ] satisfies { outcome: "failed" | "unknown"; error: KitelineError }[])(
   "creation with $outcome/$error.code and no ID does not trigger verification",
   async ({ outcome, error }): Promise<void> => {
-    const checks: CreatedSessionChecks = new CreatedSessionChecks();
     const methods: string[] = [];
 
     await serveRpc(
@@ -332,13 +269,13 @@ test.each([
         response.end(JSON.stringify({ id: request.id, outcome, error }));
       },
       async (): Promise<void> => {
-        const creation: CheckedSessionCreation = await checks.trackCreation(
-          { deviceId, workspaceId },
-          createSession(connection, { deviceId, workspaceId }),
-        );
+        const creation: SessionCreation = await createSession(connection, {
+          deviceId,
+          workspaceId,
+        });
 
         expect(creation.error).toMatchObject({ ...error, outcome });
-        expect(creation.endResultTarget).toBeUndefined();
+        expect(creation.sessionId).toBeUndefined();
         expect(methods).toEqual(["sessions.create"]);
       },
     );
@@ -369,7 +306,7 @@ test("the roster follows ending, offline retention, reconnection and eviction of
     info: null,
   };
 
-  const roster = { epoch: "recorder", revision: 1, sessions: [{ ...original, revision: 1 }] };
+  const roster = { epoch: "recorder", revision: 1, sessions: [original] };
 
   socket.receive(JSON.stringify({ type: "devices.changed", devices: [{ ...device, roster }] }));
   socket.receive(JSON.stringify({ ...changed, revision: 2, ended }));

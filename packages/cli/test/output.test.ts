@@ -55,6 +55,20 @@ test("text end results mark the absent final screen and keep diagnostics out of 
   expect(String(stderr.mock.calls[0]?.[0])).toContain("snapshot=unavailable\n");
 });
 
+test("the list shows an exited program awaiting cleanup in its registered slot", (): void => {
+  const session: Session = {
+    id: "shell",
+    workspaceId: "project",
+    name: "Shell",
+    createdAt: "2026-12-09T00:00:00Z",
+    historyLines: 100,
+    state: "ended",
+    webStatus: "unavailable",
+  };
+
+  expect(sessionLines([session])).toContain("ended (cleanup pending)  recording unavailable");
+});
+
 test("empty and absent status summaries have the same text meaning", () => {
   const session: Session = {
     id: "s",

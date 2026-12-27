@@ -194,12 +194,10 @@ async function fixture(initialStatus: "pending" | "connected" = "connected"): Pr
           show: message.show.map((card) => card.report.noticeId),
         })),
     roster(session?: SessionRow): void {
-      const revision = (roster?.revision ?? 0) + 1;
-
       roster = {
         epoch: "server",
-        revision,
-        sessions: session ? [{ ...session, revision }] : [],
+        revision: (roster?.revision ?? 0) + 1,
+        sessions: session ? [session] : [],
       };
 
       publish();

@@ -1,4 +1,3 @@
-import type { SessionRow } from "@kiteline/shared/protocol";
 import { createPortal, flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
@@ -24,6 +23,7 @@ import {
   TerminalScreens,
   type TerminalScreenSnapshot,
   type RetainedTerminalScreen,
+  type SessionAvailability,
 } from "./screens";
 import { IconButton } from "../components/icon-button";
 import { api, rpc } from "../lib/api";
@@ -42,7 +42,6 @@ import { TerminalNotice } from "./terminal-notice";
 import type { TerminalLayoutFit } from "./layout-fit";
 import { onFirstLayout, revealFinalRow } from "./clipped-screen";
 import { FinalScreen } from "./end-result";
-import type { CreatedSessionChecks } from "./use-sessions";
 import { ContextMenu as ContextMenuPrimitive } from "@base-ui/react/context-menu";
 import { ContextMenuContent } from "../components/ui/context-menu";
 import { MenuItem } from "../components/ui/menu";
@@ -78,11 +77,9 @@ export function TerminalView({
   workspacePath,
   sessionId,
   sessionName,
-  session,
-  sessionMissing,
+  availability,
   ref,
   onCapabilities,
-  recordFirstAttachmentAndCheckEnd,
   onClose,
   onRequestFocus,
   onInput,
@@ -99,12 +96,9 @@ export function TerminalView({
   workspacePath: string;
   sessionId: string;
   sessionName: string;
-  session?: SessionRow;
-  /** A successful session list no longer contains this session. */
-  sessionMissing: boolean;
+  availability?: SessionAvailability;
   ref?: Ref<TerminalActions>;
   onCapabilities(id: string, value: TerminalCapabilities | undefined): void;
-  recordFirstAttachmentAndCheckEnd: CreatedSessionChecks["recordFirstAttachmentAndCheckEnd"];
   onClose(): void;
   onRequestFocus(): void;
   onInput(): void;
@@ -127,6 +121,8 @@ export function TerminalView({
   });
 
   const { terminal, title, reading, modifiers, state, inputAvailable, programCopy } = snapshot;
+
+  const showEndNotice = state.status === "ended" || !!snapshot.endResult;
 
   const programCopyFailure =
     programCopy?.failure ??
@@ -277,7 +273,7 @@ export function TerminalView({
           signal.aborted ||
           screens.current !== current ||
           !webCompatible() ||
-          current.display?.state.status === "ready"
+          current.inputDisplay
         ) {
           return;
         }
@@ -360,7 +356,6 @@ export function TerminalView({
         { deviceId, workspaceId, sessionId },
         {
           changed: setSnapshot,
-          recordFirstAttachmentAndCheckEnd,
         },
       );
 
@@ -375,29 +370,27 @@ export function TerminalView({
       screens.current = undefined;
       current.detach();
     };
-  }, [deviceId, workspaceId, sessionId, retained, recordFirstAttachmentAndCheckEnd]);
+  }, [deviceId, workspaceId, sessionId, retained]);
 
   useEffect(() => {
     screens.current?.context({
       visible: visible && compatible,
-      recording: session?.webStatus,
+      availability,
       onInput,
     });
-  }, [visible, compatible, session, onInput]);
+  }, [visible, compatible, availability, onInput]);
 
   useLayoutEffect(() => {
     if (state.status === "ready" && visible) {
       return screens.current?.display?.followLayout(layoutFit);
-    } else if (state.status === "ended" && terminal) {
-      return onFirstLayout(terminal.element!.parentElement!, () => revealFinalRow(terminal));
     }
   }, [terminal, state.status, visible, layoutFit]);
 
-  useEffect(() => {
-    if (sessionMissing && state.status === "error") {
-      screens.current?.sessionMissing();
+  useLayoutEffect(() => {
+    if (showEndNotice && terminal) {
+      return onFirstLayout(terminal.element!.parentElement!, () => revealFinalRow(terminal));
     }
-  }, [sessionMissing, state.status]);
+  }, [terminal, showEndNotice, snapshot.endResult?.reason]);
 
   useEffect(() => {
     Terminal.strings.promptLabel = t(($) => $.terminal.inputLabel);
@@ -547,7 +540,7 @@ export function TerminalView({
         inert={coveredByDraft}
         className={cn(
           "terminal-notices z-10 flex max-h-[50%] shrink-0 flex-col overflow-auto",
-          state.status !== "ended" && "absolute inset-x-0 top-0",
+          !showEndNotice && "absolute inset-x-0 top-0",
         )}
       >
         {paneActive && paneNotice}
@@ -555,6 +548,7 @@ export function TerminalView({
           deviceId={deviceId}
           state={state}
           endResult={snapshot.endResult}
+          hasPreviousScreen={!!terminal}
           notice={notice}
           compatible={compatible}
           onRestore={(scope) => {
@@ -568,10 +562,10 @@ export function TerminalView({
       {snapshot.endResult && !coveredByDraft && <FinalScreen result={snapshot.endResult} />}
       <div
         inert={coveredByDraft}
-        hidden={snapshot.endResult?.reason === "ended"}
+        hidden={snapshot.endResult?.reason === "ended" && !terminal}
         className={cn(
           "terminal-viewport relative flex min-h-0 flex-1",
-          state.status === "ended" && "flex-col",
+          showEndNotice && "flex-col",
         )}
       >
         {state.status === "ready" && state.clippedColumns && (
@@ -688,7 +682,10 @@ export function TerminalView({
         {programCopy && (
           <div
             role={programCopyFailure ? "alert" : "status"}
-            className="terminal-program-copy absolute top-2 right-2 z-10 flex max-w-[calc(100%_-_1rem)] items-start gap-1 rounded bg-[var(--terminal-chrome)] py-0.5 pr-0.5 pl-2 text-xs text-[var(--terminal-chrome-foreground)] shadow"
+            className={cn(
+              "terminal-program-copy z-10 flex max-w-[calc(100%_-_1rem)] items-start gap-1 rounded bg-[var(--terminal-chrome)] py-0.5 pr-0.5 pl-2 text-xs text-[var(--terminal-chrome-foreground)] shadow",
+              showEndNotice ? "max-h-[50%] self-end overflow-auto" : "absolute top-2 right-2",
+            )}
             onPointerDown={(event) => event.preventDefault()}
           >
             <div className="min-w-0">

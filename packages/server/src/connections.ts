@@ -69,7 +69,6 @@ function visited(view: ReportView | undefined, report: TerminalReport): boolean 
 
 interface SessionObservation {
   row: SessionRow;
-  revision: number;
   programView?: ReportView;
   noticeView?: ReportView;
 }
@@ -199,6 +198,10 @@ export class Connections {
     const { name, state, webStatus, programStatus, status } = row;
     const pendingNotice = this.pendingNotice(deviceId, row);
 
+    if (state === "ended") {
+      return { name, state, webStatus, pendingNotice };
+    }
+
     const views = terminalReminderIds({ status, pendingNotice }).map((reportId) => {
       const view = reportId === status?.reportId ? programView : noticeView;
 
@@ -245,11 +248,12 @@ export class Connections {
   ): void {
     const { id } = connection;
     const previous = this.rosters.get(id);
-    const revision = this.advanceSessionRevision(id);
+
+    this.advanceSessionRevision(id);
 
     if (replacement) {
       connection.roster = {
-        live: new Map(replacement.sessions.map((row) => [row.id, { row, revision }])),
+        live: new Map(replacement.sessions.map((row) => [row.id, { row }])),
         ended: new Map(replacement.ended.map((session) => [session.id, session])),
       };
     }
@@ -263,8 +267,6 @@ export class Connections {
         session.programView = prior.programView;
         session.noticeView = prior.noticeView;
       }
-
-      session.revision = revision;
     }
 
     for (const report of this.reports.values()) {
@@ -318,7 +320,6 @@ export class Connections {
       roster.sessions = [...known.live.values()].map((session) => ({
         id: session.row.id,
         workspaceId: session.row.workspaceId,
-        revision: session.revision,
         ...this.sessionInfo(deviceId, session),
       }));
 
@@ -349,9 +350,7 @@ export class Connections {
       const row: SessionRow = { ...info, id: sessionId, workspaceId };
 
       const session: SessionObservation =
-        previous?.row.workspaceId === workspaceId
-          ? { ...previous, row, revision }
-          : { row, revision };
+        previous?.row.workspaceId === workspaceId ? { ...previous, row } : { row };
 
       roster.live.set(sessionId, session);
       event.info = this.sessionInfo(id, session);
@@ -380,8 +379,6 @@ export class Connections {
   private broadcastStatus(deviceId: string, session: SessionObservation): void {
     const { id: sessionId, workspaceId } = session.row;
 
-    session.revision = this.advanceSessionRevision(deviceId);
-
     this.publishSession(
       deviceId,
       {
@@ -390,7 +387,7 @@ export class Connections {
         sessionId,
         info: this.sessionInfo(deviceId, session),
       },
-      session.revision,
+      this.advanceSessionRevision(deviceId),
     );
   }
 

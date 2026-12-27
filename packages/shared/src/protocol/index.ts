@@ -111,7 +111,7 @@ export interface Session extends TerminalActivity {
   name: string;
   createdAt: string;
   historyLines: number;
-  state: "starting" | "running";
+  state: "starting" | "running" | "ended";
   webStatus: "available" | "unavailable";
   webReason?: string;
   programStatus?: import("./program-status.js").ProgramStatusSummary;
@@ -141,7 +141,7 @@ export interface SessionChange {
 export interface SessionRoster {
   epoch: string;
   revision: number;
-  sessions?: (SessionRow & { revision: number })[];
+  sessions?: SessionRow[];
   ended?: EndedSession[];
   stale?: true;
 }

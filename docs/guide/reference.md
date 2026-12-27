@@ -101,7 +101,7 @@ Linux 和 macOS 的命令入口是 `/usr/local/bin/kiteline-agent`；用 `sudo` 
 
 两条核查命令都带 `--json`。文本模式下从 stderr 读取，JSON 模式下分别读取顶层字段 `verification` 和 `sessionVerification`。CLI 报告启动检查失败（`unsupported`）时，重试提示见 `verificationNote`。
 
-只有 `sessions` 中的登记会占用名额并阻止移除工作区。程序已退出但清理未完成时，列表可能仍显示 `starting` 或 `running`。此时只能用 `terminal snapshot` 或 `terminal wait` 读取结束结果，或再次执行 `terminal end`。agent 也会重试清理。
+只有 `sessions` 中的登记会占用名额并阻止移除工作区。程序已确认退出但清理未完成时，登记仍在 `sessions` 中，`state` 为 `ended`。此时只能用 `terminal snapshot` 或 `terminal wait` 读取结束结果，或再次执行 `terminal end`。agent 也会重试清理。
 
 重试无效时，先保存需要的结束结果，再重启 agent 释放登记。重启会中断其他终端和正在运行的定时任务，并丢失内存里的结束结果。若停止时报清理失败，等原 agent 退出后再启动。重启后原 tmux 进程仍可能存在，见[清理遗留的终端会话](#清理遗留的终端会话)。
 

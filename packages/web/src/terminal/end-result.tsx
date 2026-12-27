@@ -1,26 +1,72 @@
 import { useLayoutEffect, useRef, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
-import type { ScreenLine } from "@kiteline/shared/protocol";
+import type { ScreenLine, SnapshotResult, TerminalEndedResult } from "@kiteline/shared/protocol";
 import { ErrorDetails } from "../components/error-notice";
 import { cn } from "../lib/utils";
-import { apiError } from "../lib/api";
+import { ApiError, apiError, rpc } from "../lib/api";
 import { onFirstLayout } from "./clipped-screen";
-import type { EndResultCheck } from "./use-sessions";
+import type { TerminalTarget } from "./display";
 
-export function EndResultStatus({ result }: { result: EndResultCheck }): ReactElement {
+export type EndResultCheck =
+  | { reason: "checking" }
+  | { reason: "missing" }
+  | { reason: "active" }
+  | { reason: "failed"; error: unknown }
+  | TerminalEndedResult;
+
+export async function readEndResult(
+  { deviceId, workspaceId, sessionId }: TerminalTarget,
+  signal?: AbortSignal,
+): Promise<EndResultCheck> {
+  try {
+    const result: SnapshotResult = await rpc(
+      deviceId,
+      "sessions.snapshot",
+      {
+        workspaceId,
+        sessionId,
+        attrs: true,
+      },
+      signal,
+    );
+
+    return result.reason === "ended" ? result : { reason: "active" };
+  } catch (error) {
+    if (error instanceof ApiError && error.outcome === "failed" && error.code === "not_found") {
+      return { reason: "missing" };
+    }
+
+    return { reason: "failed", error };
+  }
+}
+
+export function EndResultStatus({
+  result,
+  hasPreviousScreen,
+}: {
+  result: EndResultCheck;
+  hasPreviousScreen?: boolean;
+}): ReactElement {
   const { t } = useTranslation();
+  const previousScreen = hasPreviousScreen && <p>{t(($) => $.terminal.previousScreen)}</p>;
 
   switch (result.reason) {
     case "checking":
       return <p>{t(($) => $.terminal.checkingEndResult)}</p>;
     case "missing":
-      return <p>{t(($) => $.terminal.missingEndResult)}</p>;
+      return (
+        <>
+          <p>{t(($) => $.terminal.missingEndResult)}</p>
+          {previousScreen}
+        </>
+      );
     case "active":
       return <p>{t(($) => $.terminal.noEndResultYet)}</p>;
     case "failed":
       return (
         <>
           <p>{t(($) => $.terminal.endResultFailed)}</p>
+          {previousScreen}
           <ErrorDetails error={result.error} />
         </>
       );
@@ -36,7 +82,7 @@ export function EndResultStatus({ result }: { result: EndResultCheck }): ReactEl
           ? t(($) => $.terminal.endedUnknownCode)
           : t(($) => $.terminal.endedCode, { code: exitCode })}
       </p>
-      {!snapshot?.screen.length && <p>{t(($) => $.terminal.noFinalScreen)}</p>}
+      {!snapshot?.screen.length && (previousScreen || <p>{t(($) => $.terminal.noFinalScreen)}</p>)}
       {omitted > 0 && <p>{t(($) => $.terminal.finalScreenOmitted, { count: omitted })}</p>}
       {snapshotError && !!snapshot?.screen.length && (
         <p>{t(($) => $.terminal.incompleteFinalScreen)}</p>

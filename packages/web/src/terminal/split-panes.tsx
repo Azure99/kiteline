@@ -1,5 +1,4 @@
-import type { SessionRow } from "@kiteline/shared/protocol";
-import type { RetainedTerminalScreen } from "./screens";
+import type { RetainedTerminalScreen, SessionAvailability } from "./screens";
 import { useTranslation } from "react-i18next";
 import {
   useCallback,
@@ -12,7 +11,6 @@ import {
 } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import type { TerminalActions, TerminalCapabilities } from "./terminal-view";
-import type { CreatedSessionChecks } from "./use-sessions";
 import { TerminalView } from "./lazy-terminal-view";
 import { TerminalLayoutFit } from "./layout-fit";
 import { members, type TerminalGroup, type TerminalNode } from "./groups";
@@ -20,11 +18,9 @@ import { members, type TerminalGroup, type TerminalNode } from "./groups";
 const dividerSize = 4;
 
 interface PaneEvents {
-  recordFirstAttachmentAndCheckEnd: CreatedSessionChecks["recordFirstAttachmentAndCheckEnd"];
   actions(id: string, value: TerminalActions | null): void;
   capabilities(id: string, value: TerminalCapabilities | undefined): void;
-  focus(id: string): void;
-  visit(id: string): void;
+  selectPane(id: string, source: "focus" | "interaction"): void;
   input(id: string): void;
   close(id: string): void;
   requestFocus(id: string): void;
@@ -38,11 +34,10 @@ export function SplitPanes({
   workspaceId,
   workspacePath,
   name,
-  session,
+  availability,
   groups,
   current,
   opened,
-  missing,
   revealRequest,
   searchHost,
   mobile,
@@ -58,12 +53,10 @@ export function SplitPanes({
   workspaceId: string;
   workspacePath: string;
   name(id: string): string;
-  session(id: string): SessionRow | undefined;
+  availability(id: string): SessionAvailability | undefined;
   groups: TerminalGroup[];
   current?: string;
   opened: ReadonlySet<string>;
-  /** Opened sessions that a successful session list no longer contains. */
-  missing: ReadonlySet<string>;
   revealRequest: RefObject<string | undefined>;
   searchHost: HTMLDivElement | null;
   mobile: boolean;
@@ -272,14 +265,13 @@ export function SplitPanes({
                 retained={retained}
                 id={id}
                 sessionName={name(id)}
-                session={session(id)}
+                availability={availability(id)}
                 deviceId={deviceId}
                 deviceName={deviceName}
                 workspaceId={workspaceId}
                 workspacePath={workspacePath}
                 active={id === active}
                 hidden={!shown}
-                missing={missing.has(id)}
                 searchHost={searchHost}
                 events={events}
               />
@@ -328,14 +320,13 @@ function TerminalPane({
   retained,
   id,
   sessionName,
-  session,
+  availability,
   deviceId,
   deviceName,
   workspaceId,
   workspacePath,
   active,
   hidden,
-  missing,
   searchHost,
   events,
 }: {
@@ -344,14 +335,13 @@ function TerminalPane({
   layoutFit: TerminalLayoutFit;
   id: string;
   sessionName: string;
-  session?: SessionRow;
+  availability?: SessionAvailability;
   deviceId: string;
   deviceName: string;
   workspaceId: string;
   workspacePath: string;
   active: boolean;
   hidden: boolean;
-  missing: boolean;
   searchHost: HTMLDivElement | null;
   events: PaneEvents;
 }): ReactElement {
@@ -366,8 +356,7 @@ function TerminalPane({
 
   function select(event: { isTrusted: boolean }): void {
     if (event.isTrusted) {
-      events.focus(id);
-      events.visit(id);
+      events.selectPane(id, "interaction");
     }
   }
 
@@ -377,7 +366,7 @@ function TerminalPane({
       data-session-id={id}
       onPointerDown={select}
       onKeyDownCapture={select}
-      onFocusCapture={() => events.focus(id)}
+      onFocusCapture={() => events.selectPane(id, "focus")}
     >
       <TerminalView
         layoutFit={layoutFit}
@@ -385,15 +374,13 @@ function TerminalPane({
         retained={retained}
         ref={setActions}
         onCapabilities={events.capabilities}
-        recordFirstAttachmentAndCheckEnd={events.recordFirstAttachmentAndCheckEnd}
         deviceId={deviceId}
         deviceName={deviceName}
         workspaceId={workspaceId}
         workspacePath={workspacePath}
         sessionId={id}
         sessionName={sessionName}
-        session={session}
-        sessionMissing={missing}
+        availability={availability}
         onClose={() => events.close(id)}
         onInput={() => events.input(id)}
         onRequestFocus={() => events.requestFocus(id)}

@@ -3,7 +3,6 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, test, vi } from "vitest";
 import { DeviceNavigation } from "../src/devices/device-navigation";
 import { SessionListError } from "../src/devices/session-list-error";
-import { EndResultStatus } from "../src/terminal/end-result";
 import { ApiError } from "../src/lib/api";
 import { TooltipProvider } from "../src/components/ui/tooltip";
 import { DraftStore } from "../src/files/drafts";
@@ -79,11 +78,10 @@ test.each(["en", "zh-CN"] as const)(
 );
 
 test.each(["en", "zh-CN"] as const)(
-  "an end result names the unconfirmed creation once in %s",
+  "the creation notice names the unconfirmed session once in %s",
   async (language: "en" | "zh-CN"): Promise<void> => {
     await setLanguagePreference(language);
     const sessionId: string = "unconfirmed-session";
-    const exitCode: number = 17;
 
     const error: ApiError = new ApiError(
       "cancelled",
@@ -100,9 +98,6 @@ test.each(["en", "zh-CN"] as const)(
         createElement(SessionListError, {
           error,
           onDismiss(): void {},
-          creationStatus: createElement(EndResultStatus, {
-            result: { reason: "ended", exitCode, explicit: false },
-          }),
         }),
       ),
     );
@@ -114,7 +109,6 @@ test.each(["en", "zh-CN"] as const)(
 
     expect(visible).toContain(`${label} ${sessionId}`);
     expect(visible.lastIndexOf(sessionId)).toBe(visible.indexOf(sessionId));
-    expect(visible).toContain(language === "en" ? `exit code ${exitCode}` : `退出码 ${exitCode}`);
   },
 );
 

@@ -499,6 +499,9 @@ function TerminalRow({
   if (!current) {
     level = undefined;
     label = t(($) => $.common.offline);
+  } else if (terminal.cleanupPending) {
+    label = t(($) => $.terminal.cleanupPending);
+    level = undefined;
   } else if (ended) {
     if (!compact) {
       label = t(($) => $.status.end);
@@ -613,7 +616,7 @@ function TerminalDetails({
   const details = useRef<HTMLDivElement>(null);
   const [activity, setActivity] = useState<TerminalActivity>();
   const [reading, setReading] = useState<RecordsReading>();
-  const enabled = current.current && !current.ended;
+  const enabled: boolean = current.current && !current.ended && !current.cleanupPending;
 
   const records = useRead({
     ...programRecords(initial, setReading),
@@ -636,6 +639,7 @@ function TerminalDetails({
     !current.current ||
     current.status?.reportId !== initial.status?.reportId ||
     current.pendingNotice?.reportId !== pendingNotice?.reportId ||
+    current.cleanupPending !== initial.cleanupPending ||
     !!current.ended !== !!ended;
 
   // Expand once on the user's click. Later replies may need more room, but must

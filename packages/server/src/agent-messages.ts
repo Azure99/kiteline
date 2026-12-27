@@ -113,7 +113,7 @@ export function parseSessionList(value: unknown): { sessions: Session[]; ended: 
     throw new AppError("invalid_argument", "Invalid terminal list");
   }
 
-  const live = sessions.map((value: unknown): Session => {
+  const registered: Session[] = sessions.map((value: unknown): Session => {
     const session = record(value);
 
     return {
@@ -127,18 +127,22 @@ export function parseSessionList(value: unknown): { sessions: Session[]; ended: 
     };
   });
 
-  return { sessions: live, ended: ended.map(parseEndedSession) };
+  return { sessions: registered, ended: ended.map(parseEndedSession) };
 }
 
 function parseSessionInfo(info: Record<string, unknown>): SessionInfo {
   const { state, webStatus } = info;
 
-  if (state !== "running" && state !== "starting") {
+  if (state !== "running" && state !== "starting" && state !== "ended") {
     throw new AppError("invalid_argument", "Invalid terminal state");
   }
 
   if (webStatus !== "available" && webStatus !== "unavailable") {
     throw new AppError("invalid_argument", "Invalid terminal recording status");
+  }
+
+  if (state === "ended" && webStatus === "available") {
+    throw new AppError("invalid_argument", "An ended terminal cannot accept recording connections");
   }
 
   return {

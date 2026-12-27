@@ -103,7 +103,7 @@ function SessionMenuItems({
           {targetTitle}
         </div>
       )}
-      {session && (
+      {session && session.state !== "ended" && (
         <>
           <MenuItem disabled={mutationDisabled} onClick={() => onCommand("rename", id)}>
             <Pencil />

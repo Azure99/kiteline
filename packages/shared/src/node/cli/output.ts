@@ -240,12 +240,18 @@ function reportLine(
   return `  ${fields.join("  ")}`;
 }
 
+const registrationLabel: Record<Session["state"], string> = {
+  starting: "starting",
+  running: "live",
+  ended: "ended (cleanup pending)",
+};
+
 export function sessionDescription(session: Session): string {
   const fields: string[] = [
     session.id,
     session.workspaceId,
     terminalLabel(session.name),
-    session.state === "starting" ? "starting" : "live",
+    registrationLabel[session.state],
     `recording ${session.webStatus}`,
   ];
 

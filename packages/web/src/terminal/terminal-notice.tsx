@@ -8,12 +8,12 @@ import { IconButton } from "../components/icon-button";
 import { Button } from "../components/ui/button";
 import { ApiError } from "../lib/api";
 import type { DisplayState } from "./display";
-import type { EndResultCheck } from "./use-sessions";
-import { EndResultStatus } from "./end-result";
+import { EndResultStatus, type EndResultCheck } from "./end-result";
 
 export function TerminalNotice({
   state,
   endResult,
+  hasPreviousScreen,
   deviceId,
   notice,
   compatible,
@@ -23,6 +23,7 @@ export function TerminalNotice({
 }: {
   state: DisplayState;
   endResult?: EndResultCheck;
+  hasPreviousScreen?: boolean;
   deviceId: string;
   notice: unknown;
   compatible: boolean;
@@ -37,13 +38,13 @@ export function TerminalNotice({
   const [dismissedState, setDismissedState] = useState<DisplayState>();
   const readyNoticeDismissed = state.status === "ready" && dismissedState === state;
   const code = state.error instanceof ApiError ? state.error.code : undefined;
-  const missing: boolean = !!state.missing || (state.status === "error" && code === "not_found");
+  const retryResult: boolean = endResult?.reason === "failed" || endResult?.reason === "active";
 
   const retryAttachment: boolean =
-    state.status === "error" && !offline && !missing && endResult?.reason !== "checking";
+    retryResult || (state.status === "error" && !offline && !endResult);
 
   const screenRetry: boolean =
-    retryAttachment && ["limit_exceeded", "timeout", "busy"].includes(code ?? "");
+    retryAttachment && !offline && ["limit_exceeded", "timeout", "busy"].includes(code ?? "");
 
   const connectionNotice =
     !compatible ||
@@ -51,7 +52,7 @@ export function TerminalNotice({
     state.notice === "connectionLost" ||
     state.status === "connecting";
 
-  const showLocalFeedback: boolean = !!notice || !!endResult || missing || state.status === "ended";
+  const showLocalFeedback: boolean = !!notice || !!endResult || state.status === "ended";
 
   if (offline && connectionNotice && !showLocalFeedback) {
     return null;
@@ -79,17 +80,15 @@ export function TerminalNotice({
   } else if (endResult) {
     message = (
       <>
-        {missing && endResult.reason !== "ended" && <p>{t(($) => $.terminal.sessionNotFound)}</p>}
+        {code === "not_found" && <p>{t(($) => $.terminal.sessionNotFound)}</p>}
         {code === "busy" && endResult.reason !== "checking" && <ErrorNotice error={state.error} />}
-        <EndResultStatus result={endResult} />
+        <EndResultStatus result={endResult} hasPreviousScreen={hasPreviousScreen} />
       </>
     );
-  } else if (missing) {
-    message = t(($) => $.terminal.endedMissing);
   } else if (state.status === "ended") {
     message =
       state.exitCode == null
-        ? t(($) => $.terminal.ended)
+        ? t(($) => $.terminal.endedUnknownCode)
         : t(($) => $.terminal.endedCode, { code: state.exitCode });
   } else if (!compatible) {
     message = t(($) => $.common.disconnected);
@@ -113,10 +112,10 @@ export function TerminalNotice({
   return (
     <div
       className="terminal-notice flex flex-wrap items-start gap-2 px-3 py-1 text-xs"
-      data-two-actions={screenRetry}
+      data-two-actions={screenRetry || retryResult}
       data-compact={
         !notice &&
-        !missing &&
+        !endResult &&
         !state.error &&
         !state.notice &&
         (state.status === "ended" || state.status === "connecting")
@@ -126,9 +125,13 @@ export function TerminalNotice({
       <div className="min-w-0 flex-1 break-words">{message}</div>
       {retryAttachment && (
         <>
-          <Button variant="ghost" disabled={!compatible} onClick={() => onRestore("retained")}>
+          <Button
+            variant="ghost"
+            disabled={offline || !compatible}
+            onClick={() => onRestore("retained")}
+          >
             <RefreshCw />
-            {t(($) => $.terminal.reconnect)}
+            {retryResult ? t(($) => $.common.retry) : t(($) => $.terminal.reconnect)}
           </Button>
           {screenRetry && (
             <Button
@@ -142,7 +145,7 @@ export function TerminalNotice({
           )}
         </>
       )}
-      {(missing || endResult?.reason === "ended") && (
+      {!!endResult && (
         <Button variant="ghost" onClick={onClose}>
           <X />
           {t(($) => $.terminal.closeDisplay)}

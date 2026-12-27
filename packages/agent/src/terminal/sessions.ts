@@ -217,6 +217,21 @@ interface RemovalEvidence {
   pane?: TerminalFacts;
 }
 
+function listedSession({ session, program }: Managed): Session {
+  // The registration still reserves a slot until tmux cleanup succeeds.
+  if (program.status === "ended") {
+    return {
+      ...session,
+      state: "ended",
+      webStatus: "unavailable",
+      programStatus: undefined,
+      status: undefined,
+    };
+  }
+
+  return session;
+}
+
 function missingSession(): AppError {
   return new AppError("not_found", "Terminal session does not exist");
 }
@@ -285,7 +300,7 @@ export class Sessions {
       workspaceId === undefined || session.workspaceId === workspaceId;
 
     return {
-      sessions: [...this.records.values()].map((item) => item.session).filter(inWorkspace),
+      sessions: [...this.records.values()].map(listedSession).filter(inWorkspace),
       ended: [...this.ended.values()].map((item) => item.summary).filter(inWorkspace),
     };
   }
@@ -410,6 +425,7 @@ export class Sessions {
     item.program = { status: "ended", result, endedAt: Date.now() };
     waiting.resolve(result);
     item.recordingInterrupted.abort();
+    this.events.changed(listedSession(item));
   }
 
   private async observe<T extends Exclude<SnapshotResult | ScreenWaitResult, TerminalEndedResult>>(
@@ -1244,7 +1260,7 @@ export class Sessions {
     item.session.webStatus = "unavailable";
     item.session.webReason = reason;
     item.recordingInterrupted.abort();
-    this.events.changed(item.session);
+    this.events.changed(listedSession(item));
   }
 
   private message(message: RecorderMessage): void {

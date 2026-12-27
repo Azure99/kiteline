@@ -101,7 +101,7 @@ If creation is unconfirmed (`unknown`, exit 3), the program may have run even if
 
 Both verification commands include `--json`. Read them from stderr in text mode or from the top-level JSON fields `verification` and `sessionVerification`, respectively. When the CLI reports a failed startup check (`unsupported`), `verificationNote` gives the retry warning.
 
-Only entries in `sessions` count toward the limit and block workspace removal. If the program has exited but cleanup is pending, the session may still appear as `starting` or `running`. You can only read the exit result with `terminal snapshot` or `terminal wait`, or repeat `terminal end`. The agent also retries cleanup.
+Only entries in `sessions` count toward the limit and block workspace removal. After the agent confirms that the program has exited, the entry stays in `sessions` with `state` set to `ended` until cleanup finishes. You can only read the exit result with `terminal snapshot` or `terminal wait`, or repeat `terminal end`. The agent also retries cleanup.
 
 If retries fail, save any exit results you need, then restart the agent to release the registration. Restarting interrupts other terminals and active scheduled tasks and discards exit results held in memory. If shutdown reports a cleanup failure, wait for the old agent to exit before starting it again. The original tmux process may survive a restart. See [Clean up leftover terminal sessions](#clean-up-leftover-terminal-sessions).
 

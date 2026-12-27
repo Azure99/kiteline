@@ -52,8 +52,6 @@ export function CliDialog({
       device?.lastSeenAt,
       current?.state,
       current?.webStatus,
-      // An unavailable recorder can be followed by a confirmed end with cleanup still pending.
-      current?.webStatus === "unavailable" ? current.revision : undefined,
     ],
     read: async ({ signal }) => {
       if (!target) {

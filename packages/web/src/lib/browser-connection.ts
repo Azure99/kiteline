@@ -228,7 +228,7 @@ export class BrowserConnection {
     const index = sessions.findIndex((session) => session.id === sessionId);
 
     if (info) {
-      const row = { ...info, id: sessionId, workspaceId, revision };
+      const row = { ...info, id: sessionId, workspaceId };
 
       if (index < 0) {
         sessions.push(row);

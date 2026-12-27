@@ -19,6 +19,7 @@ export interface TerminalStatus
   summary?: ProgramStatusSummary;
   current: boolean;
   ended?: EndedSession;
+  cleanupPending?: true;
 }
 
 export interface WorkspaceStatus {
@@ -83,12 +84,14 @@ export function workspaceStatuses(
         }
 
         const target = { ...location, sessionId: session.id };
+        const cleanupPending = session.state === "ended";
 
         terminals.push({
           ...target,
           name: session.name,
           summary: session.programStatus,
-          current: list.usableAsCurrent && session.webStatus === "available",
+          current: list.usableAsCurrent && (cleanupPending || session.webStatus === "available"),
+          cleanupPending: cleanupPending || undefined,
           status: session.status,
           viewed: session.viewed,
           pendingNotice: session.pendingNotice,

@@ -3,7 +3,7 @@ import { deviceDisplayState } from "../devices/device-display-state";
 import type { BrowserConnection, BrowserConnectionSnapshot } from "../lib/browser-connection";
 import type { DisplayState } from "./display";
 
-export function isConnectionInterruption(state: DisplayState): boolean {
+function isRetryableFailure(state: DisplayState): boolean {
   if (state.status !== "error") {
     return false;
   }
@@ -12,19 +12,12 @@ export function isConnectionInterruption(state: DisplayState): boolean {
     return true;
   }
 
-  return state.error instanceof ApiError && state.error.code === "offline";
-}
+  const error: unknown = state.error;
 
-function isRetryableFailure(state: DisplayState): boolean {
-  if (isConnectionInterruption(state)) {
-    return true;
-  }
-
-  if (state.status !== "error" || !(state.error instanceof ApiError)) {
-    return false;
-  }
-
-  return state.error.code === "recording_unavailable";
+  return (
+    error instanceof ApiError &&
+    (error.code === "offline" || error.code === "recording_unavailable")
+  );
 }
 
 interface TerminalReconnectionOptions {

@@ -536,8 +536,7 @@ export const en = {
     paste: "Paste",
     redrawProgram: "Redraw program",
     ended: "Ended",
-    endedMissing: "The session no longer exists",
-    sessionId: "Session ID {{id}}",
+    cleanupPending: "Ended, cleanup pending",
     creationSession: "Creation request · Session ID {{id}}",
     checkingEndResult: "Checking for an end result…",
     missingEndResult:
@@ -545,6 +544,8 @@ export const en = {
     noEndResultYet: "The session was still active when checked.",
     endResultFailed: "Could not check for an end result.",
     endedUnknownCode: "Ended (exit code unknown)",
+    previousScreen:
+      "Could not retrieve the final screen. The previous display may be missing the last output.",
     noFinalScreen: "No final screen is available.",
     finalScreenOmitted_one: "{{count, number}} line omitted from the top of the final screen.",
     finalScreenOmitted_other: "{{count, number}} lines omitted from the top of the final screen.",

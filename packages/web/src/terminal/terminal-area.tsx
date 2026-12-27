@@ -15,6 +15,7 @@ import {
 import {
   terminalReminderIds,
   type Device,
+  type EndedSession,
   type SessionRow,
   type Workspace,
 } from "@kiteline/shared/protocol";
@@ -31,13 +32,13 @@ import {
 } from "../lib/navigation";
 import { canHover } from "../lib/use-can-hover";
 import { useMobile } from "../lib/use-mobile";
-import { cn } from "../lib/utils";
-import { useSessions, readEndResult, type EndResultCheck } from "./use-sessions";
+import { useSessions } from "./use-sessions";
+import type { SessionAvailability } from "./screens";
 import type { TerminalTarget } from "./display";
 import { useRead } from "../lib/use-read";
 import { CopyDraft, DraftSaveWarning } from "../workspace/review-draft";
 import { useComposeDraft } from "./compose";
-import { EndResultStatus, FinalScreen } from "./end-result";
+import { EndResultStatus, FinalScreen, readEndResult, type EndResultCheck } from "./end-result";
 import {
   currentGroup,
   emptyLayout,
@@ -74,6 +75,14 @@ import { fileNavigationView } from "../files/navigation";
 import type { WorkspaceRecord } from "../workspace/memory";
 import type { TerminalViewRequest, useTerminalView } from "./use-terminal-view";
 import { needsAttention, type DeviceSessions } from "../devices/workspace-status";
+
+interface PendingFocus {
+  id?: string;
+  epoch: number;
+  menuClosed: boolean;
+  fitOnly?: boolean;
+  inputKey?: string;
+}
 
 export interface TerminalSelection {
   mobile: boolean;
@@ -134,14 +143,7 @@ export function TerminalArea({
   const revealRequest = useRef<string>(undefined);
   const displays = useRef(new Map<string, TerminalActions>());
 
-  const [pendingFocus, setPendingFocus] = useState<{
-    id?: string;
-    epoch: number;
-    menuClosed: boolean;
-    fitOnly?: boolean;
-    captureTyping?: boolean;
-  }>();
-
+  const [pendingFocus, setPendingFocus] = useState<PendingFocus>();
   const [mainSearchHost, setMainSearchHost] = useState<HTMLDivElement | null>(null);
   const [capabilities, setCapabilities] = useState<Record<string, TerminalCapabilities>>({});
   const [opened, setOpened] = useState(() => new Set(memory.terminalScreens.keys()));
@@ -156,7 +158,11 @@ export function TerminalArea({
   const groups = remote.valid ? retainSessions(layout, retainedIds).groups : layout.groups;
   const shownGroup = groups.find((item) => item.id === group?.id);
   const members = shownGroup ? groupMembers(shownGroup) : [];
-  const missing = new Set(remote.valid ? [...opened].filter((id) => !find(id)) : []);
+
+  const ended: Map<string, EndedSession> = new Map(
+    deviceSessions?.ended?.map((session) => [session.id, session]),
+  );
+
   const listedTarget = routeSession ? find(routeSession) : undefined;
   const targetKnown = !!routeSession && (!!listedTarget || opened.has(routeSession));
   const targetPending = !!routeSession && (!targetKnown || selected !== routeSession);
@@ -225,14 +231,21 @@ export function TerminalArea({
   const enabled = device.status === "online" && !remote.busy;
 
   function name(id: string): string {
-    const ended = deviceSessions?.ended?.find((session) => session.id === id);
+    return find(id)?.name ?? ended.get(id)?.name ?? memory.terminalScreens.get(id)?.name ?? id;
+  }
 
-    return (
-      find(id)?.name ??
-      ended?.name ??
-      memory.terminalScreens.get(id)?.name ??
-      t(($) => $.terminal.ended)
-    );
+  function availability(id: string): SessionAvailability | undefined {
+    const session: SessionRow | undefined = find(id);
+
+    if (!remote.valid) {
+      return session?.webStatus;
+    }
+
+    if (session?.state === "ended" || ended.has(id)) {
+      return "ended";
+    }
+
+    return session?.webStatus ?? "missing";
   }
 
   useEffect(() => {
@@ -431,7 +444,7 @@ export function TerminalArea({
       epoch: selectionEpoch.current,
       menuClosed: true,
       fitOnly: !entryRequest.focusInput,
-      captureTyping: entryRequest.focusInput && canHover(),
+      inputKey: entryRequest.focusInput && canHover() ? requestedId : undefined,
     });
   }, [entryRequest, requestedId]);
 
@@ -501,13 +514,15 @@ export function TerminalArea({
   const entrySession = pendingFocus?.id;
   const connection = entrySession ? capabilities[entrySession] : undefined;
 
-  const captureTyping =
-    pendingFocus?.captureTyping &&
-    entrySession === selected &&
+  const inputKey: string | undefined = pendingFocus?.inputKey;
+  const waitingForCreation: boolean = entrySession === undefined;
+
+  const captureTyping: boolean =
+    !!inputKey &&
     !uploadDialogOpen &&
     visible &&
     pageVisible &&
-    !targetPending;
+    (waitingForCreation || (entrySession === selected && !targetPending));
 
   const warnUnsent = useEffectEvent((): void => {
     window.alert(t(($) => $.terminal.entryInterrupted));
@@ -531,7 +546,7 @@ export function TerminalArea({
         warnUnsent();
       }
     };
-  }, [captureTyping, entrySession]);
+  }, [captureTyping, inputKey]);
 
   useLayoutEffect(() => {
     if (!pendingFocus) {
@@ -652,9 +667,16 @@ export function TerminalArea({
     );
   }
 
-  function focus(id: string) {
+  function selectPane(id: string, source: "focus" | "interaction"): void {
     if (selected !== id) {
       selectAndPublish(id, "clear", { replace: true });
+    } else if (source === "interaction") {
+      // Returning to the same pane also supersedes a pending creation.
+      selectionEpoch.current++;
+    }
+
+    if (source === "interaction") {
+      visitNow(id);
     }
   }
 
@@ -673,7 +695,6 @@ export function TerminalArea({
   }
 
   function close(id: string): void {
-    remote.creationChecks.forgetSession(id);
     memory.terminalScreens.get(id)?.screens.dispose();
     memory.terminalScreens.delete(id);
 
@@ -709,14 +730,20 @@ export function TerminalArea({
     shortcutId?: string;
     split?: { groupId: string; anchor: string; direction: SplitDirection };
   } = {}): Promise<void> {
-    const intent = selectionEpoch.current;
-    const focusRequest = { epoch: intent, menuClosed: true };
+    const intent: number = selectionEpoch.current;
+
+    // Keep the same editor when the creation receipt supplies the session ID.
+    const focusRequest: PendingFocus = {
+      epoch: intent,
+      menuClosed: true,
+      inputKey: canHover() ? "creating" : undefined,
+    };
 
     setPendingFocus(focusRequest);
 
-    const session = await remote.create(shortcutId);
+    const sessionId: string | undefined = await remote.create(shortcutId);
 
-    if (!session) {
+    if (!sessionId) {
       setPendingFocus((pending) => (pending === focusRequest ? undefined : pending));
 
       return;
@@ -729,8 +756,10 @@ export function TerminalArea({
       (!isWorkspaceRoute(current, { deviceId: device.id, workspaceId: workspace.id }) ||
         (current.query.session ?? null) === routeSession);
 
+    // Even an unconfirmed or already finished command can have an ID and no active row.
+    setOpened((previous) => new Set([...previous, sessionId]));
     if (!mobile) {
-      setLayout((old) => placeCreatedSession(old, session.id, { activate, split }));
+      setLayout((old) => placeCreatedSession(old, sessionId, { activate, split }));
     }
 
     if (!activate) {
@@ -739,20 +768,18 @@ export function TerminalArea({
       return;
     }
 
-    // A full list can already omit a short-lived session before the first visible render.
-    setOpened((previous) => new Set([...previous, session.id]));
     onSelectTerminal();
     if (mobile) {
-      selectAndPublish(session.id);
+      selectAndPublish(sessionId);
     } else {
-      publishSelection(session.id);
+      publishSelection(sessionId);
     }
 
     terminalView.discardRequest();
     const epoch = selectionEpoch.current;
 
     setPendingFocus((pending) =>
-      pending === focusRequest ? { ...pending, id: session.id, epoch } : pending,
+      pending === focusRequest ? { ...pending, id: sessionId, epoch } : pending,
     );
   }
 
@@ -810,7 +837,11 @@ export function TerminalArea({
   function reported(id: string): boolean {
     const session = find(id);
 
-    return !!deviceSessions?.usableAsCurrent && !!session && needsAttention(session);
+    if (!deviceSessions?.usableAsCurrent || !session || session.state === "ended") {
+      return false;
+    }
+
+    return needsAttention(session);
   }
 
   function picker(variant: SessionPickerVariant, menu: "closed" | "closing"): ReactElement {
@@ -821,7 +852,7 @@ export function TerminalArea({
         selected={targetPending ? undefined : selected}
         groups={mobile ? [] : layout.groups}
         retained={[...opened]}
-        missing={missing}
+        ended={ended}
         reported={reported}
         name={name}
         onShowGroup={
@@ -867,30 +898,13 @@ export function TerminalArea({
       )}
       {remote.operationError !== undefined && !action && (
         <div
-          className={cn(
-            remote.endResult ? "shrink-0 bg-danger-soft" : "contents",
-            remote.endResult && visibleIds.length === 0 && "max-h-[50%] overflow-auto",
-          )}
+          role="alert"
+          className="workbench-notice flex shrink-0 items-start gap-2 bg-danger-soft px-3 py-2 text-sm text-destructive"
         >
-          <div
-            role="alert"
-            className={cn(
-              "flex shrink-0 items-start gap-2 px-3 py-2 text-sm text-destructive",
-              !remote.endResult && "workbench-notice bg-danger-soft",
-            )}
-          >
-            <SessionListError
-              error={remote.operationError}
-              onDismiss={remote.dismissOperationError}
-              creationStatus={remote.endResult && <EndResultStatus result={remote.endResult} />}
-            />
-          </div>
-          {remote.endResult && (
-            <FinalScreen
-              result={remote.endResult}
-              className="terminal-surface mx-3 mb-2 max-h-32 rounded-md"
-            />
-          )}
+          <SessionListError
+            error={remote.operationError}
+            onDismiss={remote.dismissOperationError}
+          />
         </div>
       )}
     </>
@@ -900,7 +914,7 @@ export function TerminalArea({
     <div className="relative flex min-h-0 flex-1 flex-col">
       {captureTyping && (
         <textarea
-          key={entrySession}
+          key={inputKey}
           className="sr-only"
           aria-label={t(($) => $.terminal.inputLabel)}
           ref={entry}
@@ -1027,11 +1041,17 @@ export function TerminalArea({
           <PendingTerminal
             key={routeSession}
             target={{ deviceId: device.id, workspaceId: workspace.id, sessionId: routeSession }}
-            name={deviceSessions?.ended?.find((session) => session.id === routeSession)?.name}
+            endedSession={ended.get(routeSession)}
             checkResult={targetMissing && visible && device.status === "online"}
             checkingList={targetKnown || remote.refreshing}
             canRefresh={device.status === "online" && !remote.refreshing}
-            refreshList={remote.refresh}
+            onRetry={() => {
+              if (targetMissing) {
+                setOpened((previous) => new Set([...previous, routeSession]));
+              } else {
+                void remote.refresh();
+              }
+            }}
           />
         )}
         {(groups.length > 0 || opened.size > 0) && (
@@ -1048,11 +1068,10 @@ export function TerminalArea({
             workspaceId={workspace.id}
             workspacePath={workspace.path}
             name={name}
-            session={find}
+            availability={availability}
             groups={groups}
             current={targetPending ? undefined : group?.id}
             opened={opened}
-            missing={missing}
             revealRequest={revealRequest}
             searchHost={mainSearchHost}
             mobile={mobile}
@@ -1063,16 +1082,13 @@ export function TerminalArea({
             }
             events={{
               actions: register,
-              recordFirstAttachmentAndCheckEnd:
-                remote.creationChecks.recordFirstAttachmentAndCheckEnd,
               capabilities: reportCapabilities,
               requestFocus: (id) => {
                 if (!mobile) {
                   setPendingFocus({ id, epoch: selectionEpoch.current, menuClosed: true });
                 }
               },
-              focus,
-              visit: visitNow,
+              selectPane,
               input,
               close,
             }}
@@ -1105,18 +1121,18 @@ export function TerminalArea({
 
 function PendingTerminal({
   target,
-  name,
+  endedSession,
   checkResult,
   checkingList,
   canRefresh,
-  refreshList,
+  onRetry,
 }: {
   target: TerminalTarget;
-  name?: string;
+  endedSession?: EndedSession;
   checkResult: boolean;
   checkingList: boolean;
   canRefresh: boolean;
-  refreshList(): Promise<void>;
+  onRetry(): void;
 }): ReactElement {
   const { t } = useTranslation();
 
@@ -1130,10 +1146,10 @@ function PendingTerminal({
 
   const ended = result.reason === "ended";
 
-  const { busy, refresh } = useRead({
+  const { busy } = useRead({
     enabled: checkResult && !ended,
     initialConnection: "keep-completed",
-    dependencies: [target.deviceId, target.workspaceId, target.sessionId],
+    dependencies: [target.deviceId, target.workspaceId, target.sessionId, endedSession?.endedAt],
     read: ({ signal }) => readEndResult(target, signal),
     receive: setResult,
   });
@@ -1151,7 +1167,7 @@ function PendingTerminal({
           </p>
         )}
       </div>
-      <p className="break-all font-mono text-xs">{name ?? target.sessionId}</p>
+      <p className="break-all font-mono text-xs">{endedSession?.name ?? target.sessionId}</p>
       {text && (
         <div className="w-full shrink-0 rounded-md border">
           <div className="flex items-center justify-between px-2">
@@ -1160,7 +1176,9 @@ function PendingTerminal({
           </div>
           <textarea
             readOnly
-            aria-label={t(($) => $.terminal.composeLabel, { name: name ?? target.sessionId })}
+            aria-label={t(($) => $.terminal.composeLabel, {
+              name: endedSession?.name ?? target.sessionId,
+            })}
             className="w-full bg-transparent px-2 py-1 font-mono max-desk:text-base"
             rows={3}
             spellCheck={false}
@@ -1171,16 +1189,7 @@ function PendingTerminal({
       )}
       <FinalScreen result={result} className="w-full bg-muted" />
       {!ended && (
-        <Button
-          variant="outline"
-          disabled={!canRefresh || busy}
-          onClick={() => {
-            void refreshList();
-            if (checkResult) {
-              void refresh();
-            }
-          }}
-        >
+        <Button variant="outline" disabled={!canRefresh || busy} onClick={onRetry}>
           {t(($) => $.common.retry)}
         </Button>
       )}

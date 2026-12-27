@@ -37,8 +37,6 @@ export interface DisplayState {
   error?: unknown;
   notice?: "connectionLost" | "inputLimit" | "pasteLimit";
   exitCode?: number | null;
-  /** Ended because a session list no longer has it, not because an end frame arrived. */
-  missing?: boolean;
   historyLimited?: boolean;
   clippedColumns?: number;
 }
@@ -517,9 +515,22 @@ export class TerminalDisplay {
         }
 
         break;
-      case "ended":
-        this.end({ exitCode: frame.exitCode === null ? null : Number(frame.exitCode) });
+      case "ended": {
+        const exitCode: number | null = frame.exitCode === null ? null : Number(frame.exitCode);
+
+        this.retainScreen();
+
+        this.change({
+          ...this.state,
+          status: "ended",
+          exitCode,
+          notice: undefined,
+          error: undefined,
+        });
+
         break;
+      }
+
       case "error":
         this.fail(new ApiError(String(frame.code), String(frame.message), "failed", frame.details));
         break;
@@ -554,27 +565,13 @@ export class TerminalDisplay {
     freezeMouse(this.terminal);
     this.keyboardViewport?.dispose();
     this.keyboardViewport = undefined;
-    // A retained recovery screen may subsequently receive sessionMissing/end.
+    // A retained recovery screen may still receive a queued end frame.
     if (!this.options.host.classList.contains("terminal-readonly")) {
       this.cleanups.push(retainReadonlyViewport(this.terminal));
     }
 
     // The read-only viewport may now scroll; show "Back to bottom" without waiting for a resize.
     this.reportReading();
-  }
-
-  private end(result: Pick<DisplayState, "exitCode" | "missing">) {
-    this.retainScreen();
-    this.change({ ...this.state, status: "ended", ...result, notice: undefined, error: undefined });
-  }
-
-  /** Keeps a disconnected display's last screen read-only once its session no longer exists. */
-  sessionMissing() {
-    if (this.disposed || this.state.status !== "error") {
-      return;
-    }
-
-    this.end({ exitCode: null, missing: true });
   }
 
   private async readReplay(terminal: Terminal, stream: ReadableStream<Uint8Array>): Promise<void> {

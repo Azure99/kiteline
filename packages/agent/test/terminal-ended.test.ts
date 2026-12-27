@@ -2692,7 +2692,7 @@ test.skipIf(process.platform === "win32").each(creationCleanup)(
       });
 
       expect(context.agent.sessions.list().sessions).toMatchObject([
-        { id: target.sessionId, webStatus: "unavailable" },
+        { id: target.sessionId, state: "ended", webStatus: "unavailable" },
       ]);
 
       transport.failedSocket = undefined;
@@ -3233,7 +3233,7 @@ test.each(["succeeded", "failed"] as const)(
       expect(await context.agent.sessions.wait({ ...target })).toEqual(result);
 
       expect(context.agent.sessions.list().sessions).toMatchObject([
-        { id: session.id, webStatus: "unavailable" },
+        { id: session.id, state: "ended", webStatus: "unavailable" },
       ]);
 
       const pane: string = await tmux(socket, ["list-panes", "-F", "#{pid} #{pane_dead}"]);
@@ -3255,6 +3255,20 @@ test.each(["succeeded", "failed"] as const)(
     });
   },
 );
+
+async function expectPendingCleanup(sessions: Sessions, target: Target): Promise<void> {
+  // Recording is unavailable as soon as the program exits. Wait for the cleanup diagnostic.
+  await expect
+    .poll((): Session[] => sessions.list().sessions, polling)
+    .toMatchObject([
+      {
+        id: target.sessionId,
+        state: "ended",
+        webStatus: "unavailable",
+        webReason: expect.any(String),
+      },
+    ]);
+}
 
 test.skipIf(process.platform === "win32").each(["natural exit", "end without a recorder"] as const)(
   "a suspended TTY client keeps tmux cleanup pending after %s",
@@ -3301,7 +3315,6 @@ test.skipIf(process.platform === "win32").each(["natural exit", "end without a r
     try {
       if (ending === "natural exit") {
         await writeFile(join(context.directory, "go"), "go");
-        await unavailable(context, target);
       } else {
         process.kill(recorderPid(context.agent), "SIGKILL");
         await unavailable(context, target);
@@ -3312,12 +3325,12 @@ test.skipIf(process.platform === "win32").each(["natural exit", "end without a r
         });
       }
 
+      await expectPendingCleanup(sessions, target);
+      const pending = sessions.list().sessions.at(0);
+
+      expect(pending?.status).toBeUndefined();
+      expect(pending?.programStatus).toBeUndefined();
       expect(await serverAlive()).toBe(true);
-
-      expect(sessions.list().sessions).toMatchObject([
-        { id: target.sessionId, webStatus: "unavailable" },
-      ]);
-
       expect((await filesystem.stat(socket)).isSocket()).toBe(true);
 
       result = await sessions.snapshot({ ...target, attrs: true });
@@ -3356,12 +3369,7 @@ test.skipIf(process.platform === "win32")(
 
     transport.failedSocket = socket;
     await writeFile(join(context.directory, "go"), "go");
-    await unavailable(context, target);
-
-    expect(context.agent.sessions.list().sessions).toMatchObject([
-      { id: target.sessionId, webStatus: "unavailable" },
-    ]);
-
+    await expectPendingCleanup(context.agent.sessions, target);
     expect(await serverAlive()).toBe(true);
 
     const pending: ReturnType<typeof expect.objectContaining> = expect.objectContaining({

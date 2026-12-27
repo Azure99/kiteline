@@ -3,8 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, test, vi } from "vitest";
 import type { DisplayState } from "../src/terminal/display";
 import type { ScreenLine, TerminalEndedResult } from "@kiteline/shared/protocol";
-import type { EndResultCheck } from "../src/terminal/use-sessions";
-import { EndResultStatus, FinalScreen } from "../src/terminal/end-result";
+import { EndResultStatus, FinalScreen, type EndResultCheck } from "../src/terminal/end-result";
 import { TerminalNotice } from "../src/terminal/terminal-notice";
 import { TooltipProvider } from "../src/components/ui/tooltip";
 import { ApiError } from "../src/lib/api";
@@ -28,11 +27,13 @@ function notice({
   state = { status: "error", error: new ApiError("offline", "connection closed") },
   localError,
   endResult,
+  hasPreviousScreen,
 }: {
   compatible?: boolean;
   state?: DisplayState;
   localError?: Error;
   endResult?: EndResultCheck;
+  hasPreviousScreen?: boolean;
 } = {}): string {
   return renderToStaticMarkup(
     createElement(
@@ -43,6 +44,7 @@ function notice({
         state,
         notice: localError,
         endResult,
+        hasPreviousScreen,
         compatible,
         onRestore() {},
         onClose() {},
@@ -155,7 +157,7 @@ test.each(["en", "zh-CN"] as const)(
     });
 
     const removed: string = notice({
-      state: { status: "ended", missing: true },
+      state,
       endResult: { reason: "missing" },
     });
 
@@ -166,13 +168,37 @@ test.each(["en", "zh-CN"] as const)(
     expect(failed).toContain(notFound);
     expect(failed).toContain(language === "en" ? "Could not check" : "无法查询结束结果");
     expect(failed).toContain("Lookup timed out");
+    const retry: string = language === "en" ? "Retry" : "重试";
+
+    expect(action(active, retry)).not.toContain(' disabled=""');
+    expect(action(failed, retry)).not.toContain(' disabled=""');
+    expect(removed).not.toContain(retry);
     expect(removed).toContain(notFound);
     expect(removed).toContain(language === "en" ? "may have been cleared" : "记录可能已被清除");
     expect(removed).toContain(language === "en" ? "Close display" : "关闭显示");
   },
 );
 
-test("a busy attachment to an active terminal keeps both retry actions", async (): Promise<void> => {
+test.each(["en", "zh-CN"] as const)(
+  "a retained display warns about missing final output in %s",
+  async (language: "en" | "zh-CN"): Promise<void> => {
+    await setLanguagePreference(language);
+    const state: DisplayState = { status: "ended", exitCode: null };
+    const endResult: EndResultCheck = { reason: "ended", exitCode: null, explicit: false };
+
+    const warning =
+      language === "en" ? "previous display may be missing" : "旧画面可能缺少末尾输出";
+
+    expect(notice({ state, endResult, hasPreviousScreen: true })).toContain(warning);
+    expect(notice({ state, endResult })).not.toContain(warning);
+
+    expect(notice({ endResult: { reason: "missing" }, hasPreviousScreen: true })).toContain(
+      warning,
+    );
+  },
+);
+
+test("a busy attachment keeps both recovery actions", async (): Promise<void> => {
   await setLanguagePreference("en");
 
   const state: DisplayState = {
@@ -180,16 +206,17 @@ test("a busy attachment to an active terminal keeps both retry actions", async (
     error: new ApiError("busy", "Attachment refused"),
   };
 
-  const pending: string = notice({ state, endResult: { reason: "checking" } });
-  const markup: string = notice({ state, endResult: { reason: "active" } });
+  const markup: string = notice({ state });
 
-  expect(pending).not.toContain("Reconnect");
-  expect(pending).not.toContain("Retry with less history");
-  expect(markup).toContain("still active");
   expect(markup).toContain("Reconnect");
   expect(markup).toContain("Retry with less history");
   expect(markup).not.toContain("Close display");
   expect(markup).not.toContain("exit code");
+
+  const active: string = notice({ state, endResult: { reason: "active" } });
+
+  expect(active).toContain("still active");
+  expect(active).toContain("Retry with less history");
 });
 
 test.each([
@@ -257,7 +284,7 @@ test("an incompatible server shows disconnected even while the old channel is re
 
 test.each([
   { state: { status: "ended", exitCode: 7 }, message: "Ended (exit code 7)" },
-  { state: { status: "ended", missing: true }, message: "The session no longer exists" },
+  { state: { status: "ended", exitCode: null }, message: "exit code unknown" },
 ] satisfies { state: DisplayState; message: string }[])(
   "a known session result stays visible while its device is offline",
   async ({ state, message }) => {

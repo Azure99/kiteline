@@ -2,7 +2,7 @@ import { useTranslation } from "react-i18next";
 import { useState, type ReactNode, type ReactElement } from "react";
 import { Check, ChevronDown, Plus, RefreshCw, SquareTerminal } from "lucide-react";
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
-import type { SessionRow, Shortcut } from "@kiteline/shared/protocol";
+import type { EndedSession, SessionRow, Shortcut, TerminalReport } from "@kiteline/shared/protocol";
 import { Button } from "../components/ui/button";
 import { IconButton } from "../components/icon-button";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../components/ui/menu";
@@ -19,7 +19,7 @@ export function SessionPicker({
   selected,
   groups,
   retained,
-  missing,
+  ended,
   reported,
   name,
   refreshDisabled,
@@ -34,7 +34,7 @@ export function SessionPicker({
   selected?: string;
   groups: TerminalGroup[];
   retained: string[];
-  missing: ReadonlySet<string>;
+  ended: ReadonlyMap<string, EndedSession>;
   reported(id: string): boolean;
   name(id: string): string;
   refreshDisabled: boolean;
@@ -55,7 +55,19 @@ export function SessionPicker({
 
   function item(id: string): ReactElement {
     const session = sessions.find((value) => value.id === id);
-    const report = session && terminalPreview(session);
+
+    const report: TerminalReport | undefined =
+      session && session.state !== "ended" ? terminalPreview(session) : undefined;
+
+    let registration: string | undefined;
+
+    if (session?.state === "ended") {
+      registration = t(($) => $.terminal.cleanupPending);
+    } else if (session?.state === "starting") {
+      registration = t(($) => $.terminal.starting);
+    } else if (ended.has(id)) {
+      registration = t(($) => $.terminal.ended);
+    }
 
     return (
       <div key={id} className="session-picker-row" role="none">
@@ -77,11 +89,7 @@ export function SessionPicker({
             {report && <ReportSummary report={report} />}
           </span>
           {reported(id) && <ReportMark />}
-          {(missing.has(id) || session?.state === "starting") && (
-            <span className="text-xs text-muted-foreground">
-              {missing.has(id) ? t(($) => $.terminal.ended) : t(($) => $.terminal.starting)}
-            </span>
-          )}
+          {registration && <span className="text-xs text-muted-foreground">{registration}</span>}
           {id === selected && <Check />}
         </MenuItem>
         {objectMenu(id)}
