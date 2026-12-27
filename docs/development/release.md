@@ -4,39 +4,28 @@
 
 ## 概览
 
-一次发布包含 12 个发布包、Compose 部署文件和一个多架构镜像，全部从同一个提交生成：
+从同一个提交生成发布包、Compose 部署文件和多架构镜像。版本取自 [version.json](../../packages/shared/src/version.json)，每个归档和对应的 `.sha256` 都在 `dist/releases/` 下。
 
-| 产物          | 文件或标签                                                                               |
-| ------------- | ---------------------------------------------------------------------------------------- |
-| Linux agent   | `kiteline-agent-<版本>-linux-amd64.tar.gz`、`kiteline-agent-<版本>-linux-arm64.tar.gz`   |
-| macOS agent   | `kiteline-agent-<版本>-macos-amd64.tar.gz`、`kiteline-agent-<版本>-macos-arm64.tar.gz`   |
-| Windows agent | `kiteline-agent-<版本>-windows-amd64.zip`                                                |
-| Linux CLI     | `kiteline-cli-<版本>-linux-amd64.tar.gz`、`kiteline-cli-<版本>-linux-arm64.tar.gz`       |
-| macOS CLI     | `kiteline-cli-<版本>-macos-amd64.tar.gz`、`kiteline-cli-<版本>-macos-arm64.tar.gz`       |
-| Windows CLI   | `kiteline-cli-<版本>-windows-amd64.zip`                                                  |
-| server        | `kiteline-server-<版本>-linux-amd64.tar.gz`、`kiteline-server-<版本>-linux-arm64.tar.gz` |
-| server 镜像   | 本地 `kiteline-server:<版本>-<架构>`，发布为 `ghcr.io/azure99/kiteline:<版本>`           |
-| Compose       | Release 附件 `compose.yaml`，默认镜像固定到该发布版本                                    |
+1. 先为 Linux、macOS（amd64、arm64）和 Windows（amd64）各构建 agent 与独立 CLI。agent 包自带 CLI，两者共用 Node。
+2. 为两个 Linux 架构分别构建 server。每个 server 包在 `downloads/` 下携带全部五个 agent 包，供接入和升级。独立 CLI 由用户从 Release 下载。
+3. 用 server 包构建对应的镜像。
 
-- 版本号来自 [`packages/shared/src/version.json`](../../packages/shared/src/version.json)。发布包写入 `dist/releases/`，每个包旁有同名 `.sha256`。
-- agent 包提供 `kiteline-agent` 与远程 `kiteline` 两个入口，共用一份 Node；独立 CLI 包只带远程 CLI 及其 runtime。server 的 `downloads/` 仅携带五个共同 agent 包，接入和升级命令从这里下载；独立 CLI 从 Release 下载。因此先构建 agent，再组装 server，最后构建镜像。
-- `pnpm package` 和 `pnpm images` 要求工作树和暂存区干净，包括没有未跟踪文件；包与镜像必须匹配当前提交、版本、平台、架构和 Node 版本。新提交后不能复用旧提交的发布包。
-- Windows 和 macOS 的组件目录按构建输入摘要检查，输入不变时可跨提交复用。输入变化后重建相应组件。Linux 原生组件每次组包时在 Docker 中构建，可复用 Docker 层缓存。
+组包和构建镜像都需要干净的工作树和暂存区。换提交需重建发布包。Windows 和 macOS 的原生组件按输入摘要复用，Linux 组包在 Docker 中构建，可复用层缓存。
 
 ## 发布流程
 
 1. 在 PR 中更新 `packages/shared/src/version.json` 的版本，合并到 main。
-2. 在该提交建立并推送 tag。tag 必须为 `vX.Y.Z`，与该提交的版本一致，且提交属于 main 历史。在同一个 Shell 中执行：
+2. 在该提交建立并推送 tag。tag 必须为 `vX.Y.Z`，与该提交的版本一致，且提交属于 main 历史。把 `X.Y.Z` 换成已合并到 origin/main 的目标版本。后面检查正式镜像时要在同一个 Shell 里使用这里设置的 `KITELINE_VERSION`。
 
    ```sh
-   KITELINE_VERSION=X.Y.Z # 替换为已合并到 origin/main 的目标版本
-   git fetch origin
-   git tag "v$KITELINE_VERSION" origin/main
+   KITELINE_VERSION=X.Y.Z &&
+   git fetch origin &&
+   git tag "v$KITELINE_VERSION" origin/main &&
    git push origin "v$KITELINE_VERSION"
    ```
 
 3. 等待 tag 触发的 `CI` 完成。成功后 Release 草稿包含全部附件和 `delivery.json`，GHCR 上有 `candidate-vX.Y.Z-<运行 ID>` 镜像。
-4. 用草稿中的包和候选镜像，按[手工验证](setup.md#手工验证)在受影响的目标环境中测试。需要修改时先修复并合并到 main，再按[失败后的处理](#失败后的处理)重新生成候选。
+4. 用草稿中的包和候选镜像，按[手工验证](setup.md#手工验证)在受影响的目标环境中测试。草稿的 Compose 文件默认用正式标签。试候选镜像时，只在 `docker compose` 命令前临时设置 `KITELINE_VERSION=candidate-vX.Y.Z-<运行 ID>` 和空闲的 `KITELINE_HTTP_PORT`，用 `docker compose -p` 指定独立项目名，避免复用现有服务和数据卷。需要修改时先修复并合并到 main，再按[失败后的处理](#失败后的处理)重新生成候选。
 5. 核对草稿里的源码与构建链接和提交清单。清单从当前提交可达的最近一个其他版本标签之后算起，起点可能是未发布的候选。正文由 CI 生成，不手工补写，重建候选会覆盖它。
 6. 在 Actions 页面选择 `CI`，在 main 上运行 `publish`，`tag` 填本次的 `vX.Y.Z`。它发布已有候选，不重新构建。
 7. 确认 Release 已公开，并检查镜像：
@@ -80,9 +69,7 @@
 
 ### 权限与仓库设置
 
-- 工作流使用 `GITHUB_TOKEN`；分发和发布任务需要 `contents: write`、`packages: write`，仓库或组织的 Actions 设置须允许这些权限。
-- GHCR 已有同名 package 时，在 package 设置中授予本仓库的 Actions 访问权限。
-- 公开分发镜像时把 package 设为 public，并用未登录的 Docker 确认能拉取。仓库和 package 的可见性分别设置。
+分发和发布需要 `GITHUB_TOKEN` 可写 contents 和 packages。对已有同名 GHCR package 授予本仓库的 Actions 访问权限。公开仓库不会自动公开镜像，首次分发时将 package 设为 public，并在未登录的环境确认能拉取。
 
 ### 失败后的处理
 
@@ -90,18 +77,18 @@
 | -------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
 | 网络、runner 或权限设置导致失败                    | 修复后选择 “Re-run all jobs”。artifact 只保留 1 天，只重跑失败任务可能缺少其他任务的 artifact。 |
 | 草稿缺少 `delivery.json`                           | 候选未完成，不能发布。重跑该 tag 的运行；无法重跑时删除并重新推送尚未发布的 tag。               |
-| 候选需要修改源码                                   | 修复合并到 main 后，按下方命令重建 tag。新候选替换草稿附件和正文，须重新验证并填写说明。        |
+| 候选需要修改源码                                   | 修复合并到 main 后，按下方命令重建 tag。新候选替换草稿附件和正文，须重新验证。                  |
 | `publish` 在复制镜像或公开草稿时失败               | 再次运行 `publish`；版本标签已指向同一 digest 时会继续完成。                                    |
 | 版本已经发布，或 `Version image … already differs` | 不覆盖已有版本；修改版本号并发布新版本。                                                        |
 | `dev-image` 报 `main advanced`                     | `dev-<提交>` 已推送，`dev` 未更新；在新的 main 上重新运行。                                     |
 
-仅对尚未正式发布的版本，在新提交上重新创建 tag：
+仅对尚未正式发布的版本，在新提交上重新创建 tag。把 `X.Y.Z` 换成这个版本：
 
 ```sh
-KITELINE_VERSION=X.Y.Z # 替换为尚未正式发布的目标版本
-git fetch origin
-git push --delete origin "v$KITELINE_VERSION"
-git tag -f "v$KITELINE_VERSION" origin/main
+KITELINE_VERSION=X.Y.Z &&
+git fetch origin &&
+git push --delete origin "v$KITELINE_VERSION" &&
+git tag -f "v$KITELINE_VERSION" origin/main &&
 git push origin "v$KITELINE_VERSION"
 ```
 
@@ -132,9 +119,7 @@ CI 在与目标架构一致的 Mac 上完成组件构建和组包，步骤见 [`
 
 ### 缓存与清理
 
-下载缓存位于 `/var/tmp/kiteline-release-cache/`，复用前检查 SHA-256，可按需删除。组件输入目录和 Docker 层缓存会复用已有下载或构建；手动创建的组件、解包和验证目录须自行清理。
-
-镜像上下文包含 `dist/releases/` 下全部 server 归档及其校验文件；需要减小上下文时可删除旧 server 包。独立 agent 和 CLI 归档不进入镜像上下文。
+下载缓存位于 `/var/tmp/kiteline-release-cache/`，复用前核对 SHA-256，可按需删除。镜像构建会带上 `dist/releases/` 下所有 server 归档及校验文件，需要减小上下文时可移走旧包。
 
 ## 构建 Linux 包与镜像
 
@@ -153,25 +138,27 @@ Linux arm64 主机可将上述 `amd64` 改为 `arm64`。完整多平台产物请
 
 `pnpm images` 使用当前提交的 server 包，只生成本地标签 `kiteline-server:<版本>-<架构>`。用本地镜像部署时，在 Compose 的 `.env` 中设置 `KITELINE_IMAGE=kiteline-server`、`KITELINE_VERSION=<版本>-<架构>`；fork 镜像则使用实际镜像路径和标签。部署步骤见[使用 Docker 部署](../guide/server.md#使用-docker-部署)，镜像配方见 [`Dockerfile.server`](../../release/Dockerfile.server)。
 
-### 常见构建错误
-
-| 报错                                                                    | 原因与处理                                                                                |
-| ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `Build agent <目标> first`                                              | 缺少该 agent 包或 `.sha256`。先构建它；局部测试可用 `--agent-target` 只选择已构建的平台。 |
-| `Windows component inputs do not match this source; prepare them again` | 输入来自不同配方或 Windows checkout 转换了换行；修正后重新准备输入。                      |
-| `Windows component build is stale or damaged: …`                        | MSYS 组件或 addon 输出与输入不符或被改动；重跑对应构建步骤。                              |
-
-工作树不干净时，先提交或处理改动；组包中途源码变化时，重新构建。
-
 ## 验证发布包
 
-验证需要同一提交的干净 checkout、匹配的锁文件、压缩包旁的 `.sha256`，以及[agent 运行条件](../guide/devices.md#支持的系统与准备)。独立 CLI 包另行构建：`pnpm package cli <目标>` 支持与 agent 相同的五个平台，不需要 `--windows-components` 或 `--macos-components`，也不先编译 agent 原生组件。
+在组包的干净 checkout 中验证。以下命令针对上面的 Linux amd64 包，需要[能运行 agent 的主机](../guide/devices.md#支持的系统与准备)。运行验证时主机和包的架构必须一致。
 
-[`verify-package.mjs`](../../scripts/verify-package.mjs) 校验归档、解包内容、来源、权限和链接，不运行包中的程序。完整 server 包还要求 `dist/releases/` 中有与包内相同的五个 agent 包，CI 的 [`build.yml`](../../.github/workflows/build.yml) 包含该验证。
+```sh
+(
+  set -e
+  version=$(node -p "require('./packages/shared/src/version.json').version")
+  work=$(mktemp -d /var/tmp/kiteline-verify.XXXXXX)
+  echo "$work"
+  agent="kiteline-agent-$version-linux-amd64"
+  server="kiteline-server-$version-linux-amd64"
+  tar -xzf "dist/releases/$agent.tar.gz" -C "$work"
+  tar -xzf "dist/releases/$server.tar.gz" -C "$work"
+  node scripts/verify-package.mjs agent linux-amd64 "dist/releases/$agent.tar.gz" "$work/$agent"
+  "$work/$agent/runtime/bin/node" scripts/verify-modules.mjs agent "$work/$agent"
+  node scripts/verify-server.mjs "$work/$server" "$work/check" --agent="$work/$agent"
+)
+```
 
-[`verify-modules.mjs`](../../scripts/verify-modules.mjs) 用包内 runtime 加载 agent/CLI 入口中每个字面量动态导入目标，并检查 shared 使用的 undici 提供 `Agent`、`Pool`、`ProxyAgent`。agent 分支还通过包内 Agent 创建并结束一个本地终端，验证启动检查、程序状态查询应答和真实输出。
-
-[`verify-server.mjs`](../../scripts/verify-server.mjs) 启动包或镜像并检查健康响应和正常退出；`--agent` 另检查绑定和终端输出。日志保存在验证目录内。直接检查包时（`verify-server.mjs` 或 `verify-modules.mjs`），主机架构须与包一致。校验和运行命令见 [`build.yml`](../../.github/workflows/build.yml)。
+第一项核对归档、校验文件和解包内容，后两项运行包内程序，检查模块加载、绑定和真实终端输出。日志在打印的目录下，检查后可删除整个临时目录。完整 server、镜像和独立 CLI 的验证命令见 [build.yml](../../.github/workflows/build.yml)。独立 CLI 用 `pnpm package cli <目标>` 构建，不依赖 agent 原生组件。
 
 ## 产物结构
 
@@ -185,10 +172,6 @@ Linux arm64 主机可将上述 `amd64` 改为 `arm64`。完整多平台产物请
 - server 的 `web/dist/licenses/` 保存工作台许可，生成规则见[工作台构建配置](../../packages/web/vite.config.ts)。
 - agent 的 `dist/native/licenses/` 保留原生组件许可。
 - Windows 的 `dist/native/sources/` 还包含 MSYS2 源码包，含构建配方和补丁。
-
-### 镜像
-
-镜像从已构建的 server 包和固定 Ubuntu 输入生成，配方见 [`Dockerfile.server`](../../release/Dockerfile.server)。运行用户、挂载权限和端口见[使用 Docker 部署](../guide/server.md#使用-docker-部署)。
 
 ## 升级固定依赖
 
@@ -219,7 +202,7 @@ tmux、网页和 CLI 快照共用[终端格宽表](../../packages/shared/src/ter
 逐个[核对共用补丁是否仍需要](../../native/tmux/README.md)，确认保留的补丁和 Windows 的 [`cygwin-outfd.patch`](../../native/tmux/cygwin-outfd.patch) 仍可应用，并验证终端输入、粘贴、恢复和远程 TTY 接续。tmux 变化后重新运行 `pnpm native:build`。
 
 - 核对 `native/tmux/flow-control.patch` 新增的 client/pane 标志位与上游同一组标志没有重值；编译成功不能证明位值唯一。
-- tmux 3.8 调整了控制客户端缓冲；升级到该版本或更高版本时，重新检查流控补丁与缓冲逻辑的配合，并用双控制客户端背压测试确认停读受管客户端会阻塞 producer，恢复后输出完整。
+- 上游控制客户端缓冲逻辑可能改变流控语义。用双控制客户端背压测试确认停读受管客户端会阻塞 producer，恢复后输出完整。
 
 ### Ubuntu 镜像与快照
 
@@ -265,10 +248,6 @@ pnpm patch-commit --patches-dir packages/web/patches EDIT_DIR
 升级 Node、`undici`、`proxy-from-env` 或 `https-proxy-agent` 后，在直连、HTTP 代理和需要认证的代理下验证绑定和连接；`undici` 的 dispatcher 须兼容 Node 内置 `fetch`。实现见 [`packages/shared/src/node/network.ts`](../../packages/shared/src/node/network.ts)，配置见[出站代理与证书](../guide/devices-advanced.md#出站代理与证书)。
 
 `https-proxy-agent` 的现有补丁在 [`packages/agent/patches/`](../../packages/agent/patches/) 中。升级时核对上游是否修复，据此迁移或删除补丁及 `pnpm-workspace.yaml` 的旧登记，保留可信 IP-only 目标的连接验证。
-
-### Tailwind 与 CodeMirror
-
-这些依赖的升级验证见[浏览器兼容](../design/architecture.md#浏览器兼容)。
 
 ### 工作流中的 action
 

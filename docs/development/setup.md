@@ -1,6 +1,6 @@
 # 源码开发
 
-本文面向贡献者，说明如何从源码运行 Kiteline，以及提交前要做的检查。构建发布包见[构建与发布](release.md)。
+构建发布包见[构建与发布](release.md)。
 
 ## 环境要求
 
@@ -29,8 +29,6 @@ corepack enable pnpm
 
 Node 安装在系统目录（如 `/usr/bin`、`/usr/local/bin`）时，以 root 权限执行该命令。
 
-本机 Node 版本与 `engines.node` 不同时，pnpm 只打印 `Unsupported engine` 警告并继续执行。
-
 ## 安装依赖
 
 在仓库根目录执行：
@@ -52,7 +50,9 @@ server 的默认数据目录 `/var/lib/kiteline` 通常不可写，开发时用 
 KITELINE_DATA_DIR=/var/tmp/kiteline-dev/server pnpm dev
 ```
 
-`pnpm dev` 先编译一次，再持续编译源码、自动重启 `127.0.0.1:8080` 的 server，并在 `http://localhost:5173` 提供工作台热更新和 server 请求代理，入口见 [`scripts/dev/run.mjs`](../../scripts/dev/run.mjs)。本机的 8080 和 5173 端口需要空闲。按 Ctrl-C 或任一子进程退出都会结束整个开发环境。编译完成后，`pnpm cli --help` 可运行源码中的远程 CLI，用法见[远程 CLI](../guide/cli.md)。
+`pnpm dev` 先编译一次，再持续编译源码、自动重启 `127.0.0.1:8080` 的 server，并在 `http://localhost:5173` 提供工作台热更新和 server 请求代理，入口见 [`scripts/dev/run.mjs`](../../scripts/dev/run.mjs)。本机的 8080 和 5173 端口需要空闲。按 Ctrl-C 或任一子进程退出都会结束整个开发环境。
+
+编译后用 `pnpm cli --help` 查看[远程 CLI](../guide/cli.md) 用法。测试登录、退出时，另开开发终端，执行 `unset KITELINE_URL KITELINE_TOKEN` 和 `export KITELINE_CLI_HOME=/var/tmp/kiteline-dev/cli`，只用开发 server 签发的凭据，以免覆盖或撤销日常凭据。
 
 server 首次启动时在输出中打印 `Kiteline setup token: …`。打开 `http://localhost:5173`，输入该 token 并设置密码。token 过期或丢失时，先停止 `pnpm dev`，再生成新的 token：
 
@@ -72,13 +72,13 @@ KITELINE_DATA_DIR=/var/tmp/kiteline-dev/server pnpm server setup-token
    ```sh
    export KITELINE_AGENT_HOME=/var/tmp/kiteline-dev/agent
    pnpm agent check
-   pnpm agent bind --server http://localhost:5173
+   pnpm agent bind --if-unbound --server http://localhost:5173
    pnpm agent run
    ```
 
-   `bind` 显示 `Binding code:` 时输入绑定码。`run` 在前台运行 agent，按 Ctrl-C 停止。
+   首次绑定时在 `Binding code:` 后输入绑定码。已绑定到这个 server 时直接运行 `pnpm agent run`。`run` 在前台运行 agent，按 Ctrl-C 停止。
 
-`pnpm agent` 运行 `packages/agent/dist/main.js`，并从仓库根目录的 `dist/native/` 读取 tmux、rg 等组件。修改 agent 代码后，等 `tsc -b --watch` 完成编译，再重新执行 `pnpm agent run`。
+`pnpm agent` 运行 `packages/agent/dist/main.js`，并从仓库根目录的 `dist/native/` 读取 tmux、rg 等组件。修改 agent 代码后，等 `tsc -b --watch` 完成编译，再停止并重新运行 agent。停止会结束这台设备上的全部终端和正在运行的定时任务。
 
 不设置 `KITELINE_AGENT_HOME` 时，agent 使用 `~/.local/share/kiteline-agent`，与同一用户安装的 agent 的默认数据目录相同。开发时设置单独的目录，避免两者共用设备身份和工作区登记。
 
@@ -115,7 +115,7 @@ KITELINE_DATA_DIR=/var/tmp/kiteline-dev/server pnpm server setup-token
    ```sh
    export KITELINE_AGENT_HOME=/var/tmp/kiteline-dev/agent-https
    export NODE_EXTRA_CA_CERTS=/var/tmp/kiteline-dev/caddy-root.crt
-   pnpm agent bind --server https://localhost:8443
+   pnpm agent bind --if-unbound --server https://localhost:8443
    pnpm agent run
    ```
 

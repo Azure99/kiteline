@@ -41,15 +41,14 @@ Use English Conventional Commit subjects, e.g. `fix(agent): reject unknown CLI a
 
 ## Documentation
 
-Most changes need no documentation change. Before adding a sentence, decide where the fact belongs; if it fits none of the places below, leave it out.
+Most changes need no documentation change. Add prose only when you can name a reader who would otherwise do the wrong thing. Prefer replacing or shortening existing text to adding a sentence.
 
-- **User guides** (`README`, `docs/guide/`) help a reader act or decide. Change them when a prerequisite, command, option, configuration value, limit, or error message changes, or when a consequence would surprise the reader: data loss, security exposure, something that cannot be undone. Do not describe what the interface already shows (control locations, keyboard and focus behavior, layout thresholds, timings) or how a feature is implemented.
-- **Design docs** (`docs/design/`) hold what a maintainer cannot learn from one file: contracts between components, which component owns each piece of state, invariants a change must preserve, and the reason for a trade-off. Do not restate what a single module does, list its functions, or copy its constants; link to the source.
-- **Code comments** hold a non-obvious reason that applies to one implementation: one or two lines, in English, next to the code. Self-explanatory code gets neither a comment nor a doc sentence.
-- **Tests** hold exact behavior. A threshold, ordering, or edge case that must not regress belongs in a test, not in prose.
-
-State each fact once and link to it; [the reference](docs/guide/reference.md) owns commands, environment variables, limits, and file locations. Say what the software does not do only when the reader would otherwise act wrongly. Keep license notices and source attribution.
+- **User guides** (`README`, `docs/guide/`) help readers act and decide. Cover prerequisites, data loss, security exposure, irreversible effects and recovery. Leave out implementation details, rare cases that fail safely and what the interface, `--help` or an error explains in time to act.
+- **[Reference](docs/guide/reference.md)** covers exit codes, environment variables, configuration, limits, file locations and who runs each maintenance command. `--help` owns command options and result fields.
+- **Design docs** (`docs/design/`) cover contracts between components, ownership of state, invariants and reasons for trade-offs. Keep rules that only make sense when both ends are read together. Leave out step-by-step descriptions, field lists, constants and single-module behavior a test already asserts.
+- **Code comments** explain a non-obvious reason for a local implementation in one or two lines of English.
+- **Tests** specify exact behavior, thresholds, ordering and edge cases.
 
 Describe only the current version. Leave changelogs, release notes, migration notes and comparisons with older behavior to Git history.
 
-When a change makes existing text wrong, fix it; when it makes text unnecessary, delete it. Keep each guide aligned with its `.en.md` counterpart. The web app links to guide headings (search `docs/guide/` in `packages/web/src/`); update those links when renaming a heading or moving a section.
+State each full rule once and link to it. Repeat a short warning where the reader acts if needed. Fix text that becomes wrong and delete text that becomes unnecessary. Keep each guide aligned with its `.en.md` counterpart. The web app links to guide headings (search `docs/guide/` in `packages/web/src/`). Update those links when renaming or moving a heading. Keep license notices and source attribution.
