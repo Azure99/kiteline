@@ -1025,7 +1025,7 @@ test("terminal argument errors are local, finite, and do not consume stdin", asy
     ["send", "--key", "not-a-key"],
     ["send", "--text", "a", "--timeout-ms", "0"],
     ["wait", "--mode", "change"],
-    ["wait", "--after", "epoch:1"],
+    ["wait", "--after", "epoch"],
     ["wait", "--mode", "change", "--after", "epoch:1", "--quiet-ms", "1"],
     ["resize", "--cols", "80"],
   ]) {
@@ -1078,7 +1078,7 @@ test("terminal condition epochs use 128 UTF-16 units before any HTTP request", a
     } else if (method === "sessions.resize") {
       result = { cols: 80, rows: 24 };
     } else {
-      result = { reason: "timeout", snapshot: screen };
+      result = { reason: "reset", snapshot: screen };
     }
 
     json(response, { outcome: "succeeded", result });
@@ -1102,7 +1102,7 @@ test("terminal condition epochs use 128 UTF-16 units before any HTTP request", a
       condition: "ifInput",
     },
     {
-      args: (epoch: string) => ["wait", "--mode", "change", "--after", `${epoch}:0002`],
+      args: (epoch: string) => ["wait", "--after", `${epoch}:0002`],
       method: "sessions.wait",
       condition: "after",
     },
@@ -1118,8 +1118,9 @@ test("terminal condition epochs use 128 UTF-16 units before any HTTP request", a
 
     expect(request.method).toBe(entry.method);
     expect(request.params[entry.condition].epoch).toBe(epoch);
-    expect(request.params).not.toHaveProperty("timeoutMs");
     if (entry.method === "sessions.send") {
+      expect(request.params).not.toHaveProperty("timeoutMs");
+
       expect(request.params).toMatchObject({
         input: { type: "text", text: "Enter" },
         ifInput: { inputSeq: 2 },
@@ -1128,7 +1129,7 @@ test("terminal condition epochs use 128 UTF-16 units before any HTTP request", a
 
     if (entry.method === "sessions.wait") {
       expect(request.params.after.seq).toBe(2);
-      expect(request.params).not.toHaveProperty("quietMs");
+      expect(request.params.quietMs).toBe(300);
     }
 
     const rejected = await cli(root, ["terminal", ...entry.args(epoch + "x"), "--json"]);
@@ -1160,10 +1161,10 @@ test("terminal condition epochs use 128 UTF-16 units before any HTTP request", a
   const count = server.requests.length;
 
   for (const args of [
-    ["wait", "--after", "epoch:1"],
+    ["wait", "--after", "epoch"],
     ["snapshot", "--tail", "1e2"],
     ["send", "--text", "x", "--if-input", "epoch:+1"],
-    ["wait", "--mode", "change", "--after", "with:colon:1"],
+    ["wait", "--after", "with:colon:1"],
   ]) {
     const reply = await cli(root, ["terminal", ...args, "--json"]);
 
@@ -1198,7 +1199,7 @@ test("terminal condition epochs use 128 UTF-16 units before any HTTP request", a
   expect(server.requests).toHaveLength(count + 1);
 });
 
-test("wait preserves omitted defaults and maps quiet options with a session override", async () => {
+test("activity waits map positions, quiet intervals and session overrides", async () => {
   const root = await directory();
 
   await writeFile(
@@ -1227,12 +1228,12 @@ test("wait preserves omitted defaults and maps quiet options with a session over
 
   await save(root, server.url);
   for (const args of [
-    ["--mode", "quiet"],
+    ["--after", "e:0"],
     [
       "--session",
       "chosen-session",
-      "--mode",
-      "quiet",
+      "--after",
+      "e:0",
       "--quiet-ms",
       "0012",
       "--timeout-ms",
@@ -1245,7 +1246,7 @@ test("wait preserves omitted defaults and maps quiet options with a session over
     const reply = await cli(root, ["terminal", "wait", ...args, "--json"]);
 
     expect(reply.code, reply.stdout + reply.stderr).toBe(0);
-    expect(JSON.parse(reply.stdout)).toEqual({ outcome: "succeeded", result });
+    expect(JSON.parse(reply.stdout)).toMatchObject({ outcome: "succeeded", result });
   }
 
   expect(
@@ -1257,16 +1258,24 @@ test("wait preserves omitted defaults and maps quiet options with a session over
   ).toEqual([
     {
       method: "sessions.wait",
-      params: { workspaceId: "w", sessionId: "saved-session", mode: "quiet" },
+      params: {
+        workspaceId: "w",
+        sessionId: "saved-session",
+        mode: "attention",
+        after: { epoch: "e", seq: 0 },
+        quietMs: 300,
+        timeoutMs: 10000,
+      },
     },
     {
       method: "sessions.wait",
       params: {
         workspaceId: "w",
         sessionId: "chosen-session",
-        mode: "quiet",
+        mode: "attention",
+        after: { epoch: "e", seq: 0 },
         quietMs: 12,
-        timeoutMs: 34,
+        timeoutMs: expect.any(Number),
         tail: 5,
         attrs: true,
       },
@@ -1286,9 +1295,7 @@ const shortWaitProcessMs: number = shortWaitMs + waitProcessAllowanceMs;
 
 test.each([
   { options: [], stalled: "sessions.wait" },
-  { options: ["--mode", "quiet"], stalled: "sessions.wait" },
-  { options: ["--mode", "change", "--after", "epoch:1"], stalled: "sessions.wait" },
-  { options: ["--state", "done"], stalled: "sessions.wait" },
+  { options: ["--after", "epoch:1", "--quiet-ms", "300"], stalled: "sessions.wait" },
   { options: ["--contains", "MATCH"], stalled: "sessions.snapshot" },
   { options: ["--contains", "MATCH"], stalled: "sessions.wait" },
 ])(
@@ -2039,45 +2046,99 @@ test.each([2, 3])("a closed stderr pipe preserves text-mode exit code %s", async
   expect(reply).toMatchObject({ code, signal: null, stdout: "", stderr: "" });
 });
 
-test("remote state waits preserve states, default root filtering and history gaps", async () => {
+test("a timed-out multi-session read continues from both original positions", async () => {
   const root = await directory();
 
   await writeFile(
     join(root, ".kiteline.json"),
-    JSON.stringify({ device: "d", workspace: "w", session: "s" }),
+    JSON.stringify({ device: "d", workspace: "w", session: "other" }),
   );
 
-  const snapshot = terminalScreen(5);
-  const result = { reason: "gap", snapshot, retainedAfter: { epoch: "e", seq: 3 } };
+  const result = { reason: "timeout", snapshot: terminalScreen(72) };
 
   const server = await fixture((_request, response) =>
     json(response, { outcome: "succeeded", result }),
   );
 
   await save(root, server.url);
+  const positions = "slow=a:1,fast=b:2";
 
   const reply = await cli(root, [
     "terminal",
     "wait",
-    "--state",
-    "done,blocked,error",
-    "--after",
-    "e:1",
+    "--any",
+    positions,
+    "--timeout-ms",
+    "1",
     "--json",
   ]);
 
-  expect(reply.code).toBe(0);
-  expect(JSON.parse(reply.stdout)).toEqual({ outcome: "succeeded", result });
-  expect(server.requests).toHaveLength(1);
+  expect(reply.code, reply.stderr).toBe(0);
 
-  expect(JSON.parse(server.requests[0]!.body).params).toEqual({
-    workspaceId: "w",
-    sessionId: "s",
-    mode: "state",
-    states: ["done", "blocked", "error"],
-    after: { epoch: "e", seq: 1 },
-    timeoutMs: expect.any(Number),
+  expect(JSON.parse(reply.stdout)).toMatchObject({
+    outcome: "succeeded",
+    result: { ...result, sessionId: expect.stringMatching(/^(slow|fast)$/) },
+    verification: `${remoteLauncher} terminal wait --device d --workspace w --any '${positions}' --quiet-ms 300 --timeout-ms 1 --json`,
   });
+});
+
+test("remote wait cancels the other HTTP read when a session exits first", async () => {
+  const root = await directory();
+
+  await writeFile(
+    join(root, ".kiteline.json"),
+    JSON.stringify({ device: "d", workspace: "w", session: "ignored" }),
+  );
+
+  let cancelled = false;
+  let finish: ServerResponse | undefined;
+  let slow: ServerResponse | undefined;
+  const ended = { reason: "ended", exitCode: null, explicit: false };
+
+  const server = await fixture((request, response) => {
+    const { params } = JSON.parse(request.body);
+
+    if (params.sessionId === "fast") {
+      finish = response;
+    } else {
+      slow = response;
+
+      response.once("close", () => {
+        cancelled = !response.writableEnded;
+      });
+    }
+
+    if (finish && slow) {
+      json(finish, { outcome: "succeeded", result: ended });
+    }
+  });
+
+  await save(root, server.url);
+  const reply = await cli(root, ["terminal", "wait", "--any", "slow=a:1,fast=b:2", "--json"]);
+
+  expect(reply.code, reply.stderr).toBe(0);
+
+  expect(JSON.parse(reply.stdout)).toEqual({
+    outcome: "succeeded",
+    result: { ...ended, sessionId: "fast" },
+  });
+
+  await expect.poll(() => cancelled).toBe(true);
+
+  expect(server.requests.map((request) => JSON.parse(request.body).params)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        workspaceId: "w",
+        sessionId: "fast",
+        after: { epoch: "b", seq: 2 },
+      }),
+      expect.objectContaining({
+        workspaceId: "w",
+        sessionId: "slow",
+        after: { epoch: "a", seq: 1 },
+      }),
+    ]),
+  );
 });
 
 test("remote shared management lists metadata and sends an explicitly targeted end", async () => {
@@ -2191,9 +2252,10 @@ test.each(
       };
 
       let delivered = false;
+      let firstSegment = true;
 
       const server = await fixture((request, response) => {
-        const { method, params } = JSON.parse(request.body);
+        const { method } = JSON.parse(request.body);
 
         if (delivered) {
           return response.destroy();
@@ -2211,12 +2273,13 @@ test.each(
           });
         }
 
-        if (source === "wait" && params.mode === "state" && params.after === undefined) {
+        if (source === "wait" && firstSegment) {
+          firstSegment = false;
+
           return json(response, {
             outcome: "succeeded",
             result: {
-              reason: "matched",
-              record: { id: "", state: "done", appearanceSeq: 1 },
+              reason: "timeout",
               snapshot: terminalScreen(1),
             },
           });

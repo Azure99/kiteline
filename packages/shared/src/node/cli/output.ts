@@ -397,6 +397,11 @@ export function writeScreenResult(
   }
 
   const metadata = [`reason=${value.reason}`];
+
+  if ("sessionId" in value) {
+    metadata.push(`sessionId=${value.sessionId}`);
+  }
+
   let snapshot: TerminalScreen | undefined;
 
   if (value.reason === "ended") {
@@ -487,8 +492,8 @@ export function writeScreenResult(
     metadata.push(`record=${JSON.stringify(value.record)}`);
   }
 
-  if ("retainedAfter" in value) {
-    metadata.push(`retainedAfter=${JSON.stringify(value.retainedAfter)}`);
+  if ("notice" in value && value.notice) {
+    metadata.push(`notice=${JSON.stringify(value.notice)}`);
   }
 
   process.stderr.write(metadata.join("\n") + "\n");

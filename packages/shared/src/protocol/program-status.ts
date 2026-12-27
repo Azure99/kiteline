@@ -192,26 +192,18 @@ export function newReportIdentity(): ReportIdentity {
 type ProgramAppearance = ProgramStatusRecord & ReportIdentity;
 
 export class ProgramStatusStore {
-  private records = new Map<string, { record: ProgramAppearance; appearanceSeq: number }>();
+  private records = new Map<string, ProgramAppearance>();
 
   snapshot() {
-    return [...this.records.values()].map(({ record }) => ({ ...record }));
-  }
-
-  find(matches: (record: ProgramStatusRecord) => boolean) {
-    for (const { record, appearanceSeq } of this.records.values()) {
-      if (matches(record)) {
-        return { ...record, appearanceSeq };
-      }
-    }
+    return [...this.records.values()].map((record) => ({ ...record }));
   }
 
   summary(): ProgramStatusSummary {
-    return summarizeProgramStatus([...this.records.values()].map(({ record }) => record));
+    return summarizeProgramStatus([...this.records.values()]);
   }
 
   currentReport(): ProgramReport | undefined {
-    const records = [...this.records.values()].map(({ record }) => record);
+    const records = [...this.records.values()];
 
     const lead =
       records.findLast((record) => record.state === "blocked") ??
@@ -235,7 +227,7 @@ export class ProgramStatusStore {
     };
   }
 
-  apply(report: ProgramStatusReport, appearanceSeq: number): ProgramAppearance | undefined {
+  apply(report: ProgramStatusReport): ProgramAppearance | undefined {
     if (report.state === "clear") {
       if (!report.id) {
         this.records.clear();
@@ -256,11 +248,11 @@ export class ProgramStatusStore {
 
     const appeared =
       !previous ||
-      previous.record.state !== report.state ||
+      previous.state !== report.state ||
       ((report.state === "blocked" || report.state === "done" || report.state === "error") &&
-        (previous.record.kind !== report.kind ||
-          previous.record.title !== report.title ||
-          previous.record.msg !== report.msg));
+        (previous.kind !== report.kind ||
+          previous.title !== report.title ||
+          previous.msg !== report.msg));
 
     if (appeared) {
       const record: ProgramAppearance = { ...report, ...newReportIdentity() };
@@ -280,18 +272,18 @@ export class ProgramStatusStore {
         }
       }
 
-      this.records.set(report.id, { record, appearanceSeq });
+      this.records.set(report.id, record);
 
       return record;
     }
 
-    const { reportId, receivedAt } = previous.record;
+    const { reportId, receivedAt } = previous;
 
-    previous.record = { ...report, reportId, receivedAt };
+    this.records.set(report.id, { ...report, reportId, receivedAt });
   }
 
   private clearCompletedChildren(): void {
-    for (const [id, { record }] of this.records) {
+    for (const [id, record] of this.records) {
       if (id && record.state === "done") {
         this.records.delete(id);
       }
@@ -303,7 +295,7 @@ export class ProgramStatusStore {
       this.clearCompletedChildren();
     }
 
-    for (const [id, { record }] of this.records) {
+    for (const [id, record] of this.records) {
       if (record.state === "working" || record.state === "blocked") {
         this.records.delete(id);
       }

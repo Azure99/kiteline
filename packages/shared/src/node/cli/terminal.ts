@@ -6,6 +6,7 @@ import {
 import type { TerminalPlan, Transport, WorkspaceSelection, SessionSelection } from "./options.js";
 import {
   writeResult,
+  writeScreenResult,
   sessionResult,
   sessionDescription,
   sessionLines,
@@ -14,7 +15,11 @@ import {
   type CliFailure,
 } from "./output.js";
 import { createTerminalCommand } from "./create.js";
-import { observeTerminalCommand, type TerminalObserverRpc } from "./terminal-observe.js";
+import {
+  observeTerminalCommand,
+  waitForActivity,
+  type TerminalObserverRpc,
+} from "./terminal-observe.js";
 import {
   commandVerification,
   waitContinuation,
@@ -121,6 +126,27 @@ export async function executeTerminalCommand(
         ...list,
         sessionVerification,
       });
+    }
+  }
+
+  if ("any" in plan) {
+    const selected = await access.workspace({ ...plan.target, kind: "workspace" });
+    const continuation = waitContinuation(access.entry, selected, plan.any, plan);
+
+    try {
+      const reply = await waitForActivity(
+        (params, signal) => access.request(selected, "sessions.wait", params, signal),
+        plan.any,
+        { entry: access.entry, workspaceId: selected.workspaceId },
+      );
+
+      return writeScreenResult(reply, {
+        json: plan.json,
+        attrs: plan.any.attrs,
+        verification: reply.reason === "timeout" ? continuation : undefined,
+      });
+    } catch (error) {
+      return reportFailure(error, { json: plan.json, continuation });
     }
   }
 

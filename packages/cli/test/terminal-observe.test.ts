@@ -3,6 +3,7 @@ import {
   limits,
   maxTerminalTimeoutMs,
   AppError,
+  OperationError,
   type RpcParams,
   type ScreenWaitResult,
   type TerminalScreen,
@@ -13,7 +14,7 @@ import {
   parse,
   type TerminalObserverRpc,
   type Transport,
-  waitForProgramState,
+  waitForActivity,
   waitForText,
   waitForTerminalEnd,
 } from "@kiteline/shared/node/cli";
@@ -28,49 +29,26 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-test("exit waits carry projection options while advancing past matches, gaps and resets", async () => {
+test("exit waits keep the same screen options for every segment", async () => {
   const ended = { reason: "ended" as const, exitCode: 7, explicit: false, snapshot: screen(14) };
-  const requests: unknown[] = [];
-
-  const replies: ScreenWaitResult[] = [
-    {
-      reason: "matched",
-      record: { id: "", state: "done", appearanceSeq: 11 },
-      snapshot: screen(11),
-    },
-    { reason: "gap", retainedAfter: screen(12).position, snapshot: screen(12) },
-    { reason: "reset", snapshot: screen(13) },
-    ended,
-  ];
+  const requests: RpcParams<"sessions.wait">[] = [];
 
   const reply = await waitForTerminalEnd(
     { workspaceId: "w", sessionId: "s" },
     {
       wait: async (params) => {
         requests.push(params);
-        const next = replies.shift();
 
-        if (!next) {
-          throw new Error("A confirmed end must not trigger another read");
-        }
-
-        return next;
+        return requests.length === 1 ? { reason: "timeout", snapshot: screen(11) } : ended;
       },
     },
     { entry: "remote", timeoutMs: 60000, tail: 40, attrs: true },
   );
 
   expect(reply).toEqual(ended);
-
-  expect(requests).toMatchObject([
-    { mode: "state", after: undefined },
-    { mode: "state", after: screen(11).position },
-    { mode: "state", after: screen(12).position },
-    { mode: "state", after: screen(13).position },
-  ]);
-
+  expect(requests).toHaveLength(2);
   for (const request of requests) {
-    expect(request).toMatchObject({ tail: 40, attrs: true });
+    expect(request).toMatchObject({ mode: "exit", tail: 40, attrs: true });
   }
 });
 
@@ -81,19 +59,21 @@ test.each(
 )("$source ended satisfies attrs=$attrs tail=$tail without another read", async (options) => {
   const ended = { reason: "ended" as const, exitCode: 7, explicit: false, snapshot: screen(11) };
   let delivered = false;
+  let firstSegment = true;
 
   const reply = await waitForTerminalEnd(
     { workspaceId: "w", sessionId: "s" },
     {
-      wait: async (params) => {
+      wait: async () => {
         if (delivered) {
           throw new Error("Connection lost after the confirmed result");
         }
 
-        if (options.source === "wait" && params.mode === "state" && params.after === undefined) {
+        if (options.source === "wait" && firstSegment) {
+          firstSegment = false;
+
           return {
-            reason: "matched",
-            record: { id: "", state: "done", appearanceSeq: 10 },
+            reason: "timeout",
             snapshot: screen(10),
           };
         }
@@ -114,19 +94,21 @@ test.each(["initial", "wait"] as const)(
   async (source) => {
     const ended = { reason: "ended" as const, exitCode: 7, explicit: false, snapshot: screen(11) };
     let delivered = false;
+    let firstSegment = true;
 
     const reply = await waitForTerminalEnd(
       { workspaceId: "w", sessionId: "s" },
       {
-        wait: async (params) => {
+        wait: async () => {
           if (delivered) {
             throw new AppError("io_error", "Style projection connection lost");
           }
 
-          if (source === "wait" && params.mode === "state" && params.after === undefined) {
+          if (source === "wait" && firstSegment) {
+            firstSegment = false;
+
             return {
-              reason: "matched",
-              record: { id: "", state: "done", appearanceSeq: 10 },
+              reason: "timeout",
               snapshot: screen(10),
             };
           }
@@ -414,7 +396,7 @@ test.each(["matched", "timeout"] as const)(
       "--json",
     ]);
 
-    if (plan.command !== "terminal wait") {
+    if (plan.command !== "terminal wait" || "any" in plan) {
       throw new Error("Expected a terminal wait plan");
     }
 
@@ -460,7 +442,7 @@ test.each([2 ** 31, 2 ** 32 - 1, 2 ** 32, Number.MAX_SAFE_INTEGER])(
       "--json",
     ]);
 
-    if (plan.command !== "terminal wait") {
+    if (plan.command !== "terminal wait" || "any" in plan) {
       throw new Error("Expected a terminal wait plan");
     }
 
@@ -625,88 +607,85 @@ test("contains spaces short responses and includes polling delays in its total d
   expect(Date.now()).toBe(5000);
 });
 
-test("state retries a timed-out read from the same cursor within the original budget", async (): Promise<void> => {
+test("activity retries a timed-out read without advancing the output position", async () => {
   vi.useFakeTimers();
-  vi.setSystemTime(0);
+  const after = screen(1).position;
+  const ended = { reason: "ended" as const, exitCode: 0, explicit: false };
+  const timeoutMs = maxTerminalTimeoutMs;
+  let reads = 0;
 
-  const cursor: TerminalPosition = screen(1).position;
-  const timeoutMs: number = maxTerminalTimeoutMs;
-  const elapsedMs: number = timeoutMs / 2;
-  const ended: ScreenWaitResult = { reason: "ended", exitCode: 0, explicit: false };
-  let reads: number = 0;
-
-  const result: ScreenWaitResult = await waitForProgramState(
-    async (after: TerminalPosition | undefined, segmentMs: number): Promise<ScreenWaitResult> => {
-      expect(after).toEqual(cursor);
+  const reply = await waitForActivity(
+    async (params) => {
+      expect(params).toMatchObject({ after, mode: "attention" });
       reads++;
       if (reads === 1) {
-        vi.advanceTimersByTime(elapsedMs);
-        throw new AppError("timeout", "Device request timed out");
+        vi.advanceTimersByTime(timeoutMs / 2);
+        throw new AppError("timeout", "Device timed out");
       }
 
-      expect(segmentMs).toBe(timeoutMs - elapsedMs);
+      expect(params.timeoutMs).toBe(timeoutMs / 2);
 
       return ended;
     },
-    cursor,
-    { entry: "remote", timeoutMs },
+    { anchors: [{ sessionId: "shell", after }], quietMs: 300, timeoutMs },
+    { entry: "remote", workspaceId: "project" },
   );
 
-  expect(result).toEqual(ended);
+  expect(reply).toEqual({ ...ended, sessionId: "shell" });
 });
 
-test.each([{ finalDelayMs: 0 }, { finalDelayMs: 5_000 }])(
-  "state waits keep the timeout cursor and accept the final screen after $finalDelayMs ms of delay",
-  async ({ finalDelayMs }: { finalDelayMs: number }): Promise<void> => {
-    vi.useFakeTimers();
+test("activity spans device segments using one original position and total deadline", async () => {
+  vi.useFakeTimers();
+  const after = screen(1).position;
+  const first = screen(20);
+  const last = screen(40);
+  const calls: RpcParams<"sessions.wait">[] = [];
 
-    const calls: { after?: TerminalPosition; timeoutMs: number }[] = [];
-    const first: TerminalScreen = screen(20);
-    const last: TerminalScreen = screen(40);
+  const reply = await waitForActivity(
+    async (params) => {
+      calls.push(params);
+      vi.advanceTimersByTime(params.timeoutMs!);
 
-    const reply: ScreenWaitResult = await waitForProgramState(
-      async (after: TerminalPosition | undefined, timeoutMs: number): Promise<ScreenWaitResult> => {
-        calls.push({ after, timeoutMs });
-        vi.advanceTimersByTime(timeoutMs);
-        if (!after) {
-          return { reason: "timeout", snapshot: first };
-        }
+      return { reason: "timeout", snapshot: calls.length === 1 ? first : last };
+    },
+    { anchors: [{ sessionId: "shell", after }], quietMs: 300, timeoutMs: 15000 },
+    { entry: "remote", workspaceId: "project" },
+  );
 
-        vi.advanceTimersByTime(finalDelayMs);
+  expect(reply).toEqual({ reason: "timeout", snapshot: last, sessionId: "shell" });
 
-        return { reason: "timeout", snapshot: last };
-      },
-      undefined,
-      { entry: "remote", timeoutMs: 15_000 },
-    );
+  expect(calls).toMatchObject([
+    { after, timeoutMs: 10000 },
+    { after, timeoutMs: 5000 },
+  ]);
+});
 
-    expect(reply).toEqual({ reason: "timeout", snapshot: last });
+test("an unknown observation is reported and cancels the pending peer read", async () => {
+  const positions = [
+    { sessionId: "slow", after: screen(1).position },
+    { sessionId: "lost", after: screen(2).position },
+  ];
 
-    expect(calls).toEqual([
-      { after: undefined, timeoutMs: 10_000 },
-      { after: first.position, timeoutMs: 5_000 },
-    ]);
-  },
-);
+  const failure = new OperationError("offline", "Disconnected", "unknown");
+  let cancelled = false;
 
-test.each(["gap", "reset"] as const)(
-  "state %s is returned without skipping history",
-  async (reason) => {
-    const reply: ScreenWaitResult =
-      reason === "gap"
-        ? { reason, snapshot: screen(20), retainedAfter: { epoch: "e", seq: 10 } }
-        : { reason, snapshot: screen(20) };
+  const waiting = waitForActivity(
+    async (params, signal) => {
+      if (params.sessionId === "lost") {
+        throw failure;
+      }
 
-    const wait = vi.fn(async () => reply);
+      return new Promise<never>((_resolve, reject) => {
+        signal.addEventListener("abort", () => {
+          cancelled = true;
+          reject(signal.reason);
+        });
+      });
+    },
+    { anchors: positions, quietMs: 300, timeoutMs: 60000 },
+    { entry: "remote", workspaceId: "project" },
+  );
 
-    expect(
-      await waitForProgramState(
-        wait,
-        { epoch: "e", seq: 1 },
-        { entry: "remote", timeoutMs: 30000 },
-      ),
-    ).toBe(reply);
-
-    expect(wait).toHaveBeenCalledTimes(1);
-  },
-);
+  await expect(waiting).rejects.toBe(failure);
+  expect(cancelled).toBe(true);
+});

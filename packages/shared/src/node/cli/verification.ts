@@ -1,5 +1,11 @@
 import { powershellQuote, shellQuote } from "../../template.js";
-import { cliEntries, type CommandPlan, type Transport, type WaitParameters } from "./options.js";
+import {
+  cliEntries,
+  type CommandPlan,
+  type Transport,
+  type WaitParameters,
+  type WaitAny,
+} from "./options.js";
 
 export interface SelectedTarget {
   deviceId?: string;
@@ -66,31 +72,26 @@ export function commandLine(
 export function waitContinuation(
   entry: Transport,
   target: SelectedTarget,
-  params: WaitParameters,
+  params: WaitParameters | WaitAny,
   { json }: { json?: boolean },
 ): string {
   const options = targetOptions(target);
 
-  if (params.mode === "quiet") {
-    options.mode = "quiet";
-    if (params.quietMs !== undefined) {
-      options["quiet-ms"] = String(params.quietMs);
-    }
-  } else if (params.mode === "change") {
-    options.mode = "change";
+  if (params.mode === "any") {
+    options.any = params.anchors
+      .map(({ sessionId, after }) => `${sessionId}=${after.epoch}:${after.seq}`)
+      .join(",");
+  } else if (params.mode === "attention") {
     options.after = `${params.after.epoch}:${params.after.seq}`;
-  } else if (params.mode === "state") {
-    options.state = params.states.join(",");
-    if (params.after) {
-      options.after = `${params.after.epoch}:${params.after.seq}`;
-    }
   } else if (params.mode === "contains") {
     options.contains = params.contains;
   }
 
-  if (params.timeoutMs !== undefined) {
-    options["timeout-ms"] = String(params.timeoutMs);
+  if ("quietMs" in params) {
+    options["quiet-ms"] = String(params.quietMs);
   }
+
+  options["timeout-ms"] = String(params.timeoutMs);
 
   if (params.tail !== undefined) {
     options.tail = String(params.tail);

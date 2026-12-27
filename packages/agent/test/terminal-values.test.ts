@@ -98,12 +98,11 @@ test("wire wait defaults and irrelevant fields stay distinct from CLI combinatio
   expect(parseScreenWait({})).toEqual({
     tail: undefined,
     attrs: undefined,
-    mode: "quiet",
-    quietMs: 300,
+    mode: "exit",
   });
 
-  expect(parseScreenWait({ quietMs: null, after: "ignored" })).toMatchObject({
-    mode: "quiet",
+  expect(parseScreenWait({ mode: "attention", after: position })).toMatchObject({
+    mode: "attention",
     quietMs: 300,
   });
 
@@ -114,7 +113,12 @@ test("wire wait defaults and irrelevant fields stay distinct from CLI combinatio
     after: position,
   });
 
-  for (const params of [{ mode: null }, { mode: "match" }, { mode: "change" }]) {
+  for (const params of [
+    { mode: null },
+    { mode: "match" },
+    { mode: "change" },
+    { mode: "attention" },
+  ]) {
     expect(() => parseScreenWait(params)).toThrowError(AppError);
   }
 });

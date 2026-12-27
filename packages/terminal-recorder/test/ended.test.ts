@@ -74,15 +74,12 @@ test("oversized non-row metadata preserves ended with a snapshot diagnostic", as
   const message = "界".repeat(682);
 
   for (let i = 0; i < 256; i++) {
-    terminal.programStatus.apply(
-      {
-        id: `w${i}`,
-        state: "done",
-        msg: message,
-        title: "x".repeat(192),
-      },
-      0,
-    );
+    terminal.programStatus.apply({
+      id: `w${i}`,
+      state: "done",
+      msg: message,
+      title: "x".repeat(192),
+    });
   }
 
   const result = await terminal.endResult({ exitCode: 7, explicit: false });
@@ -149,7 +146,7 @@ test("end projection trims whole rows when status metadata pushes a screen over 
   expect(filledRows).toBeLessThan(sample.rows);
   await write(Buffer.from(row.repeat(filledRows - 1)));
   for (let i = 0; i < 64; i++) {
-    terminal.programStatus.apply({ id: `child${i}`, state: "done", msg: "m".repeat(2048) }, 0);
+    terminal.programStatus.apply({ id: `child${i}`, state: "done", msg: "m".repeat(2048) });
   }
 
   const live = await terminal.observe({ attrs: true });
@@ -1036,7 +1033,7 @@ test.each([
           type: "wait",
           sessionId: program.sessionId,
           id: `wait-${program.sessionId}-${waiter}`,
-          options: { mode: "state", states: ["idle"], attrs: true },
+          options: { mode: "exit", attrs: true },
           deadline: waitDeadline,
         }),
       ),
@@ -1186,10 +1183,10 @@ test.each([
         type: "wait",
         sessionId: "other",
         id: "wait-other",
-        options: { mode: "quiet", quietMs: 20 },
-        deadline: Date.now() + 10000,
+        options: { mode: "exit" },
+        deadline: Date.now() + 20,
       }),
-    ).toMatchObject({ reply: { outcome: "succeeded", result: { reason: "quiet" } } });
+    ).toMatchObject({ reply: { outcome: "succeeded", result: { reason: "timeout" } } });
 
     const later: CreateRequest[] = await Promise.all(
       ["later-1", "later-2"].map((sessionId) =>

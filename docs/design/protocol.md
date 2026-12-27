@@ -36,9 +36,9 @@ RPC、文件写入和本机 IPC 返回 `Reply`，字段定义见 `packages/share
 以下情况产生结果未确认：
 
 - 控制连接在 RPC 返回前断开或被替换：server 返回 `unknown` 和 `offline`。
-- 包含 agent 成功结果的完整 `rpc.result` JSON 信封超过 `controlMessageBytes`：agent 返回 `unknown` 和 `limit_exceeded`，不返回结果正文；`sessions.snapshot` 和 `sessions.wait` 是例外，超限时返回 `failed` 和 `limit_exceeded`。包含非成功结果的完整信封超限时，agent 保留该结果的 `outcome`，同样返回 `limit_exceeded`。
+- 包含 agent 成功结果的完整 `rpc.result` JSON 信封超过 `controlMessageBytes`：agent 返回 `unknown` 和 `limit_exceeded`，不返回结果正文；`sessions.list`、`sessions.snapshot` 和 `sessions.wait` 是例外，超限时返回 `failed` 和 `limit_exceeded`。包含非成功结果的完整信封超限时，agent 保留该结果的 `outcome`，同样返回 `limit_exceeded`。
 - 文件写入在 server 开始发送 `end` 后通道失败，且未收到有效的 `result` 或 `error` 帧。开始发送 `end` 之前失败为 `failed`。见[数据通道](#数据通道)。
-- recorder 请求超时，或 recorder 退出时仍在等待操作结果。退出时未完成的 `snapshot` 和 `wait` 以 `failed` 结束。创建请求由 agent 按[启动事实](terminal.md#创建)查证后答复。
+- recorder 请求超时，或 recorder 退出时仍在等待操作结果。退出时未完成的 `activity`、`snapshot` 和 `wait` 以 `failed` 结束。创建请求由 agent 按[启动事实](terminal.md#创建)查证后答复。
 - [启动检查](terminal.md#启动检查)拒绝创建时，程序可能已经执行。`sessions.create` 的 `unknown`、`unsupported` 和 `result.sessionId` 三者同时出现，专指 agent 收到这类拒绝并直接答复创建方。
 - agent 或 recorder 发出的终止命令超时或被信号中断时，tmux 仍可能执行排队中的命令。如果无法确认终止结果，报告 `unknown`，并保留超时或信号诊断。
 - HTTP RPC 没有收到可解析的响应（网络中断、反向代理返回非 JSON 错误页）时，`rpcTraits.responseLoss` 为 `unknown` 的方法记为 `io_error` 和 `unknown`。其他非 GET、非 HEAD 请求也按此处理；打开数据通道的 POST 仅预约通道，不按此处理。本机命令行还要求请求已经触发 `finish`；发送前的连接失败不记为结果未确认。命令行错误分类见[终端与工作区参考](../guide/reference.md#终端与工作区)。
@@ -270,14 +270,14 @@ recorder 通过 IPC `program.status` 发送摘要和选中报告，同一终端�
 ## RPC
 
 1. 工作台通过 `POST /api/devices/:deviceId/rpc` 发送 RPC 请求。
-2. server 按 `rpcTraits.responseLoss` 识别写入，先查重再派发。新请求要求设备在线、编号未被占用、控制信封长度不超过 `controlMessageBytes`。每条连接的 `sessions.wait` 和其他请求分别使用 `pendingRequestsPerDevice` 个名额，满额返回 `busy`。两类终端等待都走 `sessions.wait`。
+2. server 按 `rpcTraits.responseLoss` 识别写入，先查重再派发。新请求要求设备在线、编号未被占用、控制信封长度不超过 `controlMessageBytes`。每条连接的 `sessions.wait` 和其他请求分别使用 `pendingRequestsPerDevice` 个名额，满额返回 `busy`。多终端等待中，每个会话各占一个等待名额。
 3. agent 先检查停止和取消，再对未知方法返回 `unsupported`，通过准入后执行请求。
 4. 只有同一登录可用 `DELETE /api/devices/:deviceId/requests/:requestId` 显式取消。HTTP 提前关闭只取消读取。server 向 agent 发送 `rpc.cancel`，以原操作返回的 `Reply` 为准。设备控制连接断开时，agent 撤销准入，停止读取、排队和下一顶层条目。已开始的文件或 Git 写入仍受显式取消、适用的操作期限和 agent 停止约束。[终端发送、改尺寸和重绘](terminal.md#远程短命令)一旦获准开始就不能撤销。
 5. 长操作通过 `request.progress` 报告排队或执行进度，只通知发起请求的登录，字段见 `FileProgress`。排队的 Git 写请求通过 `waitingFor` 获知当前队首的操作名，队首更换时更新。[文件发布](files.md#发布锁)受阻时，`busy` 的 `details.waitingFor` 使用相同的值。受阻回执只说明当时的占用，不随进度更新。设备断控前，若 agent 已向 server 报告[批量文件操作](files.md#批量请求)处理了至少一项，server 会在 `unknown` 回执的 `error.details.completedItems` 中带回最后收到的已处理项数。工作台取不到该计数时保留本页已收到的进度。每项的成败只能由逐项结果确认。
 
 Agent 根据 `rpcTraits.deadline` 选择 `rpcTimeout`、`searchTimeout` 或 `gitWriteTimeout`，到期时以 `timeout` 开始取消；`none` 不设置 RPC 总期限。期限的数值见[限额](../guide/reference.md#限额)。方法、参数和结果类型以 `packages/shared/src/protocol/rpc.ts` 的 `RpcMethods` 为准；`files.copy`、`files.move`、`files.delete` 的非成功 `result` 可包含逐项文件结果。
 
-终端短 RPC 中，snapshot、wait 为读取，send、resize、recover 为写入。各方法的业务规则见相应的终端、文件、Git、定时任务和开发服务访问文档。
+终端短 RPC 中，list、activity、snapshot、wait 为读取，send、resize、recover 为写入。各方法的业务规则见相应的终端、文件、Git、定时任务和开发服务访问文档。
 
 ## 数据通道
 
@@ -344,7 +344,8 @@ agent 按需启动 recorder，并通过 `RecorderConfig` 传入配置；Windows 
 
 - **传输。** agent 写 recorder 的 stdin，recorder 写 stdout，每行一条 JSON，每行不超过 `controlMessageBytes`（`packages/shared/src/protocol/stdio.ts`）。发送队列按附着分别计量：某个附着的积压超过 `terminalPendingBytes` 时，发往该附着的新消息被拒绝（agent 一侧返回 `limit_exceeded`），其他附着不受影响。
 - **停止。** agent 请求 recorder 停止后继续读取 stdout，直到管道关闭。recorder 先完成已受理的 `end` 请求，再按顺序交付输出，包括各会话的结束事件。recorder 的[停机预算](../../packages/shared/src/protocol/ipc.ts)为排空输出预留时间，并短于 agent 强制终止它的期限。管道出错或限时内未能写完时，recorder 向 stderr 报告交付失败并以非零状态退出。
-- **请求结果。** 需要回复的请求带 `id`，recorder 用 `reply` 返回 `Reply`。除 `redraw` 与 Windows 明确结束会话时的 `end` 外，agent 最多等待 `interactionTimeout`，超时按 `timeout` 和结果未确认处理。Windows `end` 的等待规则见[远程观察](terminal.md#远程观察)。recorder 退出时，等待中的 `snapshot` 和 `wait` 以 `failed/recording_unavailable` 结束，其余请求仍以 `recording_unavailable` 和结果未确认结束。
+- **请求结果。** 需要回复的请求带 `id`，recorder 用 `reply` 返回 `Reply`。除 `redraw` 与 Windows 明确结束会话时的 `end` 外，agent 最多等待 `interactionTimeout`，超时按 `timeout` 和结果未确认处理。Windows `end` 的等待规则见[远程观察](terminal.md#远程观察)。recorder 退出时，等待中的 `activity`、`snapshot` 和 `wait` 以 `failed/recording_unavailable` 结束，其余请求仍以 `recording_unavailable` 和结果未确认结束。
+- **等待撤销。** 调用方停止等待时，agent 先尝试从 IPC 发送队列取回尚未提交的 `wait`。已发出的请求沿同一 FIFO 按原请求 ID 发送 `cancelWait`，让 recorder 释放对应的监听和定时器。已经完成的读取不受影响。多个终端并发等待时，已取消的读取若一直留到本段截止，会在后续轮次叠加并触发无用取屏。
 - **附着数据。** 终端帧和输出按会话、附着路由到浏览器。普通输入、粘贴、尺寸和消费确认不等待独立回复；一次粘贴始终是一条消息，不能拆成普通输入。
 - **取屏。** snapshot/wait 通过 recorder 向 tmux [有序取屏](terminal.md#有序取屏)。超大快照仅该次请求返回 `limit_exceeded`，不会使 recording 进入故障。
 - **输入队列。** `sessions.send`、`sessions.resize` 和 `sessions.redraw` 不创建附着。recorder 只为队首请求发 `inputReady`。agent 用 `inputDecision` 按原请求号放行或拒绝，取消和超时可以提前拒绝。每笔请求仍以独立的 `reply` 结算。

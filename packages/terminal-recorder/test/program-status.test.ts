@@ -17,13 +17,13 @@ const base64 = (text: string) => Buffer.from(text).toString("base64");
 test("reports replace whole records, resolve ancestor app and clear path subtrees", () => {
   const store = new ProgramStatusStore();
 
-  for (const [index, body] of [
+  for (const body of [
     "state=idle:app=build",
     `state=blocked:id=worker:kind=question:progress=40:msg=${base64("Approve?")}`,
     "state=done:id=worker/test",
     "state=working:id=worker2",
-  ].entries()) {
-    store.apply(parseProgramStatus(body)!, index + 1);
+  ]) {
+    store.apply(parseProgramStatus(body)!);
   }
 
   expect(store.summary()).toEqual({
@@ -35,16 +35,18 @@ test("reports replace whole records, resolve ancestor app and clear path subtree
 
   expect(programStatusApp(child, store.snapshot())).toBe("build");
   expect(child.app).toBeUndefined();
-  store.apply(parseProgramStatus("state=working:id=worker")!, 5);
+  store.apply(parseProgramStatus("state=working:id=worker")!);
 
-  expect(store.snapshot().find((record) => record.id === "worker")).toMatchObject({
+  expect(store.snapshot().find((record) => record.id === "worker")).toEqual({
     id: "worker",
     state: "working",
+    reportId: expect.any(String),
+    receivedAt: expect.any(Number),
   });
 
-  store.apply(parseProgramStatus("state=clear:id=worker")!, 6);
+  store.apply(parseProgramStatus("state=clear:id=worker")!);
   expect(store.snapshot().map((record) => record.id)).toEqual(["", "worker2"]);
-  store.apply(parseProgramStatus("state=clear")!, 7);
+  store.apply(parseProgramStatus("state=clear")!);
   expect(store.summary()).toEqual({ states: [], records: 0 });
 });
 
@@ -148,11 +150,11 @@ test.each([
 test("completed children at capacity cannot evict the running main program", (): void => {
   const store = new ProgramStatusStore();
 
-  store.apply({ id: "", state: "working" }, 1);
+  store.apply({ id: "", state: "working" });
   const main = store.currentReport();
 
   for (let index = 0; index < programStatusRecordLimit; index++) {
-    store.apply({ id: `worker${index}`, state: "done" }, index + 2);
+    store.apply({ id: `worker${index}`, state: "done" });
   }
 
   const records = store.snapshot();
@@ -168,26 +170,26 @@ test("completed children at capacity cannot evict the running main program", ():
 test("record order follows state changes; repeated reports and text updates keep their place", () => {
   const store = new ProgramStatusStore();
 
-  store.apply({ id: "", state: "blocked", msg: "Choose" }, 1);
-  store.apply({ id: "worker", state: "working", msg: "Tests 1/2" }, 2);
-  store.apply({ id: "finished", state: "done" }, 3);
-  store.apply({ id: "worker", state: "working", msg: "Tests 2/2" }, 4);
-  store.apply({ id: "", state: "blocked", msg: "Choose" }, 5);
+  store.apply({ id: "", state: "blocked", msg: "Choose" });
+  store.apply({ id: "worker", state: "working", msg: "Tests 1/2" });
+  store.apply({ id: "finished", state: "done" });
+  store.apply({ id: "worker", state: "working", msg: "Tests 2/2" });
+  store.apply({ id: "", state: "blocked", msg: "Choose" });
   expect(store.snapshot().map((record) => record.id)).toEqual(["", "worker", "finished"]);
   expect(store.snapshot()[1]?.msg).toBe("Tests 2/2");
-  store.apply({ id: "worker", state: "done" }, 6);
+  store.apply({ id: "worker", state: "done" });
   expect(store.snapshot().map((record) => record.id)).toEqual(["", "finished", "worker"]);
 });
 
 test("changed blocked fields move the record; working updates and repeats do not", () => {
   const store = new ProgramStatusStore();
 
-  store.apply({ id: "", state: "blocked", kind: "question", msg: "Q1" }, 1);
-  store.apply({ id: "w", state: "working", msg: "1/2" }, 2);
-  store.apply({ id: "w", state: "working", msg: "2/2", progress: 90 }, 3);
+  store.apply({ id: "", state: "blocked", kind: "question", msg: "Q1" });
+  store.apply({ id: "w", state: "working", msg: "1/2" });
+  store.apply({ id: "w", state: "working", msg: "2/2", progress: 90 });
   expect(store.snapshot().map((record) => record.id)).toEqual(["", "w"]);
   expect(store.summary().states).toEqual(["working", "blocked"]);
-  store.apply({ id: "", state: "blocked", kind: "permission", msg: "Run rm -rf build?" }, 4);
+  store.apply({ id: "", state: "blocked", kind: "permission", msg: "Run rm -rf build?" });
   expect(store.snapshot().map((record) => record.id)).toEqual(["w", ""]);
   expect(store.summary().states).toEqual(["blocked", "working"]);
 });
@@ -323,27 +325,27 @@ test("one read can carry independent requests with the same words and a shared p
 test("the latest main report or error wins regardless of progress and repeats", (): void => {
   const store = new ProgramStatusStore();
 
-  store.apply({ id: "", state: "working" }, 1);
-  store.apply({ id: "build", state: "error", msg: "Missing compiler" }, 2);
-  store.apply({ id: "", state: "working", progress: 100 }, 3);
+  store.apply({ id: "", state: "working" });
+  store.apply({ id: "build", state: "error", msg: "Missing compiler" });
+  store.apply({ id: "", state: "working", progress: 100 });
   expect(store.currentReport()).toMatchObject({ programId: "build", body: "Missing compiler" });
 
-  store.apply({ id: "", state: "done" }, 4);
+  store.apply({ id: "", state: "done" });
   expect(store.currentReport()).toMatchObject({ programId: "", state: "done" });
 
-  store.apply({ id: "", state: "working" }, 5);
-  store.apply({ id: "build", state: "error", msg: "Missing compiler" }, 6);
+  store.apply({ id: "", state: "working" });
+  store.apply({ id: "build", state: "error", msg: "Missing compiler" });
   expect(store.currentReport()).toMatchObject({ programId: "", state: "working" });
 
-  store.apply({ id: "build", state: "error", msg: "Missing library" }, 7);
+  store.apply({ id: "build", state: "error", msg: "Missing library" });
   expect(store.currentReport()).toMatchObject({ programId: "build", body: "Missing library" });
 
-  store.apply({ id: "", state: "idle" }, 8);
+  store.apply({ id: "", state: "idle" });
   expect(store.currentReport()?.programId).toBe("build");
 
-  store.apply({ id: "", state: "error" }, 9);
+  store.apply({ id: "", state: "error" });
   expect(store.currentReport()?.programId).toBe("");
-  store.apply({ id: "build", state: "error", msg: "Link failed" }, 10);
+  store.apply({ id: "build", state: "error", msg: "Link failed" });
   expect(store.currentReport()?.programId).toBe("build");
 });
 
@@ -353,20 +355,20 @@ test.each(["done", "blocked"] as const)(
     const store = new ProgramStatusStore();
     const start = { id: "", state: "working" } as const;
 
-    store.apply(start, 1);
-    store.apply({ id: "tests", state: "done" }, 2);
-    store.apply({ ...start, msg: "Publishing" }, 3);
+    store.apply(start);
+    store.apply({ id: "tests", state: "done" });
+    store.apply({ ...start, msg: "Publishing" });
     expect(store.snapshot().map((entry) => entry.id)).toContain("tests");
-    store.apply({ id: "", state: previousMainState }, 4);
-    store.apply({ id: "build", state: "error" }, 5);
-    store.apply({ id: "release", state: "blocked" }, 6);
-    store.apply(start, 7);
+    store.apply({ id: "", state: previousMainState });
+    store.apply({ id: "build", state: "error" });
+    store.apply({ id: "release", state: "blocked" });
+    store.apply(start);
 
     expect(store.currentReport()?.programId).toBe("release");
     expect(store.snapshot().map((entry) => entry.id)).not.toContain("tests");
     store.finish("prompt");
     expect(store.currentReport()?.programId).toBe("build");
-    store.apply({ id: "build", state: "clear" }, 8);
+    store.apply({ id: "build", state: "clear" });
     expect(store.currentReport()).toBeUndefined();
   },
 );
@@ -374,12 +376,12 @@ test.each(["done", "blocked"] as const)(
 test("without a main task, running children take precedence until all have finished", (): void => {
   const store = new ProgramStatusStore();
 
-  store.apply({ id: "build", state: "working" }, 1);
-  store.apply({ id: "tests", state: "done" }, 2);
+  store.apply({ id: "build", state: "working" });
+  store.apply({ id: "tests", state: "done" });
   expect(store.currentReport()?.programId).toBe("build");
-  store.apply({ id: "build", state: "done" }, 3);
+  store.apply({ id: "build", state: "done" });
   expect(store.currentReport()).toMatchObject({ state: "done", programId: "build" });
-  store.apply({ id: "", state: "working" }, 4);
+  store.apply({ id: "", state: "working" });
   expect(store.currentReport()?.programId).toBe("");
   store.finish("prompt");
   expect(store.currentReport()).toBeUndefined();

@@ -3,10 +3,9 @@ import { readFile } from "node:fs/promises";
 import { help, parse } from "@kiteline/shared/node/cli";
 
 test.each([
-  { args: ["--state", "done"], timeoutMs: 60000 },
+  { args: [], timeoutMs: 60000 },
   { args: ["--contains", "ready"], timeoutMs: 60000 },
-  { args: ["--mode", "quiet"], timeoutMs: undefined },
-  { args: ["--mode", "change", "--after", "e:1"], timeoutMs: undefined },
+  { args: ["--after", "e:1"], timeoutMs: 60000 },
 ])("wait $args keeps its mode's timeout default", ({ args, timeoutMs }) => {
   expect(parse(["terminal", "wait", ...args])).toMatchObject({ params: { timeoutMs } });
 });
@@ -46,25 +45,28 @@ test.each(["snapshot", "wait"])(
   },
 );
 
-test("state waits accept multiple states, optional after and exact root selection", () => {
+test("wait accepts independent positions and rejects ambiguous session choices", () => {
   expect(
-    parse(["terminal", "wait", "--state", "done,blocked,error,done", "--timeout-ms", "20001"]),
+    parse(["terminal", "wait", "--any", "first=a:1,second=b:4", "--timeout-ms", "20001"]),
   ).toMatchObject({
-    params: {
-      mode: "state",
-      states: ["done", "blocked", "error"],
-      after: undefined,
+    any: {
+      anchors: [
+        { sessionId: "first", after: { epoch: "a", seq: 1 } },
+        { sessionId: "second", after: { epoch: "b", seq: 4 } },
+      ],
       timeoutMs: 20001,
     },
   });
 
   for (const args of [
-    ["--state", ""],
-    ["--state", "clear"],
-    ["--state", "done", "--mode", "quiet"],
-    ["--state", "done", "--contains", "ready"],
-    ["--state", "done", "--quiet-ms", "10"],
-    ["--state", "done", "--state", "error"],
+    ["--state", "done"],
+    ["--mode", "quiet"],
+    ["--quiet-ms", "300"],
+    ["--any", "first=a:1,first=b:2"],
+    ["--any", "first=a:1,second"],
+    ["--any", "first=a:1", "--after", "a:1"],
+    ["--any", "first=a:1", "--session", "other"],
+    ["--any", "first=a:1", "--contains", "ready"],
   ]) {
     expect(() => parse(["terminal", "wait", ...args])).toThrow();
   }
@@ -166,27 +168,19 @@ test("both entries share explicit session validation before target defaults", ()
   }
 });
 
-test("the workflow guide and both user guides keep the same terminal recovery commands", async () => {
-  const { guide } = await import("@kiteline/shared/node/cli");
-  const workflow = guide();
-
-  for (const path of ["docs/guide/usage.md", "docs/guide/usage.en.md"]) {
+test("both user guides keep the same terminal recovery commands", async (): Promise<void> => {
+  async function recoveryCommands(path: string): Promise<string[]> {
     const document = await readFile(path, "utf8");
 
-    const blocks = [...document.matchAll(/```(?:sh|powershell)\n([\s\S]*?)\n```/g)]
+    return [...document.matchAll(/```(?:sh|powershell)\n([\s\S]*?)\n```/g)]
       .map((match) => match[1])
       .filter((block): block is string => block !== undefined && block.includes("[?1049l"));
-
-    expect(blocks).toHaveLength(2);
-    for (const block of blocks) {
-      expect(workflow).toContain(
-        block
-          .split("\n")
-          .map((line) => `    ${line}`)
-          .join("\n"),
-      );
-    }
   }
+
+  const commands = await recoveryCommands("docs/guide/usage.md");
+
+  expect(commands).toHaveLength(2);
+  expect(await recoveryCommands("docs/guide/usage.en.md")).toEqual(commands);
 });
 
 test("local creation requires only an explicit workspace", () => {

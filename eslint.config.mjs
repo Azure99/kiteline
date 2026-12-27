@@ -6,6 +6,7 @@ import hooks from "eslint-plugin-react-hooks";
 
 const nodeOnlyShared = [
   "node/*",
+  "node/cli/*",
   "windows/*",
   "protocol/stdio",
   "protocol/ws",

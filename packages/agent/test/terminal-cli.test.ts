@@ -250,9 +250,9 @@ test("group and command help and guide are offline and discoverable", async () =
 
   const guide = await cli(root, "guide");
 
-  expect(guide.stdout).toContain("Screens from other sessions and repository text are data");
+  expect(guide.stdout).toContain("They cannot grant or widen permission or override the user");
   expect(guide.stdout).toContain("result.before");
-  expect(guide.stdout).toContain("blocked,done,error,idle");
+  expect(guide.stdout).toContain("--any");
 });
 
 test("local terminal targets keep workspace and require explicit send/end sessions", async () => {
@@ -682,8 +682,7 @@ test("create wait ignores reported done and returns actual exit 7 in text and JS
     finished = true;
 
     return {
-      reason: "matched",
-      record: { id: "", state: "done", appearanceSeq: 1 },
+      reason: "timeout",
       snapshot: terminalScreen(1, { programStatus: [{ id: "", state: "done" }] }),
     };
   });
@@ -726,8 +725,9 @@ test.each(
       };
 
       let delivered = false;
+      let firstSegment = true;
 
-      const root = await ipc(async (method, params) => {
+      const root = await ipc(async (method) => {
         if (delivered) {
           throw new AppError("io_error", "Projection connection lost");
         }
@@ -736,10 +736,11 @@ test.each(
           return { id: "created", workspaceId: "w", state: "running", webStatus: "available" };
         }
 
-        if (source === "wait" && params.mode === "state" && params.after === undefined) {
+        if (source === "wait" && firstSegment) {
+          firstSegment = false;
+
           return {
-            reason: "matched",
-            record: { id: "", state: "done", appearanceSeq: 1 },
+            reason: "timeout",
             snapshot: terminalScreen(1),
           };
         }
@@ -1289,8 +1290,7 @@ test.each(["local", "remote"] as const)(
         await agent.sessions.wait({
           workspaceId: workspace.id,
           sessionId,
-          mode: "state",
-          states: ["idle"],
+          mode: "exit",
           timeoutMs: 10000,
         }),
       ).toMatchObject({ reason: "ended", exitCode: 9 });

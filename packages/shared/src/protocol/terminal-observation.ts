@@ -1,7 +1,12 @@
 import { AppError, integer, record, string } from "./validation.js";
 import { limits } from "./limits.js";
-import { programStates, type ProgramState, type ProgramStatusRecord } from "./program-status.js";
-import type { KitelineError, TerminalActivity } from "./index.js";
+import {
+  programStates,
+  type ProgramState,
+  type ProgramStatusRecord,
+  type ReportIdentity,
+} from "./program-status.js";
+import type { KitelineError, TerminalActivity, TerminalNotice } from "./index.js";
 
 export const defaultTerminalOperationTimeoutMs = 5_000;
 export const defaultTerminalWaitTimeoutMs = 1_000;
@@ -82,17 +87,19 @@ export type SessionInput =
 export interface ObservedProgramStatusRecord extends ProgramStatusRecord {
   appearanceSeq: number;
 }
-export interface StateWait {
-  mode: "state";
-  states: ProgramState[];
-  after?: TerminalPosition;
-}
-export type ScreenWait = ScreenOptions &
-  ({ mode: "quiet"; quietMs: number } | { mode: "change"; after: TerminalPosition } | StateWait);
+export type WaitCondition =
+  | { mode: "exit" }
+  | { mode: "change"; after: TerminalPosition }
+  | { mode: "attention"; after: TerminalPosition; quietMs: number };
+export type ScreenWait = ScreenOptions & WaitCondition;
 export type ScreenWaitDecision =
   | { reason: "quiet" | "changed" | "reset" | "timeout" }
-  | { reason: "matched"; record: ObservedProgramStatusRecord }
-  | { reason: "gap"; retainedAfter: TerminalPosition };
+  | {
+      reason: "report";
+      record: ObservedProgramStatusRecord;
+      notice?: TerminalNotice & ReportIdentity;
+    }
+  | { reason: "notice"; notice: TerminalNotice & ReportIdentity };
 export type ScreenWaitResult =
   | (ScreenWaitDecision & { snapshot: TerminalScreen })
   | TerminalEndedResult;
@@ -185,14 +192,6 @@ export function parseSessionInput(value: unknown): SessionInput {
   throw new AppError("invalid_argument", "Input must be text, paste, or a supported named key");
 }
 
-export function parseTerminalWaitMode(value: unknown): "quiet" | "change" {
-  if (value === "quiet" || value === "change") {
-    return value;
-  }
-
-  throw new AppError("invalid_argument", "Wait mode must be quiet or change");
-}
-
 export function parseTerminalQuietMs(value: unknown) {
   return integer(
     value,
@@ -229,26 +228,22 @@ export function parseProgramStates(value: unknown): ProgramState[] {
 export function parseScreenWait(params: Record<string, unknown>): ScreenWait {
   const options = parseScreenOptions(params);
 
-  if (params.mode === "state") {
-    return {
-      ...options,
-      mode: "state",
-      states: parseProgramStates(params.states),
-      after: params.after === undefined ? undefined : parseTerminalPosition(params.after),
-    };
+  switch (params.mode) {
+    case undefined:
+    case "exit":
+      return { ...options, mode: "exit" };
+    case "change":
+      return { ...options, mode: "change", after: parseTerminalPosition(params.after) };
+    case "attention":
+      return {
+        ...options,
+        mode: "attention",
+        after: parseTerminalPosition(params.after),
+        quietMs: parseTerminalQuietMs(params.quietMs ?? defaultTerminalQuietMs),
+      };
+    default:
+      throw new AppError("invalid_argument", "Unknown terminal wait mode");
   }
-
-  const mode = parseTerminalWaitMode(params.mode === undefined ? "quiet" : params.mode);
-
-  if (mode === "quiet") {
-    return {
-      ...options,
-      mode,
-      quietMs: parseTerminalQuietMs(params.quietMs ?? defaultTerminalQuietMs),
-    };
-  }
-
-  return { ...options, mode, after: parseTerminalPosition(params.after) };
 }
 
 export function parseTerminalCols(value: unknown) {

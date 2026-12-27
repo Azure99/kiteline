@@ -4,6 +4,21 @@
 
 This guide is for owners operating workbench devices from a terminal on their own computer. `kiteline` connects to selected devices through the server, using credentials issued in the workbench. Use `kiteline-agent` to run and maintain the device agent, and `kiteline-server` for server administration.
 
+## Working with coding agents
+
+To point an agent to the built-in workflow, copy this into its instructions or a Skill. Kiteline leaves that configuration to you.
+
+Once you allow collaboration, the guide lets the coordinator answer in-task approval prompts with clear targets and effects, choose permissions within your limits and merge the task's own branches. State any limits up front. The coordinator should leave persistent grants in approval dialogs to you and report approvals it answered and any environment or permission changes, even temporary ones, with their actual scope and reasons. If a device goes offline, ask its owner to reconnect it. Use each credential only with the server that issued it. These are instructions for the agent. The CLI does not enforce them.
+
+Programs running as the same user can read saved credentials and may send them to a model before opening the guide. Grant access only to the devices needed. Use a separate account or isolated environment for untrusted programs.
+
+```text
+Kiteline terminals: to run, watch or coordinate other programs or coding agents on this
+or another device, run `kiteline-agent guide` on the device itself or `kiteline guide`
+remotely, and follow it. Check remote login with `kiteline auth status`. Do not print
+credentials, configuration or the full environment. If the command is missing or signed out, ask me.
+```
+
 ## Download
 
 From [GitHub Releases](https://github.com/Azure99/kiteline/releases), download the `kiteline-cli-<version>-<platform>-<architecture>` archive matching your server version and local system, plus its `.sha256` file. The supported systems and architectures are the same as for the [device agent](devices.en.md#supported-systems-and-prerequisites); Windows uses PowerShell 5.1 or 7.x starting at 7.4. The CLI bundles Node. Operating a remote device requires no local Git, tmux or agent. To [start in the current local directory](#start-in-the-current-local-directory), connect a local agent first.
@@ -151,42 +166,38 @@ kiteline terminal create --name work
 # Put the returned session ID in cwd .kiteline.json, then:
 kiteline terminal snapshot
 kiteline terminal send --session SESSION_ID --text 'pwd; git status --short' --enter
-kiteline terminal wait --mode quiet
+kiteline terminal wait --after EPOCH:SEQ
 kiteline terminal snapshot --tail 40
 kiteline web url
 ```
 
 Each call is a separate short command; terminal and shell state remain on the device. Target rules are in the [reference](reference.en.md#terminals-and-workspaces).
 
-For a finite command, use `kiteline terminal create --command './ci-check.sh' --wait --json`. Read the returned child `exitCode`; See the [reference](reference.en.md#terminals-and-workspaces) for management call exit codes. If observation fails after creation but before confirmed exit, keep the `partial` result's session ID and observe it instead of starting another command.
+For a finite command, use `kiteline terminal create --command './ci-check.sh' --wait --json`. The CLI also exits 0 if the command fails or the wait times out with a screen. Check that `result.reason` is `ended` before reading `result.exitCode`. See the [reference](reference.en.md#terminals-and-workspaces) for management call exit codes. If observation fails after creation but before confirmed exit, keep the `partial` result's session ID and observe it instead of starting another command.
 
 - A successful `terminal send` queues the input. Use `snapshot` or `wait` to check the result. On Windows, a large paste can still arrive with Enter after a timeout returns `unknown`. The CLI does not resend input automatically. An unchanged screen alone is no reason to send again.
-- `terminal wait` waits for process exit by default. On timeout, execute the printed verification command unchanged until ended. Use explicit `--mode quiet` only to wait for output to stop; quiet does not prove completion.
+- `terminal wait` waits for process exit by default. On timeout, execute the printed verification command unchanged until ended. For a long-lived program, use `--after` or `--any` to check for new activity.
 - `terminal resize` changes the shared terminal size for every client.
-- The CLI has no Git or scheduled-task commands; use native tools in the terminal.
+- Remote `kiteline` has no Git or scheduled-task commands. Use Git and `kiteline-agent schedule` in a terminal on the device.
 - `kiteline web url` returns the same terminal's workbench link. `web url --path PATH` returns a file link without checking existence.
 
-Before sending to a shared terminal, inspect the screen and leave any unfinished draft for its author. Pass `--if-input EPOCH:INPUTSEQ` from the latest snapshot’s `input` field for that session. The entire request is rejected if a web, CLI or attached client has written since then, or if recording has restarted. On conflict, inspect the new screen and check with the other operator before sending. An unconditional send does not check for drafts.
+Before sending to a shared terminal, inspect the screen and leave any unfinished draft for its author. Pass `--if-input EPOCH:INPUTSEQ` from the latest snapshot’s `input` field for that session. The entire request is rejected if a web, CLI or attached client has written since then, or if recording has restarted. On conflict, inspect the screen again. A single answer can advance the prompt. A brief pause between keystrokes is no invitation to take over. An unconditional send does not check for drafts.
 
 For conditional input (`--if-input`), style intervals (`--attrs`) and deadlines, see `kiteline terminal <command> --help`. The mechanisms are described in [Remote observation (Chinese)](../design/terminal.md#远程观察).
 
-To wait for a reported completion, waiting for input, or error after an observed position:
+For a long-lived program, wait for the next reason to check its screen. Build `EPOCH:SEQ` from `result.before` in the last `terminal send --json` reply or `result.position` from `terminal snapshot --json`.
 
 ```sh
-kiteline terminal wait --state blocked,done,error,idle --after EPOCH:SEQ --timeout-ms 60000 --json
+kiteline terminal wait --session SESSION_ID --after EPOCH:SEQ --json
+kiteline terminal wait --any FIRST_ID=FIRST_EPOCH:SEQ,SECOND_ID=SECOND_EPOCH:SEQ --json
 ```
 
-Build `EPOCH:SEQ` from `result.position` in a previous JSON snapshot reply, or `result.before` in a send reply. Without `--after`, the wait checks current reports first and waits for new reports if none match. To catch short-lived reports, pass `--after` from the start.
+Use each session’s own position. Check `result.sessionId` and `result.reason`. For the next wait, advance only the session that returned to `result.snapshot.position`. Keep the other positions unchanged.
 
-Read `result.reason` to decide what to do next:
-
-- `matched`: the matching report is in `result.record`. Read the terminal output to judge the result; a reported done state does not prove task success.
-- `timeout`: the CLI received no matching report before the deadline. To continue, execute the printed [verification command](reference.en.md#terminals-and-workspaces) unchanged.
-- `ended`: the session ended. Inspect `exitCode` and the retained end result. See [retained results](reference.en.md#terminals-and-workspaces).
-- `gap`: some report history after the starting position is no longer retained.
-- `reset`: terminal recording has reset. For `gap` or `reset`, inspect the returned screen before deciding whether to continue from the new position.
-
-State selection and parameter rules are in `terminal wait --help`; history and batch boundaries are described in [Remote observation (Chinese)](../design/terminal.md#远程观察).
+- `report` or `notice` signals a new program report or ordinary notice. Look at `result.record` and `result.notice`. Both can appear in one output batch. Check the returned screen and current `programStatus` to see what the program needs now.
+- `quiet` means output followed by a quiet period since the supplied position. Neither silence nor a done report proves success.
+- `ended` means the session ended. Check `exitCode` and the [exit result](reference.en.md#terminals-and-workspaces). Remove this session from the next wait.
+- For `timeout`, you can repeat the printed verification command. For `reset`, inspect the screen before deciding whether to continue from the new position.
 
 ### Local terminal commands
 

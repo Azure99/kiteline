@@ -4,6 +4,21 @@
 
 本文面向在自己电脑的终端中操作工作台设备的拥有者。`kiteline` 经 server 连接选定设备，用工作台签发的凭据认证；设备上的运行与维护使用 `kiteline-agent`，server 管理使用 `kiteline-server`。
 
+## 与 coding agent 协作
+
+需要让 agent 发现内置指南时，可将下面这段话复制到它的说明或 Skill 中。安装程序不会修改相关配置。
+
+同意协作后，指南允许协调者代答任务内目标和影响明确的批准框，自行选择权限和合并任务自己的分支。请事先说清限制。指南要求把批准框里的持久授权留给你，交付时说明代答了什么、调整了哪些环境和权限、实际范围及原因，包括临时调整。设备离线时，应请设备所有者恢复连接，凭据只用于原服务器。这些规则由 agent 判断，CLI 不强制执行。
+
+同一账户运行的程序也能读到保存的登录凭据，甚至在打开指南前就可能把它们交给模型。请只给协作者必需的设备权限，在独立账户或隔离环境中运行不受信任的程序。
+
+```text
+Kiteline terminals: to run, watch or coordinate other programs or coding agents on this
+or another device, run `kiteline-agent guide` on the device itself or `kiteline guide`
+remotely, and follow it. Check remote login with `kiteline auth status`. Do not print
+credentials, configuration or the full environment. If the command is missing or signed out, ask me.
+```
+
 ## 下载
 
 从 [GitHub Releases](https://github.com/Azure99/kiteline/releases) 下载与 server 版本相同、匹配本机系统和架构的 `kiteline-cli-<版本>-<平台>-<架构>` 归档及同名 `.sha256`。支持的系统和架构与[设备 agent](devices.md#支持的系统与准备) 相同；Windows 需要 PowerShell 5.1 或 7.4 及以上 7.x。CLI 包自带 Node。操作远程设备时，本机不需要 Git、tmux 或 agent。要[从本机开工](#从本机开工)，请先接入本机 agent。
@@ -151,42 +166,38 @@ kiteline terminal create --name work
 # 把返回的会话 ID 写入当前目录的 .kiteline.json 后：
 kiteline terminal snapshot
 kiteline terminal send --session SESSION_ID --text 'pwd; git status --short' --enter
-kiteline terminal wait --mode quiet
+kiteline terminal wait --after EPOCH:SEQ
 kiteline terminal snapshot --tail 40
 kiteline web url
 ```
 
 每次调用都是独立的短命令，终端和 Shell 状态保留在设备上。目标规则见[参考](reference.md#终端与工作区)。
 
-一次性命令可用 `kiteline terminal create --command './ci-check.sh' --wait --json`。检查结果中的子命令 `exitCode`；管理调用退出码规则见[参考](reference.md#终端与工作区)。创建成功、尚未确认结束时观察失败，应保留 `partial` 结果中的会话 ID 并继续观察，不要重新启动同一命令。
+一次性命令可用 `kiteline terminal create --command './ci-check.sh' --wait --json`。命令失败或超时但收到画面时，CLI 也返回 0。先确认 `result.reason` 为 `ended`，再检查 `result.exitCode`。管理调用退出码规则见[参考](reference.md#终端与工作区)。创建成功、尚未确认结束时观察失败，应保留 `partial` 结果中的会话 ID 并继续观察，不要重新启动同一命令。
 
 - `terminal send` 成功表示输入已进入终端队列。用 `snapshot` 或 `wait` 观察执行结果。Windows 上的大段粘贴即使超时返回 `unknown`，稍后仍可能连同回车一起提交。CLI 不会自动重发，看到画面没变化也不要直接重发。
-- `terminal wait` 默认等程序退出；总时限到后，原样执行打印的核查命令直到 `ended`。只想等输出停下来时显式写 `--mode quiet`，安静不代表任务完成。
+- `terminal wait` 默认等程序退出；总时限到后，原样执行打印的核查命令直到 `ended`。等待常驻程序的新动静时，用 `--after` 或 `--any`。
 - `terminal resize` 会改变所有客户端共享的终端尺寸。
-- CLI 不提供 Git、定时任务等命令，在终端中使用原生工具完成。
+- 远程 `kiteline` 不提供 Git 和定时任务命令。请在设备终端中使用 Git 和 `kiteline-agent schedule`。
 - `kiteline web url` 返回同一终端在工作台中的链接，`web url --path PATH` 返回文件链接（不检查文件是否存在）。
 
-人和自动化共用终端时，先查看画面。有未写完的内容就留给对方处理。发送时带上同会话最新快照 `input` 的 `--if-input EPOCH:INPUTSEQ`。此后网页、两套 CLI 或附着客户端写入过内容，或者录制重新建立，整笔输入都会被拒绝。遇到冲突先重读画面并和对方确认，避免用新位置直接重试。没带条件的发送不会自动检查半稿。
+人和自动化共用终端时，先查看画面。有未写完的内容就留给对方处理。发送时带上同会话最新快照 `input` 的 `--if-input EPOCH:INPUTSEQ`。此后网页、两套 CLI 或附着客户端写入过内容，或者录制重新建立，整笔输入都会被拒绝。遇到冲突先重读画面。对方可能只回答了一次，程序已经换了问题。连续输入中的短暂停顿不代表对方已经离开。没带条件的发送不会自动检查半稿。
 
 条件输入（`--if-input`）、样式区间（`--attrs`）和各项期限见 `kiteline terminal <命令> --help`，机制见[远程观察](../design/terminal.md#远程观察)。
 
-要等待某次观察位置之后的完成、等待输入或错误报告，可运行：
+与常驻程序协作时，可以等到下一次值得查看画面的变化。用上次 `terminal send --json` 的 `result.before` 或 `terminal snapshot --json` 的 `result.position` 组成 `EPOCH:SEQ`。
 
 ```sh
-kiteline terminal wait --state blocked,done,error,idle --after EPOCH:SEQ --timeout-ms 60000 --json
+kiteline terminal wait --session SESSION_ID --after EPOCH:SEQ --json
+kiteline terminal wait --any FIRST_ID=FIRST_EPOCH:SEQ,SECOND_ID=SECOND_EPOCH:SEQ --json
 ```
 
-用先前 snapshot 的 JSON 结果 `result.position`，或 send 的 `result.before`，按 `epoch:seq` 拼出 `EPOCH:SEQ`。不带 `--after` 时先检查当前报告，没有匹配才等待新报告。要查找短暂出现过的状态，请从一开始就传入 `--after`。
+多终端等待要给每个会话各自的位置。查看 `result.sessionId` 和 `result.reason`。下一次只把本次返回的会话推进到 `result.snapshot.position`，其他会话沿用各自的原位置。
 
-根据 `result.reason` 判断下一步：
-
-- `matched`：匹配报告在 `result.record` 中。结合终端输出判断结果，程序报告 done 不证明任务成功。
-- `timeout`：CLI 在期限内未收到匹配报告。需要继续时，原样执行打印的[核查命令](reference.md#终端与工作区)。
-- `ended`：会话已结束。检查 `exitCode` 和结束结果，见[结束结果保留规则](reference.md#终端与工作区)。
-- `gap`：起点之后的部分报告历史已不在保留范围内。
-- `reset`：终端记录已重置。遇到 `gap` 或 `reset` 时，先查看返回的画面，再决定是否从新位置继续。
-
-状态选择和参数规则见 `terminal wait --help`，历史与批次边界见[远程观察](../design/terminal.md#远程观察)。
+- `report` 或 `notice` 表示出现了新的程序报告或普通通知。查看 `result.record` 和 `result.notice`，同一批输出可能同时有两种。用返回的画面和当前 `programStatus` 核实程序接下来需要什么。
+- `quiet` 表示给定位置之后有过输出，随后安静了一段时间。安静或程序报告完成都不能证明任务成功。
+- `ended` 表示会话已结束。检查 `exitCode` 和[结束结果](reference.md#终端与工作区)，将它从下次等待中移除。
+- `timeout` 时可原样执行打印的核查命令。遇到 `reset`，先查看画面，再决定是否从新位置继续。
 
 ### 本机终端命令
 

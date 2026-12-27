@@ -43,27 +43,27 @@ Linux 和 macOS 的命令入口是 `/usr/local/bin/kiteline-agent`；用 `sudo` 
 
 不带参数执行 `kiteline-agent`，或单独使用 `--help`、`-h`，会打印子命令概要；单独使用 `--version` 打印版本号。未知命令或不支持的参数退出 2。`check`、`doctor`、`run` 及工作区、终端、定时任务命令均提供离线 `--help`，check 和 doctor 还接受 `--json`；维护命令的参数以下表为准。
 
-| 命令                         | 选项                                                                                                                                                                     | 执行者        | agent 进程   |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------- | ------------ |
-| `install`                    | `--user PROJECT_USER`；Windows 另有 `--data-dir PATH`、`--run-dir PATH`                                                                                                  | root 或管理员 | 无关         |
-| `upgrade`                    | `--archive FILE`（必填）、`--yes`                                                                                                                                        | root 或管理员 | 必须全部停止 |
-| `uninstall`                  | `--yes`                                                                                                                                                                  | root 或管理员 | 必须全部停止 |
-| `check`                      | `--help`, `--json`                                                                                                                                                       | 项目用户      | 无关         |
-| `bind`                       | `--server URL`（必填）、`--if-unbound`                                                                                                                                   | 项目用户      | 必须停止     |
-| `run`                        | `--help`                                                                                                                                                                 | 项目用户      | 由它启动     |
-| `doctor`                     | `--help`, `--json`                                                                                                                                                       | 项目用户      | 可选         |
-| `guide`                      | `--json`                                                                                                                                                                 | 项目用户      | 无关         |
-| `targets` / `shortcuts list` | `--json`                                                                                                                                                                 | 项目用户      | 必须运行     |
-| `workspace add [PATH]`       | `--name NAME`, `--json`                                                                                                                                                  | 项目用户      | 必须运行     |
-| `workspace remove`           | `--workspace ID`, `--json`                                                                                                                                               | 项目用户      | 必须运行     |
-| `workspace list`             | `--json`                                                                                                                                                                 | 项目用户      | 必须运行     |
-| `terminal list`              | `--workspace WORKSPACE_ID`, `--json`                                                                                                                                     | 项目用户      | 必须运行     |
-| `terminal create`            | `--workspace`, `--name`, `--shortcut` / `--command`, `--wait`, `--timeout-ms`, `--tail`, `--attrs`, `--json`                                                             | 项目用户      | 必须运行     |
-| `terminal end`               | `--workspace`, `--session`, `--json`                                                                                                                                     | 项目用户      | 必须运行     |
-| `terminal snapshot`          | `--workspace`、`--session`、`--tail N`、`--attrs`、`--json`                                                                                                              | 项目用户      | 必须运行     |
-| `terminal send`              | `--workspace`、显式 `--session`、`--text`/`--paste`/`--key` 三选一、`--enter`、`--if-input EPOCH:INPUTSEQ`、`--timeout-ms N`、`--json`                                   | 项目用户      | 必须运行     |
-| `terminal wait`              | `--workspace`、`--session`、`--mode MODE`、`--contains TEXT` 或 `--state STATES`、`--after EPOCH:SEQ`、`--quiet-ms N`、`--timeout-ms N`、`--tail N`、`--attrs`、`--json` | 项目用户      | 必须运行     |
-| `schedule …`                 | 见[定时任务的命令行](scheduled-tasks.md#命令行)                                                                                                                          | 项目用户      | 必须运行     |
+| 命令                         | 选项                                                                                                                                                           | 执行者        | agent 进程   |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- | ------------ |
+| `install`                    | `--user PROJECT_USER`；Windows 另有 `--data-dir PATH`、`--run-dir PATH`                                                                                        | root 或管理员 | 无关         |
+| `upgrade`                    | `--archive FILE`（必填）、`--yes`                                                                                                                              | root 或管理员 | 必须全部停止 |
+| `uninstall`                  | `--yes`                                                                                                                                                        | root 或管理员 | 必须全部停止 |
+| `check`                      | `--help`, `--json`                                                                                                                                             | 项目用户      | 无关         |
+| `bind`                       | `--server URL`（必填）、`--if-unbound`                                                                                                                         | 项目用户      | 必须停止     |
+| `run`                        | `--help`                                                                                                                                                       | 项目用户      | 由它启动     |
+| `doctor`                     | `--help`, `--json`                                                                                                                                             | 项目用户      | 可选         |
+| `guide`                      | `--json`                                                                                                                                                       | 项目用户      | 无关         |
+| `targets` / `shortcuts list` | `--json`                                                                                                                                                       | 项目用户      | 必须运行     |
+| `workspace add [PATH]`       | `--name NAME`, `--json`                                                                                                                                        | 项目用户      | 必须运行     |
+| `workspace remove`           | `--workspace ID`, `--json`                                                                                                                                     | 项目用户      | 必须运行     |
+| `workspace list`             | `--json`                                                                                                                                                       | 项目用户      | 必须运行     |
+| `terminal list`              | `--workspace WORKSPACE_ID`, `--json`                                                                                                                           | 项目用户      | 必须运行     |
+| `terminal create`            | `--workspace`, `--name`, `--shortcut` / `--command`, `--wait`, `--timeout-ms`, `--tail`, `--attrs`, `--json`                                                   | 项目用户      | 必须运行     |
+| `terminal end`               | `--workspace`, `--session`, `--json`                                                                                                                           | 项目用户      | 必须运行     |
+| `terminal snapshot`          | `--workspace`、`--session`、`--tail N`、`--attrs`、`--json`                                                                                                    | 项目用户      | 必须运行     |
+| `terminal send`              | `--workspace`、显式 `--session`、`--text`/`--paste`/`--key` 三选一、`--enter`、`--if-input EPOCH:INPUTSEQ`、`--timeout-ms N`、`--json`                         | 项目用户      | 必须运行     |
+| `terminal wait`              | `--workspace`、`--session`、`--after EPOCH:SEQ`、`--any SID=EPOCH:SEQ,…`、`--contains TEXT`、`--quiet-ms N`、`--timeout-ms N`、`--tail N`、`--attrs`、`--json` | 项目用户      | 必须运行     |
+| `schedule …`                 | 见[定时任务的命令行](scheduled-tasks.md#命令行)                                                                                                                | 项目用户      | 必须运行     |
 
 表中的项目用户指安装时记录的账户。安装后以其他账户执行会报错 `Use project user PROJECT_USER to run this command`。
 
@@ -89,9 +89,9 @@ Linux 和 macOS 的命令入口是 `/usr/local/bin/kiteline-agent`；用 `sudo` 
 - 远程 `kiteline` 在 `sessions` 的 `pendingNotice` 中列出待处理的普通通知。本机 `kiteline-agent` 和两端的结束结果用 `lastNotice` 列出设备保留的普通通知，清除后仍可能作为历史列出。
 - `terminal create` 创建会话，不要求交互终端。`--command STRING` 将字符串原样交给配置的登录 Shell，与 `--shortcut` 互斥。使用目标 agent 的环境，不传递调用方变量；登录脚本输出与命令输出在同一屏。
 - `terminal create --wait` 建好会话后采用不带筛选条件的 `terminal wait`。确认创建成功后，CLI 立即将会话 ID 以 `sessionId=ID` 写到 stderr，文本和 JSON 都写；stdout 只放最后一份结果，合并 stderr 后不能当 JSON 解析。结束结果保留 sessionId 与真实退出信息，不附创建时的旧会话状态；超时和 `partial` 仍附已确认的会话信息。创建已确认、尚未确认结束时，观察失败返回 `partial`、ID、原始错误和核查命令，不要重新创建同一命令。
-- `terminal wait` 不带 `--mode`、`--state`、`--contains` 时等到程序退出，默认总时限 60 秒；`--timeout-ms` 可指定任意正安全整数毫秒值。程序报告状态、位置 reset/gap 都不结束等待；recorder 不可用时继续等自然退出，到时限仍不可用才报 `recording_unavailable`。
-- `terminal wait` 的各模式都按调用方指定的总时限等待。为接收等待结果，远程 `kiteline` 在总时限后最多再等 5 秒，本机 `kiteline-agent` 最多再等 250 毫秒。收到超时画面时，返回 `reason=timeout`、画面和程序状态。设备始终不应答时，返回 `failed [timeout]`，退出 1。等待超时或选定会话后观察失败，都会提供续等的核查命令。核查命令位于 JSON 信封顶层 `verification`，文本以 `Verification command:` 写到 stderr；原样执行会保留等待种类、调用选项与目标。
-- 安静等待要显式写 `--mode quiet`，它和 `--mode change` 默认总时限仍为 1 秒；`--state`、`--contains` 的默认总时限为 60 秒。安静、状态或文字匹配都不能证明程序退出。
+- `terminal wait` 默认等到程序退出。等待期间录制不可用时继续观察，直到期限仍未恢复才报 `recording_unavailable`。所有等法的总时限默认为 60 秒，`--timeout-ms` 可指定任意正安全整数毫秒值。
+- `terminal wait` 的各模式都按调用方指定的总时限等待。为接收等待结果，远程 `kiteline` 在总时限后最多再等 5 秒，本机 `kiteline-agent` 最多再等 250 毫秒。命令以非零状态退出或等待超时但收到画面时，CLI 也退出 0。收到超时画面时，返回 `reason=timeout`、画面和程序状态。设备始终不应答时，返回 `failed [timeout]`，退出 1。等待超时或选定会话后观察失败，都会提供续等的核查命令。核查命令位于 JSON 信封顶层 `verification`，文本以 `Verification command:` 写到 stderr；原样执行会保留等待种类、调用选项与目标。
+- `--after EPOCH:SEQ` 等待新报告、通知、输出后安静或退出。多终端用 `--any SID=EPOCH:SEQ,SID=EPOCH:SEQ`，同一设备同一工作区，每个会话只写一次。两种等法都可用 `--quiet-ms` 设置安静时长（1～10000 毫秒，默认 300）。本机和远程每次 `--any` 最多列出 32 个会话。远程等待每个会话各占一个名额，额满返回 `busy`。要等指定文字，用 `--contains TEXT`。这些等法见[使用示例](cli.md#用短命令操作终端)。
 - `terminal end --workspace W --session S` 不经确认直接结束指定会话及其中的程序。两个入口的 send/end 均要求显式 `--session`。返回 `partial` 和 `ended: true` 表示程序已经退出，tmux 清理失败。
 - `guide` 打印与二进制同版本的英文 agent 工作流指南，远程 CLI 也可使用。
 
@@ -237,18 +237,17 @@ agent 数据目录中的 `agent.json`、`connection.json` 和 `tasks/` 由 agent
 
 ### 终端
 
-| 项目                           | 值                                  | 配置                        |
-| ------------------------------ | ----------------------------------- | --------------------------- |
-| 每台设备的终端会话             | 32                                  | `terminalSessionsPerDevice` |
-| Web/短命令单次粘贴和待发送输入 | 256 KiB                             | `terminalInputBytes`        |
-| Web 实时待发输出               | 每连接 512 KiB                      | 固定                        |
-| CLI attach 未消费输出          | 每连接 4 MiB                        | 固定                        |
-| 新会话滚屏行数                 | 默认 5,000，可设 0 至 50,000        | 网页“终端设置”              |
-| 网页单次恢复                   | 传输 16 MiB，解压后 64 MiB          | 固定                        |
-| 每终端程序当前记录             | 256                                 | 固定                        |
-| 状态等待出现历史               | 每个 recorder epoch 最近 256 次出现 | 固定                        |
-| 运行目录路径                   | 76 字节（UTF-8）                    | 固定                        |
-| 程序通知标题 / 正文            | 192 / 2048 UTF-8 字节               | 固定                        |
+| 项目                           | 值                           | 配置                        |
+| ------------------------------ | ---------------------------- | --------------------------- |
+| 每台设备的终端会话             | 32                           | `terminalSessionsPerDevice` |
+| Web/短命令单次粘贴和待发送输入 | 256 KiB                      | `terminalInputBytes`        |
+| Web 实时待发输出               | 每连接 512 KiB               | 固定                        |
+| CLI attach 未消费输出          | 每连接 4 MiB                 | 固定                        |
+| 新会话滚屏行数                 | 默认 5,000，可设 0 至 50,000 | 网页“终端设置”              |
+| 网页单次恢复                   | 传输 16 MiB，解压后 64 MiB   | 固定                        |
+| 每终端程序当前记录             | 256                          | 固定                        |
+| 运行目录路径                   | 76 字节（UTF-8）             | 固定                        |
+| 程序通知标题 / 正文            | 192 / 2048 UTF-8 字节        | 固定                        |
 
 ### 文件
 
@@ -308,7 +307,7 @@ agent 数据目录中的 `agent.json`、`connection.json` 和 `tasks/` 由 agent
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------- | ------------ |
 | 网页读取登录与初始化状态的时限 | 30 秒                                                                                                           | 固定         |
 | 一般设备操作时限               | 30 秒                                                                                                           | `rpcTimeout` |
-| 每台设备同时处理的请求         | 终端等待合计 32，其他请求另有 32                                                                                | 固定         |
+| 每条设备控制连接的并发请求     | 终端等待合计 32，其他请求另有 32。本机 IPC 不占这些名额。                                                       | 固定         |
 | server 写请求保护              | 执行中及结算后 2 分钟，所有登录合计最多 32,768 个编号，满额拒绝新写入。回执正文共 8 MiB，超出时先丢弃较早的正文 | 固定         |
 | 每台设备的数据通道             | 128，终端显示、文件传输和开发服务请求合计                                                                       | 固定         |
 | 管理 API JSON 请求体           | 1 MiB；超出返回 413                                                                                             | 固定         |

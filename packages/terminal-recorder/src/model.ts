@@ -67,9 +67,11 @@ export class Model {
   }
 
   private seq = 0;
-  private programEvents: ObservedProgramStatusRecord[] = [];
-  private discardedProgramEventSeq = 0;
+  private latestProgramReport?: ObservedProgramStatusRecord;
+  private latestNotice?: { seq: number; value: TerminalNotice & ReportIdentity };
+  private lastOutput?: { seq: number; at: number };
   private observers = new AbortController();
+  private readonly waits = new Map<string, () => void>();
   private statusListeners = new Set<() => void>();
   private listeners = new Set<(event: TerminalEvent) => void>();
   private get stopped() {
@@ -97,7 +99,11 @@ export class Model {
       const report = terminalNotice(code, body.replaceAll("\uFEFF", ""));
 
       if (report) {
-        this.events.notice?.(report, newReportIdentity());
+        const identity = newReportIdentity();
+
+        this.latestNotice = { seq: this.seq, value: { ...report, ...identity } };
+        this.events.notice?.(report, identity);
+        this.notifyReportWaiters();
       }
     } else if (code === 133 && (body === "A" || body.startsWith("A;"))) {
       this.programStatus.finish("prompt");
@@ -109,20 +115,12 @@ export class Model {
         return;
       }
 
-      const appeared = this.programStatus.apply(report, this.seq);
-
-      if (appeared) {
-        this.programEvents.push({ ...appeared, appearanceSeq: this.seq });
-        if (this.programEvents.length > limits.terminalStateHistoryAppearances) {
-          this.discardedProgramEventSeq = this.programEvents.shift()!.appearanceSeq;
-        }
-      }
+      const appeared = this.programStatus.apply(report);
 
       this.publishProgramStatus();
       if (appeared) {
-        for (const listener of this.statusListeners) {
-          listener();
-        }
+        this.latestProgramReport = { ...appeared, appearanceSeq: this.seq };
+        this.notifyReportWaiters();
       }
 
       if (appeared?.id === "" && (appeared.state === "done" || appeared.state === "error")) {
@@ -202,8 +200,18 @@ export class Model {
 
   private record(event: TerminalEvent) {
     this.seq++;
+    if (event.type === "output") {
+      this.lastOutput = { seq: this.seq, at: Date.now() };
+    }
+
     for (const listener of this.listeners) {
       listener(event);
+    }
+  }
+
+  private notifyReportWaiters(): void {
+    for (const listener of this.statusListeners) {
+      listener();
     }
   }
 
@@ -502,22 +510,31 @@ export class Model {
     return { ...snapshot, reason: "full" };
   }
 
+  cancelWait(requestId: string): void {
+    this.waits.get(requestId)?.();
+  }
+
   wait(
     options: ScreenWait,
     deadline: number,
+    requestId?: string,
   ): Promise<Exclude<ScreenWaitResult, TerminalEndedResult>> {
     type WaitingResult = Exclude<ScreenWaitResult, TerminalEndedResult>;
 
     return new Promise<WaitingResult>((resolve, reject) => {
       let timer: NodeJS.Timeout | undefined;
-      let quietAt = 0;
+      let quietAt = Infinity;
       let capturing = false;
-      let stateAfter = options.mode === "state" ? options.after : undefined;
-      let matched: ObservedProgramStatusRecord | undefined;
+      let settled = false;
 
       const cleanup = () => {
+        settled = true;
+        if (requestId) {
+          this.waits.delete(requestId);
+        }
+
         clearTimeout(timer);
-        this.listeners.delete(activity);
+        this.listeners.delete(check);
         this.statusListeners.delete(check);
         this.observers.signal.removeEventListener("abort", abort);
       };
@@ -528,58 +545,35 @@ export class Model {
       };
 
       const decision = (): ScreenWaitDecision | undefined => {
-        const position = this.position();
-
-        if (options.mode === "state") {
-          const matches = (record: ProgramStatusRecord) =>
-            record.id === "" && options.states.includes(record.state);
-
-          if (!stateAfter) {
-            matched = this.programStatus.find(matches);
-            stateAfter = position;
-          } else {
-            if (position.epoch !== stateAfter.epoch) {
-              return { reason: "reset" };
-            }
-
-            const after = stateAfter;
-
-            matched =
-              this.programEvents.findLast(
-                (event) => event.appearanceSeq > after.seq && matches(event),
-              ) ?? matched;
-
-            if (!matched && after.seq < this.discardedProgramEventSeq) {
-              return {
-                reason: "gap",
-                retainedAfter: { epoch: position.epoch, seq: this.discardedProgramEventSeq },
-              };
-            }
-
-            // A control block may deliver multiple reports after the same
-            // output. Keep the current position open until its last report.
-            if (position.seq > after.seq) {
-              stateAfter = { epoch: position.epoch, seq: position.seq - 1 };
-            }
-          }
-
-          if (matched) {
-            return { reason: "matched", record: matched };
-          }
+        if (options.mode !== "exit" && this.epoch !== options.after.epoch) {
+          return { reason: "reset" };
         }
 
-        if (options.mode === "change") {
-          if (position.epoch !== options.after.epoch) {
-            return { reason: "reset" };
-          }
-
-          if (position.seq > options.after.seq) {
-            return { reason: "changed" };
-          }
+        if (options.mode === "change" && this.seq > options.after.seq) {
+          return { reason: "changed" };
         }
 
-        if (options.mode === "quiet" && quietAt <= deadline && Date.now() >= quietAt) {
-          return { reason: "quiet" };
+        if (options.mode === "attention") {
+          const { seq } = options.after;
+          const record = this.latestProgramReport;
+
+          const notice =
+            this.latestNotice && this.latestNotice.seq > seq ? this.latestNotice.value : undefined;
+
+          if (record && record.appearanceSeq > seq) {
+            return { reason: "report", record, notice };
+          }
+
+          if (notice) {
+            return { reason: "notice", notice };
+          }
+
+          if (this.lastOutput && this.lastOutput.seq > seq) {
+            quietAt = this.lastOutput.at + options.quietMs;
+            if (quietAt <= deadline && Date.now() >= quietAt) {
+              return { reason: "quiet" };
+            }
+          }
         }
 
         if (Date.now() >= deadline) {
@@ -588,13 +582,13 @@ export class Model {
       };
 
       const check = () => {
-        if (capturing) {
+        if (capturing || settled) {
           return;
         }
 
         clearTimeout(timer);
         if (!decision()) {
-          const wakeAt = options.mode === "quiet" ? Math.min(deadline, quietAt) : deadline;
+          const wakeAt = Math.min(deadline, quietAt);
 
           timer = setTimeout(check, Math.max(1, wakeAt - Date.now()));
 
@@ -611,9 +605,13 @@ export class Model {
 
       const resolveAtBoundary = async (): Promise<void> => {
         // Output already queued in tmux can change the decision, especially
-        // quiet or the latest matching state, before the capture boundary.
+        // quiet or the latest report, before the capture boundary.
         const observation = await this.captureObservation(options, {
           decide: () => {
+            if (settled) {
+              return;
+            }
+
             const result = decision();
 
             if (result) {
@@ -638,28 +636,29 @@ export class Model {
         resolve({ ...observation.decision, snapshot });
       };
 
-      const activity = () => {
-        if (options.mode === "quiet") {
-          quietAt = Date.now() + options.quietMs;
-        }
-
-        check();
-      };
-
       if (this.stopped) {
         abort();
 
         return;
       }
 
-      if (options.mode === "state") {
+      if (options.mode === "attention") {
         this.statusListeners.add(check);
-      } else {
-        this.listeners.add(activity);
+      }
+
+      if (options.mode !== "exit") {
+        this.listeners.add(check);
+      }
+
+      if (requestId) {
+        this.waits.set(requestId, () => {
+          cleanup();
+          reject(new AppError("cancelled", "Terminal wait cancelled"));
+        });
       }
 
       this.observers.signal.addEventListener("abort", abort, { once: true });
-      activity();
+      check();
     });
   }
 

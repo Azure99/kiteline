@@ -532,8 +532,7 @@ test("pending and late observations share the natural result before directory cl
 
   const waiting = agent.sessions.wait({
     ...target,
-    mode: "state",
-    states: ["idle"],
+    mode: "exit",
     timeoutMs: 10000,
   });
 
@@ -719,8 +718,7 @@ test("a healthy recorder wait returns its timeout screen at the original deadlin
   expect(
     await context.agent.sessions.wait({
       ...target,
-      mode: "state",
-      states: ["idle"],
+      mode: "attention",
       after: before.position,
       timeoutMs: 50,
     }),
@@ -747,7 +745,7 @@ test.each(["deadline", "cancellation"] as const)(
     };
 
     const observing = context.agent.sessions.wait(
-      { ...target, mode: "state", states: ["idle"], timeoutMs },
+      { ...target, mode: "exit", timeoutMs },
       controller.signal,
     );
 
@@ -956,15 +954,21 @@ test("a confirmed short creation keeps its ID when ended precedes the create cal
   expect(JSON.stringify(await context.agent.sessions.snapshot(target))).toContain("FAST");
 });
 
-test("a real matched state remains visible when its reply is delivered after natural termination", async () => {
+test("a report remains visible when its reply is delivered after natural termination", async () => {
   const context = await fixture();
   const target = await createEnding(context, "\x1b]7501;state=done:msg=TUFUQ0hFRCBSRUNFSVBU\x07");
+  const before = await context.agent.sessions.snapshot({ ...target });
+
+  if (before.reason !== "full") {
+    throw new Error("Expected the live terminal");
+  }
+
   const matchedReply = holdReply(context.pipes, "wait");
 
   const waiting = context.agent.sessions.wait({
     ...target,
-    mode: "state",
-    states: ["done"],
+    mode: "attention",
+    after: before.position,
     timeoutMs: 10000,
   });
 
@@ -973,7 +977,7 @@ test("a real matched state remains visible when its reply is delivered after nat
   const result = record(record(reply.value.reply).result);
 
   expect(result).toMatchObject({
-    reason: "matched",
+    reason: "report",
     record: { state: "done", msg: "MATCHED RECEIPT" },
   });
 
@@ -1563,7 +1567,7 @@ test("explicit end returns its final screen to pending observations without a re
   const target = { workspaceId: context.workspaceId, sessionId: session.id };
 
   const waits = Array.from({ length: 3 }, () =>
-    context.agent.sessions.wait({ ...target, mode: "state", states: ["idle"], timeoutMs: 10000 }),
+    context.agent.sessions.wait({ ...target, mode: "exit", timeoutMs: 10000 }),
   );
 
   await context.agent.sessions.end(target);
@@ -3562,7 +3566,12 @@ test("a failed end restores healthy receipt delivery beyond the original wait de
   let settled = false;
 
   const reading = context.agent.sessions
-    .wait({ ...target, mode: "quiet", quietMs: 1, timeoutMs: observationTimeoutMs })
+    .wait({
+      ...target,
+      mode: "attention",
+      after: { epoch: "previous", seq: 0 },
+      timeoutMs: observationTimeoutMs,
+    })
     .then(
       (reply) => {
         settled = true;
@@ -3593,13 +3602,12 @@ test("a failed end restores healthy receipt delivery beyond the original wait de
   expect(
     await context.agent.sessions.wait({
       ...target,
-      mode: "state",
-      states: ["idle"],
+      mode: "exit",
       timeoutMs: observationTimeoutMs,
     }),
   ).toMatchObject({ reason: "timeout" });
 
   expect(settled).toBe(false);
   held.forward();
-  expect(await reading).toMatchObject({ reply: { reason: "quiet" } });
+  expect(await reading).toMatchObject({ reply: { reason: "reset" } });
 });

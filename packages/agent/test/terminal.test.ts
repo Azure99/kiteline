@@ -302,7 +302,7 @@ test("terminal RPCs keep target guards before values and preserve wire defaults"
         { ...target, quietMs: null, timeoutMs: null, after: "ignored" },
         signal,
       ),
-    ).resolves.toMatchObject({ reason: "quiet" });
+    ).resolves.toMatchObject({ reason: "timeout" });
 
     process.kill(recorder.pid!, "SIGKILL");
 
@@ -384,7 +384,7 @@ test("recording actions start their deadline after values and retain it through 
 
   const beforeSize = await size();
   const recorder = agent.sessions.recorder;
-  const originalRequest: typeof recorder.request = recorder.request.bind(recorder);
+  const originalWait = recorder.requestWait.bind(recorder);
   const originalInput: typeof recorder.requestInput = recorder.requestInput.bind(recorder);
   const actionTimeoutMs: number = 1;
   const valueParsingMs: number = 50;
@@ -430,11 +430,11 @@ test("recording actions start their deadline after values and retain it through 
         },
       });
     } else {
-      Object.defineProperty(params, "quietMs", {
+      Object.defineProperty(params, "mode", {
         get: () => {
           clock.mockReturnValue(afterValues);
 
-          return 30;
+          return "exit";
         },
       });
     }
@@ -456,14 +456,12 @@ test("recording actions start their deadline after values and retain it through 
     }
 
     const request = vi
-      .spyOn(recorder, "request")
-      .mockImplementation(
-        async <T>(message: RecorderCall, observer?: ReplyObserver): Promise<T> => {
-          await checkDeadlineThenDelayDelivery(message);
+      .spyOn(recorder, "requestWait")
+      .mockImplementation(async (message, signal) => {
+        await checkDeadlineThenDelayDelivery(message);
 
-          return originalRequest<T>(message, observer);
-        },
-      );
+        return originalWait(message, signal);
+      });
 
     const inputRequest = vi
       .spyOn(recorder, "requestInput")

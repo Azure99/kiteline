@@ -447,7 +447,7 @@ export class Sessions {
         deadline,
       );
 
-      if (observed.reason === "matched") {
+      if (observed.reason === "report" || observed.reason === "notice") {
         return observed;
       }
 
@@ -652,7 +652,8 @@ export class Sessions {
     return this.observe<Exclude<ScreenWaitResult, TerminalEndedResult>>(
       target,
       options,
-      ({ id: sessionId }) => this.recorder.request({ type: "wait", sessionId, options, deadline }),
+      ({ id: sessionId }) =>
+        this.recorder.requestWait({ type: "wait", sessionId, options, deadline }, signal),
       signal,
       deadline,
     );

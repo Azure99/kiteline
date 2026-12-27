@@ -139,6 +139,7 @@ export type RecorderRequest =
       deadline: number;
     }
   | ({ id: string } & TerminalSource)
+  | { type: "cancelWait"; sessionId: string; requestId: string }
   | { type: "inputDecision"; sessionId: string; requestId: string; decision: InputDecision }
   | { type: "cancelCreate"; id: string; sessionId: string; createId: string }
   | { type: "end"; id: string; sessionId: string }

@@ -229,9 +229,12 @@ test("change sees earlier output and epoch resets; input alone times out with th
 test("quiet counts identical repaint activity and a shorter deadline returns the full screen", async () => {
   const { model: terminal, write } = await startObservation();
 
+  const after = terminal.position();
+  const startedAt: number = Date.now();
+
   await write("SAME");
   const deadline = Date.now() + 500;
-  const result = terminal.wait({ mode: "quiet", quietMs: 250 }, deadline);
+  const result = terminal.wait({ mode: "attention", after, quietMs: 250 }, deadline);
 
   while (Date.now() < deadline) {
     await write("\x1b[H");
@@ -243,12 +246,21 @@ test("quiet counts identical repaint activity and a shorter deadline returns the
     snapshot: { screen: [{ text: "SAME" }, {}, {}] },
   });
 
-  expect(await terminal.wait({ mode: "quiet", quietMs: 40 }, Date.now() + 10)).toMatchObject({
-    reason: "timeout",
-    snapshot: { screen: [{ text: "SAME" }, {}, {}] },
-  });
+  // A slow capture may already have consumed the original quiet interval.
+  const nextWaitAt: number = Date.now();
+  const timeSinceStart: number = nextWaitAt - startedAt;
+  const quietMs: number = timeSinceStart + 40;
 
-  expect(await terminal.wait({ mode: "quiet", quietMs: 20 }, Date.now() + 200)).toMatchObject({
+  expect(await terminal.wait({ mode: "attention", after, quietMs }, nextWaitAt + 10)).toMatchObject(
+    {
+      reason: "timeout",
+      snapshot: { screen: [{ text: "SAME" }, {}, {}] },
+    },
+  );
+
+  expect(
+    await terminal.wait({ mode: "attention", after, quietMs: 20 }, Date.now() + 200),
+  ).toMatchObject({
     reason: "quiet",
     snapshot: { screen: [{ text: "SAME" }, {}, {}] },
   });
@@ -271,8 +283,10 @@ test.each([
   const { model: terminal, write } = await startObservation();
   const callbackDelayMs = 120;
 
+  const after = terminal.position();
+
   await write(Buffer.from("READY"));
-  const waiting = terminal.wait({ mode: "quiet", quietMs }, Date.now() + timeoutMs);
+  const waiting = terminal.wait({ mode: "attention", after, quietMs }, Date.now() + timeoutMs);
 
   Atomics.wait(
     new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)),
@@ -330,7 +344,8 @@ test("an oversized styled history rejects the snapshot and leaves recording usab
 
 test(
   "dense true colours retain the default history and bound longer restores to whole rows",
-  { timeout: 60000 },
+  // Two large writes through ConPTY and two captures share this test budget.
+  { timeout: process.platform === "win32" ? 120_000 : 60_000 },
   async (): Promise<void> => {
     const rows: number = 40;
     const colouredColumns: number = 200;

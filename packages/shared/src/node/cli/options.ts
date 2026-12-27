@@ -6,13 +6,10 @@ import {
   AppError,
   defaultTerminalOperationTimeoutMs,
   defaultTerminalQuietMs,
-  defaultTerminalWaitTimeoutMs,
   limits,
   maxTerminalQuietMs,
   maxTerminalTimeoutMs,
   parseInputPosition,
-  parseProgramStates,
-  programStates,
   parseTerminalCols,
   parseTerminalKey,
   parseTerminalPosition,
@@ -20,10 +17,11 @@ import {
   parseTerminalRows,
   parseTerminalTail,
   parseTerminalTimeoutMs,
-  parseTerminalWaitMode,
   string,
   terminalKeys,
   type RpcParams,
+  type ScreenOptions,
+  type TerminalPosition,
 } from "../../protocol/index.js";
 
 const options = {
@@ -44,7 +42,6 @@ const options = {
   command: { type: "string" },
   wait: { type: "boolean" },
   contains: { type: "string" },
-  state: { type: "string" },
   tail: { type: "string" },
   attrs: { type: "boolean" },
   text: { type: "string" },
@@ -53,7 +50,7 @@ const options = {
   key: { type: "string" },
   "if-input": { type: "string" },
   "timeout-ms": { type: "string" },
-  mode: { type: "string" },
+  any: { type: "string" },
   after: { type: "string" },
   "quiet-ms": { type: "string" },
   cols: { type: "string" },
@@ -82,10 +79,16 @@ means "never" unless activityUnavailable is true. Activity, report and exit time
 use UTC in text and the device's Unix timestamps in milliseconds in JSON.
 `;
 
-const observationBoundaries = `Program done is a reported state, not proof of task success. No reported status means "no status reported"; it does not mean idle.
+const waitOutcomeHelp = `The CLI exits 0 even if the program fails or the wait returns reason=timeout
+with a screen. Check result.reason. Only ended gives result.exitCode.
+A timeout without a screen reply (error.code=timeout) exits 1.
+Timing out does not stop the program.
+--timeout-ms sets the total wait (default ${defaultCliObservationTimeoutMs}ms). Use a positive safe
+integer. Each device wait lasts at most ${maxTerminalTimeoutMs}ms.
 `;
 
-const observationHelp = `Text stdout contains only physical terminal lines, tail first. Metadata, positions,
+const observationHelp = `A program can report done even if the task failed, or be busy without a report.
+Text stdout contains only physical terminal lines, tail first. Metadata, positions,
 wrapped 0-based line indices and requested named attrs go to stderr. --json keeps
 all lines and metadata in one structured stdout result. Attributes use cell columns.
 --tail N includes up to N normal-history lines; --attrs includes non-default styles.
@@ -471,25 +474,27 @@ is history and may already have been cleared.
     options: ["name", "shortcut", "command", "wait", "timeout-ms", ...screen],
     description: "Create a terminal; optionally wait for its exit",
 
-    syntax: `terminal create [--name NAME] [--shortcut ID | --command STRING] [--wait] [--timeout-ms N] [--tail N] [--attrs]`,
-    details: `Create a terminal. --command is passed unchanged to the configured target login
-shell (POSIX SHELL -lc), unlike schedule's non-login -c. The target agent environment
-is used; caller shell variables are not transferred. Login startup output shares
-the screen with command output. Quote STRING for your caller's shell.
---wait uses the same exit wait as terminal wait without --mode/--state/--contains.
-Its total timeout defaults to ${defaultCliObservationTimeoutMs}ms and accepts any positive safe integer in ms;
-underlying waits are at most ${maxTerminalTimeoutMs}ms. A timeout prints a verification
-command; execute it unchanged until ended. Read the child's exitCode in the result.
-After confirmed creation, --wait writes sessionId=ID to stderr immediately in text and JSON.
-stdout contains only the final result; merging stderr into JSON stdout breaks parsing.
-Before exit is confirmed, an observation failure after creation returns partial
-with the session ID and actual error. Execute its verification command; creating again
-would start another command.
-If creation returns unknown, the program may have run. Check terminal list before
-retrying. If you received a session ID, run the second verification command even
-when the list is empty. It uses terminal wait if you requested --wait and terminal
-snapshot otherwise.
-Ended results contain only the retained final screen; --tail does not add history.
+    syntax: `terminal create [--name NAME] [--shortcut ID | --command STRING]
+                [--wait [--timeout-ms N] [--tail N] [--attrs]]`,
+    details: `Quote STRING for the calling shell. The device passes it unchanged to the
+configured shell (POSIX login shell -lc, PowerShell -NoLogo -Command on Windows).
+It uses the agent's environment. Caller variables are not sent. Startup output
+shares the screen with command output. Without --wait, result.id is the session ID.
+
+--wait waits for terminal exit. It prints sessionId=ID to stderr as soon as creation
+is confirmed. Keep stderr separate from JSON stdout, which holds the final result.
+${waitOutcomeHelp}For a successful command, require CLI exit 0, outcome=succeeded, result.reason=ended
+and result.exitCode=0. Only the final screen is retained after exit. See terminal
+wait --help for --tail, --attrs and screen fields.
+
+If observation fails after creation, outcome is partial. Both timeout and partial
+keep result.sessionId and result.session. Run the printed verification command to
+continue waiting. Repeating create could start a second copy.
+If creation returns unknown, the program may have run even with error code
+unsupported. Run both printed checks when available, even if terminal list is
+empty. The session check uses terminal wait if you requested --wait, otherwise
+terminal snapshot. In JSON, look for verification, sessionVerification and
+verificationNote at the top level.
 `,
     parameters: parseCreate,
   }),
@@ -561,8 +566,11 @@ Run here again to reconnect.
     description: "Read the screen and reported program status",
 
     syntax: `terminal snapshot [--tail N] [--attrs]`,
-    details: `${observationHelp}${observationBoundaries}On recording_unavailable, the device restores recording automatically.
-`,
+    details: `With reason=full, use result.position (EPOCH:SEQ) for wait --after and
+result.input (EPOCH:INPUTSEQ) for send --if-input. Read result.programStatus
+for current reports. On recording_unavailable, the device restores recording
+automatically.
+${observationHelp}`,
     parameters: (raw) => ({ params: parseScreen(raw) }),
   }),
   defineCommand("terminal send", {
@@ -573,53 +581,60 @@ Run here again to reconnect.
     description: "Send explicitly targeted input",
 
     syntax: `terminal send (--text TEXT | --paste TEXT) [--enter] [--if-input EPOCH:INPUTSEQ] [--timeout-ms N]\nterminal send --key KEY [--if-input EPOCH:INPUTSEQ] [--timeout-ms N]`,
-    details: `Keys: ${terminalKeys.join(", ")}. --key cannot use --enter.\n--text sends literal text; the word Enter is not a key. --paste uses terminal paste\nmode. --enter appends Enter after the text or paste. No stdin is read.\n--if-input comes from snapshot.input for the same session (EPOCH:INPUTSEQ).\nIt includes Web, CLI and attached tmux input. A stale condition rejects the whole\nrequest, including Enter. Check for a draft before sending. On conflict, ask the\noperator to review it before taking a new position. Each successful send returns\nits own input position. This does not guarantee echo or command completion.\nTimeout: 1..${maxTerminalTimeoutMs}ms, default ${defaultTerminalOperationTimeoutMs}ms. unknown may have sent input; observe before\ndeciding to repeat. No automatic resend or waiting. before is EPOCH:SEQ for wait,\nrecording_unavailable starts automatic recovery on the device.\n`,
+    details: `Keys: ${terminalKeys.join(", ")}. --key cannot use --enter.
+--text sends literal text. --paste uses terminal paste mode. --enter appends Enter
+to the same input. No stdin is read. For prompts in interactive editors, try
+--paste with --enter and check that the program accepted the prompt.
+Read the screen and leave other people's drafts alone. Use --if-input EPOCH:INPUTSEQ
+from this session's snapshot.input. Web, CLI and attached tmux input count. A stale
+condition rejects the entire request, including Enter. On conflict read the new
+screen before deciding what to do. Never advance the position just to retry.
+Success means the input was queued. Check the screen for acceptance and completion.
+Use result.input for the new input position and result.before (EPOCH:SEQ) for
+terminal wait --after.
+Timeout: 1..${maxTerminalTimeoutMs}ms, default ${defaultTerminalOperationTimeoutMs}ms.
+Even on timeout or an unknown result, input may have been sent. Check before retrying.
+No automatic resend or waiting. recording_unavailable starts recovery on the device.
+`,
     parameters: (raw) => ({ params: parseSend(raw) }),
   }),
   defineCommand("terminal wait", {
     route: "terminal",
     transports: both,
     target: sessionTarget,
-    options: [...screen, "mode", "after", "quiet-ms", "timeout-ms", "contains", "state"],
+    options: [...screen, "after", "any", "quiet-ms", "timeout-ms", "contains"],
     description: "Wait for activity, reported status or exit",
 
     syntax: `terminal wait [--timeout-ms N] [--tail N] [--attrs]
-terminal wait --mode quiet [--quiet-ms N] [--timeout-ms N] [--tail N] [--attrs]
-terminal wait --mode change --after EPOCH:SEQ [--timeout-ms N] [--tail N] [--attrs]
-terminal wait --state blocked,done,error,idle [--after EPOCH:SEQ] [--timeout-ms N] [--tail N] [--attrs]
+terminal wait --after EPOCH:SEQ [--quiet-ms N] [--timeout-ms N] [--tail N] [--attrs]
+terminal wait --any SID=EPOCH:SEQ,SID=EPOCH:SEQ [--quiet-ms N] [--timeout-ms N] [--tail N] [--attrs]
 terminal wait --contains TEXT [--timeout-ms N] [--tail N] [--attrs]`,
-    details: `${observationHelp}${observationBoundaries}Without --mode, --state or --contains, wait for actual terminal exit, even after
-blocked/done reports, resets or gaps. The total defaults to ${defaultCliObservationTimeoutMs}ms; recording_unavailable
-continues waiting, then reports the error if recording is still unavailable at timeout.
-On timeout, reason=timeout includes the current screen and status. Without a reply,
-wait fails with error code timeout. An offline device fails immediately.
-Timeouts and observation failures print a verification command to continue waiting.
-Explicit quiet/change/state/contains waits report recording_unavailable immediately.
-The device restores recording automatically.
-quiet defaults to ${defaultTerminalQuietMs}ms within a total ${defaultTerminalWaitTimeoutMs}ms; quiet: 1..${maxTerminalQuietMs}ms,
-timeout: 1..${maxTerminalTimeoutMs}ms. Timeout may be shorter than quiet.
-Output/resize activity resets quiet, even for identical text. change requires
---after from snapshot.position or send.before; it rejects --quiet-ms.
-quiet rejects --after. quiet/changed/timeout/reset return full screens.
-A quiet terminal does not confirm program or command completion.
---state accepts comma-separated states: ${programStates.join(", ")}. With --after it returns
-the latest retained matching appearance after that position. Without --after it checks
-current records first, then waits for new appearances using the same history rule.
-Use --after from the start to catch short-lived reports.
-State wait matches the root record. Snapshot shows all current records.
-The latest ${limits.terminalStateHistoryAppearances} appearances are retained in recorder memory; clear keeps that history.
-Another epoch returns reset. With no retained match, a position before retained history
-returns gap with retainedAfter. Neither result is skipped automatically. matched,
-timeout, gap, reset and ended all exit 0; inspect reason to distinguish them.
-To continue after any state result, pass its snapshot.position as --after.
-Exit, state and contains accept a positive safe-integer total timeout, default ${defaultCliObservationTimeoutMs}ms;
-underlying waits are at most ${maxTerminalTimeoutMs}ms.
---contains checks the current screen using snapshot plus change waits. Soft-wrapped
-rows are joined; real newlines remain. Overwritten text can be missed. Input echo
-can match --contains, so a match does not prove command completion.
-State/contains cannot use --mode or --quiet-ms; contains rejects --after.
-`,
-    parameters: (raw) => ({ params: parseWait(raw) }),
+    details: `By default, wait for terminal exit. Only this mode keeps waiting through
+recording_unavailable. A device reported offline fails immediately.
+${waitOutcomeHelp}After a timeout or observation failure, use the printed verification command
+to continue from the original position.
+
+--after starts at result.before from send or result.position from snapshot.
+Look for report (result.record), notice (result.notice), quiet or ended.
+A report may include a notice too. Reports can be withdrawn. Check
+result.snapshot.programStatus and the screen for the current state.
+quiet means output after the position followed by silence for --quiet-ms
+(${defaultTerminalQuietMs}ms by default, 1..${maxTerminalQuietMs}ms). It does not prove completion.
+After handling an event, wait from result.snapshot.position to avoid repeats.
+On reset, the recording changed. Inspect the new screen before continuing.
+
+--any waits on up to ${limits.pendingRequestsPerDevice} distinct sessions in one workspace on one device.
+Give each its own position. Omit --session and --after. The first reply ends
+the wait, even on error. Advance only the position for result.sessionId. Drop
+ended sessions. Remote waits use one request slot per session and return busy
+when all slots are in use.
+
+--contains returns matched for text on the current screen, including old text
+or echoed input. Soft wraps are joined. Overwritten text can be missed.
+Do not combine it with --after, --any or --quiet-ms.
+
+${observationHelp}`,
+    parameters: parseWait,
   }),
   defineCommand("terminal resize", {
     route: "terminal",
@@ -731,15 +746,25 @@ type SessionParams<M extends "sessions.snapshot" | "sessions.send" | "sessions.r
   "workspaceId" | "sessionId"
 >;
 
-type WithoutTarget<T> = T extends { workspaceId: string; sessionId: string }
-  ? Omit<T, "workspaceId" | "sessionId">
-  : never;
+type TimedScreen = ScreenOptions & { timeoutMs: number };
 
-export type WaitParameters =
-  | { mode: "exit"; timeoutMs: number; tail?: number; attrs?: boolean }
-  | Exclude<WithoutTarget<RpcParams<"sessions.wait">>, { mode: "state" }>
-  | (WithoutTarget<Extract<RpcParams<"sessions.wait">, { mode: "state" }>> & { timeoutMs: number })
-  | { mode: "contains"; contains: string; timeoutMs: number; tail?: number; attrs?: boolean };
+export type WaitParameters = TimedScreen &
+  (
+    | { mode: "exit" }
+    | { mode: "contains"; contains: string }
+    | { mode: "attention"; after: TerminalPosition; quietMs: number }
+  );
+
+export interface WaitAnchor {
+  sessionId: string;
+  after: TerminalPosition;
+}
+
+export type WaitAny = TimedScreen & {
+  mode: "any";
+  anchors: WaitAnchor[];
+  quietMs: number;
+};
 
 function filePath(value: string | undefined): string | undefined {
   if (value === undefined) {
@@ -880,106 +905,83 @@ function observationTimeout(value: unknown): number {
   return value;
 }
 
-function parseWait(raw: RawOptions): WaitParameters {
-  if (raw.state !== undefined || raw.contains !== undefined) {
-    if (raw.state !== undefined && raw.contains !== undefined) {
-      throw new AppError("invalid_argument", "--state cannot be combined with --contains");
-    }
+function parseAnchors(value: string): WaitAnchor[] {
+  const anchors = string(value, "--any")
+    .split(",")
+    .map((entry) => {
+      const [sessionId, position, extra] = entry.split("=");
 
-    if (raw.mode !== undefined || raw["quiet-ms"] !== undefined) {
-      throw new AppError(
-        "invalid_argument",
-        "--state and --contains cannot use --mode or --quiet-ms",
-      );
-    }
-
-    const observation = {
-      tail: numberOption(raw.tail, "tail", parseTerminalTail),
-      attrs: raw.attrs,
-      timeoutMs:
-        numberOption(raw["timeout-ms"], "timeout-ms", observationTimeout) ??
-        defaultCliObservationTimeoutMs,
-    };
-
-    if (raw.contains !== undefined) {
-      if (raw.after !== undefined) {
-        throw new AppError("invalid_argument", "--contains cannot use --after");
+      if (!sessionId || !position || extra !== undefined) {
+        throw new AppError("invalid_argument", "--any requires SID=EPOCH:SEQ per session");
       }
 
       return {
-        mode: "contains" as const,
-        contains: string(raw.contains, "--contains"),
-        ...observation,
+        sessionId: string(sessionId, "session ID"),
+        after: optionValue("any", () => parseTerminalPosition(positionParts(position))),
       };
-    }
+    });
 
-    return {
-      mode: "state" as const,
-      states: optionValue("state", () =>
-        parseProgramStates(string(raw.state, "--state").split(",")),
-      ),
-      after:
-        raw.after === undefined
-          ? undefined
-          : optionValue("after", () =>
-              parseTerminalPosition(positionParts(string(raw.after, "--after"))),
-            ),
-      ...observation,
-    };
+  if (anchors.length > limits.pendingRequestsPerDevice) {
+    throw new AppError(
+      "invalid_argument",
+      `--any accepts at most ${limits.pendingRequestsPerDevice} sessions`,
+    );
   }
 
-  if (raw.mode === undefined) {
-    if (raw.after !== undefined) {
-      throw new AppError("invalid_argument", "--after requires --mode change or --state");
-    }
-
-    if (raw["quiet-ms"] !== undefined) {
-      throw new AppError("invalid_argument", "--quiet-ms requires --mode quiet");
-    }
-
-    return {
-      mode: "exit",
-      timeoutMs:
-        numberOption(raw["timeout-ms"], "timeout-ms", observationTimeout) ??
-        defaultCliObservationTimeoutMs,
-      ...parseScreen(raw),
-    };
+  if (new Set(anchors.map(({ sessionId }) => sessionId)).size !== anchors.length) {
+    throw new AppError("invalid_argument", "Duplicate session in --any");
   }
 
-  const mode = optionValue("mode", () => parseTerminalWaitMode(raw.mode));
+  return anchors;
+}
 
+function parseWait(raw: RawOptions): { params: WaitParameters } | { any: WaitAny } {
   const observation = {
     ...parseScreen(raw),
-    timeoutMs: numberOption(raw["timeout-ms"], "timeout-ms", parseTerminalTimeoutMs),
+    timeoutMs:
+      numberOption(raw["timeout-ms"], "timeout-ms", observationTimeout) ??
+      defaultCliObservationTimeoutMs,
   };
 
-  if (mode === "change") {
-    if (raw.after === undefined) {
-      throw new AppError("invalid_argument", "--mode change requires --after EPOCH:SEQ");
-    }
+  if (raw.any !== undefined && (raw.session !== undefined || raw.after !== undefined)) {
+    throw new AppError("invalid_argument", "--any rejects --session and --after");
+  }
 
-    if (raw["quiet-ms"] !== undefined) {
-      throw new AppError("invalid_argument", "--quiet-ms cannot be combined with --mode change");
+  if (raw.contains !== undefined) {
+    if (raw.after !== undefined || raw.any !== undefined || raw["quiet-ms"] !== undefined) {
+      throw new AppError("invalid_argument", "--contains rejects --after, --any and --quiet-ms");
     }
-
-    const after = raw.after;
 
     return {
-      ...observation,
-      mode,
-      after: optionValue("after", () => parseTerminalPosition(positionParts(after))),
+      params: { mode: "contains", contains: string(raw.contains, "--contains"), ...observation },
     };
+  }
+
+  const quietMs =
+    numberOption(raw["quiet-ms"], "quiet-ms", parseTerminalQuietMs) ?? defaultTerminalQuietMs;
+
+  if (raw.any !== undefined) {
+    return { any: { mode: "any", anchors: parseAnchors(raw.any), quietMs, ...observation } };
   }
 
   if (raw.after !== undefined) {
-    throw new AppError("invalid_argument", "--after requires --mode change");
+    const after = raw.after;
+
+    return {
+      params: {
+        mode: "attention",
+        after: optionValue("after", () => parseTerminalPosition(positionParts(after))),
+        quietMs,
+        ...observation,
+      },
+    };
   }
 
-  return {
-    ...observation,
-    mode,
-    quietMs: numberOption(raw["quiet-ms"], "quiet-ms", parseTerminalQuietMs),
-  };
+  if (raw["quiet-ms"] !== undefined) {
+    throw new AppError("invalid_argument", "--quiet-ms requires --after or --any");
+  }
+
+  return { params: { mode: "exit", ...observation } };
 }
 
 function parseResize(raw: RawOptions): SessionParams<"sessions.resize"> {

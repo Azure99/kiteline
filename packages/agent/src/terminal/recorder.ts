@@ -313,6 +313,49 @@ export class Recorder {
     return this.call<T>(await this.ensure(), message, { observer });
   }
 
+  async requestWait(
+    message: Extract<RecorderCall, { type: "wait" }>,
+    signal?: AbortSignal,
+  ): Promise<Exclude<RpcResult<"sessions.wait">, { reason: "ended" }> | { reason: "ended" }> {
+    const instance = await this.ensure();
+
+    signal?.throwIfAborted();
+    const id = randomUUID();
+
+    const cancel = (): void => {
+      const pending = instance.pending.get(id);
+
+      if (!pending || instance.stopping) {
+        return;
+      }
+
+      if (instance.writer?.withdraw(id)) {
+        instance.pending.delete(id);
+        clearTimeout(pending.timer);
+        pending.reject(new AppError("cancelled", "Terminal wait cancelled"));
+
+        return;
+      }
+
+      const cancellation: RecorderRequest = {
+        type: "cancelWait",
+        sessionId: message.sessionId,
+        requestId: id,
+      };
+
+      if (!instance.writer?.send(cancellation, { owner: id })) {
+        console.error("Could not deliver terminal wait cancellation");
+      }
+    };
+
+    signal?.addEventListener("abort", cancel, { once: true });
+    try {
+      return await this.call(instance, message, { id });
+    } finally {
+      signal?.removeEventListener("abort", cancel);
+    }
+  }
+
   async requestInput<Message extends RecorderInput>(
     message: Message,
     signal?: AbortSignal,

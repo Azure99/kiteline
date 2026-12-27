@@ -217,6 +217,12 @@ async function main(): Promise<void> {
       } else {
         const session = sessions.get(message.sessionId);
 
+        if (message.type === "cancelWait") {
+          session?.model.cancelWait(message.requestId);
+
+          return;
+        }
+
         if (!session) {
           if (message.type === "detach" || message.type === "consumed") {
             return;
@@ -245,7 +251,7 @@ async function main(): Promise<void> {
             break;
           case "wait":
             result = await session.observe(() =>
-              session.model.wait(message.options, message.deadline),
+              session.model.wait(message.options, message.deadline, message.id),
             );
 
             break;
