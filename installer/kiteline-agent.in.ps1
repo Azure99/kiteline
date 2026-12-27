@@ -368,7 +368,7 @@ import(url.pathToFileURL(process.argv[1]).href).catch((error) => {
                 $sourceRelease = Get-Content -Raw -LiteralPath (Join-Path $Root 'release.json') | ConvertFrom-Json
                 $oldRelease = Get-Content -Raw -LiteralPath (Join-Path $Program 'release.json') | ConvertFrom-Json
                 if ($sourceRelease.version -cne $oldRelease.version) {
-                    throw 'A different version is installed; explicitly run upgrade first'
+                    throw 'A different version is installed. If this device is listed in the web app, copy the command from "Upgrade agent" in its menu. Otherwise, extract the full agent package matching the server version and run its bin\kiteline-agent.ps1 with upgrade --archive RELEASE.zip.'
                 }
                 Write-Host 'The same version is already installed; identity, configuration and running tasks were not changed.'
                 return 0

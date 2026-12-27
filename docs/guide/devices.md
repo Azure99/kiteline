@@ -79,7 +79,7 @@ Kiteline 会提高 Linux 终端进程相对于该用户其他进程被内核 OOM
 
 以下步骤用于系统目录安装。程序目录的 `deploy/` 中附带示例配置（Linux 和 macOS 为 `/opt/kiteline-agent/deploy/`，Windows 为 `C:\Program Files\kiteline-agent\deploy\`）。项目不会替你安装、启动或删除服务。程序目录在升级时整体替换，所以先把示例复制到别处再修改。Alpine 默认使用 OpenRC，可以参照 systemd 示例中的用户、目录和环境变量自行编写服务。
 
-配置服务之前，先在前台完成安装和绑定、确认 agent 能连接，然后按 Ctrl-C 停止它。同一个数据目录同时只能运行一个 agent。
+配置服务之前，先在前台完成安装和绑定、确认 agent 能连接，然后按 Ctrl-C 停止它。停止会结束这台设备上的全部 Kiteline 终端和正在运行的定时任务。同一个数据目录同时只能运行一个 agent。
 
 服务的运行环境与你的登录 Shell 不同：
 
@@ -130,7 +130,7 @@ sudo sed -i '' "s/YOUR_PROJECT_USER/$(id -un)/g" /Library/LaunchDaemons/com.kite
 sudo -e /Library/LaunchDaemons/com.kiteline.agent.plist
 ```
 
-检查 `HOME`、`WorkingDirectory`（默认 `/Users/<用户名>`）、`PATH` 和 `LANG`。数据和运行目录由 `/etc/kiteline-agent.env` 提供，plist 中不要设置 `KITELINE_AGENT_HOME` 或 `KITELINE_AGENT_RUN_DIR`；沿用旧 plist 时，先确认该文件指向当前使用的目录，再删除这两项。然后加载：
+检查 `HOME`、`WorkingDirectory`（默认 `/Users/<用户名>`）、`PATH` 和 `LANG`。数据和运行目录由 `/etc/kiteline-agent.env` 提供，plist 中不要设置 `KITELINE_AGENT_HOME` 或 `KITELINE_AGENT_RUN_DIR`。然后加载：
 
 ```sh
 sudo chown root:wheel /Library/LaunchDaemons/com.kiteline.agent.plist
@@ -166,7 +166,7 @@ WinSW 按自身文件名查找配置，所以 `kiteline-agent.exe` 必须与 `ki
 
 - `executable` 指向已安装的命令入口，可用 `Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'kiteline-agent/command/kiteline-agent.exe'` 查询。服务目录里的同名文件是 WinSW 自身。`arguments` 填 `run`。
 - `PATH`：包含 Git 的 `cmd` 目录和项目工具所在的目录；使用 PowerShell 7 时也包含它的目录。
-- 数据和运行目录由安装记录提供，不要在 XML 中设置 `KITELINE_AGENT_HOME` 或 `KITELINE_AGENT_RUN_DIR`；沿用旧 XML 时，先确认 `%ProgramData%\kiteline-agent\installation.json` 的 `dataDir` 和 `runDir` 指向当前使用的目录，再删除这两项。
+- 数据和运行目录由安装记录提供，不要在 XML 中设置 `KITELINE_AGENT_HOME` 或 `KITELINE_AGENT_RUN_DIR`。
 - 代理：需要时加入 `<env name="HTTPS_PROXY" value="http://proxy.example.com:3128" />` 等行。
 - 保留 `<hidewindow>false</hidewindow>`、`<stopparentprocessfirst>true</stopparentprocessfirst>` 和 `<stoptimeout>45sec</stoptimeout>`：停止服务时，WinSW 靠它们把 Ctrl-C 送到 agent，并留出结束终端会话和定时任务运行的时间。
 
@@ -225,7 +225,7 @@ winget install --id Git.Git --source winget
 
 安装后打开新的 PowerShell 窗口，确认 `git --version` 可以执行。项目用户需要已经登录过一次 Windows（已有用户配置文件）。项目用户是标准用户时，安装过程中的 UAC 提示需要输入管理员的账户和密码。
 
-日常以普通权限运行。项目账户本身是管理员、且确实需要管理员权限时，先停止 agent，再以同一账户“以管理员身份运行”PowerShell，执行 `kiteline-agent run`；此时终端、文件、Git 和定时任务也会获得管理员权限。标准用户输入另一管理员的凭据会切换账户，不能用它运行原项目用户的安装。
+日常以普通权限运行。项目账户本身是管理员、且确实需要管理员权限时，先停止 agent（这会结束这台设备上的全部 Kiteline 终端和正在运行的定时任务），再以同一账户“以管理员身份运行”PowerShell，执行 `kiteline-agent run`；此时终端、文件、Git 和定时任务也会获得管理员权限。标准用户输入另一管理员的凭据会切换账户，不能用它运行原项目用户的安装。
 
 ### UTF-8 locale
 

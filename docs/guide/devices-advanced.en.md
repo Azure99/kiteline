@@ -14,7 +14,7 @@ The agent version must match the server or the device cannot connect. Check the 
 
 ### Linux and macOS
 
-Run as the project user in a new directory they own:
+Run these commands as the project user in a new directory you own. If a download, verification, extraction or check fails, resolve the error before continuing.
 
 ```sh
 KITELINE_SERVER=https://YOUR_SERVER  # Replace with the workbench address
@@ -22,12 +22,18 @@ KITELINE_VERSION=X.Y.Z               # Replace with the server version
 KITELINE_PLATFORM=linux              # Use macos for macOS
 KITELINE_ARCH=amd64                  # Use arm64 for ARM64 and Apple Silicon
 name="kiteline-agent-$KITELINE_VERSION-$KITELINE_PLATFORM-$KITELINE_ARCH"
-curl -fLO "$KITELINE_SERVER/downloads/agent/$KITELINE_VERSION/$name.tar.gz"
-curl -fLO "$KITELINE_SERVER/downloads/agent/$KITELINE_VERSION/$name.tar.gz.sha256"
-sha256sum -c "$name.tar.gz.sha256"            # Linux
-# shasum -a 256 -c "$name.tar.gz.sha256"      # On macOS, use this instead of the previous line
-tar -xpzf "$name.tar.gz" --no-same-owner
-"./$name/bin/kiteline-agent" check
+(
+  set -e
+  curl -fLO "$KITELINE_SERVER/downloads/agent/$KITELINE_VERSION/$name.tar.gz"
+  curl -fLO "$KITELINE_SERVER/downloads/agent/$KITELINE_VERSION/$name.tar.gz.sha256"
+  if [ "$KITELINE_PLATFORM" = macos ]; then
+    shasum -a 256 -c "$name.tar.gz.sha256"
+  else
+    sha256sum -c "$name.tar.gz.sha256"
+  fi
+  tar -xpzf "$name.tar.gz" --no-same-owner
+  "./$name/bin/kiteline-agent" check
+)
 ```
 
 Bundled programs such as tmux and `flock` are not notarized by Apple. A package downloaded in a macOS browser carries `com.apple.quarantine`; macOS may refuse to run bundled programs. Files downloaded with the curl commands above do not carry that attribute. For a browser download, verify SHA-256, then run `xattr -dr com.apple.quarantine "./$name"` on the extracted directory before `check`. For an installed copy, run `sudo xattr -dr com.apple.quarantine /opt/kiteline-agent`.
@@ -56,19 +62,22 @@ Installing the same version again for the same user reports that it is already i
 
 ### Windows
 
-Choose a directory whose path contains no junctions or other reparse points. Download, verify and check in the project user's regular PowerShell window:
+Choose a directory whose path contains no junctions or other reparse points. Download, verify and check in the project user's regular PowerShell window. Resolve any errors before continuing.
 
 ```powershell
 $server = 'https://YOUR_SERVER'  # Replace with the workbench address
 $version = 'X.Y.Z'               # Replace with the server version
 $package = "kiteline-agent-$version-windows-amd64"
-Set-Location 'C:\Users\PROJECT_USER\AGENT_PACKAGE_DIR'  # Replace with a new directory you created
-Invoke-WebRequest -UseBasicParsing "$server/downloads/agent/$version/$package.zip" -OutFile "$package.zip"
-Invoke-WebRequest -UseBasicParsing "$server/downloads/agent/$version/$package.zip.sha256" -OutFile "$package.zip.sha256"
-$expected = (Get-Content "$package.zip.sha256" -Raw).Trim().Split(' ')[0]
-if ((Get-FileHash "$package.zip" -Algorithm SHA256).Hash -ine $expected) { throw 'Checksum mismatch' }
-Expand-Archive -LiteralPath "$package.zip" -DestinationPath .
-& ".\$package\command\kiteline-agent.exe" check
+& {
+  $ErrorActionPreference = 'Stop'
+  Set-Location 'C:\Users\PROJECT_USER\AGENT_PACKAGE_DIR'  # Replace with a new directory you created
+  Invoke-WebRequest -UseBasicParsing "$server/downloads/agent/$version/$package.zip" -OutFile "$package.zip"
+  Invoke-WebRequest -UseBasicParsing "$server/downloads/agent/$version/$package.zip.sha256" -OutFile "$package.zip.sha256"
+  $expected = (Get-Content "$package.zip.sha256" -Raw).Trim().Split(' ')[0]
+  if ((Get-FileHash "$package.zip" -Algorithm SHA256).Hash -ine $expected) { throw 'Checksum mismatch' }
+  Expand-Archive -LiteralPath "$package.zip" -DestinationPath .
+  & ".\$package\command\kiteline-agent.exe" check
+}
 ```
 
 To run without a system installation, expand the web app's [bind-only command](devices.en.md#bind-only-command), replace the script path after each of its two `-File` arguments with `".\$package\bin\kiteline-agent.ps1"`, and execute it in the current window. After binding, run:

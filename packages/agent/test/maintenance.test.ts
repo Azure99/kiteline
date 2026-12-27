@@ -203,6 +203,26 @@ unixActionTest(
   },
 );
 
+unixActionTest("install reports the owner before suggesting an upgrade", async () => {
+  await packageFixture();
+  await installedFixture();
+
+  await writeFile(
+    join(boundary.layout.directory, "release.json"),
+    JSON.stringify({ version: "previous" }),
+  );
+
+  await expect(installCli("install", ["--user", "nobody"])).rejects.toThrow(
+    "Current installation belongs to root",
+  );
+
+  await expect(installCli("install", ["--user", "root"])).rejects.toThrow(
+    /Upgrade agent.*full agent package.*upgrade --archive RELEASE\.tar\.gz/,
+  );
+
+  expect(await readFile(boundary.layout.launcherFile, "utf8")).toBe("old launcher");
+});
+
 unixActionTest(
   "checksum failure stops installation before configuration or publication",
   async () => {

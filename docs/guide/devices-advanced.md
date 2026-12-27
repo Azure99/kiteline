@@ -14,7 +14,7 @@ agent 版本必须与 server 版本相同，否则设备无法连接。用 `curl
 
 ### Linux 和 macOS
 
-以项目用户在自己拥有的新目录中执行：
+以项目用户在自己拥有的新目录中执行。下载、校验、解包或检查失败时，先解决问题再继续。
 
 ```sh
 KITELINE_SERVER=https://YOUR_SERVER  # 替换为工作台地址
@@ -22,12 +22,18 @@ KITELINE_VERSION=X.Y.Z               # 替换为 server 的版本
 KITELINE_PLATFORM=linux              # macOS 改为 macos
 KITELINE_ARCH=amd64                  # ARM64 和 Apple 芯片改为 arm64
 name="kiteline-agent-$KITELINE_VERSION-$KITELINE_PLATFORM-$KITELINE_ARCH"
-curl -fLO "$KITELINE_SERVER/downloads/agent/$KITELINE_VERSION/$name.tar.gz"
-curl -fLO "$KITELINE_SERVER/downloads/agent/$KITELINE_VERSION/$name.tar.gz.sha256"
-sha256sum -c "$name.tar.gz.sha256"            # Linux
-# shasum -a 256 -c "$name.tar.gz.sha256"      # macOS 用这一行代替上一行
-tar -xpzf "$name.tar.gz" --no-same-owner
-"./$name/bin/kiteline-agent" check
+(
+  set -e
+  curl -fLO "$KITELINE_SERVER/downloads/agent/$KITELINE_VERSION/$name.tar.gz"
+  curl -fLO "$KITELINE_SERVER/downloads/agent/$KITELINE_VERSION/$name.tar.gz.sha256"
+  if [ "$KITELINE_PLATFORM" = macos ]; then
+    shasum -a 256 -c "$name.tar.gz.sha256"
+  else
+    sha256sum -c "$name.tar.gz.sha256"
+  fi
+  tar -xpzf "$name.tar.gz" --no-same-owner
+  "./$name/bin/kiteline-agent" check
+)
 ```
 
 随包的 tmux、`flock` 等程序没有经过 Apple 公证。macOS 上用浏览器下载的发布包带有隔离属性 `com.apple.quarantine`，运行随包程序时可能被拒绝；用上面的 curl 命令下载的文件不带这个属性。已经用浏览器下载时，核对 SHA-256 后对解包目录执行 `xattr -dr com.apple.quarantine "./$name"`，再运行 `check`；已经安装的程序目录执行 `sudo xattr -dr com.apple.quarantine /opt/kiteline-agent`。
@@ -56,19 +62,22 @@ sudo "./$name/bin/kiteline-agent" install --user "$(id -un)"
 
 ### Windows
 
-请选择实际目录，路径中不能有目录联接等重解析点。在项目用户的普通 PowerShell 窗口中下载、校验并检查。
+请选择实际目录，路径中不能有目录联接等重解析点。在项目用户的普通 PowerShell 窗口中下载、校验并检查。任何一步失败都先解决问题再继续。
 
 ```powershell
 $server = 'https://YOUR_SERVER'  # 替换为工作台地址
 $version = 'X.Y.Z'               # 替换为 server 的版本
 $package = "kiteline-agent-$version-windows-amd64"
-Set-Location 'C:\Users\PROJECT_USER\AGENT_PACKAGE_DIR'  # 替换为自己创建的新目录
-Invoke-WebRequest -UseBasicParsing "$server/downloads/agent/$version/$package.zip" -OutFile "$package.zip"
-Invoke-WebRequest -UseBasicParsing "$server/downloads/agent/$version/$package.zip.sha256" -OutFile "$package.zip.sha256"
-$expected = (Get-Content "$package.zip.sha256" -Raw).Trim().Split(' ')[0]
-if ((Get-FileHash "$package.zip" -Algorithm SHA256).Hash -ine $expected) { throw 'Checksum mismatch' }
-Expand-Archive -LiteralPath "$package.zip" -DestinationPath .
-& ".\$package\command\kiteline-agent.exe" check
+& {
+  $ErrorActionPreference = 'Stop'
+  Set-Location 'C:\Users\PROJECT_USER\AGENT_PACKAGE_DIR'  # 替换为自己创建的新目录
+  Invoke-WebRequest -UseBasicParsing "$server/downloads/agent/$version/$package.zip" -OutFile "$package.zip"
+  Invoke-WebRequest -UseBasicParsing "$server/downloads/agent/$version/$package.zip.sha256" -OutFile "$package.zip.sha256"
+  $expected = (Get-Content "$package.zip.sha256" -Raw).Trim().Split(' ')[0]
+  if ((Get-FileHash "$package.zip" -Algorithm SHA256).Hash -ine $expected) { throw 'Checksum mismatch' }
+  Expand-Archive -LiteralPath "$package.zip" -DestinationPath .
+  & ".\$package\command\kiteline-agent.exe" check
+}
 ```
 
 无需系统安装时，展开网页上的[仅绑定命令](devices.md#仅绑定命令)，把其中两处 `-File` 后的脚本路径改成 `".\$package\bin\kiteline-agent.ps1"`，在当前窗口执行；绑定后执行：

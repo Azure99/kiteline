@@ -189,6 +189,11 @@ try {
             -Arguments @('upgrade', '--archive', $archive) -RetainTemporary ([ref]$retainTemporary)
     } else {
         if (-not [IO.File]::Exists($recordFile)) {
+            # File.Exists also returns false when another project user owns the installation.
+            $program = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'kiteline-agent'
+            if ([IO.Directory]::Exists($program)) {
+                Write-Warning "The program directory exists but this account cannot see the installation record. Before approving installation, ask an administrator to check the user field in $recordFile. Run the connection command as that user."
+            }
             $null = Get-Command git.exe -CommandType Application
             $archive = Get-KitelineArchive $temporary $Server $Version
             $package = Expand-KitelineDownload $archive $temporary $Version
@@ -199,10 +204,14 @@ try {
                 -Arguments @('install', '--user', $identity.Name) -RetainTemporary ([ref]$retainTemporary)
         }
         $record = [IO.File]::ReadAllText($recordFile) | ConvertFrom-Json
-        if ($record.sid -cne $identity.User.Value) { throw 'This installation belongs to another project user' }
+        if ($record.sid -cne $identity.User.Value) {
+            throw "Current installation belongs to $($record.user). Run the connection command as that user."
+        }
         $installedVersion = & $powershell -NoProfile -ExecutionPolicy Bypass -File $public --version
         Assert-KitelineExit 'Installed version check' $LASTEXITCODE ([ref]$retainTemporary)
-        if ($installedVersion -cne $Version) { throw 'A different version is installed; explicitly upgrade before connecting' }
+        if ($installedVersion -cne $Version) {
+            throw 'A different version is installed. No changes were made. If this device is listed in the web app, copy the command from "Upgrade agent" in its menu. Otherwise, upgrade manually with the full agent package matching the server version.'
+        }
         & $powershell -NoProfile -ExecutionPolicy Bypass -File $public check
         Assert-KitelineExit 'Installed check' $LASTEXITCODE ([ref]$retainTemporary)
         $Code | & $powershell -NoProfile -ExecutionPolicy Bypass -File $public bind --server $Server --if-unbound

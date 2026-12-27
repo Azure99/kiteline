@@ -296,7 +296,7 @@ async function installProgram({
 
     if (source.version !== installed.version) {
       throw new Error(
-        "A different version is installed; explicitly run kiteline-agent upgrade first",
+        'A different version is installed. If this device is listed in the web app, copy the command from "Upgrade agent" in its menu. Otherwise, extract the full agent package matching the server version and run its bin/kiteline-agent with upgrade --archive RELEASE.tar.gz.',
       );
     }
 

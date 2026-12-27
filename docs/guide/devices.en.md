@@ -79,7 +79,7 @@ A foreground agent stops when its terminal closes, on Ctrl-C or when the user si
 
 The following steps apply to system installations. Example configurations are in the installation's `deploy/` directory (`/opt/kiteline-agent/deploy/` on Linux and macOS, `C:\Program Files\kiteline-agent\deploy\` on Windows). The project does not install, start or remove services for you. Upgrades replace the whole installation directory, so copy examples elsewhere before editing. Alpine uses OpenRC by default rather than systemd; write a service using the user, directories and environment variables in the systemd example as a reference.
 
-Before configuring a service, complete installation and binding in the foreground, confirm that the agent connects, then stop it with Ctrl-C. Only one agent can use a data directory at a time.
+Before configuring a service, complete installation and binding in the foreground, confirm that the agent connects, then stop it with Ctrl-C. Stopping the agent ends all Kiteline terminals and running scheduled tasks on this device. Only one agent can use a data directory at a time.
 
 The service environment differs from your login shell:
 
@@ -130,7 +130,7 @@ sudo sed -i '' "s/YOUR_PROJECT_USER/$(id -un)/g" /Library/LaunchDaemons/com.kite
 sudo -e /Library/LaunchDaemons/com.kiteline.agent.plist
 ```
 
-Check `HOME`, `WorkingDirectory` (default `/Users/<username>`), `PATH` and `LANG`. Data and runtime directories come from `/etc/kiteline-agent.env`; do not set `KITELINE_AGENT_HOME` or `KITELINE_AGENT_RUN_DIR` in the plist. When reusing an older plist, first confirm that this file points to the directories currently in use, then remove those two entries. Load it:
+Check `HOME`, `WorkingDirectory` (default `/Users/<username>`), `PATH` and `LANG`. Data and runtime directories come from `/etc/kiteline-agent.env`; do not set `KITELINE_AGENT_HOME` or `KITELINE_AGENT_RUN_DIR` in the plist. Load it:
 
 ```sh
 sudo chown root:wheel /Library/LaunchDaemons/com.kiteline.agent.plist
@@ -166,7 +166,7 @@ WinSW finds configuration by its own filename, so `kiteline-agent.exe` and `kite
 
 - Set `executable` to the installed command path returned by `Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'kiteline-agent/command/kiteline-agent.exe'`. The file with the same name in the service directory is WinSW itself. Set `arguments` to `run`.
 - `PATH`: include Git's `cmd` directory and your project tools; include the PS7 directory when using it.
-- Data and runtime directories come from the installation record; do not set `KITELINE_AGENT_HOME` or `KITELINE_AGENT_RUN_DIR` in the XML. When reusing an older XML, first confirm that `dataDir` and `runDir` in `%ProgramData%\kiteline-agent\installation.json` point to the directories currently in use, then remove those two entries.
+- Data and runtime directories come from the installation record; do not set `KITELINE_AGENT_HOME` or `KITELINE_AGENT_RUN_DIR` in the XML.
 - Proxy: add lines such as `<env name="HTTPS_PROXY" value="http://proxy.example.com:3128" />` as needed.
 - Keep `<hidewindow>false</hidewindow>`, `<stopparentprocessfirst>true</stopparentprocessfirst>` and `<stoptimeout>45sec</stoptimeout>`. WinSW relies on them to send Ctrl-C to the agent when stopping the service and allow enough time to end terminal sessions and scheduled-task runs.
 
@@ -225,7 +225,7 @@ winget install --id Git.Git --source winget
 
 After installation, open a new PowerShell window and check that `git --version` runs. The project user must have signed in to Windows at least once and have a user profile. If the project user is a standard user, enter an administrator's account and password at the installation UAC prompt.
 
-Run with ordinary privileges for daily use. If the project account is itself an administrator and needs those privileges, stop the agent, open PowerShell with “Run as administrator” under that same account, and run `kiteline-agent run`. Terminal, file, Git and scheduled-task operations will then also have administrator privileges. Entering another administrator’s credentials switches accounts and cannot run the original project user’s installation.
+Run with ordinary privileges for daily use. If the project account is itself an administrator and needs those privileges, stop the agent (this ends all Kiteline terminals and running scheduled tasks on this device), open PowerShell with “Run as administrator” under that same account, and run `kiteline-agent run`. Terminal, file, Git and scheduled-task operations will then also have administrator privileges. Entering another administrator’s credentials switches accounts and cannot run the original project user’s installation.
 
 ### UTF-8 locale
 

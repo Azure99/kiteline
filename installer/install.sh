@@ -76,8 +76,41 @@ checksum() {
         sha256sum "$1"
     fi
 }
+
+check_installation_user() {
+    # Other users may be unable to open the launcher's use lock. Read only
+    # the public record with Node built-ins, without loading any agent code.
+    node=/opt/kiteline-agent/runtime/bin/node
+    [ -x "$node" ] || fail "An installation record exists, but $node is unavailable. Repair the existing installation."
+    "$node" - "$1" <<'NODE'
+const [recordFile] = process.argv.slice(2);
+
+try {
+  const record = JSON.parse(require("node:fs").readFileSync(recordFile, "utf8"));
+  const validUid = Number.isSafeInteger(record?.uid) && record.uid >= 0;
+  const validUser = typeof record?.user === "string" && record.user.length > 0;
+
+  if (!validUid || !validUser) {
+    throw new Error("Invalid project user");
+  }
+
+  if (record.uid !== process.getuid()) {
+    console.error(`Current installation belongs to ${record.user} (UID ${record.uid}). Run the connection command as that user.`);
+    process.exitCode = 1;
+  }
+} catch (error) {
+  console.error(`${recordFile}: ${error.message}`);
+  process.exitCode = 1;
+}
+NODE
+}
+
+record=/etc/kiteline-agent.json
 if [ "$upgrade" = no ]; then
     [ -z "${KITELINE_AGENT_HOME+x}${KITELINE_AGENT_RUN_DIR+x}" ] || fail "The connection command uses the installation configuration. Unset KITELINE_AGENT_HOME/KITELINE_AGENT_RUN_DIR environment overrides; configure existing custom directories in /etc/kiteline-agent.env."
+    if [ -e "$record" ]; then
+        check_installation_user "$record"
+    fi
     user=$(id -un)
 fi
 if [ "$(id -u)" -ne 0 ]; then
@@ -90,7 +123,7 @@ agent=/usr/local/bin/kiteline-agent
 if [ "$upgrade" = yes ] && [ ! -x "$agent" ]; then
     fail "No working installation found. Check the installation record and recovery instructions."
 fi
-if [ "$upgrade" = yes ] || [ ! -e /etc/kiteline-agent.json ]; then
+if [ "$upgrade" = yes ] || [ ! -e "$record" ]; then
     temporary=$(mktemp -d /var/tmp/kiteline-agent-install.XXXXXX)
     trap 'rm -rf "$temporary"' EXIT
     trap 'exit 129' HUP
@@ -126,7 +159,10 @@ if [ "$upgrade" = yes ] || [ ! -e /etc/kiteline-agent.json ]; then
     trap - HUP INT TERM
 fi
 [ -x "$agent" ] || fail "An installation record exists, but $agent is missing; repair the existing installation."
-[ "$("$agent" --version)" = "$version" ] || fail "A different version is installed; the existing installation was not changed. Run kiteline-agent upgrade explicitly before connecting."
+installed_version=$("$agent" --version) || fail "Could not read the installed agent version."
+if [ "$installed_version" != "$version" ]; then
+    fail 'A different version is installed. No changes were made. If this device is listed in the web app, copy the command from "Upgrade agent" in its menu. Otherwise, upgrade manually with the full agent package matching the server version.'
+fi
 "$agent" check
 printf '%s\n' "$code" | "$agent" bind --server "$server" --if-unbound
 printf '%s\n' 'The agent is running in the foreground here; Ctrl-C stops it and ends managed terminal tasks. To run it again: kiteline-agent run'
