@@ -94,7 +94,7 @@ server 不保存文件内容、diff、终端输出、定时任务的命令和输
 - **文件发布**：agent 内一把发布锁（`packages/agent/src/files/publish.ts`）串行执行改变目录项的步骤，传输和复制正文在锁外进行，见[保存](files.md#保存)。
 - **工作区去重**：`workspaces.add` 先解析真实路径；路径与已登记的工作区相同，或指向同一文件系统对象（设备号和 inode 都相同）时，返回已有的工作区。
 - **变化通知**：agent 在可见路径变化时发送 `workspace.changed`，自己的写操作结束时也发送，见[变化监听](files.md#变化监听)。
-- **每台设备的上限**：server 检查 `pendingRequestsPerDevice` 和 `channelsPerDevice`，agent 检查 `transfersPerDevice`、`terminalSessionsPerDevice`、`taskRunsPerDevice`，数值见[限额](../guide/reference.md#限额)；agent 还限制同时打开的目录和仓库发现游标（`cursorsPerDevice`，`packages/agent/src/limits.ts`）。到达上限时返回 `busy`，不排队，也不挤掉已有操作。
+- **每台设备的上限**：server 检查 `pendingRequestsPerDevice` 和 `channelsPerDevice`，agent 检查 `transfersPerDevice`、`terminalSessionsPerDevice`、`taskRunsPerDevice`，数值见[限额](../guide/reference.md#限额)；agent 还限制同时打开的目录和仓库发现游标（`cursorsPerDevice`，`packages/agent/src/limits.ts`）。名额用完时不排队，也不挤掉已有操作。新请求返回 `busy`，定时触发的任务则记录为已跳过。
 
 ### 失败边界
 

@@ -4,7 +4,7 @@
 
 ## 契约来源
 
-- `packages/server/src/limits.ts`、`packages/agent/src/limits.ts`、`packages/agent/src/config.ts`：其他固定限额和可调限额。
+- 通信双方使用[共用限额](../../packages/shared/src/protocol/limits.ts)。[server](../../packages/server/src/limits.ts) 和 [agent](../../packages/agent/src/limits.ts) 各有固定限额，设备可调项见 [agent 配置](../../packages/agent/src/config.ts)。
 - `packages/shared/src/version.json`：产品版本号。
 
 JSON 字段使用 camelCase。ID 是不透明字符串。数字时间戳表示 Unix 毫秒，例如终端的输入、输出、报告和结束时刻。字符串时间戳使用带时区的 ISO 8601 格式。server 和 agent 生成的时间字符串使用 UTC，Git 作者时间保留原时区偏移。文件路径的约定见[路径与列表](files.md#路径与列表)。
@@ -27,11 +27,11 @@ RPC、文件写入和本机 IPC 返回 `Reply`，字段定义见 `packages/share
 | `outcome`   | 含义                                      |
 | ----------- | ----------------------------------------- |
 | `succeeded` | 请求的目标已经完成，`result` 是成功结果   |
-| `failed`    | 已确认没有完成，也没有已知的副作用        |
+| `failed`    | 目标未完成，准备步骤可能已留下变化        |
 | `partial`   | 一部分已经完成，`result` 带能够确认的部分 |
 | `unknown`   | 结果未确认：请求可能已经执行，也可能没有  |
 
-`tasks.run` 和 `runs.stop` 的 `succeeded` 表示 agent 已经接受启动或停止请求，命令本身的结果在运行记录中，见[执行与停止](scheduled-tasks.md#执行与停止)。读取的内容超出上限时仍为 `succeeded`，由结果中的 `truncated` 表示。
+`tasks.run` 和 `runs.stop` 的 `succeeded` 表示 agent 已经接受启动或停止请求，命令本身的结果在运行记录中，见[执行与停止](scheduled-tasks.md#执行与停止)。允许截断的读取（如文件搜索）可返回 `succeeded` 和 `truncated: true`。需要完整内容的读取超限时会失败。
 
 以下情况产生结果未确认：
 
@@ -52,7 +52,7 @@ RPC、文件写入和本机 IPC 返回 `Reply`，字段定义见 `packages/share
 
 ### 错误码
 
-本地产生的 `error.code` 只使用下列值，由 `packages/shared/src/protocol/validation.ts` 的 `errorCodes` 约束；对端报告的未知值原样透传，按表外错误映射状态码。`error.message` 是英文诊断，可以为空字符串；工作台按 `code` 显示本地化说明。“状态码”列是管理接口（`/api/`）返回错误时的 HTTP 状态码（`errorStatus`，`packages/server/src/http.ts`）。开发服务代理使用另一张表（例如 `unsupported` 为 501，表外的错误为 502），见[错误响应](http-access.md#错误响应)。
+本地产生的 `error.code` 只使用下列值，由 `packages/shared/src/protocol/validation.ts` 的 `errorCodes` 约束；对端报告的未知值原样透传，按表外错误映射状态码。`error.message` 是英文诊断，可以为空字符串；工作台按 `code` 显示本地化说明。“状态码”列只适用于管理接口（`/api/`）的 HTTP 错误响应（`errorStatus`，`packages/server/src/http.ts`）。HTTP 200 返回的 `Reply` 中也可以有错误，调用方按 `outcome` 判断结果。开发服务代理使用另一张表（例如 `unsupported` 为 501，表外的错误为 502），见[错误响应](http-access.md#错误响应)。
 
 | `code`                  | 含义                                                 | 状态码 |
 | ----------------------- | ---------------------------------------------------- | ------ |
@@ -136,7 +136,7 @@ Web owner 在 `POST /api/credentials` 提交 `{id, name, deviceIds, expiresAt}`�
 - 开发服务代理要求登录，非 GET、非 HEAD 请求和升级还要通过 Origin 检查，不检查版本。路径格式为 `/proxy/:deviceId/:port/…` 和 `/absproxy/:deviceId/:port/…`，见[开发服务访问](http-access.md)。
 - 未匹配的 `/api/` 方法或路径按需要登录和版本处理：未登录时返回 401，通过检查后才返回 404。
 
-**响应**：`/api/` 返回 JSON 和 `Cache-Control: no-store`，错误响应为 `{error: {code, message, details?}}`，状态码见[错误码](#错误码)。`POST …/rpc` 和 `PUT …/content` 在请求到达 agent 后总是以 HTTP 200 返回 `Reply`，非 2xx 响应表示 server 在转发前拒绝了请求。响应已经开始发送后出错时，server 断开连接，不追加 JSON。非预期的内部异常返回 500 和 `io_error`（`Internal server error`），详细信息只写入 server 日志。
+**响应**：普通 `/api/` HTTP 响应带 `Cache-Control: no-store`，除成功的文件读取外都返回 JSON，错误响应为 `{error: {code, message, details?}}`，状态码见[错误码](#错误码)。`POST …/rpc` 和 `PUT …/content` 在请求到达 agent 后总是以 HTTP 200 返回 `Reply`，非 2xx 响应表示 server 在转发前拒绝了请求。响应已经开始发送后出错时，server 断开连接，不追加 JSON。非预期的内部异常返回 500 和 `io_error`（`Internal server error`），详细信息只写入 server 日志。
 
 **请求体**：JSON 请求体不能超过 `controlMessageBytes`，否则返回 413；从开始读取起 30 秒内必须接收完毕，超时后 server 断开连接。server 在请求体读完之前结束响应时，带上 `Connection: close`。
 
@@ -172,7 +172,7 @@ Web owner 在 `POST /api/credentials` 提交 `{id, name, deviceIds, expiresAt}`�
 - server 向浏览器发送的 `devices.changed` 是当前登录可见的完整设备列表，可超过 `controlMessageBytes`。
 - `/api/agent/channels/:channelId` 带 `?connectionId=`：通道必须属于该设备的当前控制连接且尚未有 agent 加入，否则返回 403。
 - `/api/channels/:channelId/terminal` 要求通道是该登录的 `terminal.attach`、agent 已经就绪、尚未有浏览器加入；通道不存在返回 404，不能加入返回 409。
-- 其他路径的升级返回 404。升级被拒绝时，server 返回对应的 HTTP 状态码和 JSON `{error}`，并关闭连接。
+- 其他路径的升级返回 404。上述 API 升级未通过准入检查时，server 返回对应的 HTTP 状态码和 JSON `{error}`，并关闭连接。代理的错误响应见[开发服务访问](http-access.md#错误响应)。
 - 浏览器按页面协议选择 `ws` 或 `wss`，agent 按保存的 server 地址选择。
 
 ### 控制连接
@@ -250,7 +250,7 @@ recorder 通过 IPC `program.status` 发送摘要和选中报告，同一终端�
 
 ### 心跳与背压
 
-- 控制连接（两端）、事件连接和终端数据连接（server 的两侧和 agent 一侧）按 `heartbeatInterval` 发送 ping，超过 `heartbeatTimeout` 没有收到 pong 时强制断开。文件和开发服务的数据连接不发送 ping。
+- 控制连接两端、事件连接的 server 端以及终端数据连接上的 server、agent 和 CLI 都按 `heartbeatInterval` 发送 WebSocket ping，超过 `heartbeatTimeout` 没有收到 pong 时强制断开。文件和开发服务的数据连接不发送 ping。
 - 升级后的 socket 和 agent 的数据连接启用 TCP keepalive，间隔由 `tcpKeepAliveDelayMs` 决定。
 - server 的控制和事件消息、agent 的控制消息发送前检查当时已有的发送积压；超过 `controlMessageBytes * 2` 时，发送方以 1013 `control_backpressure` 关闭连接。 录制器为两组并发观察预留独立的 IPC 回复预算，agent 按 WebSocket 写完的回调逐份传送 snapshot 和 wait 结果，避免同批大画面挤断控制连接。
 
@@ -258,13 +258,13 @@ recorder 通过 IPC `program.status` 发送摘要和选中报告，同一终端�
 
 | 关闭码 | 原因                      | 发送方          | 对端行为                       |
 | ------ | ------------------------- | --------------- | ------------------------------ |
-| 1000   | 正常关闭                  | 任一方          | 无                             |
+| 1000   | 正常关闭                  | 任一方          | 控制和事件连接仍可重连         |
 | 1008   | `hello_timeout`           | server          | agent 重连                     |
 | 1008   | `invalid_control_message` | server 或 agent | agent 重连                     |
 | 1008   | `invalid_event_message`   | server          | 工作台重连                     |
 | 1013   | `control_backpressure`    | server 或 agent | 重连                           |
 | 4001   | `connection_replaced`     | server          | agent 停止重连                 |
-| 4003   | `session_expired`         | server          | 工作台重读登录状态，回到登录页 |
+| 4003   | `session_expired`         | server          | 工作台重读设备列表，401 时登录 |
 | 4003   | `device_deleted`          | server          | agent 停止重连                 |
 
 `session_expired` 用于事件连接，`device_deleted` 用于控制连接。agent 的重连间隔从 1 秒开始翻倍，最长 30 秒，每次另加 0 至 300 毫秒随机延迟，收到 welcome 后复位。agent 收到 HTTP 401、关闭码 4001 或 4003 后停止重连，进程继续运行，本机 IPC 和定时任务照常工作，`kiteline-agent doctor` 显示断开原因。HTTP 426 不会停止重连。
@@ -279,7 +279,7 @@ recorder 通过 IPC `program.status` 发送摘要和选中报告，同一终端�
 
 Agent 根据 `rpcTraits.deadline` 选择 `rpcTimeout`、`searchTimeout` 或 `gitWriteTimeout`，到期时以 `timeout` 开始取消；`none` 不设置 RPC 总期限。期限的数值见[限额](../guide/reference.md#限额)。方法、参数和结果类型以 `packages/shared/src/protocol/rpc.ts` 的 `RpcMethods` 为准；`files.copy`、`files.move`、`files.delete` 的非成功 `result` 可包含逐项文件结果。
 
-终端短 RPC 中，list、activity、snapshot、wait 为读取，send、resize、recover 为写入。各方法的业务规则见相应的终端、文件、Git、定时任务和开发服务访问文档。
+终端短 RPC 中，list、activity、snapshot、wait 为读取，send、resize、redraw、recover 为写入。各方法的业务规则见相应的终端、文件、Git、定时任务和开发服务访问文档。
 
 ## 数据通道
 
