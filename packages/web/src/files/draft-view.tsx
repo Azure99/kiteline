@@ -528,7 +528,7 @@ export function DraftView({
           {draft.diskChanged && <p role="status">{t(($) => $.files.diskChanged)}</p>}
           {!!problem && (
             <div role="alert" className="break-words text-destructive">
-              <ErrorNotice error={problem} />
+              <ErrorNotice error={problem} context="save" />
             </div>
           )}
           {copyError && (

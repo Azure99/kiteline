@@ -1,6 +1,6 @@
 import type { DiscardScope, GitChangeSide, GitReview } from "@kiteline/shared/protocol";
 import type { DraftStore } from "../files/drafts";
-import type { GitActions, GitCompletion, GitTarget } from "./actions";
+import type { GitActions, GitCompletion, GitWriteTarget } from "./actions";
 import { confirmDiskVersion } from "./change-actions";
 import type { ChangeSelection } from "./selection";
 
@@ -13,7 +13,7 @@ export function createChangeActions({
   consume,
 }: {
   actions: GitActions;
-  target: GitTarget;
+  target: GitWriteTarget;
   store: DraftStore;
   repoPath: string;
   selected: ChangeSelection[];

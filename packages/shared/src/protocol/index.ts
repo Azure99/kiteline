@@ -1,4 +1,5 @@
 import release from "../version.json" with { type: "json" };
+import type { GitWriteMethod } from "./rpc.js";
 import type { TaskSnapshot } from "./tasks.js";
 import {
   AppError,
@@ -19,7 +20,15 @@ export const appVersion = release.version;
 export const terminalProfile = "xterm-c3-unicode15.1";
 export const defaultTerminalHistoryLines = 5_000;
 export const attachmentDirectoryName: string = ".kiteline-attachments";
-export { rpcTraits, isRpcMethod, isWriteRpc, sessionRosterMethods } from "./rpc.js";
+export {
+  gitBlocker,
+  gitReportedError,
+  isGitWriteMethod,
+  rpcTraits,
+  isRpcMethod,
+  isWriteRpc,
+  sessionRosterMethods,
+} from "./rpc.js";
 export * from "./tasks.js";
 export * from "./terminal-observation.js";
 export {
@@ -36,6 +45,9 @@ export type {
   RpcResult,
   RpcReply,
   RpcArguments,
+  GitOutput,
+  GitPathsResult,
+  GitWriteFailure,
   GitWriteMethod,
   GitWriteArguments,
 } from "./rpc.js";
@@ -396,6 +408,7 @@ export interface CopyItem extends CopyTarget {
 }
 
 export interface FileProgress {
+  waitingFor?: GitWriteMethod;
   phase: "queued" | "running";
   currentPath?: string;
   completedItems?: number;

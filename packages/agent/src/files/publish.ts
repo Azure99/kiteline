@@ -1,8 +1,16 @@
 import { mkdir } from "node:fs/promises";
 import { join, sep } from "node:path";
-import { AppError } from "@kiteline/shared/protocol";
+import { AppError, type GitWriteMethod } from "@kiteline/shared/protocol";
 
-type Reservation = { targets: string[] } | { worktree: string };
+export interface GitWrite {
+  method: GitWriteMethod;
+  scope: "worktree" | "entry";
+}
+
+interface Reservation {
+  path: string;
+  write: GitWrite;
+}
 
 let publishing = false;
 const waiting = new Set<() => void>();
@@ -21,12 +29,12 @@ export function publicationPath(path: string): string {
   return process.platform === "win32" ? path.toLowerCase() : path;
 }
 
-// Reserve while checking the paths, then let Git run without holding the publication lock.
-export function reservePublicationTargets(root: string, paths: string[] | "worktree"): () => void {
-  const reservation: Reservation =
-    paths === "worktree"
-      ? { worktree: publicationPath(root) }
-      : { targets: paths.map((path) => publicationPath(join(root, path))) };
+// All writes protect the .git entry and its ancestors against removal or replacement.
+export function reserveGitWrite(root: string, write: GitWrite): () => void {
+  const path: string = publicationPath(write.scope === "worktree" ? root : join(root, ".git"));
+
+  rejectReservedTarget(path);
+  const reservation: Reservation = { path, write };
 
   reservations.add(reservation);
 
@@ -35,26 +43,29 @@ export function reservePublicationTargets(root: string, paths: string[] | "workt
   };
 }
 
+export function hasGitWrites(): boolean {
+  return reservations.size > 0;
+}
+
 export function rejectReservedTarget(path: string): void {
   const target = publicationPath(path);
 
   for (const reservation of reservations) {
-    // Moving a directory can bring in new files or change the path of an active worktree.
-    const blocked =
-      "worktree" in reservation
-        ? target.startsWith(reservation.worktree) || reservation.worktree.startsWith(target)
-        : reservation.targets.some((reserved) => reserved.startsWith(target));
+    const withinWorktree: boolean =
+      reservation.write.scope === "worktree" && target.startsWith(reservation.path);
 
-    if (blocked) {
-      throw new AppError("busy", "Another operation is using this location");
+    if (withinWorktree || reservation.path.startsWith(target)) {
+      throw new AppError("busy", "Git had reserved this location", {
+        waitingFor: reservation.write.method,
+      });
     }
   }
 }
 
-export function publishDirectory(path: string, options?: { mode: number }): Promise<void> {
+export async function publishDirectory(path: string, options?: { mode: number }): Promise<void> {
   rejectReservedTarget(path);
 
-  return mkdir(path, options);
+  await mkdir(path, options);
 }
 
 export function withPublicationLock<T>(action: () => Promise<T>, signal?: AbortSignal): Promise<T> {

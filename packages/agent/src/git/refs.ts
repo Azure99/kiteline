@@ -1,13 +1,17 @@
 import {
   AppError,
   asError,
+  gitReportedError,
   OperationError,
   type Repo,
   type HeadIdentity,
   type GitOperation,
+  type GitOutput,
+  type GitWriteFailure,
+  type RpcParams,
   type RpcResult,
 } from "@kiteline/shared/protocol";
-import { gitProgressError, gitRead, gitWrite, readAfterWrite } from "./process.js";
+import { gitProgressError, gitRead, gitWrite } from "./process.js";
 import { commandLine } from "./format.js";
 import { resolveCommitOid } from "./history.js";
 import {
@@ -31,7 +35,7 @@ async function checkCommitTarget(
   repo: Repo,
   indexToken: string,
   signal: AbortSignal,
-): Promise<void> {
+): Promise<HeadIdentity> {
   const observation = await observeIndex(repo, signal);
 
   if (observation.hasConflicts) {
@@ -47,6 +51,8 @@ async function checkCommitTarget(
   if (current.indexToken !== indexToken) {
     throw commitTargetChanged();
   }
+
+  return observation.head;
 }
 
 export async function commit(
@@ -58,7 +64,7 @@ export async function commit(
   await checkCommitTarget(repo, indexToken, signal);
   const tree = (await gitWrite(repo.rootPath, ["write-tree"], signal)).stdout.trim();
 
-  await checkCommitTarget(repo, indexToken, signal);
+  const before = await checkCommitTarget(repo, indexToken, signal);
 
   // Another writer could have changed the index while write-tree ran.
   const difference = await gitRead(
@@ -72,25 +78,43 @@ export async function commit(
     throw commitTargetChanged();
   }
 
-  // A post-commit hook can move HEAD. Ask Git to print this commit's full ID.
-  const summary = await gitWrite(
-    repo.rootPath,
-    ["-c", `core.abbrev=${tree.length}`, "-c", "color.ui=false", "commit", "-F", "-"],
-    signal,
-    { input: message },
-  );
+  let summary: GitOutput;
 
-  const commitOid = await readAfterWrite({ committed: true }, async () => {
-    const oid = /^\[[^\r\n]+? ([a-f0-9]{40}|[a-f0-9]{64})\](?:\s|$)/.exec(summary.stdout)?.[1];
+  try {
+    // A post-commit hook can move HEAD. Ask Git to print this commit's full ID.
+    summary = await gitWrite(
+      repo.rootPath,
+      ["-c", `core.abbrev=${tree.length}`, "-c", "color.ui=false", "commit", "-F", "-"],
+      signal,
+      { input: message },
+    );
+  } catch (error) {
+    if (!(error instanceof OperationError) || !gitReportedError(error)) {
+      throw error;
+    }
 
-    if (oid?.length !== tree.length) {
+    // A failed verification must not replace the command's diagnostics.
+    const after = await headIdentity(repo.rootPath, signal).catch(() => undefined);
+
+    if (after && after.oid === before.oid && after.symbolicRef === before.symbolicRef) {
+      throw gitProgressError(error, { progressed: false, result: { headUnchanged: true } });
+    }
+
+    throw error;
+  }
+
+  const reportedOid: string | undefined = /^\[[^\r\n]+? ([a-f0-9]{40}|[a-f0-9]{64})\](?:\s|$)/.exec(
+    summary.stdout,
+  )?.[1];
+
+  const commitOid: string | undefined =
+    reportedOid?.length === tree.length ? reportedOid : undefined;
+
+  try {
+    if (!commitOid) {
       throw new AppError("io_error", "Git did not report the new commit ID");
     }
 
-    return oid;
-  });
-
-  return readAfterWrite({ committed: true, commitOid }, async () => {
     const result = await gitRead(
       repo.rootPath,
       ["diff", ...diffOptions, "--no-renames", "--submodule=short", tree, commitOid, "--"],
@@ -105,7 +129,11 @@ export async function commit(
     const unexpectedChanges = boundedPatch(result.text, result.truncated, commitOid.length);
 
     return { commitOid, unexpectedChanges };
-  });
+  } catch (error) {
+    const known: GitWriteFailure = { ...summary, committed: true, commitOid };
+
+    throw OperationError.from(asError(error), "unknown", known);
+  }
 }
 
 function runGitSwitch(repo: Repo, name: string, signal: AbortSignal): ReturnType<typeof gitWrite> {
@@ -118,9 +146,11 @@ function runGitSwitch(repo: Repo, name: string, signal: AbortSignal): ReturnType
 
 export async function createBranch(
   repo: Repo,
-  name: string,
-  startOid: string | undefined,
-  switchTo: boolean,
+  {
+    name,
+    startOid,
+    switch: switchTo,
+  }: Pick<RpcParams<"git.branch.create">, "name" | "startOid" | "switch">,
   signal: AbortSignal,
 ): Promise<RpcResult<"git.branch.create">> {
   const start = startOid
@@ -131,37 +161,31 @@ export async function createBranch(
     throw new AppError("conflict", "Current repository has no commits yet");
   }
 
-  await gitWrite(
+  const created: GitOutput = await gitWrite(
     repo.rootPath,
     ["-c", "submodule.recurse=false", "branch", "--", name, start],
     signal,
   );
 
-  if (switchTo) {
-    try {
-      await runGitSwitch(repo, name, signal);
-    } catch (error) {
-      const reason = asError(error);
-      const head = await headIdentity(repo.rootPath, signal).catch(() => undefined);
-      const switched = head?.symbolicRef === `refs/heads/${name}`;
-
-      throw new OperationError(
-        reason.code,
-        `Branch created${switched ? " and switched to, but Git reported an error" : "; the switch command did not complete normally"}: ${reason.message}`,
-        "partial",
-        { created: true, ...(head ? { switched, head } : {}) },
-        reason.details,
-      );
-    }
+  if (!switchTo) {
+    return created;
   }
 
-  return {
-    created: true,
-    switched: switchTo,
-    head: await readAfterWrite({ created: true, switched: switchTo }, () =>
-      headIdentity(repo.rootPath, signal),
-    ),
-  };
+  try {
+    return await runGitSwitch(repo, name, signal);
+  } catch (error) {
+    const head: HeadIdentity | undefined = await headIdentity(repo.rootPath, signal).catch(
+      () => undefined,
+    );
+
+    throw gitProgressError(error, {
+      progressed: true,
+      result: {
+        created: true,
+        ...(head ? { head, switched: head.symbolicRef === `refs/heads/${name}` } : {}),
+      },
+    });
+  }
 }
 
 async function checkBranch(repo: Repo, name: string, refOid: string, signal: AbortSignal) {
@@ -184,11 +208,8 @@ export async function switchBranch(
   signal: AbortSignal,
 ): Promise<RpcResult<"git.branch.switch">> {
   await checkBranch(repo, name, refOid, signal);
-  await runGitSwitch(repo, name, signal);
 
-  return {
-    head: await readAfterWrite({ switched: true }, () => headIdentity(repo.rootPath, signal)),
-  };
+  return runGitSwitch(repo, name, signal);
 }
 
 export async function deleteBranch(
@@ -198,9 +219,8 @@ export async function deleteBranch(
   signal: AbortSignal,
 ): Promise<RpcResult<"git.branch.delete">> {
   await checkBranch(repo, name, refOid, signal);
-  await gitWrite(repo.rootPath, ["branch", "-d", "--", name], signal);
 
-  return { deleted: true };
+  return gitWrite(repo.rootPath, ["branch", "-d", "--", name], signal);
 }
 
 async function readCurrentOperation(
@@ -250,10 +270,8 @@ export async function finishOperation(
 
   blocked?.check("Back up unstaged changes outside the conflicts before aborting the rebase.");
 
-  let result;
-
   try {
-    result = await gitWrite(repo.rootPath, [kind, `--${action}`], signal, {
+    return await gitWrite(repo.rootPath, [kind, `--${action}`], signal, {
       env: { GIT_EDITOR: "true" },
     });
   } catch (error) {
@@ -265,13 +283,9 @@ export async function finishOperation(
 
     const moved = after.indexDigest !== current.indexDigest || !after.operation;
 
-    throw gitProgressError(error, moved, {
-      headOid: after.head.oid,
-      operationAfter: after.operation,
+    throw gitProgressError(error, {
+      progressed: moved,
+      result: { headOid: after.head.oid, operationAfter: after.operation },
     });
   }
-
-  const after = await readAfterWrite(result, () => readCurrentOperation(repo, signal));
-
-  return { headOid: after.head.oid, operationAfter: after.operation, ...result };
 }

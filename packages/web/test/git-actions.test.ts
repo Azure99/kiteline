@@ -1,6 +1,11 @@
 import type { ServerResponse } from "node:http";
 import { afterEach, assert, beforeEach, expect, test, vi } from "vitest";
-import { GitActions, type GitCompletion, type GitTarget } from "../src/git/actions";
+import {
+  GitActions,
+  type GitCompletion,
+  type GitTarget,
+  type GitWriteTarget,
+} from "../src/git/actions";
 import type { WorkspaceTarget } from "../src/lib/navigation";
 import type { ComposeTarget } from "../src/terminal/compose-drafts";
 import { composeDraftsKey, TabDrafts } from "../src/workspace/tab-drafts";
@@ -129,7 +134,13 @@ test("an unconfirmed Git write keeps its request identity, message and diagnosti
   );
 
   const actions: GitActions = new GitActions(new TabDrafts());
-  const target = { deviceId: "device", workspaceId: "work", repoId: "repo" };
+
+  const target = {
+    deviceId: "device",
+    workspaceId: "work",
+    repoId: "repo",
+    commonDir: "/repo/.git",
+  };
 
   actions.get(target).message.setText("keep this message");
 
@@ -143,6 +154,34 @@ test("an unconfirmed Git write keeps its request identity, message and diagnosti
   actions.dismiss(target);
   expect(actions.get(target).request?.id).toBe(id);
   expect(actions.get(target).request?.method).toBe("git.commit");
+  const linked = { ...target, workspaceId: "other", repoId: "linked" };
+
+  expect(actions.pending(linked)?.method).toBe("git.commit");
+  expect(actions.pending({ ...linked, deviceId: "other-device" })).toBeUndefined();
+  expect(await actions.run(linked, "git.fetch", {})).toBeUndefined();
+  expect(actions.get(linked).message.snapshot().text).toBe("");
+
+  window.dispatchEvent(
+    new CustomEvent("kiteline:event", {
+      detail: {
+        type: "request.progress",
+        deviceId: target.deviceId,
+        id,
+        phase: "queued",
+        waitingFor: "git.pull",
+      },
+    }),
+  );
+
+  expect(actions.pending(linked)?.waitingFor).toBe("git.pull");
+
+  window.dispatchEvent(
+    new CustomEvent("kiteline:event", {
+      detail: { type: "request.progress", deviceId: target.deviceId, id, phase: "running" },
+    }),
+  );
+
+  expect(actions.pending(linked)?.waitingFor).toBeUndefined();
 
   expect(
     await actions.run(target, "git.stage", { expectedChanges: { other: "original" } }),
@@ -209,7 +248,7 @@ test.each(["failed", "partial"])(
     });
 
     const actions: GitActions = new GitActions(new TabDrafts());
-    const target = { deviceId: "d", workspaceId: "w", repoId: "repo" };
+    const target = { deviceId: "d", workspaceId: "w", repoId: "repo", commonDir: "/repo/.git" };
 
     const completion: GitCompletion | undefined = await actions.run(target, "git.stage", {
       expectedChanges: { file: "original" },
@@ -237,7 +276,7 @@ test("an HTTP error returns this write's error without inventing an outcome", as
   );
 
   const actions: GitActions = new GitActions(new TabDrafts());
-  const target = { deviceId: "d", workspaceId: "w", repoId: "repo" };
+  const target = { deviceId: "d", workspaceId: "w", repoId: "repo", commonDir: "/repo/.git" };
 
   const completion = await actions.run(target, "git.branch.create", {
     name: "bad",
@@ -273,7 +312,7 @@ test.each(["succeeded", "failed"] as const)(
 
     fetch.mockResolvedValueOnce(Response.json({ found: true }));
     const actions: GitActions = new GitActions(new TabDrafts());
-    const target = { deviceId: "d", workspaceId: "w", repoId: "repo" };
+    const target = { deviceId: "d", workspaceId: "w", repoId: "repo", commonDir: "/repo/.git" };
 
     const pending: Promise<GitCompletion | undefined> = actions.run(target, "git.stage", {
       expectedChanges: { file: "original" },
@@ -304,11 +343,13 @@ test.each(["succeeded", "failed"] as const)(
     const completion = await pending;
 
     expect(completion?.outcome).toBe(outcome);
-    expect(actions.get(target)).toMatchObject({ request: undefined, completion });
+    expect(actions.get(target).request).toBeUndefined();
     if (completion?.outcome === "succeeded") {
+      expect(actions.get(target).completion).toBeUndefined();
       expect(completion.result).toEqual({ changedPaths: ["file"] });
       expect(completion.error).toBeUndefined();
     } else {
+      expect(actions.get(target).completion).toEqual(completion);
       expect(completion?.error).toMatchObject({ message: "Final write failure", outcome });
     }
   },
@@ -339,7 +380,7 @@ test.each([false, true])(
       );
 
     const actions: GitActions = new GitActions(new TabDrafts());
-    const target = { deviceId: "d", workspaceId: "w", repoId: "repo" };
+    const target = { deviceId: "d", workspaceId: "w", repoId: "repo", commonDir: "/repo/.git" };
 
     const pending: Promise<GitCompletion | undefined> = actions.run(target, "git.stage", {
       expectedChanges: { first: "original" },
@@ -379,7 +420,8 @@ test.each([false, true])(
 
       expect((await next)?.outcome).toBe("succeeded");
     } else {
-      expect(actions.get(target)).toMatchObject({ request: undefined, completion: completed });
+      expect(completed?.outcome).toBe("succeeded");
+      expect(actions.get(target)).toMatchObject({ request: undefined, completion: undefined });
     }
   },
 );
@@ -396,8 +438,8 @@ test("dismissing completed feedback preserves the message and another repository
   });
 
   const actions: GitActions = new GitActions(new TabDrafts());
-  const first = { deviceId: "d", workspaceId: "w", repoId: "one" };
-  const second = { ...first, repoId: "two" };
+  const first = { deviceId: "d", workspaceId: "w", repoId: "one", commonDir: "/one/.git" };
+  const second = { ...first, repoId: "two", commonDir: "/two/.git" };
 
   actions.get(first).message.setText("first draft");
   actions.get(second).message.setText("second draft");
@@ -431,8 +473,8 @@ test.each([false, true])(
     );
 
     const actions: GitActions = new GitActions(new TabDrafts());
-    const first = { deviceId: "d", workspaceId: "w", repoId: "one" };
-    const second = { ...first, repoId: "two" };
+    const first = { deviceId: "d", workspaceId: "w", repoId: "one", commonDir: "/one/.git" };
+    const second = { ...first, repoId: "two", commonDir: "/two/.git" };
 
     actions.get(first).message.setText("submitted");
 
@@ -468,7 +510,13 @@ test.each([false, true])(
 test.each(["erase", "commit"])(
   "a quota failure in a different repository cannot restore a message after %s",
   async (operation: string): Promise<void> => {
-    const first: GitTarget = { deviceId: "device", workspaceId: "shop", repoId: "products" };
+    const first: GitWriteTarget = {
+      deviceId: "device",
+      workspaceId: "shop",
+      repoId: "products",
+      commonDir: "/products/.git",
+    };
+
     const second: GitTarget = { ...first, repoId: "shipping" };
 
     const submitted: { message: string; indexToken: string } = {
@@ -532,7 +580,12 @@ test.each(["erase", "commit"])(
 test("logout clears every kind of draft and a late commit cannot erase a new message", async (): Promise<void> => {
   const workspace: WorkspaceTarget = { deviceId: "device", workspaceId: "shop" };
   const terminal: ComposeTarget = { ...workspace, sessionId: "shipping" };
-  const repository: GitTarget = { ...workspace, repoId: "shipping" };
+
+  const repository: GitWriteTarget = {
+    ...workspace,
+    repoId: "shipping",
+    commonDir: "/shipping/.git",
+  };
 
   const submitted: { message: string; indexToken: string } = {
     message: "Ship today",

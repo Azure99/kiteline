@@ -12,12 +12,18 @@ import { apiError, ApiError, cancelRequest, rpcReply } from "../lib/api";
 import { readController } from "../lib/read-controller";
 import type { TextDraft } from "../lib/text-draft";
 import type { TabDrafts } from "../workspace/tab-drafts";
+import { gitFileUpdateWarning } from "./outcome";
 
 export interface GitTarget {
   deviceId: string;
   workspaceId: string;
   repoId: string;
 }
+
+export interface GitWriteTarget extends GitTarget {
+  commonDir: string;
+}
+
 export type GitCompletion =
   | {
       method: GitWriteMethod;
@@ -32,15 +38,17 @@ export type GitCompletion =
       result?: never;
     };
 
+interface GitRequest extends FileProgress {
+  id: string;
+  target: GitWriteTarget;
+  method: GitWriteMethod;
+  cancelling: boolean;
+  cancelError?: Error;
+}
+
 interface GitActivity {
   message: TextDraft;
-  request?: {
-    id: string;
-    method: GitWriteMethod;
-    phase: FileProgress["phase"];
-    cancelling: boolean;
-    cancelError?: Error;
-  };
+  request?: GitRequest;
   completion?: GitCompletion;
 }
 
@@ -85,26 +93,36 @@ export class GitActions {
     this.notify();
   }
 
+  pending({ deviceId, commonDir }: GitWriteTarget): GitRequest | undefined {
+    for (const { request } of this.entries.values()) {
+      if (request?.target.deviceId === deviceId && request.target.commonDir === commonDir) {
+        return request;
+      }
+    }
+  }
+
   async run(
-    target: GitTarget,
+    target: GitWriteTarget,
     ...[method, params]: GitWriteArguments
   ): Promise<GitCompletion | undefined> {
     const value = this.get(target);
 
-    if (value.request) {
+    if (this.pending(target)) {
       return;
     }
 
     const finishReads = readController.beginWrite(value);
 
-    const request = {
+    const request: GitRequest = {
       id: newId(),
+      target,
       method,
-      phase: "queued" as FileProgress["phase"],
+      phase: "queued",
       cancelling: false,
     };
 
     const submitted = value.message.snapshot();
+    const previous = value.completion;
 
     value.request = request;
     value.completion = undefined;
@@ -119,6 +137,7 @@ export class GitActions {
         message.deviceId === target.deviceId
       ) {
         request.phase = message.phase;
+        request.waitingFor = message.waitingFor;
         this.notify();
       }
     };
@@ -151,7 +170,15 @@ export class GitActions {
     }
 
     value.request = undefined;
-    value.completion = completion;
+    const indexChange: boolean = method === "git.stage" || method === "git.unstage";
+
+    if (indexChange && completion.outcome === "succeeded") {
+      // Staging may include the stale files. Keep their diagnostic until the next visible result.
+      value.completion = previous && gitFileUpdateWarning(previous) ? previous : undefined;
+    } else {
+      value.completion = completion;
+    }
+
     if (
       completion.outcome === "succeeded" &&
       method === "git.commit" &&

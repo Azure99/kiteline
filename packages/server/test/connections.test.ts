@@ -241,6 +241,12 @@ test("subscribed workspace events and request progress retain their defined fiel
     )
     .toBe(true);
 
+  const queued = f.app.connections.rpc(peer.deviceId, login, "queued", "git.stage", {
+    workspaceId: "work",
+    repoId: "main",
+    expectedChanges: { "notes.txt": "reviewed" },
+  });
+
   const pending = f.app.connections.rpc(peer.deviceId, login, "progress", "files.copy", {
     workspaceId: "work",
   });
@@ -248,6 +254,8 @@ test("subscribed workspace events and request progress retain their defined fiel
   peer.socket.send(JSON.stringify({ type: "sessions.ready" }));
 
   const events: AgentEvent[] = [
+    { type: "request.progress", id: "queued", phase: "queued", waitingFor: "git.pull" },
+    { type: "request.progress", id: "queued", phase: "queued", waitingFor: "git.commit" },
     { type: "request.progress", id: "progress", phase: "queued" },
     {
       type: "request.progress",
@@ -278,6 +286,11 @@ test("subscribed workspace events and request progress retain their defined fiel
     JSON.stringify({ type: "rpc.result", reply: { id: "progress", outcome: "succeeded" } }),
   );
 
+  peer.socket.send(
+    JSON.stringify({ type: "rpc.result", reply: { id: "queued", outcome: "succeeded" } }),
+  );
+
+  await expect(queued).resolves.toMatchObject({ outcome: "succeeded" });
   await expect(pending).resolves.toMatchObject({ outcome: "succeeded" });
 
   browser.send(JSON.stringify({ type: "watch.set", targets: [] }));

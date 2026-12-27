@@ -1,16 +1,22 @@
 import type { BigIntStats } from "node:fs";
 import { posix } from "node:path";
 import { AppError, type CopyTarget } from "@kiteline/shared/protocol";
+import { rejectReservedTarget } from "./publish.js";
 import { entryInfo, locate, logicalPath, readEntry, sameObject, versionOf } from "./paths.js";
 
-export async function targetAgain(
+export async function locateWritableTarget(
   root: string,
   path: string,
-  expected: Awaited<ReturnType<typeof locate>>,
-) {
-  const current = await locate(root, path);
+  expected?: Awaited<ReturnType<typeof locate>>,
+): ReturnType<typeof locate> {
+  const current = await locate(root, path, "write");
 
-  if (current.parent !== expected.parent || !sameObject(current.parentInfo, expected.parentInfo)) {
+  rejectReservedTarget(current.absolute);
+
+  if (
+    expected &&
+    (current.parent !== expected.parent || !sameObject(current.parentInfo, expected.parentInfo))
+  ) {
     throw new AppError("conflict", "Target parent directory has changed");
   }
 

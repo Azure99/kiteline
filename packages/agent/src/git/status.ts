@@ -429,6 +429,7 @@ export async function status(
   }
 
   const { operation, indexToken } = await readGitWriteState(repo, observation, signal);
+
   const { head, branch, stagedCount, hasConflicts } = observation;
 
   for (;;) {

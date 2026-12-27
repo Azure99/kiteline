@@ -3,7 +3,7 @@ import { join, posix } from "node:path";
 import type { AgentConfig } from "../config.js";
 import type { MetadataStore } from "../metadata.js";
 import { publishDirectory, withPublicationLock } from "./publish.js";
-import { checkTarget, targetAgain } from "./destination.js";
+import { checkTarget, locateWritableTarget } from "./destination.js";
 import { entryInfo, entryName, locate, logicalPath, realPath } from "./paths.js";
 import { createStagedFile, publishNewFile, type StagedFile } from "./temporary.js";
 
@@ -35,7 +35,7 @@ export class BinaryFiles {
       throw new AppError("limit_exceeded", "File exceeds the transfer size limit");
     }
 
-    const root = await realPath(this.metadata.workspace(workspaceId).path);
+    const root = await realPath(this.metadata.workspace(workspaceId).path, "write");
     const date = new Date();
     const year = String(date.getFullYear()).padStart(4, "0");
     const month = String(date.getMonth() + 1).padStart(2, "0");
@@ -49,7 +49,7 @@ export class BinaryFiles {
       await ensureAttachmentIgnoreFile(directory);
       await attachmentDirectory(directory, day);
 
-      const target = await locate(root, path);
+      const target = await locateWritableTarget(root, path);
 
       signal.throwIfAborted();
       const temporary = await createStagedFile(target.parent);
@@ -80,7 +80,7 @@ export class BinaryFiles {
     const collision = createOnly ? "error" : "replace";
 
     return withPublicationLock<UploadWrite>(async () => {
-      const target = await locate(root, path);
+      const target = await locateWritableTarget(root, path);
 
       await checkTarget(target, { targetPath: path, collision, expectedTargetVersion });
       signal.throwIfAborted();
@@ -110,7 +110,7 @@ export class BinaryFiles {
     return withPublicationLock(async () => {
       const root = this.metadata.workspace(item.workspaceId).path;
       let path = item.path;
-      let current = await targetAgain(root, path, item.target);
+      let current = await locateWritableTarget(root, path, item.target);
 
       if (item.collision === "rename") {
         for (let number = 2; ; number++) {

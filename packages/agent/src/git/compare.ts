@@ -8,10 +8,10 @@ import {
   type Repo,
 } from "@kiteline/shared/protocol";
 import { agentLimits } from "../limits.js";
-import { commandLine, utf8 } from "./format.js";
+import { commandLine, GitRecords, utf8 } from "./format.js";
 import { resolveCommitOid } from "./history.js";
 import { headIdentity } from "./observe.js";
-import { gitRead, readGitLineBatches } from "./process.js";
+import { gitRead } from "./process.js";
 
 interface ComparisonBranch {
   ref: string;
@@ -28,18 +28,18 @@ interface RemoteBranch {
   branch: ComparisonBranch;
 }
 
-type DefaultBranchName = "main" | "master";
+const defaultBranchNames = ["main", "master"] as const;
 
-interface RemoteDefaultCandidate extends RemoteBranch {
-  name: DefaultBranchName;
-}
+type DefaultBranchName = (typeof defaultBranchNames)[number];
+
+type NamedBranches = Partial<Record<DefaultBranchName, ComparisonBranch>>;
 
 interface DefaultBranches {
   originHead?: ComparisonBranch;
-  origin: Partial<Record<DefaultBranchName, ComparisonBranch>>;
+  origin: NamedBranches;
   otherHead?: RemoteBranch;
   other: Partial<Record<DefaultBranchName, RemoteBranch>>;
-  local: Partial<Record<DefaultBranchName, ComparisonBranch>>;
+  local: NamedBranches;
 }
 
 type ComparisonMenu = Pick<
@@ -170,95 +170,6 @@ class ComparisonMenuBuilder {
   }
 }
 
-interface RemoteName {
-  name: string;
-  bytes: Buffer;
-}
-
-async function* readRemoteNames(repo: Repo, signal: AbortSignal): AsyncGenerator<RemoteName, void> {
-  for await (const lines of readGitLineBatches(repo.rootPath, ["remote"], signal)) {
-    for (const bytes of lines) {
-      yield { name: utf8(bytes), bytes };
-    }
-  }
-}
-
-class ConfiguredRemotes {
-  private readonly names: AsyncGenerator<RemoteName, void>;
-  private readonly prefixLengths: number[] = [];
-  private previousTrackingName: string = "";
-  private nextName?: IteratorResult<RemoteName, void>;
-
-  constructor(repo: Repo, signal: AbortSignal) {
-    this.names = readRemoteNames(repo, signal);
-  }
-
-  async readAndCollectDefaults(
-    candidates: readonly RemoteDefaultCandidate[],
-    defaults: DefaultBranches,
-  ): Promise<void> {
-    this.nextName ??= await this.names.next();
-
-    for (const { branch, remote, name } of candidates) {
-      const trackingName: string = branch.ref.slice(remotePrefix.length);
-
-      // The stack holds configured prefixes of the previous tracking name, shortest first.
-      // In Git's byte order, once a path leaves a prefix, no later path can match it.
-      while (this.prefixLengths.length > 0) {
-        const prefix: string = this.previousTrackingName.slice(0, this.prefixLengths.at(-1));
-
-        if (trackingName.startsWith(prefix)) {
-          break;
-        }
-
-        this.prefixLengths.pop();
-      }
-
-      this.previousTrackingName = trackingName;
-
-      if (!this.nextName.done) {
-        const key: Buffer = Buffer.from(trackingName);
-
-        while (!this.nextName.done && this.nextName.value.bytes.compare(key) < 0) {
-          const configured: string = this.nextName.value.name;
-
-          if (trackingName.startsWith(configured)) {
-            this.prefixLengths.push(configured.length);
-          }
-
-          this.nextName = await this.names.next();
-        }
-      }
-
-      // Longer prefixes can only extend partway into /main or /master.
-      const match: number | undefined = this.prefixLengths.findLast(
-        (length: number): boolean => length <= remote.length,
-      );
-
-      if (match !== remote.length) {
-        continue;
-      }
-
-      if (remote === "origin") {
-        defaults.origin[name] = branch;
-      } else {
-        defaults.other[name] = earlierRemoteBranch(defaults.other[name], { remote, branch });
-      }
-    }
-  }
-
-  async finishReading(): Promise<void> {
-    // If configuration was needed, surface decoding and command failures even past the last match.
-    while (this.nextName && !this.nextName.done) {
-      this.nextName = await this.names.next();
-    }
-  }
-
-  async close(): Promise<void> {
-    await this.names.return();
-  }
-}
-
 function earlierRemoteBranch(
   previous: RemoteBranch | undefined,
   candidate: RemoteBranch,
@@ -290,12 +201,13 @@ function collectRemoteHead(candidate: RemoteBranch, defaults: DefaultBranches): 
 function collectNamedDefaults(
   branch: ComparisonBranch,
   defaults: DefaultBranches,
-  remoteCandidates: RemoteDefaultCandidate[],
+  remoteCandidates: Map<string, NamedBranches>,
 ): void {
   const separator: number = branch.ref.lastIndexOf("/");
-  const name: string = branch.ref.slice(separator + 1);
+  const lastComponent: string = branch.ref.slice(separator + 1);
+  const name = defaultBranchNames.find((candidate) => candidate === lastComponent);
 
-  if (name !== "main" && name !== "master") {
+  if (!name) {
     return;
   }
 
@@ -315,7 +227,44 @@ function collectNamedDefaults(
     return;
   }
 
-  remoteCandidates.push({ branch, remote, name });
+  const candidates: NamedBranches = remoteCandidates.get(remote) ?? {};
+
+  candidates[name] = branch;
+  remoteCandidates.set(remote, candidates);
+}
+
+async function readConfiguredDefaults(
+  repo: Repo,
+  signal: AbortSignal,
+  candidates: ReadonlyMap<string, NamedBranches>,
+  defaults: DefaultBranches,
+): Promise<void> {
+  // Match the entire remote name. Both remote and branch names can contain slashes.
+  const remotes = new GitRecords("\n", (record: Buffer): void => {
+    const remote: string = utf8(record);
+    const branches: NamedBranches | undefined = candidates.get(remote);
+
+    if (!branches) {
+      return;
+    }
+
+    if (remote === "origin") {
+      defaults.origin = branches;
+
+      return;
+    }
+
+    for (const name of defaultBranchNames) {
+      const branch = branches[name];
+
+      if (branch) {
+        defaults.other[name] = earlierRemoteBranch(defaults.other[name], { remote, branch });
+      }
+    }
+  });
+
+  await gitRead(repo.rootPath, ["remote"], signal, { onData: remotes.data });
+  remotes.end();
 }
 
 async function readComparisonBranches(
@@ -332,12 +281,45 @@ async function readComparisonBranches(
   const head = await headIdentity(repo.rootPath, signal);
   const menu: ComparisonMenuBuilder = new ComparisonMenuBuilder();
   const defaults: DefaultBranches = { origin: {}, other: {}, local: {} };
-  const remotes: ConfiguredRemotes = new ConfiguredRemotes(repo, signal);
+  const remoteCandidates = new Map<string, NamedBranches>();
   let baseOid: string | undefined;
   let tipOid: string | undefined;
 
-  // Resolve all symbolic heads before deciding whether any branch needs a configured remote.
-  const refs: AsyncGenerator<readonly Buffer[], void> = readGitLineBatches(
+  const refs = new GitRecords("\n", (record: Buffer): void => {
+    const candidate: ComparisonCandidate | undefined = parseComparisonCandidate(utf8(record));
+
+    if (!candidate) {
+      return;
+    }
+
+    if (candidate.kind === "remoteHead") {
+      collectRemoteHead(candidate, defaults);
+
+      return;
+    }
+
+    menu.collect(candidate);
+    if (candidate.kind === "overlong") {
+      return;
+    }
+
+    const { ref, oid } = candidate.branch;
+
+    if (ref === selected.baseRef) {
+      baseOid = oid;
+    }
+
+    if (ref === selected.tipRef) {
+      tipOid = oid;
+    }
+
+    if (!defaults.originHead && ref !== head.symbolicRef) {
+      collectNamedDefaults(candidate.branch, defaults, remoteCandidates);
+    }
+  });
+
+  // Resolve symbolic heads first so we only query remote configuration if it can affect the default.
+  await gitRead(
     repo.rootPath,
     [
       "for-each-ref",
@@ -350,54 +332,12 @@ async function readComparisonBranches(
       remotePrefix,
     ],
     signal,
+    { onData: refs.data },
   );
 
-  try {
-    for await (const records of refs) {
-      const remoteCandidates: RemoteDefaultCandidate[] = [];
-
-      for (const record of records) {
-        const candidate: ComparisonCandidate | undefined = parseComparisonCandidate(utf8(record));
-
-        if (!candidate) {
-          continue;
-        }
-
-        if (candidate.kind === "remoteHead") {
-          collectRemoteHead(candidate, defaults);
-
-          continue;
-        }
-
-        menu.collect(candidate);
-
-        if (candidate.kind === "overlong") {
-          continue;
-        }
-
-        const { ref, oid } = candidate.branch;
-
-        if (ref === selected.baseRef) {
-          baseOid = oid;
-        }
-
-        if (ref === selected.tipRef) {
-          tipOid = oid;
-        }
-
-        if (!defaults.originHead && ref !== head.symbolicRef) {
-          collectNamedDefaults(candidate.branch, defaults, remoteCandidates);
-        }
-      }
-
-      if (remoteCandidates.length) {
-        await remotes.readAndCollectDefaults(remoteCandidates, defaults);
-      }
-    }
-
-    await remotes.finishReading();
-  } finally {
-    await remotes.close();
+  refs.end();
+  if (remoteCandidates.size) {
+    await readConfiguredDefaults(repo, signal, remoteCandidates, defaults);
   }
 
   return { head, menu, defaultBase: defaultComparisonBase(defaults), baseOid, tipOid };

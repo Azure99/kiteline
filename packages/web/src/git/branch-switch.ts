@@ -1,7 +1,7 @@
 import type { TFunction } from "i18next";
 import { programWarningConfirmation } from "./program-warning";
 import type { Branch } from "@kiteline/shared/protocol";
-import type { GitActions, GitCompletion, GitTarget } from "./actions";
+import type { GitActions, GitCompletion, GitWriteTarget } from "./actions";
 
 export function switchBranch({
   actions,
@@ -11,7 +11,7 @@ export function switchBranch({
   programWarning,
 }: {
   actions: GitActions;
-  target: GitTarget;
+  target: GitWriteTarget;
   branch: Pick<Branch, "name" | "oid">;
   t: TFunction;
   programWarning?: string;

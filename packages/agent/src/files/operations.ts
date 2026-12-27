@@ -6,6 +6,7 @@ import {
   AppError,
   OperationError,
   asError,
+  gitBlocker,
   limits,
   optionalString,
   record,
@@ -33,7 +34,7 @@ import {
   sameObject,
   versionOf,
 } from "./paths.js";
-import { checkTarget, targetAgain } from "./destination.js";
+import { checkTarget, locateWritableTarget } from "./destination.js";
 import { renameEntry } from "./rename.js";
 import {
   createStagedFile,
@@ -197,7 +198,7 @@ function itemResults(items: BatchItem[], cancellation: unknown): FileItemResult[
       return { ...paths, outcome: "succeeded" };
     }
 
-    const { code, message } = error ?? asError(cancellation);
+    const { code, message, details } = error ?? asError(cancellation);
     let outcome: FileItemResult["outcome"] = "failed";
 
     if (phase === "changing" || phase === "unknown") {
@@ -209,10 +210,12 @@ function itemResults(items: BatchItem[], cancellation: unknown): FileItemResult[
     const summary =
       message.length > messageLimit ? `${message.slice(0, messageLimit - 1)}…` : message;
 
+    const waitingFor = gitBlocker({ code, details });
+
     return {
       ...paths,
       outcome,
-      error: { code, message: summary },
+      error: { code, message: summary, details: waitingFor ? { waitingFor } : undefined },
     };
   });
 }
@@ -299,8 +302,17 @@ interface Source {
   info: BigIntStats;
 }
 
-async function readSource(root: string, path: string, version?: string): Promise<Source> {
-  const location = await locate(root, path);
+async function readSource(
+  root: string,
+  path: string,
+  version?: string,
+  action?: EntryOperation["kind"],
+): Promise<Source> {
+  const location =
+    action === "delete" || action === "move"
+      ? await locateWritableTarget(root, path)
+      : await locate(root, path);
+
   const info = await entryInfo(location.absolute);
 
   if (version !== undefined) {
@@ -329,14 +341,11 @@ async function applyOperation(
 
   const prepared = await withPublicationLock(async () => {
     const path = await logicalPath(root, operation.source.path, { signal });
-    const selected = await readSource(root, path, operation.source.version);
-
-    if (operation.kind === "move") {
-      await protectRoot(root, path, selected.info);
-    }
 
     if (operation.kind === "delete") {
-      return { kind: operation.kind, source: selected };
+      const source = await readSource(root, path, operation.source.version, operation.kind);
+
+      return { kind: operation.kind, source };
     }
 
     operation.targetPath = await logicalPath(root, operation.targetPath, {
@@ -344,13 +353,20 @@ async function applyOperation(
       signal,
     });
 
-    const transfer = await prepareTransfer(root, selected, operation);
+    const destination = await locateWritableTarget(root, operation.targetPath);
+    const selected = await readSource(root, path, operation.source.version, operation.kind);
+
+    if (operation.kind === "move") {
+      await protectRoot(root, path, selected.info);
+    }
+
+    const transfer = await prepareTransfer(selected, operation, destination);
 
     if (operation.kind === "copy") {
       return { kind: operation.kind, ...transfer };
     }
 
-    const target = await targetAgain(root, transfer.targetPath, transfer.target);
+    const target = await locateWritableTarget(root, transfer.targetPath, transfer.target);
 
     await readSource(root, selected.path, selected.version);
     await checkTarget(target, transfer, selected.info);
@@ -380,17 +396,10 @@ async function applyOperation(
 }
 
 async function prepareTransfer(
-  root: string,
   source: Source,
   item: CopyTarget,
-  parent?: BigIntStats,
+  target: Transfer["target"],
 ): Promise<Transfer> {
-  const target = await locate(root, item.targetPath);
-
-  if (parent) {
-    checkCreatedDirectory(parent, target.parentInfo);
-  }
-
   if (source.location.absolute === target.absolute) {
     throw new AppError("invalid_argument", "Source and target are the same");
   }
@@ -495,10 +504,8 @@ async function removeEntry(
 
   const result = await withPublicationLock(async () => {
     await protectRoot(root, source.path, source.info);
-    await readSource(root, source.path, source.version);
+    await readSource(root, source.path, source.version, "delete");
     if (!source.info.isDirectory()) {
-      rejectReservedTarget(path);
-
       return publish(effect, () => unlink(path));
     }
 
@@ -517,7 +524,7 @@ async function removeEntry(
   await visitChildren(context, source, (child) => removeEntry(context, child, "partial"));
 
   await withPublicationLock(async () => {
-    await readSource(root, source.path, source.version);
+    await readSource(root, source.path, source.version, "delete");
     if ((await tryRemoveDirectory(context, path, effect)) === "nonempty") {
       throw new AppError("directory_not_empty", `Directory is still not empty: ${source.path}`);
     }
@@ -554,8 +561,9 @@ async function copyDirectory(
 
   try {
     const created = await withPublicationLock(async () => {
+      const current = await locateWritableTarget(root, targetPath, target);
+
       await readSource(root, source.path, source.version);
-      const current = await targetAgain(root, targetPath, target);
 
       await publish("partial", () =>
         publishDirectory(current.absolute, { mode: mode | directoryOwnerAccess }),
@@ -581,17 +589,21 @@ async function copyDirectory(
           collision: "error",
         };
 
-        const transfer = await withPublicationLock(
-          () => prepareTransfer(root, child, destination, created),
-          signal,
-        );
+        const transfer = await withPublicationLock(async () => {
+          const location = await locateWritableTarget(root, destination.targetPath);
+
+          checkCreatedDirectory(created, location.parentInfo);
+
+          return prepareTransfer(child, destination, location);
+        }, signal);
 
         await copyEntry(context, transfer, "partial");
       });
 
       await withPublicationLock(async () => {
+        const current = await locateWritableTarget(root, targetPath, target);
+
         await readSource(root, source.path, source.version);
-        const current = await targetAgain(root, targetPath, target);
 
         checkCreatedDirectory(created, await entryInfo(current.absolute));
         signal.throwIfAborted();
@@ -646,7 +658,7 @@ async function copyAndPublishEntry(
 
   try {
     await withPublicationLock(async () => {
-      const current = await targetAgain(root, item.targetPath, target);
+      const current = await locateWritableTarget(root, item.targetPath, target);
 
       await readSource(root, source.path, source.version);
       await checkTarget(current, item, source.info);
@@ -699,7 +711,7 @@ async function prepareCopy(
       checkSourceVersion(source.location, info, source.version);
 
       const output = await withPublicationLock(async () => {
-        const current = await targetAgain(root, item.targetPath, item.target);
+        const current = await locateWritableTarget(root, item.targetPath, item.target);
 
         signal.throwIfAborted();
 

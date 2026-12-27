@@ -146,7 +146,7 @@ export function OpenFiles({
               <p className="break-all">{draftLabel(closing)}</p>
               {!!closingProblem && (
                 <div role="alert" className="text-destructive">
-                  <ErrorNotice error={closingProblem} />
+                  <ErrorNotice error={closingProblem} context="save" />
                 </div>
               )}
             </div>

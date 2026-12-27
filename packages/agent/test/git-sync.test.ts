@@ -1,10 +1,15 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { cp, mkdtemp, mkdir, writeFile, readFile, rm, chmod } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import type { GitOperation, HeadIdentity, Repo } from "@kiteline/shared/protocol";
+import {
+  AppError,
+  type GitOperation,
+  type HeadIdentity,
+  type Repo,
+} from "@kiteline/shared/protocol";
 import { MetadataStore } from "../src/metadata.js";
 import { testConfig } from "./support/config.js";
 import { gitRepoFixture, isolateGitEnvironment, workspaceFixture } from "./support/git.js";
@@ -244,72 +249,45 @@ test("merge requires the same target and index to abort or continue", async () =
   ).rejects.toMatchObject({ code: "conflict", details: { reason: "operation_changed" } });
 
   const revised = await operation(repo);
-  const result = await finishOperation(repo, "merge", revised.token!, "continue", signal());
+
+  await finishOperation(repo, "merge", revised.token!, "continue", signal());
 
   expect(await cli("show", "-s", "--format=%s")).toBe("Revised merge message\n");
-
-  expect(result.operationAfter).toBeUndefined();
-  expect(result.headOid).toBe((await headIdentity(root, signal())).oid);
+  expect((await status(repo, 0, undefined, signal())).operation).toBeUndefined();
   expect(await cli("show", "HEAD:g")).toBe("revised after review\n");
 });
 
-// Windows: the direct POSIX Git wrapper and PATH fixture are not ported.
-test.skipIf(process.platform === "win32")(
-  "successful continue keeps its output when the following observation fails",
-  async () => {
-    const { repo, cli, write } = await divergent();
+test("a successful continue returns Git output even if the index is now unreadable", async (): Promise<void> => {
+  const { repo, cli, write } = await divergent();
 
-    await expect(cli("merge", "topic")).rejects.toThrow();
-    await write("f", "resolved one\n");
-    await write("g", "resolved two\n");
-    await cli("add", "f", "g");
-    const ready = await operation(repo);
-    const headPath = join(repo.gitDir, "HEAD");
-    const originalHead = await readFile(headPath);
-    const actualGit = (await exec("/bin/sh", ["-c", "command -v git"])).stdout.trim();
-    const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
-    const bin = join(repo.gitDir, "bin");
+  await expect(cli("merge", "topic")).rejects.toThrow();
+  await write("f", "resolved one\n");
+  await write("g", "resolved two\n");
+  await cli("add", "f", "g");
+  const ready: GitOperation = await operation(repo);
+  const indexPath: string = join(repo.gitDir, "index");
+  const mergedIndex: Buffer = await readFile(indexPath);
 
-    await mkdir(bin);
-
-    await writeFile(
-      join(bin, "git"),
-      `#!/bin/sh
-case " $* " in
-  *" merge --continue "*)
-    ${quote(actualGit)} "$@" || exit $?
-    printf 'write-stdout\\n'
-    printf 'write-stderr\\n' >&2
-    printf 'unreadable HEAD\\n' > .git/HEAD
-    ;;
-  *) exec ${quote(actualGit)} "$@" ;;
-esac
+  await writeFile(
+    join(repo.gitDir, "hooks/post-commit"),
+    `#!/bin/sh
+echo merge-hook >&2
+echo unreadable > .git/index
 `,
-    );
+    { mode: 0o755 },
+  );
 
-    await chmod(join(bin, "git"), 0o755);
-    vi.stubEnv("PATH", bin + ":" + process.env.PATH);
-    try {
-      await expect(
-        finishOperation(repo, "merge", ready.token!, "continue", signal()),
-      ).rejects.toMatchObject({
-        outcome: "unknown",
-        code: "io_error",
-        message: expect.stringContaining("Write completed"),
-        result: {
-          stdout: expect.stringContaining("write-stdout"),
-          stderr: expect.stringContaining("write-stderr"),
-          truncated: false,
-        },
-      });
-    } finally {
-      await writeFile(headPath, originalHead);
-    }
+  try {
+    await expect(
+      finishOperation(repo, "merge", ready.token!, "continue", signal()),
+    ).resolves.toMatchObject({ stderr: expect.stringContaining("merge-hook"), truncated: false });
+  } finally {
+    await writeFile(indexPath, mergedIndex);
+  }
 
-    expect((await cli("rev-list", "--parents", "-n1", "HEAD")).trim().split(" ")).toHaveLength(3);
-    expect((await status(repo, 0, undefined, signal())).operation).toBeUndefined();
-  },
-);
+  expect((await cli("rev-list", "--parents", "-n1", "HEAD")).trim().split(" ")).toHaveLength(3);
+  expect((await status(repo, 0, undefined, signal())).operation).toBeUndefined();
+});
 
 // Git 2.25 uses the apply backend with --whitespace but does not accept --apply yet.
 const rebaseBackends = [
@@ -396,9 +374,9 @@ test.each(rebaseBackends)(
     await write("g", "resolved two\n");
     await cli("add", "g");
     const resolved = await operation(repo);
-    const done = await finishOperation(repo, "rebase", resolved.token!, "continue", signal());
 
-    expect(done.operationAfter).toBeUndefined();
+    await finishOperation(repo, "rebase", resolved.token!, "continue", signal());
+    expect((await status(repo, 0, undefined, signal())).operation).toBeUndefined();
   },
 );
 
@@ -658,9 +636,9 @@ test("am and revert native conflict state can be resolved or aborted", async () 
   await write("f", "resolved am\n");
   await cli("add", "f");
   const resolved = await operation(repo);
-  const done = await finishOperation(repo, "am", resolved.token!, "continue", signal());
 
-  expect(done.operationAfter).toBeUndefined();
+  await finishOperation(repo, "am", resolved.token!, "continue", signal());
+  expect((await status(repo, 0, undefined, signal())).operation).toBeUndefined();
   await expect(cli("revert", "--no-edit", first)).rejects.toThrow();
   const revert = await operation(repo);
 
@@ -819,5 +797,138 @@ test.each<FirstPushCase>([
     const config: string[] = ["config", "--local", "--list"];
 
     expect(await cli(...config)).toBe(await cli("-C", reference, ...config));
+  },
+);
+
+test("native pull updates the index and worktree when fetch advances the current branch", async (): Promise<void> => {
+  const { root, home, cli, write, repo } = await setup();
+  const original = await headIdentity(root, signal());
+  const remote = join(home, "upstream.git");
+
+  await write("f", "updated upstream\n");
+  await cli("commit", "-am", "upstream");
+  const fetched = await headIdentity(root, signal());
+
+  await cli("clone", "--bare", root, remote);
+  await cli("reset", "--hard", original.oid!);
+  await cli("remote", "add", "origin", remote);
+  await cli("config", "remote.origin.fetch", "refs/heads/main:refs/heads/main");
+  await cli("config", "branch.main.remote", "origin");
+  await cli("config", "branch.main.merge", "refs/heads/main");
+
+  await syncRemote(repo, { kind: "pull", expectedHead: original }, signal());
+
+  expect(await headIdentity(root, signal())).toEqual(fetched);
+  expect(await cli("show", ":f")).toBe("updated upstream\n");
+  expect(await readFile(join(root, "f"), "utf8")).toBe("updated upstream\n");
+});
+
+async function prepareFastForwardPull(): Promise<{
+  root: string;
+  repo: Repo;
+  cli: (...args: string[]) => Promise<string>;
+  expectedHead: Awaited<ReturnType<typeof headIdentity>>;
+}> {
+  const { root, repo, cli, write } = await setup();
+  const expectedHead = await headIdentity(root, signal());
+
+  await cli("switch", "-c", "upstream");
+  await write("f", "from upstream\n");
+  await cli("commit", "-am", "update");
+  await cli("switch", "main");
+  await cli("branch", "--set-upstream-to=upstream");
+
+  return { root, repo, cli, expectedHead };
+}
+
+test.runIf(process.platform === "win32")(
+  "status and pull can each start a file system monitor and finish while it is running",
+  async (context): Promise<void> => {
+    const { root, repo, cli, expectedHead } = await prepareFastForwardPull();
+    const builtins = await cli("--list-cmds=builtins");
+
+    if (!builtins.includes("fsmonitor--daemon")) {
+      context.skip("This Git version predates the built-in file system monitor");
+    }
+
+    await cli("config", "core.fsmonitor", "true");
+
+    try {
+      await status(repo, 0, undefined, context.signal);
+      await cli("fsmonitor--daemon", "status");
+      await cli("fsmonitor--daemon", "stop");
+
+      await syncRemote(repo, { kind: "pull", expectedHead }, context.signal);
+      await cli("fsmonitor--daemon", "status");
+      expect(await readFile(join(root, "f"), "utf8")).toBe("from upstream\n");
+    } finally {
+      await cli("fsmonitor--daemon", "stop");
+    }
+  },
+  15_000,
+);
+
+// The detached Git process leads its Unix process group, including the merge and its hook.
+test.skipIf(process.platform === "win32")(
+  "a late cancellation preserves a successful pull while the hook holds the output pipes",
+  async (): Promise<void> => {
+    const { root, repo, expectedHead } = await prepareFastForwardPull();
+    const hook = join(repo.gitDir, "hooks/post-merge");
+
+    await writeFile(
+      hook,
+      `#!/bin/sh
+pull_pid=$(ps -p $$ -o pgid= | tr -d ' ')
+(
+  while kill -0 "$pull_pid" 2>/dev/null; do
+    sleep 0.02
+  done
+  touch .git/pull-exited
+  sleep 2
+) &
+`,
+      { mode: 0o755 },
+    );
+
+    const controller = new AbortController();
+    const pulling = syncRemote(repo, { kind: "pull", expectedHead }, controller.signal);
+
+    await vi.waitFor(() => readFile(join(repo.gitDir, "pull-exited")));
+    controller.abort(new AppError("cancelled", "Cancel after Git exited"));
+    await expect(pulling).resolves.toMatchObject({ truncated: true });
+    expect(await readFile(join(root, "f"), "utf8")).toBe("from upstream\n");
+  },
+);
+
+// A hook can hand its work to a child after the Git leader has exited.
+test.skipIf(process.platform === "win32")(
+  "cancelled pull waits for the process started by a hook's TERM handler",
+  async (): Promise<void> => {
+    const { repo, expectedHead } = await prepareFastForwardPull();
+    const hook = join(repo.gitDir, "hooks/post-merge");
+
+    await writeFile(
+      hook,
+      `#!/bin/sh
+exec >/dev/null 2>&1
+finish() {
+  trap '' TERM
+  (sleep 0.1 && echo finished >.git/child-result) &
+  exit 0
+}
+trap finish TERM
+touch .git/hook-running
+sleep 10
+`,
+      { mode: 0o755 },
+    );
+
+    const controller = new AbortController();
+    const pulling = syncRemote(repo, { kind: "pull", expectedHead }, controller.signal);
+
+    await vi.waitFor(() => readFile(join(repo.gitDir, "hook-running")));
+    controller.abort(new AppError("cancelled", "Cancel during post-merge"));
+    await expect(pulling).rejects.toMatchObject({ code: "cancelled", outcome: "unknown" });
+    expect(await readFile(join(repo.gitDir, "child-result"), "utf8")).toBe("finished\n");
   },
 );

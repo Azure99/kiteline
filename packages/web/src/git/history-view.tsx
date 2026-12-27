@@ -41,7 +41,7 @@ interface Props {
   branches: Branch[];
   activeDiff?: ActiveDiff;
   onTarget(target: DiffTarget, options?: DiffOpenOptions): void;
-  onBranch(oid: string): void;
+  onBranch?(oid: string): void;
   discovery: RepoReadPrerequisite;
   resource: object;
 }
@@ -355,7 +355,7 @@ const HistoryRow = memo(function HistoryRow({
         {t(($) => $.git.fromHereToLatest)}
       </MenuItem>
       <MenuItem onClick={() => onCompare({ base })}>{t(($) => $.git.fromHereToWorktree)}</MenuItem>
-      <MenuItem disabled={!active} onClick={() => onBranch(commit.oid)}>
+      <MenuItem disabled={!active || !onBranch} onClick={() => onBranch?.(commit.oid)}>
         <GitBranch />
         {t(($) => $.git.branchFromCommit)}
       </MenuItem>

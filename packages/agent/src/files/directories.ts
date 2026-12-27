@@ -169,7 +169,7 @@ export class Directories {
     const name = entryName(basename(path));
 
     return withPublicationLock(async () => {
-      const target = join(await realPath(dirname(path)), name);
+      const target = join(await realPath(dirname(path), "write"), name);
 
       signal?.throwIfAborted();
       await publishDirectory(target);

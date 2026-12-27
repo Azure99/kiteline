@@ -26,6 +26,7 @@ import {
 } from "@kiteline/shared/protocol";
 import { nativeDirectory } from "@kiteline/shared/node/paths";
 import { windowsNative } from "@kiteline/shared/windows/native";
+import { hasGitWrites, rejectReservedTarget } from "./publish.js";
 
 let operatingSystem: "windows" | "macos" | "linux";
 
@@ -68,7 +69,7 @@ export function entryName(value: unknown): string {
 
 const nameHelper = resolve(nativeDirectory, "bin/entry-name");
 
-async function storedName(path: string, signal?: AbortSignal) {
+async function storedName(path: string, signal?: AbortSignal): Promise<string | undefined> {
   let output: Buffer;
 
   try {
@@ -83,7 +84,13 @@ async function storedName(path: string, signal?: AbortSignal) {
     if (result.code === 1 && /^\d+\n$/.test(String(result.stderr))) {
       const code = getSystemErrorName(-Number(String(result.stderr).trim()));
 
-      throw Object.assign(new Error(`${code}: ${path}`), { code });
+      const pathError = Object.assign(new Error(`${code}: ${path}`), { code });
+
+      if (unavailablePath(pathError)) {
+        return;
+      }
+
+      throw pathError;
     }
 
     throw error;
@@ -113,16 +120,14 @@ export async function logicalPath(
 
   for (const [index, part] of parts.entries()) {
     signal?.throwIfAborted();
-    let name = part;
+    let name: string | undefined = part;
 
     if (!newLeaf || index < parts.length - 1) {
-      try {
-        name = await storedName(join(root, current, part), signal);
-      } catch (error) {
-        // The caller owns missing-leaf semantics (read, create, or confirmed replacement).
-        if (index < parts.length - 1 || (error as NodeJS.ErrnoException).code !== "ENOENT") {
-          throw error;
-        }
+      name = await storedName(join(root, current, part), signal);
+
+      // Preserve the unresolved suffix for the caller's read or write lookup.
+      if (name === undefined) {
+        return posix.join(current, ...parts.slice(index));
       }
     }
 
@@ -212,8 +217,16 @@ export async function entryInfo(path: string | Buffer) {
   return lstat(path, { bigint: true });
 }
 
-async function windowsRealPath(path: string) {
-  path = path.replaceAll("/", "\\");
+function unavailablePath(error: unknown): boolean {
+  if (!(error instanceof Error) || !("code" in error)) {
+    return false;
+  }
+
+  return error.code === "ENOENT" || error.code === "ENOTDIR";
+}
+
+async function resolveByEntry(path: string, intent: "read" | "write"): Promise<string> {
+  path = path.replaceAll("/", sep);
   let current = parse(path).root;
   const remaining = path.slice(current.length).split(sep).filter(Boolean);
   let links = 0;
@@ -231,14 +244,31 @@ async function windowsRealPath(path: string) {
     }
 
     const next = join(current, part);
-    const info = await entryInfo(next);
+    let info: BigIntStats;
+
+    try {
+      info = await entryInfo(next);
+    } catch (error) {
+      // A missing component followed by ".." cannot safely be collapsed.
+      if (intent === "write" && unavailablePath(error) && !remaining.includes("..")) {
+        rejectReservedTarget(join(next, ...remaining));
+      }
+
+      throw error;
+    }
 
     if (info.isSymbolicLink()) {
       if (++links > 40) {
         throw new AppError("conflict", "Too many symbolic links in the write path");
       }
 
-      let target = (await readlink(next)).replaceAll("/", "\\");
+      const destination = await readlink(next, { encoding: "buffer" });
+
+      if (!isUtf8(destination)) {
+        throw new AppError("unsupported", "Resolved path is not valid UTF-8");
+      }
+
+      let target = destination.toString().replaceAll("/", sep);
 
       if (isAbsolute(target)) {
         current = parse(target).root;
@@ -254,12 +284,24 @@ async function windowsRealPath(path: string) {
   return realpath(current);
 }
 
-export async function realPath(path: string) {
+export async function realPath(path: string, intent: "read" | "write" = "read"): Promise<string> {
   if (process.platform === "win32") {
-    return windowsRealPath(path);
+    return resolveByEntry(path, intent);
   }
 
-  const resolved = await realpath(path, { encoding: "buffer" });
+  let resolved: Buffer;
+
+  try {
+    resolved = await realpath(path, { encoding: "buffer" });
+  } catch (error) {
+    // A checkout can remove the target while holding the worktree. Follow even dangling
+    // links to find the missing entry, since the requested spelling can cross the boundary.
+    if (intent === "write" && hasGitWrites() && unavailablePath(error)) {
+      await resolveByEntry(path, intent);
+    }
+
+    throw error;
+  }
 
   if (!isUtf8(resolved)) {
     throw new AppError("unsupported", "Resolved path is not valid UTF-8");
@@ -332,9 +374,13 @@ export function checkSourceVersion(
   }
 }
 
-export async function locate(root: string, path: string) {
+export async function locate(
+  root: string,
+  path: string,
+  intent: "read" | "write" = "read",
+): Promise<EntryLocation & { absolute: string }> {
   const absolute = join(root, relativePath(path));
-  const parent = await realPath(dirname(absolute));
+  const parent = await realPath(dirname(absolute), intent);
   const name = basename(absolute);
 
   return {

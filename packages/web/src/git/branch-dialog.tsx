@@ -4,6 +4,7 @@ import { GitBranch } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { ErrorNotice } from "../components/error-notice";
+import { gitProgressLabel } from "../i18n/git";
 import { ApiError } from "../lib/api";
 import {
   Dialog,
@@ -12,7 +13,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../components/ui/dialog";
-import { type GitActions, type GitTarget, useGitActivity } from "./actions";
+import { type GitActions, type GitWriteTarget, useGitActivity } from "./actions";
 
 export function BranchDialog({
   target,
@@ -21,7 +22,7 @@ export function BranchDialog({
   onClose,
   programWarning,
 }: {
-  target: GitTarget;
+  target: GitWriteTarget;
   actions: GitActions;
   startOid?: string;
   onClose: () => void;
@@ -33,10 +34,11 @@ export function BranchDialog({
   const [switchTo, setSwitchTo] = useState(true);
   const [attempted, setAttempted] = useState(false);
   const activity = useGitActivity(actions, target);
+  const request = actions.pending(target);
   const error = activity.request?.cancelError ?? activity.completion?.error;
 
   async function create() {
-    if (!name.trim() || activity.request) {
+    if (!name.trim() || request) {
       return;
     }
 
@@ -90,7 +92,7 @@ export function BranchDialog({
               <Input
                 autoFocus
                 value={name}
-                disabled={!!activity.request}
+                disabled={!!request}
                 onChange={(event) => setName(event.target.value)}
                 autoCapitalize="none"
                 autoCorrect="off"
@@ -104,11 +106,16 @@ export function BranchDialog({
               <input
                 type="checkbox"
                 checked={switchTo}
-                disabled={!!activity.request}
+                disabled={!!request}
                 onChange={(event) => setSwitchTo(event.target.checked)}
               />
               {t(($) => $.git.switchAfterCreate)}
             </label>
+            {request && (
+              <p role="status" className="text-sm">
+                {gitProgressLabel(t, request)}
+              </p>
+            )}
             {attempted && error && (
               <div role="alert" className="break-words text-sm text-destructive">
                 <ErrorNotice error={error} />
@@ -117,9 +124,9 @@ export function BranchDialog({
           </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={onClose}>
-              {t(($) => $.common.cancel)}
+              {t(($) => (request ? $.common.close : $.common.cancel))}
             </Button>
-            <Button type="submit" disabled={!name.trim() || !!activity.request}>
+            <Button type="submit" disabled={!name.trim() || !!request}>
               <GitBranch />
               {t(($) => $.common.create)}
             </Button>

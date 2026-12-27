@@ -122,7 +122,7 @@ export async function readCommitState(
   // A merge or cherry-pick inside a rebase can still set the parents or author of git commit.
   const mergeHead = await readMarkerDigest(repo.gitDir, "MERGE_HEAD", signal);
   const cherryPickHead = await readRoot("CHERRY_PICK_HEAD");
-  let indexToken = observation.token;
+  let indexToken: string = observation.token;
 
   if (mergeHead || cherryPickHead) {
     const mergeMode = mergeHead
@@ -369,7 +369,7 @@ export async function readGitWriteState(
     const commit = await readCommitState(repo, observation, signal);
 
     if (!observation.hasConflicts) {
-      indexToken = observation.stagedCount ? commit.indexToken : observation.token;
+      indexToken = commit.indexToken;
     }
 
     const state = await readOperationState(repo, commit, signal, planBeforeWrite);

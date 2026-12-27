@@ -6,7 +6,7 @@ import { Check, CircleX, Terminal } from "lucide-react";
 import type { GitOperation } from "@kiteline/shared/protocol";
 import { Button } from "../components/ui/button";
 import { IconButton } from "../components/icon-button";
-import { type GitActions, type GitTarget, useGitActivity } from "./actions";
+import type { GitActions, GitWriteTarget } from "./actions";
 
 export function OperationBar({
   operation,
@@ -17,7 +17,7 @@ export function OperationBar({
   programWarning,
 }: {
   operation: GitOperation;
-  target: GitTarget;
+  target: GitWriteTarget;
   actions: GitActions;
   disabled: boolean;
   onTerminal: () => void;
@@ -35,8 +35,6 @@ export function OperationBar({
   };
 
   const operationLabel = operationLabels[operation.kind];
-  const activity = useGitActivity(actions, target);
-  const busy = disabled || !!activity.request;
   const [actionCancelled, setActionCancelled] = useState(false);
   const actionGuard = useRevisionGuard(operation.token, setActionCancelled);
 
@@ -59,7 +57,7 @@ export function OperationBar({
       <Button
         {...actionGuard}
         variant="outline"
-        disabled={busy || !operation.token || !operation.canContinue}
+        disabled={disabled || !operation.token || !operation.canContinue}
         onClick={() => {
           if (expectedOperation) {
             void actions.run(target, "git.continue", { expectedOperation });
@@ -72,7 +70,7 @@ export function OperationBar({
       <Button
         {...actionGuard}
         variant="ghost"
-        disabled={busy || !operation.token || !operation.canAbort}
+        disabled={disabled || !operation.token || !operation.canAbort}
         onClick={() => {
           if (!expectedOperation) {
             return;

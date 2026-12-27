@@ -1,5 +1,11 @@
-import { attachmentDirectoryName, errorCodes, type ErrorCode } from "@kiteline/shared/protocol";
+import {
+  attachmentDirectoryName,
+  errorCodes,
+  gitBlocker,
+  type ErrorCode,
+} from "@kiteline/shared/protocol";
 import type { TFunction } from "i18next";
+import { gitBlockedLabel } from "../i18n/git";
 import { ApiError } from "../lib/api";
 import type { UploadRow, UploadSummary } from "./uploads";
 
@@ -79,7 +85,9 @@ export function attachmentErrorMessage(
     return translate(($) => $.files.attachmentNotAdded);
   }
 
+  const waitingFor = error instanceof ApiError ? gitBlocker(error) : undefined;
+
   return translate(($) => $.files.attachmentNotAddedWithReason, {
-    reason: attachmentReason(translate, code),
+    reason: waitingFor ? gitBlockedLabel(translate, waitingFor) : attachmentReason(translate, code),
   });
 }

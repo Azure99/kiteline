@@ -22,6 +22,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { MetadataStore } from "../src/metadata.js";
 import { testConfig } from "./support/config.js";
+import { observeProcess } from "./support/control-process.js";
 import {
   gitRepoFixture,
   isolateGitEnvironment,
@@ -30,17 +31,42 @@ import {
   gitFilename,
 } from "./support/git.js";
 import { stagePaths, unstagePaths, reviewDiscard, discard } from "../src/git/changes.js";
-import { GitWriteQueue } from "../src/git/queue.js";
+import { GitWriteQueue, type GitWriteRequest } from "../src/git/queue.js";
 import { gitRead, gitWrite } from "../src/git/process.js";
 import { commit, createBranch, deleteBranch, switchBranch } from "../src/git/refs.js";
 import { headIdentity } from "../src/git/observe.js";
 import { observeIndex, status } from "../src/git/status.js";
-import { readDiff } from "../src/git/diff.js";
-import { AppError, type GitStatus, type Repo, type Workspace } from "@kiteline/shared/protocol";
+import { readDiff, readDiffFiles } from "../src/git/diff.js";
+import {
+  AppError,
+  errorReply,
+  limits,
+  type GitOutput,
+  type GitStatus,
+  type Reply,
+  type Repo,
+  type RpcResult,
+  type Workspace,
+} from "@kiteline/shared/protocol";
 
 const exec = promisify(execFile);
 const roots: string[] = [];
 const signal = () => new AbortController().signal;
+
+// The process fixtures use the same queue scope for commits, tags and credential helpers.
+function queueRequest(
+  workspace: Workspace,
+  repo: Repo,
+  admission: AbortSignal = signal(),
+): GitWriteRequest {
+  return {
+    workspaceId: workspace.id,
+    repoId: repo.id,
+    method: "git.commit",
+    scope: "entry",
+    admission,
+  };
+}
 
 function killTestProcess(pid: number) {
   try {
@@ -70,8 +96,8 @@ async function setup(): Promise<{
   repos: Repositories;
   workspace: Workspace;
   write: (path: string, content: string) => Promise<void>;
-  stage: (paths: string[]) => Promise<{ changedPaths: string[] }>;
-  unstage: (paths: string[]) => Promise<{ changedPaths: string[] }>;
+  stage: (paths: string[]) => Promise<RpcResult<"git.stage">>;
+  unstage: (paths: string[]) => Promise<RpcResult<"git.unstage">>;
 }> {
   const root = await mkdtemp(join(tmpdir(), "kiteline-git-write-"));
 
@@ -441,7 +467,14 @@ fi
 
   await expect(
     commit(repo, "blocked", (await observeIndex(repo, signal())).token, signal()),
-  ).rejects.toThrow("hook-rejected");
+  ).rejects.toMatchObject({
+    outcome: "unknown",
+    result: {
+      headUnchanged: true,
+      exitCode: 1,
+      stderr: expect.stringContaining("hook-rejected"),
+    },
+  });
 
   expect(await cli("log", "-1", "--format=%s")).toBe("base\n");
   await stage(["unselected.txt"]);
@@ -457,7 +490,8 @@ fi
 
 test("copy diff, unstage and discard leave independent source changes intact", async () => {
   const { root, repo, cli, write, stage, unstage } = await setup();
-  const original = Array.from({ length: 100 }, (_, i) => `line ${i}\n`).join("");
+  const lineCount = 100;
+  const original = Array.from({ length: lineCount }, (_, index) => `line ${index}\n`).join("");
 
   await write("source.txt", original);
   await cli("add", ".");
@@ -473,6 +507,13 @@ test("copy diff, unstage and discard leave independent source changes intact", a
     oldPath: "source.txt",
   });
 
+  const staged = await readDiffFiles(repo, { side: "staged" }, { offset: 0 }, signal());
+
+  expect(staged.files).toEqual([
+    { path: "copy.txt", status: "A" },
+    { path: "source.txt", status: "M" },
+  ]);
+
   const patch = await readDiff(
     repo,
     { side: "staged" },
@@ -480,7 +521,8 @@ test("copy diff, unstage and discard leave independent source changes intact", a
     signal(),
   );
 
-  expect(patch.patch).toContain("+line 99");
+  expect(patch.summary).toMatchObject({ additions: lineCount, deletions: 0 });
+  expect(patch.patch).toContain(`+line ${lineCount - 1}`);
   expect(patch.patch).not.toContain("source staged change");
   await unstage(["copy.txt"]);
   expect(await cli("diff", "--cached", "--name-only")).toBe("source.txt\n");
@@ -799,7 +841,7 @@ test("queued writes recheck identity after acquiring the gate without registerin
     release = resolve;
   });
 
-  const held = queue.run(workspace.id, repo.id, signal(), async () => {
+  const held = queue.run(queueRequest(workspace, repo), async () => {
     entered();
     await gate;
   });
@@ -809,7 +851,7 @@ test("queued writes recheck identity after acquiring the gate without registerin
 
   try {
     await Promise.race([started, held]);
-    waiting = queue.run(workspace.id, repo.id, signal(), operation);
+    waiting = queue.run(queueRequest(workspace, repo), operation);
     const rejected = expect(waiting).rejects.toMatchObject({ code: "conflict" });
 
     await rename(join(root, ".git"), join(parked, ".git"));
@@ -850,13 +892,13 @@ sleep 0.2
   await chmod(join(root, ".git/hooks/pre-commit"), 0o755);
   const queue = new GitWriteQueue(repos);
 
-  const first = queue.run(workspace.id, repo.id, signal(), () =>
+  const first = queue.run(queueRequest(workspace, repo), () =>
     gitWrite(root, ["commit", "-m", "base"], signal()),
   );
 
   const controller = new AbortController();
 
-  const waiting = queue.run(workspace.id, repo.id, controller.signal, async () => {
+  const waiting = queue.run(queueRequest(workspace, repo, controller.signal), async () => {
     throw new Error("must not run");
   });
 
@@ -909,7 +951,7 @@ test.skipIf(process.platform === "win32")(
     const timeout = setTimeout(() => controller.abort(new Error("cache blocked completion")), 2000);
 
     try {
-      const first = queue.run(workspace.id, repo.id, controller.signal, () =>
+      const first = queue.run(queueRequest(workspace, repo, controller.signal), () =>
         gitWrite(
           root,
           [
@@ -923,7 +965,7 @@ test.skipIf(process.platform === "win32")(
         ),
       );
 
-      const next = queue.run(workspace.id, repo.id, controller.signal, () =>
+      const next = queue.run(queueRequest(workspace, repo, controller.signal), () =>
         gitWrite(root, ["tag", "after-cache"], controller.signal),
       );
 
@@ -976,16 +1018,24 @@ echo $! > .git/background.pid
       await chmod(join(root, ".git/hooks/post-commit"), 0o755);
       const queue = new GitWriteQueue(repos);
 
-      const first = queue.run(workspace.id, repo.id, controller.signal, () =>
+      const first = queue.run(queueRequest(workspace, repo, controller.signal), () =>
         gitWrite(root, ["commit", "--allow-empty", "-m", "hook"], controller.signal),
       );
 
-      const next = queue.run(workspace.id, repo.id, controller.signal, async () => {
+      const next = queue.run(queueRequest(workspace, repo, controller.signal), async () => {
         expect(await readFile(join(root, ".git/sync-done"), "utf8")).toBe("synchronous\n");
         background = Number(await readFile(join(root, ".git/background.pid"), "utf8"));
-        expect(process.kill(background, 0)).toBe(true);
+        const stillRunning: () => Promise<boolean> = await observeProcess(background);
 
-        return gitWrite(root, ["tag", "after-background"], controller.signal);
+        const result: GitOutput = await gitWrite(
+          root,
+          ["tag", "after-background"],
+          controller.signal,
+        );
+
+        expect(await stillRunning()).toBe(true);
+
+        return result;
       });
 
       await Promise.all([first, next]);
@@ -1021,10 +1071,88 @@ test("Git collects delayed hook output within the output drain deadline", async 
   });
 });
 
+test("Git preserves a successful write while its hook still holds the output pipes", async (): Promise<void> => {
+  const { root, cli } = await setup();
+
+  await writeFile(
+    join(root, ".git/hooks/post-commit"),
+    `#!/bin/sh
+(cd / && sleep 3) &
+echo hook-output >&2
+`,
+    { mode: 0o755 },
+  );
+
+  const result: GitOutput = await gitWrite(
+    root,
+    ["commit", "--allow-empty", "-m", "written"],
+    signal(),
+  );
+
+  expect(result).toMatchObject({ stderr: expect.stringContaining("hook-output"), truncated: true });
+  expect(await cli("log", "-1", "--format=%s")).toBe("written\n");
+});
+
+test("Git preserves a rejection when a background hook holds the output pipes", async (): Promise<void> => {
+  const { root } = await setup();
+
+  await writeFile(
+    join(root, ".git/hooks/pre-commit"),
+    `#!/bin/sh
+(cd / && sleep 3) &
+echo hook-rejected >&2
+exit 1
+`,
+    { mode: 0o755 },
+  );
+
+  await expect(
+    gitWrite(root, ["commit", "--allow-empty", "-m", "rejected"], signal()),
+  ).rejects.toMatchObject({
+    code: "io_error",
+    outcome: "unknown",
+    result: { exitCode: 1, stderr: expect.stringContaining("hook-rejected"), truncated: true },
+  });
+});
+
+test("a cancelled Git write has no voluntary exit code", async (): Promise<void> => {
+  const { root } = await setup();
+
+  await writeFile(
+    join(root, ".git/hooks/pre-commit"),
+    `#!/bin/sh
+touch .git/hook-ready
+exec sleep 30
+`,
+    { mode: 0o755 },
+  );
+
+  const controller: AbortController = new AbortController();
+
+  const running: Promise<GitOutput> = gitWrite(
+    root,
+    ["commit", "--allow-empty", "-m", "cancel"],
+    controller.signal,
+  );
+
+  const stopped: Promise<void> = expect(running).rejects.toMatchObject({
+    code: "cancelled",
+    outcome: "unknown",
+    result: { exitCode: null },
+  });
+
+  try {
+    await vi.waitFor(() => readFile(join(root, ".git/hook-ready")), { timeout: 3_000 });
+  } finally {
+    controller.abort(new AppError("cancelled", "Cancel during pre-commit"));
+    await stopped;
+  }
+});
+
 // Windows: the fixture observes POSIX shell PIDs and setsid; Win32 identities are not ported.
 test.skipIf(process.platform === "win32").each(["", "setsid "])(
-  "a background hook (%s) holding output pipes reports unknown",
-  async (prefix) => {
+  "a background hook (%s) holding output pipes truncates diagnostics without failing the write",
+  async (prefix): Promise<void> => {
     const { root, cli, repo, repos, workspace, write } = await setup();
     let escaped: number | undefined;
 
@@ -1045,31 +1173,30 @@ ${prefix}sh -c '
       await chmod(join(root, ".git/hooks/post-commit"), 0o755);
       const queue = new GitWriteQueue(repos);
 
-      const result = queue.run(workspace.id, repo.id, signal(), () =>
+      const result = queue.run(queueRequest(workspace, repo), () =>
         gitWrite(root, ["commit", "-m", "committed"], signal()),
       );
 
-      const rejected = expect(result).rejects.toMatchObject({
-        outcome: "unknown",
-        message: expect.stringContaining("pipes did not close"),
+      const completed: Promise<void> = expect(result).resolves.toMatchObject({ truncated: true });
+
+      escaped = await vi.waitFor(async (): Promise<number> => {
+        const pid: number = Number(await readFile(join(root, ".git/escaped.pid"), "utf8"));
+
+        expect(pid).toBeGreaterThan(0);
+
+        return pid;
       });
 
-      await expect
-        .poll(async () => {
-          escaped = Number(await readFile(join(root, ".git/escaped.pid"), "utf8"));
+      const stillRunning: () => Promise<boolean> = await observeProcess(escaped);
 
-          return escaped;
-        })
-        .toBeGreaterThan(0);
-
-      await rejected;
+      await completed;
       expect(await cli("log", "-1", "--format=%s")).toBe("committed\n");
 
-      await queue.run(workspace.id, repo.id, signal(), () =>
+      await queue.run(queueRequest(workspace, repo), () =>
         gitWrite(root, ["tag", "after-hook"], signal()),
       );
 
-      expect(process.kill(escaped!, 0)).toBe(true);
+      expect(await stillRunning()).toBe(true);
     } finally {
       if (escaped) {
         killTestProcess(escaped);
@@ -1102,7 +1229,7 @@ echo leaked >.git/hook-leaked
     const queue = new GitWriteQueue(repos);
     const controller = new AbortController();
 
-    const running = queue.run(workspace.id, repo.id, controller.signal, () =>
+    const running = queue.run(queueRequest(workspace, repo, controller.signal), () =>
       gitWrite(root, ["commit", "-m", "cancel"], controller.signal),
     );
 
@@ -1136,7 +1263,7 @@ echo leaked >.git/hook-leaked
       await assertion;
       await rm(join(root, ".git/hooks/pre-commit"));
 
-      await queue.run(workspace.id, repo.id, signal(), async () => {
+      await queue.run(queueRequest(workspace, repo), async () => {
         const state = await exec("ps", ["-p", String(hook), "-o", "stat="]).catch((error) => {
           if (error.code !== 1) {
             throw error;
@@ -1167,44 +1294,46 @@ echo leaked >.git/hook-leaked
 
 // Windows: the fixture observes POSIX shell PIDs and process groups; Win32 identities are not ported.
 test.skipIf(process.platform === "win32")(
-  "cancellation during output drain still cleans the group before the next write",
-  async () => {
+  "late cancellation preserves Git's rejection and leaves a hook's background process alone",
+  async (): Promise<void> => {
     const { root, repo, repos, workspace, write } = await setup();
 
+    await gitWrite(root, ["commit", "--allow-empty", "-m", "base"], signal());
+
     await write(
-      ".git/hooks/post-commit",
+      ".git/hooks/pre-commit",
       `#!/bin/sh
 echo $PPID > .git/git.pid
 sh -c '
-  trap "" TERM
   echo $$ > .git/background.pid
   exec sleep 30
 ' &
+echo hook-rejected >&2
+exit 1
 `,
     );
 
-    await chmod(join(root, ".git/hooks/post-commit"), 0o755);
+    await chmod(join(root, ".git/hooks/pre-commit"), 0o755);
     const queue = new GitWriteQueue(repos);
     const controller = new AbortController();
 
-    const running = queue.run(workspace.id, repo.id, controller.signal, () =>
+    const running = queue.run(queueRequest(workspace, repo, controller.signal), () =>
       gitWrite(root, ["commit", "--allow-empty", "-m", "draining"], controller.signal),
     );
 
     const assertion = expect(running).rejects.toMatchObject({
-      code: "cancelled",
+      code: "io_error",
       outcome: "unknown",
+      result: { exitCode: 1, stderr: expect.stringContaining("hook-rejected"), truncated: true },
     });
 
     let group: number | undefined;
-    let background: number | undefined;
 
     try {
       await expect
         .poll(async () => {
           group = Number(await readFile(join(root, ".git/git.pid"), "utf8"));
-          background = Number(await readFile(join(root, ".git/background.pid"), "utf8"));
-          if (!group || !background) {
+          if (!group) {
             return false;
           }
 
@@ -1222,16 +1351,14 @@ sh -c '
         })
         .toBe(true);
 
-      const next = queue.run(workspace.id, repo.id, signal(), async () => {
-        const state = await exec("ps", ["-p", String(background), "-o", "stat="]).catch((error) => {
-          if (error.code !== 1) {
-            throw error;
-          }
+      const backgroundPid: number = Number(
+        await readFile(join(root, ".git/background.pid"), "utf8"),
+      );
 
-          return { stdout: "" };
-        });
+      const stillRunning: () => Promise<boolean> = await observeProcess(backgroundPid);
 
-        expect(state.stdout.trim()).toMatch(/^(Z.*)?$/);
+      const next: Promise<GitOutput> = queue.run(queueRequest(workspace, repo), async () => {
+        expect(await stillRunning()).toBe(true);
 
         return gitWrite(root, ["tag", "after-drain-cancel"], signal());
       });
@@ -1276,6 +1403,7 @@ test("commit observes semantic index identity and commits every staged file", as
   await write(
     ".git/hooks/pre-commit",
     `#!/bin/sh
+echo formatted > one
 echo hook-rejected >&2
 exit 1
 `,
@@ -1285,11 +1413,89 @@ exit 1
 
   await expect(
     commit(repo, "rejected", (await observeIndex(repo, signal())).token, signal()),
-  ).rejects.toThrow("hook-rejected");
+  ).rejects.toMatchObject({
+    outcome: "unknown",
+    result: { exitCode: 1, headUnchanged: true, stderr: expect.stringContaining("hook-rejected") },
+  });
 
   expect((await headIdentity(root, signal())).oid).toBe(result.commitOid);
+  expect(await readFile(join(root, "one"), "utf8")).toBe("formatted\n");
   expect(await cli("diff", "--cached", "--name-only")).toBe("one\n");
 });
+
+// Observe Git's Unix PID so cancellation lands after the commit and before verification.
+test.skipIf(process.platform === "win32")(
+  "cancelling during post-commit output drain keeps the commit but interrupts verification",
+  async (): Promise<void> => {
+    const { root, repo, cli, write } = await setup();
+
+    await write("report", "reviewed\n");
+    await cli("add", "report");
+
+    // A hook can replace a short submitted message with a subject that doubles in JSON.
+    const oversizedSubject: string = '"'.repeat(limits.controlMessageBytes / 2);
+
+    await write(".git/subject", oversizedSubject);
+
+    await writeFile(
+      join(repo.gitDir, "hooks/prepare-commit-msg"),
+      `#!/bin/sh
+cat .git/subject > "$1"
+`,
+      { mode: 0o755 },
+    );
+
+    await writeFile(
+      join(repo.gitDir, "hooks/post-commit"),
+      `#!/bin/sh
+git_pid=$PPID
+(
+  while kill -0 "$git_pid" 2>/dev/null; do
+    sleep 0.02
+  done
+  echo committed >.git/commit-exited
+  sleep 3
+) &
+`,
+      { mode: 0o755 },
+    );
+
+    const controller: AbortController = new AbortController();
+    const { token } = await observeIndex(repo, signal());
+
+    const writing: Promise<RpcResult<"git.commit">> = commit(
+      repo,
+      "Report",
+      token,
+      controller.signal,
+    );
+
+    await vi.waitFor(() => readFile(join(repo.gitDir, "commit-exited")));
+    controller.abort(new AppError("cancelled", "Cancel after commit"));
+
+    const reply: Reply = await writing.then(
+      (result): Reply => ({ id: "commit", outcome: "succeeded", result }),
+      (error: unknown): Reply => errorReply("commit", error),
+    );
+
+    expect(reply).toMatchObject({
+      error: { code: "cancelled" },
+      outcome: "unknown",
+      result: {
+        committed: true,
+        commitOid: (await cli("rev-parse", "HEAD")).trim(),
+        stdout: expect.stringContaining('] "'),
+        truncated: true,
+      },
+    });
+
+    const wire: string = JSON.stringify({ type: "rpc.result", reply });
+
+    expect(Buffer.byteLength(wire)).toBeLessThanOrEqual(limits.controlMessageBytes);
+
+    expect(await readFile(join(root, "report"), "utf8")).toBe("reviewed\n");
+  },
+);
 
 test("a post-commit reset cannot substitute the previous commit or its tree", async () => {
   const { root, repo, cli, write } = await setup();
@@ -1528,9 +1734,9 @@ test("branch mutations check target OID and preserve native occupancy and unmerg
   await cli("add", ".");
   await cli("commit", "-m", "one");
   const first = (await headIdentity(root, signal())).oid!;
-  const created = await createBranch(repo, "topic", first, true, signal());
 
-  expect(created.head.symbolicRef).toBe("refs/heads/topic");
+  await createBranch(repo, { name: "topic", startOid: first, switch: true }, signal());
+  expect(await cli("branch", "--show-current")).toBe("topic\n");
   await write("base", "two");
   await cli("add", ".");
   await cli("commit", "-m", "two");
@@ -1552,11 +1758,9 @@ test("branch mutations check target OID and preserve native occupancy and unmerg
   );
 
   expect((await headIdentity(root, signal())).symbolicRef).toBe("refs/heads/main");
-  await createBranch(repo, "removable", first, false, signal());
-
-  expect(await deleteBranch(repo, "removable", first, signal())).toEqual({
-    deleted: true,
-  });
+  await createBranch(repo, { name: "removable", startOid: first, switch: false }, signal());
+  await deleteBranch(repo, "removable", first, signal());
+  expect(await cli("branch", "--list", "removable")).toBe("");
 });
 
 test("branch creation remains reported when switching would overwrite local edits", async () => {
@@ -1572,7 +1776,9 @@ test("branch creation remains reported when switching would overwrite local edit
   await cli("commit", "-m", "new");
   await write("base", "local edit");
 
-  await expect(createBranch(repo, "old-topic", first, true, signal())).rejects.toMatchObject({
+  await expect(
+    createBranch(repo, { name: "old-topic", startOid: first, switch: true }, signal()),
+  ).rejects.toMatchObject({
     outcome: "partial",
     result: { created: true, switched: false },
   });
@@ -1582,10 +1788,14 @@ test("branch creation remains reported when switching would overwrite local edit
   expect(await readFile(join(root, "base"), "utf8")).toBe("local edit");
   await cli("restore", "base");
 
+  const stderrLimitBytes: number = 32 * 1024;
+
+  await write(".git/diagnostic", "checkout-hook-failed\n" + "x".repeat(stderrLimitBytes));
+
   await write(
     ".git/hooks/post-checkout",
     `#!/bin/sh
-echo checkout-hook-failed >&2
+cat .git/diagnostic >&2
 exit 1
 `,
   );
@@ -1593,13 +1803,20 @@ exit 1
   await chmod(join(root, ".git/hooks/post-checkout"), 0o755);
 
   await expect(
-    createBranch(repo, "switched-with-hook-error", first, true, signal()),
+    createBranch(
+      repo,
+      { name: "switched-with-hook-error", startOid: first, switch: true },
+      signal(),
+    ),
   ).rejects.toMatchObject({
     outcome: "partial",
     result: {
       created: true,
       switched: true,
       head: { symbolicRef: "refs/heads/switched-with-hook-error" },
+      exitCode: 1,
+      stderr: expect.stringContaining("checkout-hook-failed"),
+      truncated: true,
     },
   });
 });
@@ -1765,7 +1982,12 @@ test("stage reports only the confirmed removal when a required clean filter reje
 
   await expect(stage(["old", "new"])).rejects.toMatchObject({
     outcome: "partial",
-    result: { changedPaths: ["old"] },
+    result: {
+      changedPaths: ["old"],
+      exitCode: 128,
+      stderr: expect.stringContaining("reject"),
+      truncated: false,
+    },
   });
 
   expect(await cli("ls-files", "-z")).toBe("third\0");

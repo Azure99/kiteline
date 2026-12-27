@@ -13,7 +13,14 @@ import {
 import { relativePath } from "../files/paths.js";
 import { agentLimits } from "../limits.js";
 import { checkUntrackedDiffFile } from "./changes.js";
-import { gitPath, gitPathKey, leafPathspecs, NulRecords, renamePathspecs } from "./format.js";
+import {
+  gitPath,
+  gitPathKey,
+  jsonStringPrefix,
+  leafPathspecs,
+  NulRecords,
+  renamePathspecs,
+} from "./format.js";
 import { resolveCommitOid, resolveCommitRange } from "./history.js";
 import { diffOptions } from "./observe.js";
 import { gitRead } from "./process.js";
@@ -304,28 +311,11 @@ export function boundedPatch(
   truncated: boolean,
   summaryBytes: number,
 ): Pick<GitDiff, "patch" | "truncated"> {
-  const patchEnvelopeBytes = 256;
-  const budget = agentLimits.resultBytes - summaryBytes - patchEnvelopeBytes;
+  const patchEnvelopeBytes: number = 256;
+  const budget: number = agentLimits.resultBytes - summaryBytes - patchEnvelopeBytes;
+  const prefix: string = jsonStringPrefix(patch, budget);
 
-  if (Buffer.byteLength(JSON.stringify(patch)) > budget) {
-    let low = 0;
-    let high = patch.length;
-
-    while (low < high) {
-      const mid = Math.ceil((low + high) / 2);
-
-      if (Buffer.byteLength(JSON.stringify(patch.slice(0, mid))) <= budget) {
-        low = mid;
-      } else {
-        high = mid - 1;
-      }
-    }
-
-    patch = patch.slice(0, low).replace(/[\uD800-\uDBFF]$/, "");
-    truncated = true;
-  }
-
-  return { patch, truncated };
+  return { patch: prefix, truncated: truncated || prefix.length < patch.length };
 }
 
 // The parser needs the context prefix even on blank lines to avoid silently losing them.

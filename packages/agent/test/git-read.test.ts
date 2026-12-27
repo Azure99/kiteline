@@ -18,7 +18,7 @@ import {
 import { MetadataStore } from "../src/metadata.js";
 import { CursorBudget } from "../src/cursor-budget.js";
 import { Repositories } from "../src/git/repos.js";
-import { GitWriteQueue } from "../src/git/queue.js";
+import { GitWriteQueue, type GitWriteRequest } from "../src/git/queue.js";
 import { testConfig } from "./support/config.js";
 import {
   gitRepoFixture,
@@ -231,7 +231,15 @@ test("bare verification cannot register a repository but discovery accepts its u
       code: "not_found",
     });
 
-    await expect(writes.run(workspace.id, bare.id, signals(), operation)).rejects.toMatchObject({
+    const request: GitWriteRequest = {
+      workspaceId: workspace.id,
+      repoId: bare.id,
+      method: "git.commit",
+      scope: "entry",
+      admission: signals(),
+    };
+
+    await expect(writes.run(request, operation)).rejects.toMatchObject({
       code: "not_found",
     });
 
@@ -247,7 +255,7 @@ test("bare verification cannot register a repository but discovery accepts its u
       code: "unsupported",
     });
 
-    await expect(writes.run(workspace.id, bare.id, signals(), operation)).rejects.toMatchObject({
+    await expect(writes.run(request, operation)).rejects.toMatchObject({
       code: "unsupported",
     });
 
@@ -1076,7 +1084,12 @@ test("untracked directories and links to directories cannot be compared as files
   await cli("init", "nested");
   await symlink("nested", join(root, "link"), "dir");
   await writeFile(join(root, "nested", "null"), "must not read this through the link");
-  await symlink("missing", join(root, "broken"));
+  const maxFilenameBytes: number = 255;
+  const unreadableTargets = { broken: "missing", overlong: "a".repeat(maxFilenameBytes + 1) };
+
+  for (const [path, target] of Object.entries(unreadableTargets)) {
+    await symlink(target, join(root, path));
+  }
 
   const list: GitDiffFiles = await readDiffFiles(repo, source, { offset: 0 }, signals());
 
@@ -1090,9 +1103,12 @@ test("untracked directories and links to directories cannot be compared as files
     });
   }
 
-  const broken: GitDiff = await readDiff(repo, source, { path: "broken", status: "?" }, signals());
+  for (const [path, target] of Object.entries(unreadableTargets)) {
+    const diff: GitDiff = await readDiff(repo, source, { path, status: "?" }, signals());
 
-  expect(broken.patch).toContain("+missing");
+    expect(diff.patch).toContain(`+${target}\n`);
+  }
+
   await repos.close();
 });
 

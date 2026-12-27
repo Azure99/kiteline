@@ -172,7 +172,7 @@ export class TaskProcess {
     return this.stopping;
   }
 
-  private async stopGroup() {
+  private async stopGroup(): Promise<void> {
     if (!this.pid) {
       return;
     }
@@ -184,8 +184,11 @@ export class TaskProcess {
       return;
     }
 
-    await stopGroup(this.pid, this.groupDone, taskLimits.stopGraceMs, (error) =>
-      this.reportLifecycleError(error),
+    await stopGroup(
+      this.pid,
+      (): Promise<void> => this.groupDone,
+      taskLimits.stopGraceMs,
+      (error) => this.reportLifecycleError(error),
     );
   }
 

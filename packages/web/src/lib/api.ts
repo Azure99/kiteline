@@ -1,5 +1,14 @@
 import { newId } from "./id";
-import { limits, type Reply } from "@kiteline/shared/protocol";
+import {
+  errorCodes,
+  gitBlocker,
+  isGitWriteMethod,
+  limits,
+  type ErrorCode,
+  type GitWriteMethod,
+  type Outcome,
+  type Reply,
+} from "@kiteline/shared/protocol";
 import { emit } from "./events";
 import { requestOnRecovery } from "./recovery-request";
 import {
@@ -13,7 +22,7 @@ import {
   type ReceiptMethod,
 } from "@kiteline/shared/protocol/client";
 import { i18n } from "../i18n";
-import { en } from "../i18n/en";
+import { gitBlockedLabel } from "../i18n/git";
 import { observeServerVersion, webCompatible } from "./release";
 
 export { ApiError, apiError } from "@kiteline/shared/protocol/client";
@@ -54,6 +63,38 @@ function waitForConnection(signal?: AbortSignal): Promise<void> {
     window.addEventListener("kiteline:connected", done);
     signal?.addEventListener("abort", done);
   });
+}
+
+function announceWriteResult(id: string, method: ReceiptMethod, reply?: Reply): void {
+  const outcome: Outcome = reply?.outcome ?? "unknown";
+
+  if (isGitWriteMethod(method)) {
+    const error: ApiError | undefined =
+      reply && reply.outcome !== "succeeded"
+        ? apiError(reply.error, reply.outcome, reply.result)
+        : undefined;
+
+    const result = reply?.outcome === "succeeded" ? reply.result : undefined;
+
+    emit("kiteline:write-result", { id, status: "git", method, outcome, error, result });
+
+    return;
+  }
+
+  // Most failed writes may have started. Only a rejected launch or input proves otherwise.
+  let status: Outcome | "notExecuted" = outcome;
+
+  if (reply?.outcome === "failed") {
+    const refusedInput: boolean =
+      method === "sessions.send" &&
+      (reply.error.code === "conflict" || reply.error.code === "unsupported");
+
+    if (method === "sessions.create" || refusedInput) {
+      status = "notExecuted";
+    }
+  }
+
+  emit("kiteline:write-result", { id, status });
 }
 
 export async function recoverWrite<M extends ReceiptMethod>(
@@ -109,20 +150,7 @@ export async function recoverWrite<M extends ReceiptMethod>(
         checkSuccess?.(reply);
       }
 
-      // Most failed writes may have started. Only a rejected launch or input proves otherwise.
-      let status: Reply["outcome"] | "notExecuted" = reply.outcome;
-
-      if (reply.outcome === "failed") {
-        const refusedInput =
-          method === "sessions.send" &&
-          (reply.error.code === "conflict" || reply.error.code === "unsupported");
-
-        if (method === "sessions.create" || refusedInput) {
-          status = "notExecuted";
-        }
-      }
-
-      emit("kiteline:write-result", { id, status });
+      announceWriteResult(id, method, reply);
 
       return reply;
     } catch (lookupError) {
@@ -138,7 +166,7 @@ export async function recoverWrite<M extends ReceiptMethod>(
     }
   }
 
-  emit("kiteline:write-result", { id, status: "unknown" });
+  announceWriteResult(id, method);
   if (error.outcome === "unknown") {
     throw error;
   }
@@ -168,35 +196,54 @@ export async function renameDevice(deviceId: string, name: string): Promise<void
   }
 }
 
+export function errorReason(error: unknown): { code?: ErrorCode; waitingFor?: GitWriteMethod } {
+  if (!(error instanceof ApiError)) {
+    return {};
+  }
+
+  const code: ErrorCode | undefined = errorCodes.find(
+    (candidate: ErrorCode): boolean => candidate === error.code,
+  );
+
+  return { code, waitingFor: gitBlocker(error) };
+}
+
 export function errorMessage(
   error: unknown,
-  { context, diagnostic = true }: { context?: "login"; diagnostic?: boolean } = {},
+  { context, diagnostic = true }: { context?: "login" | "save"; diagnostic?: boolean } = {},
 ): string {
   const message = error instanceof Error ? error.message : String(error);
-  const code = error instanceof ApiError ? error.code : undefined;
-  const outcome = error instanceof ApiError ? error.outcome : undefined;
-  let summary = "";
+  const requestError: ApiError | undefined = error instanceof ApiError ? error : undefined;
+  const outcome: ApiError["outcome"] = requestError?.outcome;
+  const { code, waitingFor } = errorReason(requestError);
 
-  if (outcome !== "unknown") {
+  const unresolved: "unknown" | "partial" | undefined =
+    outcome === "unknown" || outcome === "partial" ? outcome : undefined;
+
+  let summary: string = "";
+
+  if (waitingFor) {
+    if (unresolved) {
+      summary = gitBlockedLabel(i18n.t, waitingFor, "check");
+    } else {
+      summary = gitBlockedLabel(i18n.t, waitingFor, context === "save" ? "save" : undefined);
+    }
+  } else if (outcome !== "unknown") {
     if (context === "login" && code === "unauthenticated") {
       summary = i18n.t(($) => $.auth.invalidCredentials);
-    } else if (code && Object.hasOwn(en.errors, code)) {
-      summary = i18n.t(($) => $.errors[code as keyof typeof en.errors]);
+    } else if (code) {
+      summary = i18n.t(($) => $.errors[code]);
     } else {
       summary = i18n.t(($) => $.errors.requestFailed);
     }
   }
 
-  const outcomeMessage =
-    outcome === "unknown" || outcome === "partial" ? i18n.t(($) => $.errors[outcome]) : "";
+  const outcomeMessage: string = unresolved ? i18n.t(($) => $.errors[unresolved]) : "";
 
-  let diagnosticMessage = "";
+  let diagnosticMessage: string = message;
 
-  if (diagnostic || !(error instanceof ApiError)) {
-    diagnosticMessage = message;
-    if (code) {
-      diagnosticMessage = `[${code}] ${message}`;
-    }
+  if (requestError) {
+    diagnosticMessage = diagnostic ? `[${requestError.code}] ${message}` : "";
   }
 
   return [outcomeMessage, summary, diagnosticMessage].filter(Boolean).join(" ");

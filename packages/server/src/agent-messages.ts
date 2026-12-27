@@ -2,6 +2,7 @@ import {
   AppError,
   checkEnvironment,
   checkMetadata,
+  isGitWriteMethod,
   integer,
   limits,
   optionalString,
@@ -173,17 +174,18 @@ export function parseWorkspaceEvent(
 }
 
 export function parseRequestProgress(message: Record<string, unknown>): FileProgress {
-  const { phase, currentPath, completedItems } = message;
+  const { phase, currentPath, completedItems, waitingFor } = message;
 
   if (
     (phase !== "queued" && phase !== "running") ||
+    (waitingFor !== undefined && !isGitWriteMethod(waitingFor)) ||
     (currentPath !== undefined && typeof currentPath !== "string") ||
     (completedItems !== undefined && typeof completedItems !== "number")
   ) {
     throw new AppError("invalid_argument", "Invalid request progress");
   }
 
-  return { phase, currentPath, completedItems };
+  return { phase, currentPath, completedItems, waitingFor };
 }
 
 function parseProgramId(value: unknown): string | undefined {

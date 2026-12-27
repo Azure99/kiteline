@@ -3,23 +3,26 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 
-async function groupRunning(pid: number) {
+function signalGroup(pid: number, signal: "SIGTERM" | "SIGKILL" | 0): "missing" | "present" {
   try {
-    process.kill(-pid, 0);
+    process.kill(-pid, signal);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ESRCH") {
-      return false;
+    const code: unknown = error instanceof Error && "code" in error ? error.code : undefined;
+
+    if (code === "ESRCH") {
+      return "missing";
     }
 
-    if (process.platform !== "darwin" || (error as NodeJS.ErrnoException).code !== "EPERM") {
+    // macOS reports EPERM both for zombies and for live members owned by another user.
+    if (process.platform !== "darwin" || code !== "EPERM") {
       throw error;
     }
   }
 
-  return process.platform === "darwin" ? darwinGroupRunning(pid) : linuxGroupRunning(pid);
+  return "present";
 }
 
-async function darwinGroupRunning(pid: number) {
+async function darwinGroupMayBeRunning(pid: number): Promise<boolean> {
   const { stdout, stderr } = await promisify(execFile)(
     "/bin/ps",
     ["-ax", "-o", "pgid=", "-o", "stat="],
@@ -31,14 +34,15 @@ async function darwinGroupRunning(pid: number) {
     },
   );
 
-  if (stderr.trim() || !stdout.trim()) {
+  if (stderr.trim() || !stdout.trim() || !stdout.endsWith("\n")) {
     throw new Error("Cannot read the process group snapshot");
   }
 
-  let running = false;
+  let foundMember = false;
 
   for (const line of stdout.trim().split("\n")) {
-    const fields = /^\s*(\d+)\s+([A-Z])\S*\s*$/.exec(line);
+    // An exiting process can have a state such as "?E".
+    const fields = /^\s*(\d+)\s+(\S)\S*\s*$/.exec(line);
 
     if (!fields) {
       throw new Error("Cannot parse the process group snapshot");
@@ -46,15 +50,22 @@ async function darwinGroupRunning(pid: number) {
 
     const [, processGroup, state] = fields;
 
-    if (Number(processGroup) === pid && state !== "Z") {
-      running = true;
+    if (Number(processGroup) !== pid) {
+      continue;
     }
+
+    if (state !== "Z") {
+      return true;
+    }
+
+    foundMember = true;
   }
 
-  return running;
+  // An empty match needs a second check for ESRCH, even when ps succeeded.
+  return !foundMember;
 }
 
-async function linuxGroupRunning(pid: number) {
+async function linuxGroupRunning(pid: number): Promise<boolean> {
   // Linux keeps exited descendants as zombies until their parent reaps them.
   for (const name of await readdir("/proc")) {
     if (!/^\d+$/.test(name)) {
@@ -64,13 +75,19 @@ async function linuxGroupRunning(pid: number) {
     try {
       const value = await readFile(`/proc/${name}/stat`, "utf8");
       // state, ppid, and pgrp follow the final parenthesis of comm.
-      const [state, , processGroup] = value.slice(value.lastIndexOf(")") + 2).split(" ");
+      const fields = /^ ([A-Za-z]) \d+ (\d+) /.exec(value.slice(value.lastIndexOf(")") + 1));
+
+      if (!fields) {
+        throw new Error("Cannot parse the process group snapshot");
+      }
+
+      const [, state, processGroup] = fields;
 
       if (Number(processGroup) === pid && state !== "Z" && state !== "X") {
         return true;
       }
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
+      const code: unknown = error instanceof Error && "code" in error ? error.code : undefined;
 
       if (code !== "ENOENT" && code !== "ESRCH") {
         throw error;
@@ -81,13 +98,29 @@ async function linuxGroupRunning(pid: number) {
   return false;
 }
 
-export async function waitForGroup(pid: number, onError: (error: unknown) => void) {
+export async function waitForGroup(
+  pid: number,
+  onError: (error: unknown) => void,
+  mayCheckForZombies: () => boolean = () => true,
+): Promise<void> {
   let interval = 50;
 
   while (true) {
     try {
-      if (!(await groupRunning(pid))) {
+      if (signalGroup(pid, 0) === "missing") {
         return;
+      }
+
+      // A Git TERM handler can still fork during a scan. Wait for the KILL attempt first.
+      if (mayCheckForZombies()) {
+        const running: boolean =
+          process.platform === "darwin"
+            ? await darwinGroupMayBeRunning(pid)
+            : await linuxGroupRunning(pid);
+
+        if (!running) {
+          return;
+        }
       }
     } catch (error) {
       // An unreadable process table never counts as exited, so a persistent failure keeps waiting.
@@ -101,25 +134,27 @@ export async function waitForGroup(pid: number, onError: (error: unknown) => voi
 
 export async function stopGroup(
   pid: number,
-  done: Promise<void>,
-  grace: number,
+  waitForExit: (mayCheckForZombies: () => boolean) => Promise<void>,
+  graceMs: number,
   onError: (error: unknown) => void,
-) {
-  const signal = (name: NodeJS.Signals) => {
+): Promise<void> {
+  let mayCheckForZombies = false;
+
+  const signal = (name: "SIGTERM" | "SIGKILL"): void => {
     try {
-      process.kill(-pid, name);
+      const group = signalGroup(pid, name);
+
+      mayCheckForZombies = name === "SIGKILL" && group === "present";
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ESRCH") {
-        onError(error);
-      }
+      onError(error);
     }
   };
 
   signal("SIGTERM");
-  const timer = setTimeout(() => signal("SIGKILL"), grace);
+  const timer = setTimeout(() => signal("SIGKILL"), graceMs);
 
   try {
-    await done;
+    await waitForExit(() => mayCheckForZombies);
   } finally {
     clearTimeout(timer);
   }

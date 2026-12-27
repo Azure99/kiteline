@@ -1,12 +1,12 @@
 import type { BrowserEvent, Outcome } from "@kiteline/shared/protocol";
 import type { FileTarget } from "../files/content";
 import type { FileOperationResult } from "../files/operation-dialog";
+import type { GitOutcome } from "../git/outcome";
 import type { BrowserConnectionOpened } from "./browser-connection";
 
-export interface WriteResult {
-  id: string;
-  status: "checking" | "notExecuted" | Outcome;
-}
+export type WriteResult =
+  | { id: string; status: "checking" | "notExecuted" | Outcome }
+  | ({ id: string; status: "git" } & GitOutcome);
 
 declare global {
   interface WindowEventMap {

@@ -322,6 +322,17 @@ Files follows symbolic links accessible to the project user, including links to 
 
 Git uses the device's Git installation and the project user's Git configuration, including hooks, signing and credentials. For installation requirements, see [Supported systems and prerequisites](devices.en.md#supported-systems-and-prerequisites).
 
+After Git exits, a hook’s background process can still overwrite files you just saved. Cancelling at that point won’t stop it. Have hooks finish writing to the worktree before they return. Background writes to Git’s output pipes may fail, so send logs to a file. On Windows, stopping or upgrading the agent also ends background processes that belong to that Git invocation, including any gpg-agent it started.
+
+When you pull, stage, discard changes, switch branches, continue or abort in the web app, workbenches connected to the same agent cannot write to the entire worktree until the operation ends. This may affect nested repositories. You can still edit files in worktrees whose directories do not overlap. This can interrupt a directory copy or deletion, or part of a batch upload. Once the Git operation ends, check the files on disk before saving your draft or retrying. Directories cannot be merged, so use a new path when copying again.
+
+Git may report success when switching branches, pulling, continuing or aborting an operation even if it could not update or delete some files. For example, if another program holds a file open on Windows, Git may only print `unable to unlink`. Old files can appear as local changes or untracked files. Staging all changes may include their old contents in your next commit. The workbench may miss a warning if the output was truncated or Git used different wording.
+
+If this happens, release the files and back them up outside the worktree. From the repository root, check `git status --short`, then review unstaged changes with `git --literal-pathspecs diff -- 'PATH'` and staged changes with `git --literal-pathspecs diff --cached -- 'PATH'`. Switching to the same branch again may leave the file unchanged.
+
+- If the file is still in the index, run `git --literal-pathspecs restore --worktree -- 'PATH'` only after confirming that the indexed contents are correct and you can discard your local edits.
+- For `??`, inspect the file on disk. It has no indexed version, so both `diff` commands may produce no output. If you confirm that Git should have deleted this file, move it out of the worktree to avoid staging it accidentally.
+
 ### Discover and switch repositories
 
 Git scans the workspace directory and its subdirectories, skipping `node_modules`. The list includes initialized submodules and linked worktrees within the workspace (marked `worktree`). Repositories outside the workspace are not used. If the workspace is only a subdirectory of a repository, it shows "No Git repositories found"; add the repository root as a workspace.
@@ -360,13 +371,13 @@ The commit includes everything staged in the repository, regardless of the curre
 
 Before running the commit, the device checks the staged contents, branch, HEAD and merge state against the panel state when you pressed **Commit**. If it detects a difference, it refuses the commit. The panel keeps your message. Check the updated panel before trying again.
 
-Project hooks run as usual. A hook or another program can still change the contents after the final check or move HEAD after committing. If the workbench reports a difference, inspect the displayed commit before deciding whether to push.
+Project hooks run as usual. If the commit command fails and HEAD matches its previous value, read the Git output and check the staged changes with `git status` before retrying. A hook or another program can still change the contents after the final check or move HEAD after committing. If the workbench reports a difference, inspect the displayed commit before deciding whether to push.
 
 ### Discard changes
 
 "Discard unstaged changes" restores the index version. For a new file marked only with `git add -N`, the index contains no file content, so restoring it empties the file. "Discard all changes" restores the HEAD version. The confirmation lists deletions first, then restorations, with counts and the restore source. Review the actual lists. Deleted files are not moved to the trash.
 
-Pause other writes to the selected files. If the device detects a change during its checks, it stops and leaves completed steps in place. During restoration, the workbench may report a busy path if you save or upload there, or if you move, rename or delete the file or one of its parent directories. Wait for the discard to finish and check the contents on disk before retrying. Git can still overwrite changes made by other programs or through another path to the same location.
+Pause other writes to the selected files. If the device detects a change during its checks, it stops and leaves completed steps in place. Git can still overwrite changes made by other programs or through another path to the same location.
 
 If a separate file or link occupies the old path of a staged deletion or rename, "Discard all changes" stops the whole batch, even if Git ignores that path. Unstage the deletion or rename to keep the file in place, or move it first to restore the HEAD version. If Git lists it as untracked, "Discard unstaged changes" deletes it and leaves the deletion or rename staged.
 
@@ -377,11 +388,11 @@ Git may list a case-only rename as an addition and a deletion. **Do not unstage 
 
 ### Branches and history
 
-"Branches" lists local branches. "Create branch" in the branch navigation starts from the current HEAD. The action in history details starts from that commit. Branches checked out in other worktrees cannot be switched to or deleted. Deletion runs `git branch -d`. Git checks whether the branch has been merged into its upstream. It checks against HEAD when no upstream is available. If Git refuses a direct branch switch or deletion, the workbench shows [Result unconfirmed](#result-unconfirmed).
+"Branches" lists local branches. "Create branch" in the branch navigation starts from the current HEAD. The action in history details starts from that commit. Branches checked out in other worktrees cannot be switched to or deleted. Deletion runs `git branch -d`. Git checks whether the branch has been merged into its upstream. It checks against HEAD when no upstream is available.
 
 **With sparse checkout, back up important local files outside the worktree before switching branches or choosing "Switch after creating".** Git may overwrite ignored or other untracked files, even replacing an entire independent nested repository with a file of the same name. Include the nested repository's `.git` in your backup.
 
-In a full checkout, an ignored file at the same path can block a switch even if the contents match. If Git creates the branch but cannot switch to it, the workbench shows "Partially completed". First refresh and check the current branch and files. If you are still on the original branch, move the conflicting item aside and switch directly to the newly created branch. Older Git versions may leave an `index.lock` when encountering a nested repository. The workbench does not remove this lock automatically.
+In a full checkout, an ignored file at the same path can block a switch even if the contents match. If you choose "Switch after creating" and the switch command reports an error, Git keeps the new branch. First refresh and check the current branch and files. If you are still on the original branch, move the conflicting item aside and switch directly to the newly created branch. Older Git versions may leave an `index.lock` when encountering a nested repository. The workbench does not remove this lock automatically.
 
 History file line counts and diffs compare against the same parent commit. For merge commits, you can choose the parent. Binary files do not show line counts.
 
@@ -391,7 +402,11 @@ You can select a remote by name for Fetch. If the selected remote shares its nam
 
 The default Fetch, Pull and Push use the device's Git configuration at execution time. Run `git remote -v` in the repository to inspect remote URLs. The URLs or upstream can change after you check them, even if the remote name, current branch and commit stay the same.
 
-Pull runs `git pull`, using the default commit message for merges. A pull may overwrite ignored files. Back up important files outside the worktree first. Even with interactive rebase configured, Git may fast-forward. A pull that needs to launch the interactive rebase editor fails. With autostash enabled, restoring local changes can cause conflicts even after a successful pull. Check the working tree and `git stash list`.
+**Back up important local files outside the worktree before pulling.** If the remote adds a file at the same path as an ignored file on your machine, such as `.env`, pulling can overwrite your copy without warning. Git can also overwrite changes hidden by filters, cached file information or `assume-unchanged`.
+
+Pull runs `git pull` once, using the default commit message for merges. The worktree remains protected during the fetch. This protection does not cover writes from terminals, other programs or another mount path. Only the page that started the pull can cancel it. Reloading that page or losing the device connection removes that option. If cancellation or a [timeout](reference.en.md#limits) starts termination, writes remain blocked until the device confirms that pull processes have exited. Check for partial changes. The workbench does not undo them.
+
+Even with interactive rebase configured, Git may fast-forward. A pull that needs to launch the interactive rebase editor fails. With autostash enabled, restoring local changes can cause conflicts even after a successful pull. Check the working tree and `git stash list`.
 
 **Push runs `git push`. If forced updates or mirroring are configured, it may rewrite remote history or delete remote refs.** The current branch's upstream does not limit where Git pushes. Git may also push tags or update multiple URLs.
 
@@ -403,7 +418,7 @@ To preview a push in a terminal in the target repository, run `git -c push.autoS
 
 To update a single remote branch to a specific commit, specify the commit, push URL and destination branch in the terminal. Git configuration can rewrite URLs, so double-check the commit and the actual destination before pushing.
 
-Git operations started by the workbench cannot prompt for credentials. SSH keys, ssh-agent or credential helpers must work without input in the agent's environment. If a credential helper waits for input, the operation hangs until the Git write time limit (10 minutes by default, see [Limits](reference.en.md#limits)) and is then canceled. When configuration is needed, open the workspace terminal from "Terminal" in the feedback or "Continue in Terminal" in the operation bar. The Shell keeps its directory and any text already entered. Change to the target repository manually as needed and run the same Git command to finish configuration, such as saving credentials in a helper, then return and retry. For service agents, see [Run in the background](devices.en.md#run-in-the-background).
+Git operations started by the workbench cannot prompt for credentials. SSH keys, ssh-agent or credential helpers must work without input in the agent's environment. If a credential helper waits for input, the device starts cancellation at the [Git write deadline](reference.en.md#limits). When configuration is needed, open the workspace terminal from "Terminal" in the feedback or "Continue in Terminal" in the operation bar. The Shell keeps its directory and any text already entered. Change to the target repository manually as needed and run the same Git command to finish configuration, such as saving credentials in a helper, then return and retry. For service agents, see [Run in the background](devices.en.md#run-in-the-background).
 
 ### Conflicts and continuation
 
@@ -417,22 +432,17 @@ During merge, rebase, cherry-pick, revert or am, including operations begun in a
 
 During a rebase, pause other operations that could update the original branch. If that branch has moved, back it up in a terminal first. Aborting resets the branch to its pre-rebase commit. With the apply backend, continuing the rebase can also overwrite the new branch tip.
 
-**Aborting a rebase discards conflict resolutions and staged changes.** Pause other writers and back up important work outside the working tree first. An abort may also overwrite untracked or ignored files and edits missing from Git status, such as changes to files marked `assume-unchanged`.
+**Aborting a rebase discards conflict resolutions and staged changes.** Pause other writers and back up important work outside the working tree first. Move even untracked files out of submodules before aborting. A regular file at the same path on the original branch can replace the entire submodule directory. An abort may also overwrite untracked or ignored files and edits missing from Git status, such as changes to files marked `assume-unchanged`.
 
 The workbench refuses to abort if Git reports unstaged changes to tracked paths outside the conflicts. Even untracked files inside a submodule can trigger this check.
 
 The web app can continue only rebases consisting of ordinary pick steps. Finish rebases with edit, reword, squash, fixup, exec or other steps, and unrecognized operations, in a terminal, then refresh the web app.
 
-### Result unconfirmed
+### What to check after an error
 
-Each repository executes one Git write at a time, queuing the rest. The workbench cannot determine the repository state in these cases and shows "Result unconfirmed"; refresh and check before deciding to retry:
+Each repository executes one Git write at a time, queuing the rest. Changes can take effect even when Git reports an error. For example, a push might update some branches while others are rejected, or a hook might fail after the branch switch succeeded. Read the Git output and check the affected files, branches and commits. After a push, check which branches changed on the remote as well.
 
-- A Git command exits unsuccessfully, such as a rejected push, a commit rejected by a hook, or an existing `index.lock`.
-- Contact is lost during execution.
-- The operation is cancelled.
-- The write deadline is exceeded (see [Limits](reference.en.md#limits)).
-
-Feedback shows Git output and error diagnostics. A successful Fetch can still be followed by a separate status read failure. Use "Refresh Git" to check branches, commits and changes. Retry manually only after confirming that the operation did not take effect. The workbench does not retry automatically.
+If you see "Committed. Verification was incomplete.", inspect the commit in history to avoid committing twice. Losing the connection, cancelling or reaching the [write deadline](reference.en.md#limits) during an operation can leave the result unknown. Refresh Git and confirm that the operation did not take effect before retrying. The workbench does not retry automatically.
 
 A partially completed multi-step operation retains its known progress and diagnostics. Use a terminal for stash, line staging and similar operations.
 

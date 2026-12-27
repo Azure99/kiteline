@@ -27,7 +27,12 @@ test("cancelling a branch switch sends no request; confirming sends one", async 
     async () => {
       const options = {
         actions: new GitActions(new TabDrafts()),
-        target: { deviceId: "device", workspaceId: "workspace", repoId: "repository" },
+        target: {
+          deviceId: "device",
+          workspaceId: "workspace",
+          repoId: "repository",
+          commonDir: "/repository/.git",
+        },
         branch: { name: "feature", oid: "a".repeat(40) },
         t: translation.t,
         programWarning: "A program is running in Shell 9.",

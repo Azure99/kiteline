@@ -9,21 +9,23 @@ import { IconButton } from "../components/icon-button";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../components/ui/menu";
 import { rpc } from "../lib/api";
 import { useRepoRead, type RepoReadPrerequisite } from "./use-repos";
-import { type GitActions, type GitTarget, useGitActivity } from "./actions";
+import { type GitActions, type GitWriteTarget, useGitActivity } from "./actions";
 
 export function RemoteActions({
   target,
   actions,
   active,
   head,
+  upstream,
   discovery,
   programWarning,
   children,
 }: {
-  target: GitTarget;
+  target: GitWriteTarget;
   actions: GitActions;
   active: boolean;
   head?: HeadIdentity;
+  upstream?: string;
   discovery: RepoReadPrerequisite;
   programWarning?: string;
   children: ReactNode;
@@ -33,18 +35,20 @@ export function RemoteActions({
   const [open, setOpen] = useState(false);
   const [remotes, setRemotes] = useState<string[]>([]);
   const activity = useGitActivity(actions, target);
-  const disabled = !active || !!activity.request;
   const { deviceId, workspaceId, repoId } = target;
 
   const { busy, valid, error } = useRepoRead(repoId, discovery, {
-    enabled: open && !disabled,
+    enabled: open && active,
     dependencies: [deviceId, workspaceId, repoId],
     resource: activity,
     read: ({ signal }) => rpc(deviceId, "git.remotes", { workspaceId, repoId }, signal),
     receive: (result) => setRemotes(result.remotes),
   });
 
-  const pullLabel = t(($) => $.git.pullConfigured);
+  const pullLabel = upstream
+    ? t(($) => $.git.pullUpstream, { upstream })
+    : t(($) => $.git.pullConfigured);
+
   const pushLabel = t(($) => $.git.pushConfigured);
 
   const pull = (): void => {
@@ -92,7 +96,7 @@ export function RemoteActions({
     remoteChoices = remotes.map((remote) => (
       <MenuItem
         key={remote}
-        disabled={disabled}
+        disabled={!active}
         onClick={() => void actions.run(target, "git.fetch", { remote })}
       >
         {t(($) => $.git.fetch)} · {remote}
@@ -104,7 +108,7 @@ export function RemoteActions({
     <div className="flex h-full shrink-0 items-center">
       <IconButton
         label={pullLabel}
-        disabled={disabled || !head}
+        disabled={!active || !head}
         focusableWhenDisabled
         onClick={pull}
       >
@@ -112,7 +116,7 @@ export function RemoteActions({
       </IconButton>
       <IconButton
         label={pushLabel}
-        disabled={disabled || !head}
+        disabled={!active || !head}
         focusableWhenDisabled
         onClick={push}
       >
@@ -126,7 +130,7 @@ export function RemoteActions({
               size="icon"
               aria-label={menuLabel}
               title={menuLabel}
-              disabled={disabled}
+              disabled={!active}
               focusableWhenDisabled
             />
           }
@@ -135,7 +139,7 @@ export function RemoteActions({
         </MenuTrigger>
         <MenuContent>
           {children}
-          <MenuItem disabled={disabled} onClick={() => void actions.run(target, "git.fetch", {})}>
+          <MenuItem disabled={!active} onClick={() => void actions.run(target, "git.fetch", {})}>
             {t(($) => $.git.fetchConfigured)}
           </MenuItem>
           {remoteChoices}

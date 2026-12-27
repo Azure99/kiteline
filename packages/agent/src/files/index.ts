@@ -12,7 +12,8 @@ import {
 } from "@kiteline/shared/protocol";
 import type { Directories } from "./directories.js";
 import type { MetadataStore } from "../metadata.js";
-import { publishDirectory, rejectReservedTarget, withPublicationLock } from "./publish.js";
+import { locateWritableTarget } from "./destination.js";
+import { publishDirectory, withPublicationLock } from "./publish.js";
 import {
   checkSourceVersion,
   entryInfo,
@@ -116,7 +117,7 @@ export class Files {
 
     return withPublicationLock(async () => {
       path = await logicalPath(root, path, { newLeaf: true, signal });
-      const target = await locate(root, path);
+      const target = await locateWritableTarget(root, path);
 
       signal?.throwIfAborted();
       if (kind === "directory") {
@@ -125,7 +126,6 @@ export class Files {
         // Windows exclusive open can follow a dangling link; publish the directory entry instead.
         await publishNewFile(target.absolute, { content: "" });
       } else {
-        rejectReservedTarget(target.absolute);
         const file = await open(target.absolute, "wx");
 
         try {
@@ -161,7 +161,8 @@ export class Files {
 
     return withPublicationLock(async () => {
       const actual = await logicalPath(root, path, { signal });
-      const source = await locate(root, actual);
+      const source = await locateWritableTarget(root, actual);
+
       const info = await entryInfo(source.absolute);
 
       await protectRoot(root, path, info);

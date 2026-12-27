@@ -6,7 +6,12 @@ import { TabDrafts } from "../src/workspace/tab-drafts";
 import { createChangeActions } from "../src/git/selection-actions";
 import { withoutSelection, type ChangeSelection } from "../src/git/selection";
 
-const target = { deviceId: "device", workspaceId: "workspace", repoId: "repo" };
+const target = {
+  deviceId: "device",
+  workspaceId: "workspace",
+  repoId: "repo",
+  commonDir: "/repo/.git",
+};
 
 const review: GitReview = {
   paths: ["file", "changed"],

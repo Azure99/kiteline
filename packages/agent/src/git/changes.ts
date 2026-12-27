@@ -13,12 +13,13 @@ import {
   type DiscardScope,
   type GitEntry,
   type GitPath,
+  type GitPathsResult,
   type GitReview,
   type Repo,
   type RpcResult,
 } from "@kiteline/shared/protocol";
 import { entryInfo, gitMetadataPath, relativePath, sameObject } from "../files/paths.js";
-import { reservePublicationTargets, withPublicationLock } from "../files/publish.js";
+import { withPublicationLock } from "../files/publish.js";
 import { rejectOpenWrite } from "../files/temporary.js";
 import { gitRead, gitProgressError, gitWrite } from "./process.js";
 import { gitPath, leafPathspecs, literalPathspec, NulRecords } from "./format.js";
@@ -184,7 +185,7 @@ async function indexRecords(
   repo: Repo,
   signal: AbortSignal,
   each: (path: Buffer, entry: Leaf) => void,
-) {
+): Promise<void> {
   const reader = new NulRecords((record) => {
     const tab = record.indexOf(9);
     const [mode, oid, stage] = record.subarray(0, tab).toString("ascii").split(" ");
@@ -192,7 +193,10 @@ async function indexRecords(
     each(record.subarray(tab + 1), { mode: mode!, oid: oid!, stage: Number(stage) });
   });
 
-  await gitRead(repo.rootPath, ["ls-files", "--stage", "-z"], signal, { onData: reader.data });
+  await gitRead(repo.rootPath, ["ls-files", "--stage", "-z"], signal, {
+    onData: reader.data,
+  });
+
   reader.end();
 }
 
@@ -386,16 +390,25 @@ async function forceRemove(repo: Repo, paths: string[], signal: AbortSignal) {
   }
 }
 
-async function steps(run: (done: (paths: string[]) => void) => Promise<void>) {
-  const changed = new Set<string>();
+async function runWriteSteps(
+  run: (done: (paths: string[]) => void) => Promise<void>,
+): Promise<GitPathsResult> {
+  const changed: Set<string> = new Set();
 
   try {
-    await run((paths) => paths.forEach((path) => changed.add(path)));
-  } catch (error) {
-    throw gitProgressError(error, changed.size > 0, { changedPaths: [...changed] });
-  }
+    await run((paths) => {
+      for (const path of paths) {
+        changed.add(path);
+      }
+    });
 
-  return { changedPaths: [...changed] };
+    return { changedPaths: [...changed] };
+  } catch (error) {
+    throw gitProgressError(error, {
+      progressed: changed.size > 0,
+      result: { changedPaths: [...changed] },
+    });
+  }
 }
 
 export async function stagePaths(
@@ -404,37 +417,32 @@ export async function stagePaths(
   signal: AbortSignal,
 ): Promise<RpcResult<"git.stage">> {
   const paths = await checkedGitPaths(repo, [...expected.keys()], signal);
-  const disk = new Map<string, BigIntStats | undefined>();
 
-  const releaseTargets = await withPublicationLock(async () => {
+  const disk = await withPublicationLock(async () => {
+    const files = new Map<string, BigIntStats | undefined>();
+
     for (const path of paths) {
       signal.throwIfAborted();
       const target = await diskTarget(repo, path);
 
-      disk.set(path, target?.path === path ? target.info : undefined);
+      files.set(path, target?.path === path ? target.info : undefined);
     }
 
-    return reservePublicationTargets(repo.rootPath, paths);
+    return files;
   }, signal);
 
-  return stageReservedPaths(repo, expected, disk, signal).finally(releaseTargets);
-}
-
-async function stageReservedPaths(
-  repo: Repo,
-  expected: Map<string, string>,
-  disk: Map<string, BigIntStats | undefined>,
-  signal: AbortSignal,
-): Promise<RpcResult<"git.stage">> {
-  const entries = await readSelectedChanges(repo, [...disk.keys()], "worktree", signal);
+  const entries = await readSelectedChanges(repo, paths, "worktree", signal);
   const remove: string[] = [];
   const add: string[] = [];
 
   for (const [path, info] of disk) {
-    const entry = withChangeTokens(entries.get(path)!, info);
+    const entry: GitEntry = withChangeTokens(entries.get(path)!, info);
 
     if (entry.stageToken !== expected.get(path)) {
-      throw changedSelection(path);
+      throw new AppError(
+        "conflict",
+        `${path}: the staged version or file type changed. Review it again.`,
+      );
     }
 
     if (entry.conflict && hasGitlink(entry)) {
@@ -453,40 +461,43 @@ async function stageReservedPaths(
 
     if (stageDeletion) {
       remove.push(path);
-    } else if (entry.submodule) {
+      continue;
+    }
+
+    if (entry.submodule) {
       if (!entry.submodule.commitChanged || !info.isDirectory()) {
         throw new AppError(
           "unsupported",
           "Only submodule contents have changed; handle them in the submodule repository",
         );
       }
-
-      add.push(path);
-    } else if (info.isFile() || info.isSymbolicLink()) {
-      add.push(path);
-    } else {
+    } else if (!info.isFile() && !info.isSymbolicLink()) {
       throw new AppError(
         "conflict",
         `${path} is a directory or special item and cannot be staged recursively`,
       );
     }
+
+    add.push(path);
   }
 
   await checkIndex(repo, add, remove, signal);
 
-  return steps(async (done) => {
+  return runWriteSteps(async (done) => {
     await forceRemove(repo, remove, signal);
     done(remove);
-    if (add.length) {
-      await gitWrite(
-        repo.rootPath,
-        ["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
-        signal,
-        { input: nul(leafPathspecs(add)) },
-      );
-
-      done(add);
+    if (!add.length) {
+      return;
     }
+
+    await gitWrite(
+      repo.rootPath,
+      ["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
+      signal,
+      { input: nul(leafPathspecs(add)) },
+    );
+
+    done(add);
   });
 }
 
@@ -518,7 +529,7 @@ export async function unstagePaths(
 
   await checkIndex(repo, add, remove, signal);
 
-  return steps(async (done) => {
+  return runWriteSteps(async (done) => {
     await forceRemove(repo, remove, signal);
     done(remove);
     if (add.length) {
@@ -671,21 +682,15 @@ export async function checkUntrackedDiffFile(
   }
 
   if (target.info.isSymbolicLink()) {
-    // Git --no-index treats a directory link as a directory and looks for "null" inside.
-    try {
-      if (!(await stat(join(repo.rootPath, path))).isDirectory()) {
-        return true;
-      }
-    } catch (error) {
-      if (!(error instanceof Error) || !("code" in error)) {
+    // Git --no-index opens "null" inside a directory link. When stat fails, Git diffs the link itself.
+    const linked = await stat(join(repo.rootPath, path)).catch((error: NodeJS.ErrnoException) => {
+      if (error.syscall !== "stat") {
         throw error;
       }
+    });
 
-      if (error.code === "ENOENT" || error.code === "ENOTDIR" || error.code === "ELOOP") {
-        return true;
-      }
-
-      throw error;
+    if (!linked?.isDirectory()) {
+      return true;
     }
   }
 
@@ -938,13 +943,12 @@ export async function discard(
     throw new AppError("conflict", "Discard scope or content has changed; review again");
   }
 
-  const releaseTargets = await withPublicationLock(async () => {
-    await checkDiscardTargets(repo, plan.items, { paths: plan.review.paths, unlinked: [] }, signal);
+  await withPublicationLock(
+    () => checkDiscardTargets(repo, plan.items, { paths: plan.review.paths, unlinked: [] }, signal),
+    signal,
+  );
 
-    return reservePublicationTargets(repo.rootPath, plan.restore);
-  }, signal);
-
-  return steps(async (done) => {
+  return runWriteSteps(async (done) => {
     await forceRemove(repo, plan.remove, signal);
     done(plan.remove);
     for (const path of plan.unlink) {
@@ -987,5 +991,5 @@ export async function discard(
 
       done(plan.restore);
     }
-  }).finally(releaseTargets);
+  });
 }

@@ -1,11 +1,13 @@
 import type { ReactElement, ReactNode } from "react";
-import type { RpcResult } from "@kiteline/shared/protocol";
+import { gitReportedError } from "@kiteline/shared/protocol";
 import { useTranslation } from "react-i18next";
 import { X } from "lucide-react";
 import { IconButton } from "../components/icon-button";
 import { Button } from "../components/ui/button";
 import { ApiError } from "../lib/api";
-import { type GitActions, type GitTarget, useGitActivity } from "./actions";
+import { gitProgressLabel, gitResultLabel } from "../i18n/git";
+import { type GitActions, type GitWriteTarget, useGitActivity } from "./actions";
+import { gitFileUpdateWarning, knownWriteResult } from "./outcome";
 
 interface GitErrorDetails {
   reason?: string;
@@ -45,42 +47,6 @@ export function GitPathDetails({
   );
 }
 
-type KnownWriteResult = Partial<
-  RpcResult<"git.fetch"> & RpcResult<"git.stage"> & Pick<RpcResult<"git.commit">, "commitOid">
->;
-
-function knownWriteResult(error: unknown): KnownWriteResult {
-  const result = error instanceof ApiError ? error.result : undefined;
-
-  if (!result || typeof result !== "object") {
-    return {};
-  }
-
-  const known: KnownWriteResult = {};
-
-  if ("commitOid" in result && typeof result.commitOid === "string") {
-    known.commitOid = result.commitOid;
-  }
-
-  if ("changedPaths" in result && Array.isArray(result.changedPaths)) {
-    known.changedPaths = result.changedPaths.filter(
-      (path): path is string => typeof path === "string",
-    );
-  }
-
-  if ("stdout" in result && typeof result.stdout === "string") {
-    known.stdout = result.stdout;
-  }
-
-  if ("stderr" in result && typeof result.stderr === "string") {
-    known.stderr = result.stderr;
-  }
-
-  known.truncated = "truncated" in result && result.truncated === true;
-
-  return known;
-}
-
 export function GitFeedback({
   actions,
   target,
@@ -88,13 +54,24 @@ export function GitFeedback({
   onTerminal,
 }: {
   actions: GitActions;
-  target: GitTarget;
+  target: GitWriteTarget;
   onLocate: (path: string) => void;
   onTerminal: () => void;
-}) {
+}): ReactElement | null {
   const { t } = useTranslation();
 
   const { request, completion } = useGitActivity(actions, target);
+  const otherRequest = request ? undefined : actions.pending(target);
+
+  const blocked = otherRequest && (
+    <div
+      role="status"
+      className="shrink-0 border-b border-border px-3 py-2 text-xs text-muted-foreground"
+    >
+      {t(($) => $.git.repositoryBusy, { operation: gitProgressLabel(t, otherRequest) })}
+    </div>
+  );
+
   const error = request?.cancelError ?? completion?.error;
 
   const success = completion?.result;
@@ -107,31 +84,21 @@ export function GitFeedback({
   const commit = success && "commitOid" in success ? success : undefined;
   const commitOid = commit?.commitOid ?? known.commitOid;
 
-  const actionNames = {
-    "git.stage": t(($) => $.git.stage),
-    "git.unstage": t(($) => $.git.unstage),
-    "git.commit": t(($) => $.git.commit),
-    "git.discard": t(($) => $.git.discard),
-    "git.branch.create": t(($) => $.git.createBranch),
-    "git.branch.switch": t(($) => $.git.switchBranch),
-    "git.branch.delete": t(($) => $.git.deleteBranch),
-    "git.continue": t(($) => $.git.continue),
-    "git.abort": t(($) => $.git.abort),
-    "git.fetch": t(($) => $.git.fetch),
-    "git.pull": t(($) => $.git.pull),
-    "git.push": t(($) => $.git.push),
-  };
+  let heading: string;
 
-  if (!request && !completion) {
-    return null;
+  if (request) {
+    heading = gitProgressLabel(t, request);
+  } else if (completion) {
+    heading = gitResultLabel(t, completion);
+  } else {
+    return blocked ?? null;
   }
 
-  if (
-    !request &&
-    completion?.outcome === "succeeded" &&
-    (completion.method === "git.stage" || completion.method === "git.unstage")
-  ) {
-    return null;
+  const warning = completion && gitFileUpdateWarning(completion);
+  let tone: string = error ? "text-destructive" : "text-muted-foreground";
+
+  if (warning) {
+    tone = "text-warning";
   }
 
   const method = request?.method ?? completion?.method;
@@ -151,20 +118,15 @@ export function GitFeedback({
     }
   }
 
-  const outcomeLabels = {
-    succeeded: t(($) => $.files.succeeded),
-    failed: t(($) => $.files.failed),
-    partial: t(($) => $.files.partial),
-    unknown: t(($) => $.files.unknown),
-  };
+  const rejected: boolean = error instanceof ApiError && gitReportedError(error);
+  const streams: (string | undefined)[] = [output.stdout, output.stderr];
+  const parts: string[] = [...new Set(streams.filter((part): part is string => !!part))];
 
-  const parts = [
-    ...new Set([output.stdout, output.stderr].filter((part): part is string => !!part)),
-  ];
+  // A nonzero exit already has a translated heading and the original Git output.
+  const message: string | undefined = rejected ? undefined : error?.message;
 
-  // Git process errors copy stderr.trim() into message; display the original stderr once.
-  if (error?.message && !parts.includes(error.message) && error.message !== output.stderr?.trim()) {
-    parts.unshift(error.message);
+  if (message && !parts.includes(message) && message !== output.stderr?.trim()) {
+    parts.unshift(message);
   }
 
   const diagnostic = parts
@@ -179,24 +141,13 @@ export function GitFeedback({
     })
     .join("\n");
 
-  let heading: string;
-
-  if (request) {
-    heading = t(($) => (request.phase === "queued" ? $.git.actionQueued : $.git.actionRunning), {
-      action: actionNames[request.method],
-    });
-  } else {
-    heading = [method && actionNames[method], outcome && outcomeLabels[outcome]]
-      .filter(Boolean)
-      .join(" · ");
-  }
-
   return (
     <div className="max-h-40 shrink-0 overflow-auto border-b border-border px-3 py-2 text-xs">
+      {blocked}
       <div className="flex flex-wrap items-center gap-2">
         <div
-          role={error ? "alert" : "status"}
-          className={`min-w-0 flex-1 break-words ${error ? "text-destructive" : "text-muted-foreground"}`}
+          role={error || warning ? "alert" : "status"}
+          className={`min-w-0 flex-1 break-words ${tone}`}
         >
           {heading}
         </div>
@@ -222,6 +173,7 @@ export function GitFeedback({
           </IconButton>
         )}
       </div>
+      {known.headUnchanged && <p>{t(($) => $.git.commitFailedHeadUnchanged)}</p>}
       {operationHint && <p className="mt-1 text-destructive">{operationHint}</p>}
       <GitPathDetails
         error={error}
@@ -249,10 +201,10 @@ export function GitFeedback({
           {commit.unexpectedChanges.truncated && <p>{t(($) => $.git.truncatedChanges)}</p>}
         </div>
       )}
+      {output.truncated && <p>{t(($) => $.git.outputTruncated)}</p>}
       {diagnostic && !operationHint && (
         <pre className="mt-1 break-words whitespace-pre-wrap">{diagnostic}</pre>
       )}
-      {output.truncated && <p>{t(($) => $.git.outputTruncated)}</p>}
       {error instanceof ApiError && error.details !== undefined && (
         <details className="mt-1">
           <summary className="cursor-pointer py-1">{t(($) => $.common.details)}</summary>

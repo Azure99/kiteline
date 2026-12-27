@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactElement } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
+import { gitResultLabel } from "../i18n/git";
 import type { WriteResult } from "../lib/events";
 
 const resultDurationMs = 6000;
@@ -47,8 +48,12 @@ export function WriteResults(): ReactElement | null {
       aria-live="polite"
       className="pointer-events-none fixed inset-x-3 top-[calc(var(--app-top,0px)+max(0.5rem,env(safe-area-inset-top)))] z-60 mx-auto max-h-28 w-fit max-w-[calc(100%_-_1.5rem)] overflow-auto rounded-md border bg-background px-3 py-2 text-sm text-foreground shadow-md"
     >
-      {results.map(({ id, status }) => (
-        <p key={id}>{t(($) => $.writeResult[status])}</p>
+      {results.map((result: WriteResult) => (
+        <p key={result.id}>
+          {result.status === "git"
+            ? gitResultLabel(t, result)
+            : t(($) => $.writeResult[result.status])}
+        </p>
       ))}
     </div>,
     document.body,

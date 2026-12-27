@@ -1,19 +1,24 @@
 import { agentLimits } from "../limits.js";
 import { spawn } from "node:child_process";
-import { PassThrough } from "node:stream";
-import { AppError, asError, OperationError } from "@kiteline/shared/protocol";
+import {
+  AppError,
+  asError,
+  OperationError,
+  type GitOutput,
+  type GitWriteFailure,
+} from "@kiteline/shared/protocol";
 import { BytePrefix } from "@kiteline/shared/node/buffers";
 import { stopGroup, waitForGroup } from "../process-group.js";
 import { JobChild, spawnJob } from "@kiteline/shared/windows/job";
 import { windowsExecutable } from "../tools.js";
-import { GitRecords } from "./format.js";
+import { jsonStringPrefix } from "./format.js";
 
-interface WriteOptions {
+interface CommandOptions {
   input?: Buffer | string;
   env?: NodeJS.ProcessEnv;
 }
 
-type ReadOptions = WriteOptions & {
+type ReadOptions = CommandOptions & {
   allowedCodes?: number[];
 } & (
     | { maxBytes?: number; truncate?: boolean; onData?: never }
@@ -22,8 +27,7 @@ type ReadOptions = WriteOptions & {
 
 type GitRequest =
   | { kind: "read"; options: ReadOptions }
-  | { kind: "lines"; output: PassThrough }
-  | { kind: "write"; options: WriteOptions };
+  | { kind: "write"; options: CommandOptions };
 
 interface GitResult {
   stdout: BytePrefix;
@@ -36,7 +40,6 @@ interface GitResult {
 interface GitReadResult {
   bytes: Buffer;
   text: string;
-  stderr: string;
   truncated: boolean;
   code: number | null;
 }
@@ -70,22 +73,10 @@ const repositoryEnvironment = new Set([
 const processGroupStopGraceMs = 1000;
 const outputDrainTimeoutMs = 1000;
 
-function checkReadResult(
-  { stdout, stderr, code, error }: GitResult,
-  signal: AbortSignal,
-  allowedCodes: number[] = [0],
-): void {
-  signal.throwIfAborted();
-  if (error) {
-    throw error;
-  }
-
-  if (!stdout.truncated && !allowedCodes.includes(code ?? -1)) {
-    throw new AppError("io_error", stderr.text().trim() || "Git command failed", {
-      exitCode: code,
-    });
-  }
-}
+// A 1 MiB reply can include 512 KiB of changed paths and two 32 KiB diagnostics
+// (stderr and the error message), each expanding sixfold in JSON.
+const writeStdoutJsonBytes: number = 96 * 1024;
+const stderrBytes: number = 32 * 1024;
 
 export async function gitRead(
   root: string,
@@ -93,88 +84,60 @@ export async function gitRead(
   signal: AbortSignal,
   options: ReadOptions = {},
 ): Promise<GitReadResult> {
-  const result: GitResult = await runGit(root, args, signal, { kind: "read", options });
+  const { stdout, stderr, code, error }: GitResult = await runGit(root, args, signal, {
+    kind: "read",
+    options,
+  });
 
-  checkReadResult(result, signal, options.allowedCodes);
-  const { stdout, stderr, code }: GitResult = result;
+  signal.throwIfAborted();
+  if (error) {
+    throw error;
+  }
+
+  const allowedCodes: number[] = options.allowedCodes ?? [0];
+
+  if (!stdout.truncated && !allowedCodes.includes(code ?? -1)) {
+    throw new AppError("io_error", stderr.text().trim() || "Git command failed", {
+      exitCode: code,
+    });
+  }
 
   return {
     bytes: stdout.bytes,
     text: stdout.text(),
-    stderr: stderr.text(),
     truncated: stdout.truncated || stderr.truncated,
     code,
   };
-}
-
-export async function* readGitLineBatches(
-  root: string,
-  args: string[],
-  signal: AbortSignal,
-): AsyncGenerator<readonly Buffer[], void> {
-  const output: PassThrough = new PassThrough();
-
-  const command: Promise<void> = runGit(root, args, signal, { kind: "lines", output })
-    .then((result: GitResult): void => {
-      checkReadResult(result, signal);
-      output.end();
-    })
-    .catch((error: Error): void => {
-      output.destroy(error);
-    });
-
-  let lines: Buffer[] = [];
-
-  const reader: GitRecords = new GitRecords("\n", (line: Buffer): void => {
-    lines.push(line);
-  });
-
-  try {
-    const chunks: AsyncIterable<Buffer> = output;
-
-    for await (const chunk of chunks) {
-      signal.throwIfAborted();
-      reader.data(chunk);
-      if (lines.length) {
-        yield lines;
-        lines = [];
-      }
-    }
-
-    reader.end();
-  } finally {
-    await command;
-  }
 }
 
 export async function gitWrite(
   root: string,
   args: string[],
   signal: AbortSignal,
-  options: WriteOptions = {},
-) {
+  options: CommandOptions = {},
+): Promise<GitOutput> {
   const { stdout, stderr, code, error, started } = await runGit(root, args, signal, {
     kind: "write",
     options,
   });
 
-  const result = {
-    stdout: stdout.text(),
+  const text: string = stdout.text();
+  const prefix: string = jsonStringPrefix(text, writeStdoutJsonBytes);
+
+  const result: GitOutput = {
+    stdout: prefix,
     stderr: stderr.text(),
-    truncated: stdout.truncated || stderr.truncated,
+    truncated: stdout.truncated || stderr.truncated || prefix.length < text.length,
   };
 
-  if (signal.aborted || error || code !== 0) {
-    const reason = asError(
-      signal.aborted
-        ? signal.reason
-        : (error ?? new AppError("io_error", result.stderr.trim() || "Git command failed")),
-    );
+  if (error || code !== 0) {
+    const failure: unknown =
+      error ?? new AppError("io_error", result.stderr.trim() || "Git command failed");
 
-    throw OperationError.from(reason, started ? "unknown" : "failed", {
+    throw OperationError.from(asError(failure), started ? "unknown" : "failed", {
       ...result,
       exitCode: code,
-    });
+    } satisfies GitWriteFailure);
   }
 
   return result;
@@ -186,8 +149,7 @@ async function runGit(
   signal: AbortSignal,
   request: GitRequest,
 ): Promise<GitResult> {
-  const options: WriteOptions = request.kind === "lines" ? {} : request.options;
-  const lineOutput: PassThrough | undefined = request.kind === "lines" ? request.output : undefined;
+  const options: CommandOptions = request.options;
 
   const readOptions: ReadOptions | undefined =
     request.kind === "read" ? request.options : undefined;
@@ -241,12 +203,13 @@ async function runGit(
     readOptions?.onData ? 0 : (readOptions?.maxBytes ?? agentLimits.resultBytes),
   );
 
-  const stderr = new BytePrefix(32 * 1024);
+  const stderr: BytePrefix = new BytePrefix(stderrBytes);
   let error: unknown;
   let stopping: Promise<void> | undefined;
+  let writeExited: boolean = false;
   let groupFailure = false;
 
-  const groupError = (reason: unknown) => {
+  const groupError = (reason: unknown): void => {
     error ??= reason;
     if (!groupFailure) {
       console.error("Git process group:", asError(reason).message);
@@ -255,9 +218,15 @@ async function runGit(
     groupFailure = true;
   };
 
-  const stop = () => {
+  const stop = (reason?: unknown): void => {
+    if (writeExited) {
+      return;
+    }
+
+    error ??= reason;
+
     if (child instanceof JobChild) {
-      child.terminate();
+      stopping ??= child.stop();
 
       return;
     }
@@ -267,35 +236,28 @@ async function runGit(
 
       stopping = stopGroup(
         pid,
-        exited.then(() => waitForGroup(pid, groupError)),
+        async (mayCheckForZombies): Promise<void> => {
+          await exited;
+          await waitForGroup(pid, groupError, mayCheckForZombies);
+        },
         processGroupStopGraceMs,
         groupError,
       );
     }
   };
 
-  const abort = (): void => {
-    if (lineOutput) {
-      child.stdout!.unpipe(lineOutput);
-      child.stdout!.resume();
-    }
-
-    stop();
-  };
+  const abort = (): void => stop();
 
   signal.addEventListener("abort", abort, { once: true });
-  lineOutput?.once("close", abort);
 
   const exited =
     child instanceof JobChild
       ? child.exited.then((result) => result.code)
       : new Promise<number | null>((resolve) => {
-          child.on("error", (reason) => {
-            error ??= reason;
+          child.on("error", (reason: Error): void => {
+            stop(reason);
             if (!child.pid) {
               resolve(null);
-            } else {
-              stop();
             }
           });
 
@@ -310,8 +272,7 @@ async function runGit(
 
   child.stdin!.on("error", (reason: NodeJS.ErrnoException) => {
     if (reason.code !== "EPIPE") {
-      error = reason;
-      stop();
+      stop(reason);
     }
   });
 
@@ -334,18 +295,11 @@ async function runGit(
         }
       }
     } catch (reason) {
-      error = reason;
-      stop();
+      stop(reason);
     }
   };
 
-  if (lineOutput) {
-    // EOF for line readers includes Git's exit status and stderr.
-    child.stdout!.pipe(lineOutput, { end: false });
-  } else {
-    child.stdout!.on("data", consumeOutput);
-  }
-
+  child.stdout!.on("data", consumeOutput);
   child.stderr!.on("data", (chunk: Buffer) => stderr.append(chunk));
 
   const output = Promise.all(
@@ -353,19 +307,9 @@ async function runGit(
       (stream) =>
         new Promise<void>((resolve) => {
           stream.once("end", resolve);
+          stream.once("close", resolve);
 
-          stream.once("error", (reason) => {
-            error ??= reason;
-            stop();
-          });
-
-          stream.once("close", () => {
-            if (!stream.readableEnded) {
-              error ??= new AppError("io_error", "Git output closed before EOF");
-            }
-
-            resolve();
-          });
+          stream.once("error", stop);
         }),
     ),
   );
@@ -380,69 +324,58 @@ async function runGit(
     abort();
   }
 
-  const code = await exited;
+  const code: number | null = await exited;
 
-  if (child instanceof JobChild) {
-    await child.empty;
-  }
+  // A helper can keep the pipes open after Git reports success or failure.
+  // A numeric status after we started termination is not Git's own verdict.
+  writeExited = request.kind === "write" && code !== null && !stopping;
 
-  // A line reader may pause one command while consuming another. Resume timing on drain or unpipe.
   const drainTimer: NodeJS.Timeout = setTimeout((): void => {
-    if (!child.stdout!.readableEnded && lineOutput?.writableNeedDrain && !signal.aborted) {
-      return;
-    }
-
-    if (!child.stdout!.readableEnded || !child.stderr!.readableEnded) {
-      error ??= new AppError(
-        "io_error",
-        "Git output pipes did not close after the main process exited",
-      );
-
-      child.stdout!.destroy();
-      child.stderr!.destroy();
-    }
+    child.stdout!.destroy();
+    child.stderr!.destroy();
   }, outputDrainTimeoutMs);
-
-  const resumeDrainTimer = (): void => {
-    drainTimer.refresh();
-  };
-
-  lineOutput?.on("drain", resumeDrainTimer);
-  lineOutput?.once("unpipe", resumeDrainTimer);
 
   try {
     await output;
   } finally {
     clearTimeout(drainTimer);
-    lineOutput?.off("drain", resumeDrainTimer);
-    lineOutput?.off("unpipe", resumeDrainTimer);
-    lineOutput?.off("close", abort);
     signal.removeEventListener("abort", abort);
     child.stdin!.destroy();
   }
 
-  // Cancellation or a stream error can start cleanup during output draining.
   await stopping;
 
-  return { stdout, stderr, code, error, started: !!child.pid };
-}
-
-export async function readAfterWrite<T>(known: object, read: () => Promise<T>): Promise<T> {
-  try {
-    return await read();
-  } catch (error) {
-    const reason = asError(error);
-
-    throw new OperationError(
-      reason.code,
-      `Write completed, but the result could not be read: ${reason.message}`,
-      "unknown",
-      known,
-    );
+  if (request.kind === "write") {
+    stdout.truncated ||= !child.stdout!.readableEnded;
+    stderr.truncated ||= !child.stderr!.readableEnded;
   }
+
+  if (!writeExited) {
+    if (signal.aborted) {
+      error = signal.reason;
+    } else if (!child.stdout!.readableEnded || !child.stderr!.readableEnded) {
+      error ??= new AppError("io_error", "Git output pipes did not close cleanly");
+    }
+  }
+
+  if (child instanceof JobChild) {
+    // Keep tracking background helpers such as fsmonitor without delaying agent shutdown.
+    child.releaseStreamsAndUnref();
+  }
+
+  return {
+    stdout,
+    stderr,
+    code: request.kind === "write" && !writeExited ? null : code,
+    error,
+    started: !!child.pid,
+  };
 }
 
-export function gitProgressError(error: unknown, progressed: boolean, result: object) {
+export function gitProgressError(
+  error: unknown,
+  { progressed, result }: { progressed: boolean; result: GitWriteFailure },
+): OperationError {
   const reason: ReturnType<typeof asError> = asError(error);
   let outcome: OperationError["outcome"];
 

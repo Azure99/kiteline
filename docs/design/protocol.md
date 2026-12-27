@@ -7,7 +7,7 @@
 - `packages/server/src/limits.ts`、`packages/agent/src/limits.ts`、`packages/agent/src/config.ts`：其他固定限额和可调限额。
 - `packages/shared/src/version.json`：产品版本号。
 
-JSON 字段使用 camelCase。ID 是不透明字符串。时间是 UTC 的 ISO 8601 字符串。文件路径的约定见[路径与列表](files.md#路径与列表)。
+JSON 字段使用 camelCase。ID 是不透明字符串。数字时间戳表示 Unix 毫秒，例如终端的输入、输出、报告和结束时刻。字符串时间戳使用带时区的 ISO 8601 格式。server 和 agent 生成的时间字符串使用 UTC，Git 作者时间保留原时区偏移。文件路径的约定见[路径与列表](files.md#路径与列表)。
 
 ### 版本匹配
 
@@ -273,9 +273,9 @@ recorder 通过 IPC `program.status` 发送摘要和选中报告，同一终端�
 2. server 按 `rpcTraits.responseLoss` 识别写入，先查重再派发。新请求要求设备在线、编号未被占用、控制信封长度不超过 `controlMessageBytes`。每条连接的 `sessions.wait` 和其他请求分别使用 `pendingRequestsPerDevice` 个名额，满额返回 `busy`。两类终端等待都走 `sessions.wait`。
 3. agent 先检查停止和取消，再对未知方法返回 `unsupported`，通过准入后执行请求。
 4. 只有同一登录可用 `DELETE /api/devices/:deviceId/requests/:requestId` 显式取消。HTTP 提前关闭只取消读取。server 向 agent 发送 `rpc.cancel`，以原操作返回的 `Reply` 为准。设备控制连接断开时，agent 撤销准入，停止读取、排队和下一顶层条目。已开始的文件或 Git 写入仍受显式取消、适用的操作期限和 agent 停止约束。[终端发送、改尺寸和重绘](terminal.md#远程短命令)一旦获准开始就不能撤销。
-5. 长操作通过 `request.progress` 报告排队或执行进度，只通知发起请求的登录，字段见 `FileProgress`。设备断控前，若 agent 已向 server 报告[批量文件操作](files.md#批量请求)处理了至少一项，server 会在 `unknown` 回执的 `error.details.completedItems` 中带回最后收到的已处理项数。工作台取不到该计数时保留本页已收到的进度。每项的成败只能由逐项结果确认。
+5. 长操作通过 `request.progress` 报告排队或执行进度，只通知发起请求的登录，字段见 `FileProgress`。排队的 Git 写请求通过 `waitingFor` 获知当前队首的操作名，队首更换时更新。[文件发布](files.md#发布锁)受阻时，`busy` 的 `details.waitingFor` 使用相同的值。受阻回执只说明当时的占用，不随进度更新。设备断控前，若 agent 已向 server 报告[批量文件操作](files.md#批量请求)处理了至少一项，server 会在 `unknown` 回执的 `error.details.completedItems` 中带回最后收到的已处理项数。工作台取不到该计数时保留本页已收到的进度。每项的成败只能由逐项结果确认。
 
-Agent 根据 `rpcTraits.deadline` 选择 `rpcTimeout`、`searchTimeout` 或 `gitWriteTimeout`，到期时以 `timeout` 结束；`none` 不设置 RPC 总期限。期限的数值见[限额](../guide/reference.md#限额)。方法、参数和结果类型以 `packages/shared/src/protocol/rpc.ts` 的 `RpcMethods` 为准；`files.copy`、`files.move`、`files.delete` 的非成功 `result` 可包含逐项文件结果。
+Agent 根据 `rpcTraits.deadline` 选择 `rpcTimeout`、`searchTimeout` 或 `gitWriteTimeout`，到期时以 `timeout` 开始取消；`none` 不设置 RPC 总期限。期限的数值见[限额](../guide/reference.md#限额)。方法、参数和结果类型以 `packages/shared/src/protocol/rpc.ts` 的 `RpcMethods` 为准；`files.copy`、`files.move`、`files.delete` 的非成功 `result` 可包含逐项文件结果。
 
 终端短 RPC 中，snapshot、wait 为读取，send、resize、recover 为写入。各方法的业务规则见相应的终端、文件、Git、定时任务和开发服务访问文档。
 

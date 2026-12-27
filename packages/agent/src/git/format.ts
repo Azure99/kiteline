@@ -10,6 +10,27 @@ export function utf8(bytes: Buffer) {
   return bytes.toString();
 }
 
+export function jsonStringPrefix(text: string, budget: number): string {
+  if (Buffer.byteLength(JSON.stringify(text)) <= budget) {
+    return text;
+  }
+
+  let low: number = 0;
+  let high: number = text.length;
+
+  while (low < high) {
+    const mid: number = Math.ceil((low + high) / 2);
+
+    if (Buffer.byteLength(JSON.stringify(text.slice(0, mid))) <= budget) {
+      low = mid;
+    } else {
+      high = mid - 1;
+    }
+  }
+
+  return text.slice(0, low).replace(/[\uD800-\uDBFF]$/, "");
+}
+
 export function gitPath(bytes: Buffer, old?: Buffer): GitPath {
   if (isUtf8(bytes) && (!old || isUtf8(old))) {
     return { path: bytes.toString(), ...(old ? { oldPath: old.toString() } : {}) };

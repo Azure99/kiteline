@@ -34,6 +34,21 @@ export function expectedHead(value: unknown): HeadIdentity {
   return { symbolicRef: value.symbolicRef, oid: value.oid };
 }
 
+async function checkSyncHead(
+  repo: Repo,
+  expected: HeadIdentity,
+  signal: AbortSignal,
+): Promise<void> {
+  const current = await headIdentity(repo.rootPath, signal);
+
+  if (current.symbolicRef !== expected.symbolicRef || current.oid !== expected.oid) {
+    throw new AppError(
+      "conflict",
+      "Current branch or HEAD has changed; refresh before synchronizing",
+    );
+  }
+}
+
 async function checkAutoSetupEligibility(
   repo: Repo,
   branch: string | null,
@@ -108,45 +123,29 @@ export async function syncRemote(
     | { kind: "pull" | "push"; expectedHead: HeadIdentity },
   signal: AbortSignal,
 ): Promise<RpcResult<"git.fetch" | "git.pull" | "git.push">> {
-  const { kind } = request;
+  if (request.kind === "fetch") {
+    const { remote } = request;
+
+    if (remote && !(await readRemotes(repo, signal)).remotes.includes(remote)) {
+      throw new AppError("conflict", "Remote has changed; refresh");
+    }
+
+    return gitWrite(repo.rootPath, remote ? ["fetch", "--", remote] : ["fetch"], signal);
+  }
 
   const autoSetup: boolean =
     request.kind === "push" &&
     (await checkAutoSetupEligibility(repo, request.expectedHead.symbolicRef, signal));
 
-  if (request.kind !== "fetch") {
-    const current = await headIdentity(repo.rootPath, signal);
+  await checkSyncHead(repo, request.expectedHead, signal);
 
-    if (
-      current.symbolicRef !== request.expectedHead.symbolicRef ||
-      current.oid !== request.expectedHead.oid
-    ) {
-      throw new AppError(
-        "conflict",
-        "Current branch or HEAD has changed; refresh before synchronizing",
-      );
-    }
-  }
-
-  const remote = request.kind === "fetch" ? request.remote : undefined;
-
-  if (remote && !(await readRemotes(repo, signal)).remotes.includes(remote)) {
-    throw new AppError("conflict", "Remote has changed; refresh");
+  if (request.kind === "pull") {
+    return gitWrite(repo.rootPath, [request.kind], signal, {
+      env: { GIT_EDITOR: "true", GIT_SEQUENCE_EDITOR: "false" },
+    });
   }
 
   const override: string[] = autoSetup ? ["-c", "push.autoSetupRemote=true"] : [];
 
-  return gitWrite(
-    repo.rootPath,
-    [
-      ...override,
-      kind,
-      ...(kind === "push" ? ["--porcelain"] : []),
-      ...(remote ? ["--", remote] : []),
-    ],
-    signal,
-    {
-      ...(kind === "pull" ? { env: { GIT_EDITOR: "true", GIT_SEQUENCE_EDITOR: "false" } } : {}),
-    },
-  );
+  return gitWrite(repo.rootPath, [...override, "push", "--porcelain"], signal);
 }

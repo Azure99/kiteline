@@ -116,7 +116,7 @@ export function SaveDraftDialog({
             </label>
             {!!error && (
               <div role="alert" className="text-sm text-destructive">
-                <ErrorNotice error={error} />
+                <ErrorNotice error={error} context="save" />
               </div>
             )}
           </div>

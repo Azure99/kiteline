@@ -16,7 +16,7 @@ import { rpc } from "../lib/api";
 import { currentPath, type WorkspaceTarget } from "../lib/navigation";
 import { useWorkspaceChanges } from "../lib/use-workspace-refresh";
 import { useRepoRead, type RepoReadPrerequisite } from "./use-repos";
-import { type GitActions, useGitActivity } from "./actions";
+import type { GitActions, GitWriteTarget } from "./actions";
 import { switchBranch } from "./branch-switch";
 
 export function useBranches({
@@ -51,9 +51,7 @@ export function useBranches({
 
 export function BranchesView({
   branches,
-  deviceId,
-  workspaceId,
-  repoId,
+  target,
   rootPath,
   workspaces,
   onOpenWorkspace,
@@ -62,9 +60,7 @@ export function BranchesView({
   programWarning,
 }: {
   branches: ReturnType<typeof useBranches>;
-  deviceId: string;
-  workspaceId: string;
-  repoId: string;
+  target: GitWriteTarget;
   rootPath: string;
   workspaces: readonly Workspace[];
   onOpenWorkspace(target: WorkspaceTarget, origin: string): void;
@@ -76,9 +72,7 @@ export function BranchesView({
 
   const [expanded, setExpanded] = useState<string>();
   const { items, busy, error } = branches;
-  const target = { deviceId, workspaceId, repoId };
-  const activity = useGitActivity(actions, target);
-  const disabled = !active || !!activity.request;
+  const disabled = !active || !!actions.pending(target);
 
   function emptyBranchMessage(): string {
     if (busy) {
@@ -171,7 +165,7 @@ export function BranchesView({
                 )}
                 <WorktreeWorkspaceAction
                   key={branch.worktreePath}
-                  deviceId={deviceId}
+                  deviceId={target.deviceId}
                   rootPath={rootPath}
                   worktreePath={branch.worktreePath}
                   workspaces={workspaces}

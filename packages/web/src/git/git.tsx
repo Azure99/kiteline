@@ -61,7 +61,7 @@ import {
   useRoute,
 } from "../lib/navigation";
 import { childPath, parentPath } from "../files/paths";
-import { type GitActions, useGitActivity } from "./actions";
+import { type GitActions, type GitWriteTarget, useGitActivity } from "./actions";
 import { DiscardDialog, SelectedChangeActions, type ChangeOperations } from "./change-actions";
 import { createChangeActions } from "./selection-actions";
 import { GitFeedback } from "./feedback";
@@ -382,7 +382,14 @@ function RepoView({
 
   const hover = useCanHover();
   const tabbed = !hover;
-  const actionTarget = { deviceId: device.id, workspaceId: workspace.id, repoId: repo.id };
+
+  const actionTarget: GitWriteTarget = {
+    deviceId: device.id,
+    workspaceId: workspace.id,
+    repoId: repo.id,
+    commonDir: repo.commonDir,
+  };
+
   const activity = useGitActivity(actions, actionTarget);
   const state = useGitStatus(repo.id, discovery);
 
@@ -438,7 +445,8 @@ function RepoView({
   const [branchStart, setBranchStart] = useState<string>();
   const [terminalOpen, setTerminalOpen] = useState(false);
   const drafts = useDrafts(store);
-  const disabled = !ready || !!activity.request;
+  const request = actions.pending(actionTarget);
+  const disabled = !ready || !!request;
 
   const changeActions = createChangeActions({
     actions,
@@ -549,8 +557,9 @@ function RepoView({
             <RemoteActions
               target={actionTarget}
               actions={actions}
-              active={visible && ready}
+              active={visible && !disabled}
               head={value?.head}
+              upstream={value?.upstream}
               discovery={discovery}
               programWarning={programWarning}
             >
@@ -599,7 +608,7 @@ function RepoView({
             operation={value.operation}
             target={actionTarget}
             actions={actions}
-            disabled={!ready}
+            disabled={disabled}
             onTerminal={() => setTerminalOpen(true)}
             programWarning={programWarning}
           />
@@ -794,19 +803,13 @@ function RepoView({
               headOid={value?.head.oid}
               activeDiff={activeDiff}
               onTarget={selectTarget}
-              onBranch={(oid) => {
-                if (!disabled) {
-                  setBranchStart(oid);
-                }
-              }}
+              onBranch={disabled ? undefined : setBranchStart}
             />
           </div>
           <div className={branchesVisible ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
             <BranchesView
               branches={branches}
-              deviceId={device.id}
-              workspaceId={workspace.id}
-              repoId={repo.id}
+              target={actionTarget}
               rootPath={repo.rootPath}
               workspaces={device.snapshot?.workspaces ?? []}
               onOpenWorkspace={onOpenWorkspace}

@@ -6,7 +6,7 @@ import type {
   RpcResult,
 } from "@kiteline/shared/protocol";
 import { ApiError, apiError, fileChannel, openChannel, rpc, rpcReply } from "../src/lib/api";
-import { GitActions, type GitTarget } from "../src/git/actions";
+import { GitActions, type GitWriteTarget } from "../src/git/actions";
 import { TabDrafts } from "../src/workspace/tab-drafts";
 
 export async function checkChannelContracts(deviceId: string) {
@@ -85,7 +85,11 @@ export async function checkChannelContracts(deviceId: string) {
 }
 
 // Compiled by typecheck, never executed. Each rejected call reproduces a contract mistake.
-export async function checkRpcContracts(deviceId: string, target: GitTarget, method: RpcMethod) {
+export async function checkRpcContracts(
+  deviceId: string,
+  target: GitWriteTarget,
+  method: RpcMethod,
+) {
   const result = await rpc(deviceId, "sessions.list", {});
 
   result.sessions.map((session) => session.id);

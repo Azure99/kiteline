@@ -7,7 +7,7 @@ export function ErrorNotice({
   context,
 }: {
   error: unknown;
-  context?: "login";
+  context?: "login" | "save";
 }): ReactElement {
   useTranslation();
 

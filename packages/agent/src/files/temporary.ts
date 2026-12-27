@@ -4,7 +4,7 @@ import { lstat, open, symlink, unlink, type FileHandle } from "node:fs/promises"
 import { dirname, join } from "node:path";
 import { AppError, OperationError } from "@kiteline/shared/protocol";
 import { sameObject } from "./paths.js";
-import { publicationPath, withPublicationLock } from "./publish.js";
+import { publicationPath, rejectReservedTarget, withPublicationLock } from "./publish.js";
 import { renameEntry } from "./rename.js";
 
 // Cancellation after close can leave the temporary file visible until cleanup takes the lock.
@@ -198,6 +198,7 @@ export async function publishNewFile(
   target: string,
   { content, mode }: { content: string; mode?: number },
 ): Promise<void> {
+  rejectReservedTarget(target);
   const path = temporaryPath(dirname(target));
   const handle = await open(path, "wx", mode);
   const temporary = new StagedFile(path, handle);

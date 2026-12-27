@@ -61,11 +61,13 @@ type RepoParams = WorkspaceParams & { repoId: string };
 
 type SessionParams = WorkspaceParams & { sessionId: string };
 
-type GitOutput = { stdout: string; stderr: string; truncated: boolean };
+export type GitOutput = { stdout: string; stderr: string; truncated: boolean };
 
 type GitPaths = RepoParams & { paths: string[] };
 
 type GitIndexSelection = RepoParams & { expectedChanges: Record<string, string> };
+
+export type GitPathsResult = { changedPaths: string[] };
 
 type GitFinish = RepoParams & { expectedOperation: { kind: GitOperation["kind"]; token: string } };
 
@@ -73,34 +75,40 @@ type BranchTarget = RepoParams & { name: string; refOid: string };
 
 type FileResults = { items: FileItemResult[] };
 
+export interface GitWriteFailure extends Partial<GitOutput> {
+  exitCode?: number | null;
+  changedPaths?: string[];
+  committed?: boolean;
+  commitOid?: string;
+  headUnchanged?: boolean;
+  created?: boolean;
+  switched?: boolean;
+  head?: HeadIdentity;
+  headOid?: string | null;
+  operationAfter?: GitOperation;
+}
+
+type GitWrite<P, R> = Contract<P, R, GitWriteFailure>;
+
 interface GitWriteMethods {
-  "git.stage": Contract<GitIndexSelection, { changedPaths: string[] }>;
-  "git.unstage": Contract<GitIndexSelection, { changedPaths: string[] }>;
-  "git.discard": Contract<
-    GitPaths & { scope: DiscardScope; reviewToken: string },
-    { changedPaths: string[] }
-  >;
-  "git.commit": Contract<
+  "git.stage": GitWrite<GitIndexSelection, GitPathsResult>;
+  "git.unstage": GitWrite<GitIndexSelection, GitPathsResult>;
+  "git.discard": GitWrite<GitPaths & { scope: DiscardScope; reviewToken: string }, GitPathsResult>;
+  "git.commit": GitWrite<
     RepoParams & { message: string; indexToken: string },
     { commitOid: string; unexpectedChanges?: { patch: string; truncated: boolean } }
   >;
-  "git.branch.create": Contract<
+  "git.branch.create": GitWrite<
     RepoParams & { name: string; startOid?: string; switch: boolean },
-    { created: boolean; switched: boolean; head: HeadIdentity }
+    GitOutput
   >;
-  "git.branch.switch": Contract<BranchTarget, { head: HeadIdentity }>;
-  "git.branch.delete": Contract<BranchTarget, { deleted: boolean }>;
-  "git.fetch": Contract<RepoParams & { remote?: string }, GitOutput>;
-  "git.pull": Contract<RepoParams & { expectedHead: HeadIdentity }, GitOutput>;
-  "git.push": Contract<RepoParams & { expectedHead: HeadIdentity }, GitOutput>;
-  "git.continue": Contract<
-    GitFinish,
-    GitOutput & { headOid: string | null; operationAfter?: GitOperation }
-  >;
-  "git.abort": Contract<
-    GitFinish,
-    GitOutput & { headOid: string | null; operationAfter?: GitOperation }
-  >;
+  "git.branch.switch": GitWrite<BranchTarget, GitOutput>;
+  "git.branch.delete": GitWrite<BranchTarget, GitOutput>;
+  "git.fetch": GitWrite<RepoParams & { remote?: string }, GitOutput>;
+  "git.pull": GitWrite<RepoParams & { expectedHead: HeadIdentity }, GitOutput>;
+  "git.push": GitWrite<RepoParams & { expectedHead: HeadIdentity }, GitOutput>;
+  "git.continue": GitWrite<GitFinish, GitOutput>;
+  "git.abort": GitWrite<GitFinish, GitOutput>;
 }
 
 interface RpcMethods extends GitWriteMethods {
@@ -246,6 +254,53 @@ const gitWrite = {
   oversizedSuccess: "unknown",
 } satisfies RpcTraits;
 
+const gitWriteTraits = {
+  "git.stage": gitWrite,
+  "git.unstage": gitWrite,
+  "git.discard": gitWrite,
+  "git.commit": gitWrite,
+  "git.branch.create": gitWrite,
+  "git.branch.switch": gitWrite,
+  "git.branch.delete": gitWrite,
+  "git.fetch": gitWrite,
+  "git.pull": gitWrite,
+  "git.push": gitWrite,
+  "git.continue": gitWrite,
+  "git.abort": gitWrite,
+} satisfies Record<GitWriteMethod, typeof gitWrite>;
+
+export function isGitWriteMethod(value: unknown): value is GitWriteMethod {
+  return typeof value === "string" && Object.hasOwn(gitWriteTraits, value);
+}
+
+export function gitReportedError(error: { code: string; result?: unknown }): boolean {
+  const result: unknown = error.result;
+
+  if (error.code !== "io_error" || !result || typeof result !== "object") {
+    return false;
+  }
+
+  return "exitCode" in result && typeof result.exitCode === "number" && result.exitCode !== 0;
+}
+
+export function gitBlocker({
+  code,
+  details,
+}: {
+  code: string;
+  details?: unknown;
+}): GitWriteMethod | undefined {
+  if (code !== "busy") {
+    return;
+  }
+
+  if (!details || typeof details !== "object" || !("waitingFor" in details)) {
+    return;
+  }
+
+  return isGitWriteMethod(details.waitingFor) ? details.waitingFor : undefined;
+}
+
 export const rpcTraits = {
   "tasks.list": read,
   "tasks.get": read,
@@ -300,18 +355,7 @@ export const rpcTraits = {
   "git.branches": read,
   "git.remotes": read,
   "git.review": read,
-  "git.stage": gitWrite,
-  "git.unstage": gitWrite,
-  "git.discard": gitWrite,
-  "git.commit": gitWrite,
-  "git.branch.create": gitWrite,
-  "git.branch.switch": gitWrite,
-  "git.branch.delete": gitWrite,
-  "git.fetch": gitWrite,
-  "git.pull": gitWrite,
-  "git.push": gitWrite,
-  "git.continue": gitWrite,
-  "git.abort": gitWrite,
+  ...gitWriteTraits,
 } satisfies Record<RpcMethod, RpcTraits> &
   Record<GitWriteMethod, { responseLoss: "unknown"; deadline: "gitWriteTimeout" }>;
 

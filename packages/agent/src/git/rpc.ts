@@ -1,10 +1,12 @@
 import {
   AppError,
   integer,
+  isGitWriteMethod,
   limits,
   optionalString,
   record,
   string,
+  type DiscardScope,
   type FileProgress,
   type GitDiffSource,
   type GitEndpoint,
@@ -15,7 +17,7 @@ import {
   type RpcResult,
 } from "@kiteline/shared/protocol";
 import type { Repositories } from "./repos.js";
-import type { GitWriteQueue } from "./queue.js";
+import type { GitWriteQueue, GitWriteRequest } from "./queue.js";
 import { status } from "./status.js";
 import { readDiff, readDiffFiles } from "./diff.js";
 import { compare } from "./compare.js";
@@ -38,18 +40,19 @@ type GitMethod = Extract<RpcMethod, `git.${string}` | "repos.discover">;
 
 type RawGitWriteParams<M extends GitWriteMethod> = { [K in keyof RpcParams<M>]?: unknown };
 
-type RunQueuedGitWrite = <T>(
-  operation: (repo: Repo) => Promise<T>,
-  options?: { reserveWorktree: boolean },
-) => Promise<T>;
+class GitWritePlan<Result extends RpcResult<GitWriteMethod>> {
+  constructor(
+    readonly scope: GitWriteRequest["scope"],
+    readonly execute: (repo: Repo) => Promise<Result>,
+  ) {}
+}
 
 type GitWriteHandlers = {
   [M in GitWriteMethod]: (
     params: RawGitWriteParams<M>,
-    runQueuedWrite: RunQueuedGitWrite,
     signal: AbortSignal,
     context: { dataDir: string; admission: AbortSignal },
-  ) => Promise<RpcResult<M>>;
+  ) => GitWritePlan<RpcResult<M>> | Promise<GitWritePlan<RpcResult<M>>>;
 };
 
 async function checkBranchName(dataDir: string, name: string, signal: AbortSignal) {
@@ -66,44 +69,45 @@ async function checkBranchName(dataDir: string, name: string, signal: AbortSigna
   }
 }
 
-const gitWriteHandlers = {
-  "git.fetch": (params, runQueuedWrite, signal) => {
+const prepareGitWrite = {
+  "git.fetch": (params, signal) => {
     const remote = optionalString(params.remote);
 
-    return runQueuedWrite((repo) => syncRemote(repo, { kind: "fetch", remote }, signal));
+    return new GitWritePlan("entry", (repo) => syncRemote(repo, { kind: "fetch", remote }, signal));
   },
-  "git.pull": (params, runQueuedWrite, signal) => {
+  "git.pull": (params, signal) => {
     const head = expectedHead(params.expectedHead);
 
-    return runQueuedWrite(
-      (repo) => syncRemote(repo, { kind: "pull", expectedHead: head }, signal),
-      { reserveWorktree: true },
+    return new GitWritePlan("worktree", (repo) =>
+      syncRemote(repo, { kind: "pull", expectedHead: head }, signal),
     );
   },
-  "git.push": (params, runQueuedWrite, signal) => {
+  "git.push": (params, signal) => {
     const head = expectedHead(params.expectedHead);
 
-    return runQueuedWrite((repo) => syncRemote(repo, { kind: "push", expectedHead: head }, signal));
+    return new GitWritePlan("entry", (repo) =>
+      syncRemote(repo, { kind: "push", expectedHead: head }, signal),
+    );
   },
-  "git.continue": (params, runQueuedWrite, signal) => {
+  "git.continue": (params, signal) => {
     const expected = record(params.expectedOperation);
     const kind = string(expected.kind);
     const token = string(expected.token);
 
-    return runQueuedWrite((repo) => finishOperation(repo, kind, token, "continue", signal), {
-      reserveWorktree: true,
-    });
+    return new GitWritePlan("worktree", (repo) =>
+      finishOperation(repo, kind, token, "continue", signal),
+    );
   },
-  "git.abort": (params, runQueuedWrite, signal) => {
+  "git.abort": (params, signal) => {
     const expected = record(params.expectedOperation);
     const kind = string(expected.kind);
     const token = string(expected.token);
 
-    return runQueuedWrite((repo) => finishOperation(repo, kind, token, "abort", signal), {
-      reserveWorktree: true,
-    });
+    return new GitWritePlan("worktree", (repo) =>
+      finishOperation(repo, kind, token, "abort", signal),
+    );
   },
-  "git.commit": (params, runQueuedWrite, signal) => {
+  "git.commit": (params, signal) => {
     const message = string(params.message, "message", limits.controlMessageBytes);
 
     if (!message.trim()) {
@@ -112,9 +116,9 @@ const gitWriteHandlers = {
 
     const indexToken = string(params.indexToken);
 
-    return runQueuedWrite((repo) => commit(repo, message, indexToken, signal));
+    return new GitWritePlan("entry", (repo) => commit(repo, message, indexToken, signal));
   },
-  "git.branch.create": async (params, runQueuedWrite, signal, context) => {
+  "git.branch.create": async (params, signal, context) => {
     const switchToBranch = params.switch;
 
     if (typeof switchToBranch !== "boolean") {
@@ -130,52 +134,48 @@ const gitWriteHandlers = {
 
     await checkBranchName(context.dataDir, name, context.admission);
 
-    return runQueuedWrite((repo) => createBranch(repo, name, startOid, switchToBranch, signal), {
-      reserveWorktree: switchToBranch,
-    });
-  },
-  "git.branch.switch": async (params, runQueuedWrite, signal, context) => {
-    const name = string(params.name);
-    const refOid = string(params.refOid);
-
-    await checkBranchName(context.dataDir, name, context.admission);
-
-    return runQueuedWrite((repo) => switchBranch(repo, name, refOid, signal), {
-      reserveWorktree: true,
-    });
-  },
-  "git.branch.delete": async (params, runQueuedWrite, signal, context) => {
-    const name = string(params.name);
-    const refOid = string(params.refOid);
-
-    await checkBranchName(context.dataDir, name, context.admission);
-
-    return runQueuedWrite((repo) => deleteBranch(repo, name, refOid, signal));
-  },
-  "git.stage": (params, runQueuedWrite, signal) => {
-    const changes = expectedChanges(params.expectedChanges);
-
-    return runQueuedWrite((repo) => stagePaths(repo, changes, signal));
-  },
-  "git.unstage": (params, runQueuedWrite, signal) => {
-    const changes = expectedChanges(params.expectedChanges);
-
-    return runQueuedWrite((repo) => unstagePaths(repo, changes, signal));
-  },
-  "git.discard": (params, runQueuedWrite, signal) => {
-    const paths = gitPaths(params.paths);
-    const scope = discardScope(params.scope);
-    const reviewToken = string(params.reviewToken);
-
-    return runQueuedWrite(async (repo) =>
-      discard(repo, await checkedGitPaths(repo, paths, signal), scope, reviewToken, signal),
+    return new GitWritePlan(switchToBranch ? "worktree" : "entry", (repo) =>
+      createBranch(repo, { name, startOid, switch: switchToBranch }, signal),
     );
   },
-} satisfies GitWriteHandlers;
+  "git.branch.switch": async (params, signal, context) => {
+    const name = string(params.name);
+    const refOid = string(params.refOid);
 
-function isGitWriteMethod(method: string): method is GitWriteMethod {
-  return Object.hasOwn(gitWriteHandlers, method);
-}
+    await checkBranchName(context.dataDir, name, context.admission);
+
+    return new GitWritePlan("worktree", (repo) => switchBranch(repo, name, refOid, signal));
+  },
+  "git.branch.delete": async (params, signal, context) => {
+    const name = string(params.name);
+    const refOid = string(params.refOid);
+
+    await checkBranchName(context.dataDir, name, context.admission);
+
+    return new GitWritePlan("entry", (repo) => deleteBranch(repo, name, refOid, signal));
+  },
+  "git.stage": (params, signal) => {
+    const changes = expectedChanges(params.expectedChanges);
+
+    return new GitWritePlan("worktree", (repo) => stagePaths(repo, changes, signal));
+  },
+  "git.unstage": (params, signal) => {
+    const changes = expectedChanges(params.expectedChanges);
+
+    return new GitWritePlan("entry", (repo) => unstagePaths(repo, changes, signal));
+  },
+  "git.discard": (params, signal) => {
+    const paths = gitPaths(params.paths);
+    const discardTarget: DiscardScope = discardScope(params.scope);
+    const reviewToken = string(params.reviewToken);
+
+    return new GitWritePlan("worktree", async (repo) => {
+      const selected = await checkedGitPaths(repo, paths, signal);
+
+      return discard(repo, selected, discardTarget, reviewToken, signal);
+    });
+  },
+} satisfies GitWriteHandlers;
 
 export function isGitMethod(method: RpcMethod): method is GitMethod {
   return method === "repos.discover" || method.startsWith("git.");
@@ -243,15 +243,17 @@ export async function gitRpc(
     const workspaceId = string(params.workspaceId);
     const repoId = string(params.repoId);
 
-    const runQueuedWrite: RunQueuedGitWrite = (operation, options) =>
-      context.writes
-        .run(workspaceId, repoId, signal, operation, { progress, ...options })
-        .finally(() => context.notifyWritten(workspaceId));
+    const plan: GitWritePlan<RpcResult<GitWriteMethod>> = await prepareGitWrite[method](
+      params,
+      context.runningSignal ?? signal,
+      { dataDir: context.dataDir, admission: signal },
+    );
 
-    return await gitWriteHandlers[method](params, runQueuedWrite, context.runningSignal ?? signal, {
-      dataDir: context.dataDir,
-      admission: signal,
-    });
+    const { scope, execute } = plan;
+
+    return context.writes
+      .run({ workspaceId, repoId, method, scope, admission: signal, progress }, execute)
+      .finally(() => context.notifyWritten(workspaceId));
   }
 
   switch (method) {

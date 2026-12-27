@@ -34,7 +34,7 @@ import {
   type FileSource,
   type CopyItem,
 } from "@kiteline/shared/protocol";
-import { withPublicationLock } from "../src/files/publish.js";
+import { type GitWrite, reserveGitWrite, withPublicationLock } from "../src/files/publish.js";
 import { FileOperations } from "../src/files/operations.js";
 import * as staging from "../src/files/temporary.js";
 import { Files } from "../src/files/index.js";
@@ -1380,6 +1380,101 @@ test.each(["write", "close"] as const)(
     });
 
     expect(await readdir(root)).toEqual(["source"]);
+  },
+);
+
+test("copy checks worktree occupancy before reading and again before publication", async (): Promise<void> => {
+  const { root, run, selectTransfer } = await setup();
+  const contents = Buffer.from("copied");
+
+  await writeFile(join(root, "source"), contents);
+  const transfer = await selectTransfer("source", "target");
+
+  const write: GitWrite = {
+    method: "git.pull",
+    scope: "worktree",
+  };
+
+  const worktree = await fs.realpath(root);
+  const blocked = { outcome: "failed", code: "busy", details: { waitingFor: "git.pull" } };
+  const open = fs.open.bind(fs);
+  const reads: number[] = [];
+  let release = await withPublicationLock(async () => reserveGitWrite(worktree, write));
+
+  vi.spyOn(fs, "open").mockImplementation(async (path, ...options) => {
+    const file = await open(path, ...options);
+
+    if (path === join(worktree, "source")) {
+      const read = file.read.bind(file);
+
+      vi.spyOn(file, "read").mockImplementationOnce(async (...args) => {
+        const result = await read(...args);
+
+        reads.push(result.bytesRead);
+        release = await withPublicationLock(async () => reserveGitWrite(worktree, write));
+
+        return result;
+      });
+    }
+
+    return file;
+  });
+
+  syncBuiltinESMExports();
+
+  try {
+    await expect(run("copy", transfer)).rejects.toMatchObject(blocked);
+    expect(reads).toEqual([]);
+    release();
+
+    await expect(run("copy", transfer)).rejects.toMatchObject(blocked);
+    expect(reads).toEqual([contents.length]);
+    expect(await readdir(root)).toEqual(["source"]);
+  } finally {
+    release();
+  }
+});
+
+test.skipIf(process.platform === "win32")(
+  "a missing save checks the actual side of dangling links and linked directories",
+  async (): Promise<void> => {
+    const { root, text, id } = await setup();
+    const worktree = await fs.realpath(root);
+
+    await mkdir(join(root, "project"));
+    await mkdir(join(root, "outside"));
+    await symlink("../outside/deleted", join(root, "project/outgoing"));
+    await symlink("../project/deleted", join(root, "outside/incoming"));
+    await symlink("../outside", join(root, "project/outdir"));
+    await symlink("../project", join(root, "outside/indir"));
+    await symlink("missing/../../project/deleted", join(root, "outside/unresolved"));
+    await writeFile(join(root, "project/document"), "no longer a directory");
+
+    const signal = new AbortController().signal;
+    const createOnly = false;
+
+    const prepare = (path: string): ReturnType<TextFiles["prepare"]> =>
+      text.prepare(id, path, 0, createOnly, "before-removal", signal);
+
+    const release = await withPublicationLock(async () =>
+      reserveGitWrite(join(worktree, "project"), {
+        method: "git.pull",
+        scope: "worktree",
+      }),
+    );
+
+    try {
+      const blocked = { code: "busy", details: { waitingFor: "git.pull" } };
+
+      await expect(prepare("project/outgoing")).rejects.toMatchObject({ code: "conflict" });
+      await expect(prepare("project/outdir/gone/file")).rejects.toMatchObject({ code: "conflict" });
+      await expect(prepare("outside/unresolved")).rejects.toMatchObject({ code: "conflict" });
+      await expect(prepare("outside/incoming")).rejects.toMatchObject(blocked);
+      await expect(prepare("outside/indir/document/file")).rejects.toMatchObject(blocked);
+      await expect(prepare("outside/indir/gone/file")).rejects.toMatchObject(blocked);
+    } finally {
+      release();
+    }
   },
 );
 

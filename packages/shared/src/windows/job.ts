@@ -47,7 +47,8 @@ function environmentBlock(environment: NodeJS.ProcessEnv) {
 }
 
 export class JobChild {
-  private resolveExit!: (result: { code: number }) => void;
+  private readonly timer: NodeJS.Timeout;
+  private resolveExit?: (result: { code: number }) => void;
   private resolveEmpty!: () => void;
   readonly exited = new Promise<{ code: number }>((resolve) => {
     this.resolveExit = resolve;
@@ -70,23 +71,24 @@ export class JobChild {
   constructor(
     private readonly handle: NativeHandle,
     readonly pid: number,
-    readonly stdin: Socket | undefined,
-    readonly stdout: Socket | undefined,
-    readonly stderr: Socket | undefined,
+    public stdin: Socket | undefined,
+    public stdout: Socket | undefined,
+    public stderr: Socket | undefined,
   ) {
     const native = windowsNative();
 
-    const timer = setInterval(() => {
+    this.timer = setInterval(() => {
       try {
         const status = native.jobInspect(handle);
 
-        if (status.code !== undefined) {
+        if (status.code !== undefined && this.resolveExit) {
           this.resolveExit({ code: status.code });
+          this.resolveExit = undefined;
         }
 
         if (status.active === 0 && status.code !== undefined) {
           native.jobRelease(handle);
-          clearInterval(timer);
+          clearInterval(this.timer);
           this.released = true;
           this.resolveEmpty();
         }
@@ -94,6 +96,14 @@ export class JobChild {
         this.fail(error);
       }
     }, 10);
+  }
+
+  releaseStreamsAndUnref(): void {
+    // Closed sockets still retain the command's output and callbacks through their listeners.
+    this.stdin = undefined;
+    this.stdout = undefined;
+    this.stderr = undefined;
+    this.timer.unref();
   }
 
   terminate() {

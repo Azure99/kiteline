@@ -15,6 +15,7 @@ import {
 } from "./read.js";
 import type { AgentConfig } from "../config.js";
 import type { MetadataStore } from "../metadata.js";
+import { locateWritableTarget } from "./destination.js";
 import { rejectReservedTarget, withPublicationLock } from "./publish.js";
 import {
   entryInfo,
@@ -63,25 +64,20 @@ export class TextFiles {
       throw new AppError("invalid_argument", "Saving requires the corresponding file revision");
     }
 
-    try {
-      path = await logicalPath(this.metadata.workspace(workspaceId).path, path, {
-        newLeaf: createOnly,
-        signal,
-      });
-    } catch (error) {
-      if (!createOnly && (error as NodeJS.ErrnoException).code === "ENOENT") {
-        throw new AppError("conflict", "Original file no longer exists; save as a new file");
-      }
-
-      throw error;
-    }
+    path = await logicalPath(this.metadata.workspace(workspaceId).path, path, {
+      newLeaf: createOnly,
+      signal,
+    });
 
     return withPublicationLock(async () => {
       let target: string;
       let textTargetId: string;
 
       if (createOnly) {
-        const location = await locate(this.metadata.workspace(workspaceId).path, path);
+        const location = await locateWritableTarget(
+          this.metadata.workspace(workspaceId).path,
+          path,
+        );
 
         target = location.absolute;
         textTargetId = await readTextTargetId(target, location.parentInfo);
@@ -96,7 +92,8 @@ export class TextFiles {
         }
       } else {
         try {
-          target = await realPath(this.absolute(workspaceId, path));
+          target = await realPath(this.absolute(workspaceId, path), "write");
+          rejectReservedTarget(target);
           textTargetId = await readTextTargetId(target);
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code === "ENOENT") {
@@ -108,7 +105,6 @@ export class TextFiles {
       }
 
       signal.throwIfAborted();
-      rejectReservedTarget(target);
       const temporary = await createStagedFile(dirname(target), target);
 
       return {
@@ -143,7 +139,10 @@ export class TextFiles {
       let original: BigIntStats | undefined;
 
       if (item.createOnly) {
-        const location = await locate(this.metadata.workspace(item.workspaceId).path, item.path);
+        const location = await locateWritableTarget(
+          this.metadata.workspace(item.workspaceId).path,
+          item.path,
+        );
 
         target = location.absolute;
         textTargetId = await readTextTargetId(target, location.parentInfo);
@@ -206,7 +205,9 @@ export class TextFiles {
   }
 
   private async currentVersion(workspaceId: string, path: string, signal: AbortSignal) {
-    const resolvedPath = await realPath(this.absolute(workspaceId, path));
+    const resolvedPath = await realPath(this.absolute(workspaceId, path), "write");
+
+    rejectReservedTarget(resolvedPath);
     const file = await open(resolvedPath, constants.O_RDONLY | constants.O_NONBLOCK);
 
     try {

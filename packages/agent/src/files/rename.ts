@@ -11,7 +11,7 @@ const helper = resolve(nativeDirectory, "bin/rename-noreplace");
 
 // A separate existence check cannot prevent rename from overwriting a concurrently created target.
 // The caller holds the publication lock until close; a started rename cannot be cancelled.
-export function renameEntry(
+export async function renameEntry(
   source: string,
   target: string,
   { replace }: { replace: boolean },
@@ -20,10 +20,12 @@ export function renameEntry(
   rejectReservedTarget(target);
 
   if (process.platform === "win32") {
-    return windowsNative().renameFile(toNamespacedPath(source), toNamespacedPath(target), replace);
+    await windowsNative().renameFile(toNamespacedPath(source), toNamespacedPath(target), replace);
+  } else if (replace) {
+    await rename(source, target);
+  } else {
+    await renameNoReplace(source, target);
   }
-
-  return replace ? rename(source, target) : renameNoReplace(source, target);
 }
 
 function renameNoReplace(source: string, target: string): Promise<void> {
