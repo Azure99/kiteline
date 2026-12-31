@@ -753,7 +753,6 @@ body {
   align-items: center;
   justify-content: center;
   flex: none;
-  min-width: 44px;
   height: 44px;
   gap: 4px;
   padding-inline: 4px;
@@ -761,11 +760,28 @@ body {
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
+.workspace-badge {
+  min-width: 44px;
+}
 .reminder-bell {
-  width: 60px;
+  position: relative;
+  width: 44px;
+}
+.reminder-bell .status-count {
+  position: absolute;
+  top: calc(50% - 18px);
+  right: calc(50% - 18px);
+  outline: 1px solid var(--background);
+}
+.reminder-bell .status-count[data-hollow="true"] {
+  background: var(--background);
 }
 @variant desk {
+  .workbench-shell {
+    --bell-width: 32px;
+  }
   .reminder-bell {
+    width: var(--bell-width);
     position: fixed;
     top: calc(env(safe-area-inset-top) + var(--app-top, 0px));
     right: calc(env(safe-area-inset-right) + 4px);
@@ -780,11 +796,9 @@ body {
   }
   .workspace-tool-tabs,
   .workbench-shell[data-terminal-focus] .terminal-toolbar,
-  :root[data-can-hover] .workbench-shell[data-terminal-focus] .terminal-search {
-    padding-right: 68px;
-  }
+  :root[data-can-hover] .workbench-shell[data-terminal-focus] .terminal-search,
   .workbench-shell:not(:has(.workbench-tools[data-open])) .workbench-title {
-    padding-right: 68px;
+    padding-right: calc(var(--bell-width) + 8px);
   }
 }
 :root[data-can-hover] {
