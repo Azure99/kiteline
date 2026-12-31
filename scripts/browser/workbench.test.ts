@@ -1,13 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { chromium, type Locator, type Page } from "playwright-core";
+import { chromium, type Browser, type Locator, type Page } from "playwright-core";
 import { assert, expect, onTestFinished, test, vi } from "vitest";
 import { Agent } from "../../packages/agent/src/agent.js";
 import { testConfig } from "../../packages/agent/test/support/config.js";
 import { gitRepoFixture, isolateGitEnvironment } from "../../packages/agent/test/support/git.js";
 import { serverFixture } from "../../packages/server/test/fixture.js";
 import { en } from "../../packages/web/src/i18n/en.js";
+
+type GitCommand = Awaited<ReturnType<typeof gitRepoFixture>>;
 
 interface Workbench {
   agent: Agent;
@@ -16,7 +18,7 @@ interface Workbench {
   workspaceId: string;
 }
 
-async function startWorkbench(): Promise<Workbench> {
+async function startWorkbench(browserArgs: string[] = []): Promise<Workbench> {
   const server = await serverFixture({ webDir: resolve("packages/web/dist") });
 
   onTestFinished(server.close);
@@ -44,9 +46,10 @@ async function startWorkbench(): Promise<Workbench> {
 
   const executablePath = process.env.KITELINE_BROWSER;
 
-  const browser = await chromium.launch(
-    executablePath ? { executablePath } : { channel: "chrome" },
-  );
+  const browser: Browser = await chromium.launch({
+    ...(executablePath ? { executablePath } : { channel: "chrome" }),
+    args: browserArgs,
+  });
 
   onTestFinished(() => browser.close());
 
@@ -278,6 +281,45 @@ test("after a disconnect the upload counter and menu include all missing files",
   expect(Number.parseInt(await entry.innerText(), 10), "files reported in the toolbar").toBe(
     expected.length,
   );
+});
+
+// Blink reports a coarse primary pointer and a secondary mouse on some touch devices.
+const coarsePointer: number = 2;
+const finePointer: number = 4;
+const hoverNone: number = 1;
+const hoverSupported: number = 2;
+
+const tabletWithMouseSettings: string = [
+  `primaryPointerType=${coarsePointer}`,
+  `availablePointerTypes=${coarsePointer | finePointer}`,
+  `primaryHoverType=${hoverNone}`,
+  `availableHoverTypes=${hoverSupported}`,
+].join(",");
+
+const tabletWithMouseArgs: string[] = [`--blink-settings=${tabletWithMouseSettings}`];
+
+test("a tablet with a mouse keeps the commit draft when switching Git layouts", async (): Promise<void> => {
+  const { page, directory }: Workbench = await startWorkbench(tabletWithMouseArgs);
+  const git: GitCommand = await gitRepoFixture(directory);
+
+  await git("commit", "--allow-empty", "-m", "Begin the book");
+  await writeFile(join(directory, "chapter.txt"), "Chapter one\n");
+
+  const desktopWidth: number = 960;
+  const tabletHeight: number = 820;
+
+  await page.setViewportSize({ width: desktopWidth - 1, height: tabletHeight });
+  await page.goto("git");
+  await page.getByRole("button", { name: en.shell.expandTools }).click();
+  await page.getByRole("button", { name: /^Changes/ }).waitFor();
+
+  const message: Locator = page.getByRole("textbox", { name: /main/ });
+  const draft: string = "Add the opening chapter";
+
+  await message.fill(draft);
+  await page.setViewportSize({ width: desktopWidth, height: tabletHeight });
+  await page.getByRole("button", { name: /^Begin the book/ }).waitFor();
+  expect(await message.inputValue()).toBe(draft);
 });
 
 test("stage all leaves a nested worktree and dirty submodule in the change list", async (): Promise<void> => {

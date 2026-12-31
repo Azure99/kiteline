@@ -2,7 +2,7 @@
 
 ## 布局
 
-[样式](../../packages/web/src/styles.css)的 `desk` 断点与 [useMobile](../../packages/web/src/lib/use-mobile.ts) 必须一致。可用宽度决定布局，输入方式独立判断。[悬停能力](../../packages/web/src/lib/use-can-hover.ts)同时驱动样式和事件响应，切换时保留选择和草稿。
+[样式](../../packages/web/src/styles.css)的 `desk` 断点与 [useMobile](../../packages/web/src/lib/use-mobile.ts) 必须一致。宽度决定侧栏和工作页布局。[悬停能力](../../packages/web/src/lib/use-can-hover.ts)同时驱动样式和事件响应。窄布局只看主指针能否悬停并精确定位，避免手机误报外接鼠标。宽布局允许任意指针悬停，方便平板接触控板时使用桌面操作。切换时保留选择和草稿。
 
 | 区域         | 桌面                         | 窄布局                                   |
 | ------------ | ---------------------------- | ---------------------------------------- |
