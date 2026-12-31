@@ -144,6 +144,8 @@ If Git shows a case-only rename as an addition and a deletion, don’t unstage o
 
 ## Branches, pulls, pushes and conflicts
 
+With touch controls, choose “Pull” or “Push” from “⋯” in the Git toolbar. Tapping “Push” starts the push immediately using your Git configuration.
+
 **Before pulling, back up important local files outside the worktree.** “Pull” runs `git pull`. If the remote adds a file at the path of an ignored local file, such as `.env`, pulling can overwrite your copy without warning. Git generally can’t recover content it never tracked. Pulling can also overwrite local edits that `git status` doesn’t show, such as content hidden by a filter. Only the page that started a pull can cancel it, and only until you reload it or the device disconnects. With autostash, restoring local changes may cause conflicts after a successful pull. Check the worktree and `git stash list`.
 
 **Switching branches** normally stops at an ignored file with the same path. With sparse checkout, back up untracked files (including ignored files) and nested repositories (including their `.git`) before switching or choosing “Switch after creating”. Git can even replace an entire nested repository with a file at the same path. If “Switch after creating” fails, refresh and check first. The branch may already exist. Deleting a branch runs `git branch -d`. Git first checks whether the branch was merged into its upstream, which may differ from the current branch.

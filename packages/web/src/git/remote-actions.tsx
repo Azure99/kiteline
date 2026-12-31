@@ -7,11 +7,13 @@ import type { HeadIdentity } from "@kiteline/shared/protocol";
 import { Button } from "../components/ui/button";
 import { IconButton } from "../components/icon-button";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../components/ui/menu";
+import { useRevisionGuard } from "../lib/activation";
 import { rpc } from "../lib/api";
 import { useRepoRead, type RepoReadPrerequisite } from "./use-repos";
 import { type GitActions, type GitWriteTarget, useGitActivity } from "./actions";
 
 export function RemoteActions({
+  hover,
   target,
   actions,
   active,
@@ -21,6 +23,7 @@ export function RemoteActions({
   programWarning,
   children,
 }: {
+  hover: boolean;
   target: GitWriteTarget;
   actions: GitActions;
   active: boolean;
@@ -45,11 +48,15 @@ export function RemoteActions({
     receive: (result) => setRemotes(result.remotes),
   });
 
-  const pullLabel = upstream
-    ? t(($) => $.git.pullUpstream, { upstream })
-    : t(($) => $.git.pullConfigured);
+  // Base UI also clicks a menu item on drag-release from the trigger.
+  const syncGuard: ReturnType<typeof useRevisionGuard> = useRevisionGuard(JSON.stringify(head));
+  const syncDisabled: boolean = !active || !head;
 
-  const pushLabel = t(($) => $.git.pushConfigured);
+  const pullLabel: string = upstream
+    ? t(($) => $.git.pullUpstream, { upstream })
+    : t(($) => $.git.pull);
+
+  const pushLabel: string = t(($) => $.git.push);
 
   const pull = (): void => {
     if (!head) {
@@ -71,7 +78,7 @@ export function RemoteActions({
     void actions.run(target, "git.pull", { expectedHead: head });
   };
 
-  const push = () => {
+  const push = (): void => {
     if (head) {
       void actions.run(target, "git.push", { expectedHead: head });
     }
@@ -106,22 +113,26 @@ export function RemoteActions({
 
   return (
     <div className="flex h-full shrink-0 items-center">
-      <IconButton
-        label={pullLabel}
-        disabled={!active || !head}
-        focusableWhenDisabled
-        onClick={pull}
-      >
-        <ArrowDown />
-      </IconButton>
-      <IconButton
-        label={pushLabel}
-        disabled={!active || !head}
-        focusableWhenDisabled
-        onClick={push}
-      >
-        <ArrowUp />
-      </IconButton>
+      {hover && (
+        <>
+          <IconButton
+            label={pullLabel}
+            disabled={syncDisabled}
+            focusableWhenDisabled
+            onClick={pull}
+          >
+            <ArrowDown />
+          </IconButton>
+          <IconButton
+            label={pushLabel}
+            disabled={syncDisabled}
+            focusableWhenDisabled
+            onClick={push}
+          >
+            <ArrowUp />
+          </IconButton>
+        </>
+      )}
       <Menu open={open} onOpenChange={setOpen}>
         <MenuTrigger
           render={
@@ -139,8 +150,18 @@ export function RemoteActions({
         </MenuTrigger>
         <MenuContent>
           {children}
+          {!hover && (
+            <>
+              <MenuItem {...syncGuard} disabled={syncDisabled} onClick={pull}>
+                <span className="min-w-0 break-words">{pullLabel}</span>
+              </MenuItem>
+              <MenuItem {...syncGuard} disabled={syncDisabled} onClick={push}>
+                {pushLabel}
+              </MenuItem>
+            </>
+          )}
           <MenuItem disabled={!active} onClick={() => void actions.run(target, "git.fetch", {})}>
-            {t(($) => $.git.fetchConfigured)}
+            {t(($) => $.git.fetch)}
           </MenuItem>
           {remoteChoices}
         </MenuContent>

@@ -556,6 +556,7 @@ function RepoView({
             )}
             {branchButton}
             <RemoteActions
+              hover={hover}
               target={actionTarget}
               actions={actions}
               active={visible && !disabled}

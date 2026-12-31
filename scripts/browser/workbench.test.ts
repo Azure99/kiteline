@@ -1,15 +1,26 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { chromium, type Browser, type Locator, type Page } from "playwright-core";
-import { assert, expect, onTestFinished, test, vi } from "vitest";
+import {
+  chromium,
+  type Browser,
+  type Dialog,
+  type Locator,
+  type Page,
+  type Request,
+  type ViewportSize,
+} from "playwright-core";
+import { assert, expect, onTestFinished, test, vi, type TestContext } from "vitest";
 import { Agent } from "../../packages/agent/src/agent.js";
 import { testConfig } from "../../packages/agent/test/support/config.js";
 import { gitRepoFixture, isolateGitEnvironment } from "../../packages/agent/test/support/git.js";
 import { serverFixture } from "../../packages/server/test/fixture.js";
+import { isGitWriteMethod, type GitWriteMethod } from "../../packages/shared/src/protocol/index.js";
 import { en } from "../../packages/web/src/i18n/en.js";
 
 type GitCommand = Awaited<ReturnType<typeof gitRepoFixture>>;
+
+const phoneViewport: ViewportSize = { width: 390, height: 844 };
 
 interface Workbench {
   agent: Agent;
@@ -320,6 +331,84 @@ test("a tablet with a mouse keeps the commit draft when switching Git layouts", 
   await page.setViewportSize({ width: desktopWidth, height: tabletHeight });
   await page.getByRole("button", { name: /^Begin the book/ }).waitFor();
   expect(await message.inputValue()).toBe(draft);
+});
+
+test("touch Git sync requires a separate click and respects pull cancellation", async ({
+  signal,
+}: TestContext): Promise<void> => {
+  const { agent, workspaceId, page, directory }: Workbench =
+    await startWorkbench(tabletWithMouseArgs);
+
+  const git: GitCommand = await gitRepoFixture(directory);
+  const remote: string = resolve(directory, "..", "remote.git");
+
+  await git("init", "--bare", remote);
+  await git("remote", "add", "origin", remote);
+  await git("config", "push.default", "current");
+  await git("commit", "--allow-empty", "-m", "Begin the book");
+  await agent.sessions.create({ workspaceId, command: askTwice }, signal);
+
+  const writes: GitWriteMethod[] = [];
+
+  page.on("request", (request: Request): void => {
+    if (!new URL(request.url()).pathname.endsWith("/rpc")) {
+      return;
+    }
+
+    const { method }: { method: unknown } = request.postDataJSON();
+
+    if (isGitWriteMethod(method)) {
+      writes.push(method);
+    }
+  });
+
+  await page.setViewportSize(phoneViewport);
+  await page.goto("git");
+  await page.getByRole("button", { name: /1 terminal with reminders/ }).waitFor();
+  await page.getByRole("button", { name: en.shell.expandTools }).click();
+
+  const menu: Locator = page.getByRole("button", { name: en.git.remoteActions });
+  const pull: Locator = page.getByRole("menuitem", { name: en.git.pull, exact: true });
+  const push: Locator = page.getByRole("menuitem", { name: en.git.push, exact: true });
+
+  await menu.hover();
+  expect(await page.getByRole("button", { name: /^(Pull|Push)\b/ }).count()).toBe(0);
+  await page.mouse.down();
+  await push.hover();
+
+  // Hold long enough for the menu's built-in drag-to-select gesture.
+  const longPressMs: number = 500;
+
+  await page.waitForTimeout(longPressMs);
+  await page.mouse.up();
+  expect(writes).toEqual([]);
+
+  const confirmation: Promise<string> = page
+    .waitForEvent("dialog")
+    .then(async (dialog: Dialog): Promise<string> => {
+      await dialog.dismiss();
+
+      return dialog.message();
+    });
+
+  await pull.click();
+  expect(await confirmation).toContain(en.git.pullConfirm);
+  await menu.click();
+  await push.waitFor();
+  await page.getByRole("menuitem", { name: en.git.fetch, exact: true }).waitFor();
+  await page.getByRole("menuitem", { name: "Fetch · origin", exact: true }).waitFor();
+  expect(writes).toEqual([]);
+
+  await push.click();
+  const localHead: string = (await git("rev-parse", "HEAD")).stdout;
+
+  await expect
+    .poll(
+      async (): Promise<string> => (await git("-C", remote, "rev-parse", "refs/heads/main")).stdout,
+    )
+    .toBe(localHead);
+
+  expect(writes).toEqual(["git.push"]);
 });
 
 test("stage all leaves a nested worktree and dirty submodule in the change list", async (): Promise<void> => {
