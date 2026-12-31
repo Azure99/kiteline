@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import {
   chromium,
   type Browser,
+  type CDPSession,
   type Dialog,
   type Locator,
   type Page,
@@ -276,6 +277,27 @@ test("moving to the next file does not redraw the commit rows in history", async
 
   expect(redrawn, "commit rows redrawn while reading").toBe(0);
 });
+
+interface TouchPoint {
+  x: number;
+  y: number;
+}
+
+async function readButtonCenter(button: Locator): Promise<TouchPoint> {
+  const box: Awaited<ReturnType<Locator["boundingBox"]>> = await button.boundingBox();
+
+  assert.isNotNull(box);
+
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+}
+
+// Inject touch without changing the laptop's hover capability.
+async function tapButtonPosition(touch: CDPSession, button: Locator): Promise<void> {
+  const center: TouchPoint = await readButtonCenter(button);
+
+  await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [center] });
+  await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+}
 
 test("Escape dismisses the roster before a waiting program receives the next Escape", async ({
   signal,
@@ -929,4 +951,49 @@ test("switching back after Back visits the phone's terminal instead of the saved
   await page.getByRole("button", { name: en.shell.switchToTerminal }).click();
   await page.locator(".xterm-screen").getByText("Continue?").waitFor();
   await expect.poll(hollow).toBe("true");
+});
+
+test("a tap cannot activate a hidden branch action even after dragging off its button", async (): Promise<void> => {
+  const { page, directory }: Workbench = await startWorkbench();
+  const git: GitCommand = await gitRepoFixture(directory);
+
+  const readCurrentBranch = async (): Promise<string> =>
+    (await git("branch", "--show-current")).stdout.trim();
+
+  await git("commit", "--allow-empty", "-m", "Begin the book");
+  await git("branch", "revisions");
+  await page.goto("git");
+
+  const branchTab: Locator = page.getByRole("button", { name: en.git.branches, exact: true });
+  const branchName: Locator = page.getByRole("button", { name: "revisions", exact: true });
+  const deleteButton: Locator = page.getByRole("button", { name: "Delete branch revisions" });
+  const switchButton: Locator = page.getByRole("button", { name: "Switch to revisions" });
+  const confirmations: string[] = [];
+
+  page.on("dialog", (dialog: Dialog): void => {
+    confirmations.push(dialog.message());
+    void dialog.dismiss();
+  });
+
+  const touch: CDPSession = await page.context().newCDPSession(page);
+
+  await branchTab.click();
+  await branchName.waitFor();
+  await tapButtonPosition(touch, switchButton);
+  await branchName.hover();
+  await deleteButton.hover();
+  await page.mouse.down();
+  await branchTab.hover();
+  await page.mouse.up();
+  await tapButtonPosition(touch, deleteButton);
+
+  expect(confirmations).toEqual([]);
+  expect(await readCurrentBranch()).toBe("main");
+
+  await tapButtonPosition(touch, branchName);
+  await tapButtonPosition(touch, deleteButton);
+  await expect.poll((): string[] => confirmations).toEqual(["Delete branch revisions?"]);
+  await tapButtonPosition(touch, switchButton);
+
+  await expect.poll(readCurrentBranch).toBe("revisions");
 });

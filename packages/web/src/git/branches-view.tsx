@@ -12,6 +12,7 @@ import {
 import type { Branch, Workspace } from "@kiteline/shared/protocol";
 import { IconButton } from "../components/icon-button";
 import { Button } from "../components/ui/button";
+import { useRevisionGuard } from "../lib/activation";
 import { rpc } from "../lib/api";
 import { currentPath, type WorkspaceTarget } from "../lib/navigation";
 import { useWorkspaceChanges } from "../lib/use-workspace-refresh";
@@ -70,7 +71,7 @@ export function BranchesView({
 }): ReactElement {
   const { t } = useTranslation();
 
-  const [expanded, setExpanded] = useState<string>();
+  const [expanded, setExpanded] = useState<{ name: string; byTouch: boolean }>();
   const { items, busy, error } = branches;
   const disabled = !active || !!actions.pending(target);
 
@@ -90,98 +91,140 @@ export function BranchesView({
         </div>
       )}
       <div className="scroll-area min-h-0 flex-1 overflow-auto">
-        {items.map((branch) => (
-          <div key={branch.name} className="hover:bg-muted">
-            <div className="list-row flex items-center gap-1 px-2">
-              <GitBranch className="size-3.5 shrink-0 text-muted-foreground" />
-              <button
-                className="flex h-full min-w-0 flex-1 items-center gap-1 text-left text-xs"
-                title={[branch.name, branch.oid, branch.worktreePath].filter(Boolean).join(" · ")}
-                aria-expanded={expanded === branch.name}
-                onClick={() => setExpanded(expanded === branch.name ? undefined : branch.name)}
+        {items.map((branch) => {
+          const open: boolean = expanded?.name === branch.name;
+
+          return (
+            <div key={branch.name}>
+              <div
+                className="list-row list-entry branch-row flex items-center gap-1 px-2"
+                data-touch-open={(open && expanded?.byTouch) || undefined}
               >
-                <span className="min-w-0 truncate">{branch.name}</span>
-                {branch.worktreePath && !branch.current && (
-                  <FolderGit2
-                    className="size-3.5 shrink-0 text-muted-foreground"
-                    aria-label={t(($) => $.git.worktree)}
+                <GitBranch className="size-3.5 shrink-0 text-muted-foreground" />
+                <button
+                  className="flex h-full min-w-0 flex-1 items-center gap-1 text-left text-xs"
+                  title={[branch.name, branch.oid, branch.worktreePath].filter(Boolean).join(" · ")}
+                  aria-expanded={open}
+                  onClick={({ nativeEvent }) => {
+                    if (open) {
+                      setExpanded(undefined);
+
+                      return;
+                    }
+
+                    const byTouch: boolean =
+                      nativeEvent instanceof PointerEvent && nativeEvent.pointerType === "touch";
+
+                    setExpanded({ name: branch.name, byTouch });
+                  }}
+                >
+                  <span className="min-w-0 truncate">{branch.name}</span>
+                  {branch.worktreePath && !branch.current && (
+                    <FolderGit2
+                      className="size-3.5 shrink-0 text-muted-foreground"
+                      aria-label={t(($) => $.git.worktree)}
+                    />
+                  )}
+                  {open ? (
+                    <ChevronDown className="ml-auto size-3.5 shrink-0 text-muted-foreground" />
+                  ) : (
+                    <ChevronRight className="ml-auto size-3.5 shrink-0 text-muted-foreground" />
+                  )}
+                </button>
+                {branch.current && (
+                  <span className="text-xs text-primary">{t(($) => $.git.current)}</span>
+                )}
+                {!branch.current && (
+                  <BranchActions
+                    branch={branch}
+                    target={target}
+                    disabled={disabled || !!branch.worktreePath}
+                    actions={actions}
+                    programWarning={programWarning}
                   />
                 )}
-                {expanded === branch.name ? (
-                  <ChevronDown className="ml-auto size-3.5 shrink-0 text-muted-foreground" />
-                ) : (
-                  <ChevronRight className="ml-auto size-3.5 shrink-0 text-muted-foreground" />
-                )}
-              </button>
-              {branch.current && (
-                <span className="text-xs text-primary">{t(($) => $.git.current)}</span>
-              )}
-              {!branch.current && (
-                <div className="flex h-full shrink-0">
-                  <IconButton
-                    label={t(($) => $.git.switchNamed, { name: branch.name })}
-                    disabled={disabled || !!branch.worktreePath}
-                    onClick={() => {
-                      void switchBranch({
-                        actions,
-                        target,
-                        branch,
-                        t,
-                        programWarning,
-                      });
-                    }}
-                  >
-                    <ArrowRightLeft />
-                  </IconButton>
-                  <IconButton
-                    label={t(($) => $.git.deleteBranchNamed, { name: branch.name })}
-                    disabled={disabled || !!branch.worktreePath}
-                    onClick={() => {
-                      if (
-                        window.confirm(t(($) => $.git.deleteBranchConfirm, { name: branch.name }))
-                      ) {
-                        void actions.run(target, "git.branch.delete", {
-                          name: branch.name,
-                          refOid: branch.oid,
-                        });
-                      }
-                    }}
-                  >
-                    <Trash2 />
-                  </IconButton>
+              </div>
+              {open && (
+                <div className="bg-muted px-8 py-2 text-xs">
+                  <p className="break-all">{branch.name}</p>
+                  <p className="mt-1 break-all font-mono text-[11px] text-muted-foreground">
+                    {branch.oid}
+                  </p>
+                  {branch.worktreePath && (
+                    <p className="mt-1 break-all text-muted-foreground">
+                      {t(($) => $.git.worktree)} · {branch.worktreePath}
+                    </p>
+                  )}
+                  <WorktreeWorkspaceAction
+                    key={branch.worktreePath}
+                    deviceId={target.deviceId}
+                    rootPath={rootPath}
+                    worktreePath={branch.worktreePath}
+                    workspaces={workspaces}
+                    onOpenWorkspace={onOpenWorkspace}
+                    disabled={!active}
+                  />
                 </div>
               )}
             </div>
-            {expanded === branch.name && (
-              <div className="bg-muted px-8 py-2 text-xs">
-                <p className="break-all">{branch.name}</p>
-                <p className="mt-1 break-all font-mono text-[11px] text-muted-foreground">
-                  {branch.oid}
-                </p>
-                {branch.worktreePath && (
-                  <p className="mt-1 break-all text-muted-foreground">
-                    {t(($) => $.git.worktree)} · {branch.worktreePath}
-                  </p>
-                )}
-                <WorktreeWorkspaceAction
-                  key={branch.worktreePath}
-                  deviceId={target.deviceId}
-                  rootPath={rootPath}
-                  worktreePath={branch.worktreePath}
-                  workspaces={workspaces}
-                  onOpenWorkspace={onOpenWorkspace}
-                  disabled={!active}
-                />
-              </div>
-            )}
-          </div>
-        ))}
+          );
+        })}
         {!items.length && (
           <p role="status" className="p-4 text-sm text-muted-foreground">
             {emptyBranchMessage()}
           </p>
         )}
       </div>
+    </div>
+  );
+}
+
+function BranchActions({
+  branch,
+  target,
+  disabled,
+  actions,
+  programWarning,
+}: {
+  branch: Branch;
+  target: GitWriteTarget;
+  disabled: boolean;
+  actions: GitActions;
+  programWarning?: string;
+}): ReactElement {
+  const { t } = useTranslation();
+
+  // Record presses on the empty space too. A touch can reveal a button and click
+  // it after a previous press on that button ended outside the row.
+  const guard: ReturnType<typeof useRevisionGuard> = useRevisionGuard(branch.oid);
+
+  function confirmAndDeleteBranch(): void {
+    if (window.confirm(t(($) => $.git.deleteBranchConfirm, { name: branch.name }))) {
+      void actions.run(target, "git.branch.delete", { name: branch.name, refOid: branch.oid });
+    }
+  }
+
+  return (
+    <div
+      className="branch-actions flex h-full shrink-0 can-hover:gap-1.5"
+      onPointerDownCapture={guard.onPointerDownCapture}
+    >
+      <IconButton
+        {...guard}
+        label={t(($) => $.git.switchNamed, { name: branch.name })}
+        disabled={disabled}
+        onClick={() => void switchBranch({ actions, target, branch, t, programWarning })}
+      >
+        <ArrowRightLeft />
+      </IconButton>
+      <IconButton
+        {...guard}
+        label={t(($) => $.git.deleteBranchNamed, { name: branch.name })}
+        disabled={disabled}
+        onClick={confirmAndDeleteBranch}
+      >
+        <Trash2 />
+      </IconButton>
     </div>
   );
 }

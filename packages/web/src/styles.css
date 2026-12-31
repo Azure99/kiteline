@@ -1177,10 +1177,21 @@ body {
 [data-can-hover] .change-group + .change-group {
   border-top: 1px solid var(--border);
 }
-[data-can-hover] .change-group .change-heading {
+[data-can-hover] .change-group .change-heading,
+[data-can-hover] .branch-row {
   --list-row-height: var(--list-heading-height);
+}
+[data-can-hover] .change-group .change-heading {
   color: var(--foreground);
   font-weight: 600;
+}
+[data-can-hover] .branch-row:not(:hover, :has(:focus-visible), [data-touch-open]) .branch-actions {
+  /* Keeping :has() off the button rule avoids restyling unrelated Git rows in Chromium 111. */
+  --branch-button-events: none;
+  opacity: 0;
+}
+.branch-actions button:enabled {
+  pointer-events: var(--branch-button-events, inherit);
 }
 [data-can-hover] .git-panes {
   container: git-panes / size;
