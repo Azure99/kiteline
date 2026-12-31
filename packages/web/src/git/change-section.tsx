@@ -243,7 +243,6 @@ const ChangeRow = memo(function ChangeRow({
   const missing = entry.types.worktree === "absent";
   const chosen = !!selected;
   const selectable: boolean = hover || selecting;
-  const highlighted: boolean = selectable ? chosen : current;
 
   function open(method: "keyboard" | "pointer"): void {
     const focusContent = method === "keyboard";
@@ -305,7 +304,7 @@ const ChangeRow = memo(function ChangeRow({
   return (
     <div
       ref={current ? revealCurrentFile : undefined}
-      className={`list-row list-entry flex items-center px-2 text-xs ${highlighted ? "bg-primary-soft shadow-[inset_2px_0_var(--primary)]" : ""}`}
+      className="list-row list-entry flex items-center px-2 text-xs"
     >
       {selecting && (
         <label className="flex h-full w-11 shrink-0 items-center justify-center">

@@ -752,7 +752,7 @@ export function FileBrowser({
                 active={directoryActive}
                 selectedCount={selectedEntries.length}
                 {...{ pages, expanded, selected, mobile, selecting, hover }}
-                currentFile={currentFile ?? reveal ?? undefined}
+                currentFile={currentFile}
                 disabled={!enabled}
                 actions={explorerActions}
               />

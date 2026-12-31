@@ -23,6 +23,24 @@ export interface ReviewFileActions {
   receive(section: ReviewSection, body: ReviewBody): void;
 }
 
+function ReviewPath({ path }: { path: string }): ReactElement {
+  const nameStart: number = path.lastIndexOf("/") + 1;
+
+  return (
+    <>
+      {nameStart > 0 && (
+        <span className="max-w-max flex-1 truncate whitespace-pre text-muted-foreground">
+          {path.slice(0, nameStart)}
+        </span>
+      )}
+      {/* Equal flex bases share a narrow header evenly until the shorter name fits. */}
+      <span className="max-w-max basis-full truncate whitespace-pre font-semibold">
+        {path.slice(nameStart)}
+      </span>
+    </>
+  );
+}
+
 export function ReviewFile({
   repo,
   target,
@@ -96,10 +114,16 @@ export function ReviewFile({
       data-review-loading={loading || undefined}
       style={{ minHeight: loading ? estimate : undefined }}
     >
-      <header className="sticky top-0 z-20 flex h-8 items-center gap-1 border-y border-border bg-muted px-1 text-xs can-hover:h-7">
+      <header className="sticky top-0 z-20 flex h-8 items-center gap-1 border-y border-border bg-muted px-1 text-xs">
         <span className={`font-mono ${gitStatusColor(summary.status)}`}>{summary.status}</span>
-        <span className="min-w-0 truncate" title={displayPath}>
-          {displayPath}
+        <span className="flex min-w-0 whitespace-pre" title={displayPath}>
+          {summary.oldPath && (
+            <>
+              <ReviewPath path={summary.oldPath} />
+              <span className="shrink-0"> → </span>
+            </>
+          )}
+          <ReviewPath path={path} />
         </span>
         <span className="mr-auto flex shrink-0 gap-1 font-mono">
           {summary.additions !== undefined && (

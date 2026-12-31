@@ -226,6 +226,32 @@ test("clearing the review draft hides its title bar button but keeps the editor 
   expect(await toggleTools.and(page.locator(":focus")).isVisible()).toBe(true);
 });
 
+test("switching file tabs keeps the current file distinct from a multi-selection", async (): Promise<void> => {
+  const { page, directory }: Workbench = await startWorkbench();
+
+  await writeFile(join(directory, "intro.txt"), "Introduction");
+  await writeFile(join(directory, "ending.txt"), "Conclusion");
+  await writeFile(join(directory, "notes.txt"), "Sources");
+  await page.goto("files");
+
+  const intro: Locator = page.getByRole("button", { name: "intro.txt", exact: true });
+  const ending: Locator = page.getByRole("button", { name: "ending.txt", exact: true });
+  const notes: Locator = page.getByRole("button", { name: "notes.txt", exact: true });
+
+  await intro.click();
+  await ending.click();
+  await page.getByRole("button", { name: "intro.txt · Files", exact: true }).click();
+  await notes.click({ modifiers: ["Control"] });
+
+  expect(await intro.getAttribute("aria-current")).toBe("true");
+  expect(await intro.getAttribute("aria-pressed")).toBe("false");
+
+  for (const selected of [ending, notes]) {
+    expect(await selected.getAttribute("aria-current")).toBeNull();
+    expect(await selected.getAttribute("aria-pressed")).toBe("true");
+  }
+});
+
 test("moving to the next file does not redraw the commit rows in history", async (): Promise<void> => {
   const { page, directory } = await startWorkbench();
   const git = await gitRepoFixture(directory);

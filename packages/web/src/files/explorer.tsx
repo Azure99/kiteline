@@ -247,13 +247,13 @@ export function FileExplorer({
         const open = !!entry.path && expanded.has(entry.path);
 
         const chosen = selectable && selected.has(entry.path);
-        const highlighted = chosen || (!selected.size && currentFile === entry.path);
+        const current: boolean = currentFile !== undefined && currentFile === entry.path;
 
         return (
           <div key={entry.path ?? `invalid-${index}`}>
             <div
               data-entry-path={entry.path}
-              className={`list-row list-entry group flex items-center pr-1 ${highlighted ? "bg-primary-soft shadow-[inset_2px_0_var(--primary)]" : ""}`}
+              className="list-row list-entry group flex items-center pr-1"
               style={rowStyle}
             >
               {selecting && (
@@ -287,6 +287,7 @@ export function FileExplorer({
                     <button
                       className="flex h-full min-w-0 flex-1 items-center gap-1.5 text-left disabled:opacity-50"
                       disabled={!entry.path || disabled}
+                      aria-current={current || undefined}
                       title={entryDescription(entry)}
                       {...(selectable
                         ? actions.selection.row(entry, (method) => {
@@ -306,7 +307,7 @@ export function FileExplorer({
                           className={`shrink-0 ${folder ? "text-primary" : "text-muted-foreground"}`}
                         />
                       )}
-                      <span className="min-w-0 flex-1 truncate whitespace-pre text-sm can-hover:text-[13px]">
+                      <span className="min-w-0 flex-1 truncate whitespace-pre text-sm in-aria-current:font-semibold can-hover:text-[13px]">
                         {entry.name}
                       </span>
                       <FileGitMarker

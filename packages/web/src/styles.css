@@ -1163,6 +1163,13 @@ body {
 [data-can-hover] .list-row {
   --control-width: var(--list-row-height);
 }
+.list-entry:has([data-select-path][aria-pressed="true"]) {
+  background-color: var(--color-primary-soft);
+}
+.list-entry[aria-current="true"],
+.list-entry:has([aria-current="true"]) {
+  box-shadow: inset 2px 0 var(--primary);
+}
 [data-can-hover] .list-entry:hover {
   /* Tint selected rows without covering their background. */
   background-image: linear-gradient(var(--list-hover), var(--list-hover));
