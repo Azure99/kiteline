@@ -896,6 +896,7 @@ export const zhCN = {
     noBranches: "暂无分支",
     commit: "提交",
     commitMessage: "提交到 {{branch}} 的说明",
+    commitPlaceholder: "提交说明",
     commitStaged: "提交 {{count, number}}",
     commitConflicts: "请先解决冲突。",
     commitNoStaged: "没有已暂存的变化。",

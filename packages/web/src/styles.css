@@ -53,6 +53,7 @@
   --terminal-chrome-foreground: #e2e8f0;
   --code-selection: #d8e6f8;
   --code-active: #f1f4f840;
+  --list-hover: rgb(0 0 0 / 7%);
   --search-match: var(--color-search-match);
   --tok-keyword: #7c3c9c;
   --tok-string: #176a43;
@@ -86,7 +87,7 @@
 
 :root[data-can-hover] {
   --sidebar-row-height: 32px;
-  --list-row-height: 22px;
+  --list-row-height: 24px;
   --list-heading-height: 28px;
 }
 
@@ -110,6 +111,7 @@
   --color-search-match: #443719;
   --code-selection: #2b405a;
   --code-active: #202c3a40;
+  --list-hover: rgb(255 255 255 / 10%);
   --tok-keyword: #d9a7f5;
   --tok-string: #a4d6a0;
   --tok-number: #f2c779;
@@ -1161,24 +1163,37 @@ body {
 [data-can-hover] .list-row {
   --control-width: var(--list-row-height);
 }
+[data-can-hover] .list-entry:hover {
+  /* Tint selected rows without covering their background. */
+  background-image: linear-gradient(var(--list-hover), var(--list-hover));
+}
+[data-can-hover] .change-group + .change-group {
+  border-top: 1px solid var(--border);
+}
+[data-can-hover] .change-group .change-heading {
+  --list-row-height: var(--list-heading-height);
+  color: var(--foreground);
+  font-weight: 600;
+}
 [data-can-hover] .git-panes {
   container: git-panes / size;
   /* Allow for a full editor, pagination and two staged files when dragging the divider up. */
   --minimum-changes-height: calc(var(--list-heading-height) + 10 * var(--list-row-height));
   --minimum-history-height: calc(var(--list-heading-height) + 8 * var(--list-row-height));
 }
-/* The full editor needs a 248px changes pane. Shorten it before that exceeds half. */
-@container git-panes (height < 496px) {
+/* Shorten the editor below twice the minimum changes height: 2 × (28 + 10 × 24) = 536. */
+@container git-panes (height < 536px) {
   .git-panes > section {
     --minimum-changes-height: calc(8 * var(--list-row-height));
     --commit-lines: 2;
   }
 }
-/* Below 176px for changes plus 204px for history, leave three rows for the heading
-   and a one-line editor, or five with pagination. Extra warnings can scroll. */
-@container git-panes (height < 380px) {
+/* Below 8 × 24 + 28 + 8 × 24 = 412, count the history heading in its row budget
+   to leave space for the taller change groups and a one-line editor. */
+@container git-panes (height < 412px) {
   .git-panes > section {
     --commit-lines: 1;
+    --minimum-history-height: calc(8 * var(--list-row-height));
     --minimum-changes-height: calc(5 * var(--list-row-height));
   }
   .git-panes > section:has(.git-changes + .commit-strip) {
@@ -1251,11 +1266,11 @@ body {
 }
 [data-can-hover] .commit-message > textarea,
 [data-can-hover] .commit-message::after {
-  max-height: min(var(--commit-lines, 6) * 1lh + 8px, var(--app-height, 100dvh) * 0.2);
-  padding: 3px 8px;
+  max-height: min(var(--commit-lines, 6) * 1lh + 10px, var(--app-height, 100dvh) * 0.2);
+  padding: 4px 8px;
 }
 [data-can-hover] .commit-strip button[data-slot="button"] {
-  min-height: 24px;
+  min-height: 26px;
   padding-block: 0;
   font-size: 12px;
 }

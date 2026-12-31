@@ -129,8 +129,8 @@ export function ChangeSection({
   }
 
   return (
-    <div data-select-list>
-      <div className="list-row flex items-center bg-muted px-2 text-xs text-muted-foreground">
+    <div data-select-list className={side === "conflict" ? undefined : "change-group"}>
+      <div className="list-row change-heading flex items-center bg-muted px-2 text-xs text-muted-foreground">
         <ContextMenu disabled={!canIndexAll}>
           <ContextMenuTrigger
             render={
@@ -305,7 +305,7 @@ const ChangeRow = memo(function ChangeRow({
   return (
     <div
       ref={current ? revealCurrentFile : undefined}
-      className={`list-row flex items-center px-2 text-xs ${highlighted ? "bg-primary-soft shadow-[inset_2px_0_var(--primary)]" : "hover:bg-muted"}`}
+      className={`list-row list-entry flex items-center px-2 text-xs ${highlighted ? "bg-primary-soft shadow-[inset_2px_0_var(--primary)]" : ""}`}
     >
       {selecting && (
         <label className="flex h-full w-11 shrink-0 items-center justify-center">

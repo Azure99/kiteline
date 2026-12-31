@@ -253,7 +253,7 @@ export function FileExplorer({
           <div key={entry.path ?? `invalid-${index}`}>
             <div
               data-entry-path={entry.path}
-              className={`list-row group flex items-center pr-1 ${highlighted ? "bg-primary-soft shadow-[inset_2px_0_var(--primary)]" : "hover:bg-muted"}`}
+              className={`list-row list-entry group flex items-center pr-1 ${highlighted ? "bg-primary-soft shadow-[inset_2px_0_var(--primary)]" : ""}`}
               style={rowStyle}
             >
               {selecting && (
@@ -306,7 +306,7 @@ export function FileExplorer({
                           className={`shrink-0 ${folder ? "text-primary" : "text-muted-foreground"}`}
                         />
                       )}
-                      <span className="min-w-0 flex-1 truncate whitespace-pre text-sm">
+                      <span className="min-w-0 flex-1 truncate whitespace-pre text-sm can-hover:text-[13px]">
                         {entry.name}
                       </span>
                       <FileGitMarker

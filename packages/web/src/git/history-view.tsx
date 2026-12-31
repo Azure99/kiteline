@@ -364,7 +364,7 @@ const HistoryRow = memo(function HistoryRow({
 
   return (
     <div
-      className={`list-row flex items-center bg-background text-xs hover:bg-muted ${expanded ? "sticky top-0 z-10 bg-primary-soft" : ""}`}
+      className={`list-row list-entry flex items-center bg-background text-xs ${expanded ? "sticky top-0 z-10 bg-primary-soft" : ""}`}
     >
       <ContextMenu>
         <Tooltip.Root>

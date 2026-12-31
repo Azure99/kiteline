@@ -35,7 +35,6 @@ export function CommitBox({
   }
 
   const count: number | undefined = status?.stagedCount;
-  const label: string = t(($) => $.git.commitMessage, { branch });
   let reason: string | undefined;
 
   if (status?.hasConflicts) {
@@ -60,8 +59,9 @@ export function CommitBox({
       <div className="commit-form">
         <div className="commit-message" data-text={message}>
           <Textarea
-            aria-label={label}
-            placeholder={label}
+            className="placeholder:text-muted-foreground"
+            aria-label={t(($) => $.git.commitMessage, { branch })}
+            placeholder={t(($) => $.git.commitPlaceholder)}
             rows={1}
             value={message}
             onChange={(event) => draft.setText(event.target.value)}

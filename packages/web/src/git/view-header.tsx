@@ -87,7 +87,7 @@ export function ReviewFiles({
             key={key}
             ref={current && visible ? revealCurrentFile : undefined}
             aria-current={current || undefined}
-            className="list-row flex w-full items-center gap-1.5 pr-2 pl-5 text-left text-xs aria-current:bg-primary-soft aria-current:shadow-[inset_2px_0_var(--primary)] hover:bg-muted"
+            className="list-row list-entry flex w-full items-center gap-1.5 pr-2 pl-5 text-left text-xs aria-current:bg-primary-soft aria-current:shadow-[inset_2px_0_var(--primary)]"
             onClick={(event) => onTarget(diff.target, { file, focusContent: event.detail === 0 })}
           >
             <GitFilePath path={file.path} oldPath={item.oldPath} />

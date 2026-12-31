@@ -914,6 +914,7 @@ export const en = {
     noBranches: "No branches",
     commit: "Commit",
     commitMessage: "Message for {{branch}}",
+    commitPlaceholder: "Commit message",
     commitStaged: "Commit {{count, number}}",
     commitConflicts: "Resolve conflicts before committing.",
     commitNoStaged: "There are no staged changes.",
