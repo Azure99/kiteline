@@ -1,5 +1,5 @@
 import { Check, Copy, NotebookPen, ChevronDown, ChevronUp } from "lucide-react";
-import { useState, useSyncExternalStore, type ReactElement, type ReactNode } from "react";
+import { useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ErrorNotice } from "../components/error-notice";
 import { IconButton } from "../components/icon-button";
@@ -48,10 +48,12 @@ export function DraftSaveWarning(): ReactElement {
 
 export function ReviewDraft({
   draft,
+  titleControls,
   compose,
   footer,
 }: {
   draft: TextDraft;
+  titleControls?: HTMLDivElement;
   compose?: ComposeDraft;
   footer?: { inline: boolean; controls: ReactNode };
 }): ReactElement {
@@ -60,6 +62,20 @@ export function ReviewDraft({
   const { text, storageError } = useSyncExternalStore(draft.subscribe, draft.snapshot);
   const [position, setPosition] = useState(0);
   const title = t(($) => $.git.reviewDraft);
+  const popup = useRef<HTMLDivElement>(null);
+  const inline: boolean = open && footer?.inline === true;
+  const titleButtonHidden: boolean = !!titleControls && !text;
+
+  function focusTargetAfterClear(): HTMLElement | undefined {
+    const active: Element | null = document.activeElement;
+
+    if (active && active !== document.body && !popup.current?.contains(active)) {
+      return;
+    }
+
+    // Base UI chooses the first tabbable control when the target is a container.
+    return titleControls;
+  }
 
   function show(): void {
     const editor = compose?.editor.current;
@@ -76,7 +92,7 @@ export function ReviewDraft({
   const clearButton = (
     <Button
       variant="ghost"
-      className={footer?.inline ? "min-h-6 py-0 text-xs" : undefined}
+      className={inline ? "min-h-6 py-0 text-xs" : undefined}
       disabled={!text}
       onClick={() => {
         if (window.confirm(t(($) => $.git.clearReviewConfirm))) {
@@ -90,7 +106,7 @@ export function ReviewDraft({
 
   const handoff: ReactElement = (
     <p
-      className={`shrink-0 px-2 py-1 text-xs text-muted-foreground ${footer?.inline ? "border-t border-border" : ""}`}
+      className={`shrink-0 px-2 py-1 text-xs text-muted-foreground ${inline ? "border-t border-border" : ""}`}
     >
       {t(($) => $.git.reviewHandoff, {
         compose: t(($) => $.terminal.compose),
@@ -114,7 +130,7 @@ export function ReviewDraft({
     <>
       {footer ? (
         <>
-          {open && footer.inline && (
+          {inline && (
             <>
               {handoff}
               {editor}
@@ -123,7 +139,7 @@ export function ReviewDraft({
           <div className="hide-on-keyboard flex h-11 shrink-0 items-center gap-1 bg-muted px-1 text-xs shadow-[inset_0_1px_var(--color-border)] can-hover:h-7 [&>button]:max-h-full [&>button]:min-h-0">
             {footer.controls}
             {storageError && <DraftSaveWarning />}
-            {open && footer.inline && (
+            {inline && (
               <>
                 <CopyDraft text={text} />
                 {clearButton}
@@ -142,13 +158,25 @@ export function ReviewDraft({
           </div>
         </>
       ) : (
-        <IconButton label={compose ? t(($) => $.git.reviewInCompose) : title} onClick={show}>
-          <NotebookPen />
+        <IconButton
+          label={compose ? t(($) => $.git.reviewInCompose) : title}
+          hidden={titleButtonHidden}
+          onClick={show}
+        >
+          <span className="relative">
+            <NotebookPen />
+            {titleControls && (
+              <span className="absolute -top-0.5 -right-1 size-1.5 rounded-full bg-primary ring-2 ring-background" />
+            )}
+          </span>
         </IconButton>
       )}
-      {open && !footer?.inline && (
+      {open && !inline && (
         <Dialog open onOpenChange={setOpen}>
-          <DialogContent>
+          <DialogContent
+            ref={popup}
+            finalFocus={titleButtonHidden ? focusTargetAfterClear : undefined}
+          >
             <DialogHeader>
               <DialogTitle>{title}</DialogTitle>
             </DialogHeader>

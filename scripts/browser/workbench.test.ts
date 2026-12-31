@@ -180,6 +180,52 @@ test("typing does not redraw diff rows and updating keeps the unfinished comment
   expect(await editor.inputValue()).toBe("Check the wording");
 });
 
+test("clearing the review draft hides its title bar button but keeps the editor open", async ({
+  signal,
+}: TestContext): Promise<void> => {
+  const workbench: Workbench = await startWorkbench();
+  const page: Page = workbench.page;
+
+  await openTerminal(workbench, signal);
+
+  const titleButton: Locator = page.getByRole("button", {
+    name: en.git.reviewDraft,
+    exact: true,
+    includeHidden: true,
+  });
+
+  const editor: Locator = page.getByRole("textbox", { name: en.git.reviewDraft });
+
+  expect(await titleButton.isVisible()).toBe(false);
+  await page.keyboard.press("Control+Shift+Enter");
+  await page.getByRole("button", { name: en.git.reviewInCompose }).click();
+  await editor.fill("Check chapter headings.");
+  await editor.press("Escape");
+  await page.getByRole("button", { name: en.terminal.composeClose }).click();
+
+  await titleButton.click();
+  expect(await editor.inputValue()).toBe("Check chapter headings.");
+  expect(await titleButton.isVisible()).toBe(true);
+  await editor.fill("");
+  expect(await titleButton.isVisible()).toBe(false);
+
+  const revision: string = "Check the table of contents.";
+
+  await editor.fill(revision);
+  await editor.press("Escape");
+  await titleButton.click();
+  expect(await editor.inputValue()).toBe(revision);
+
+  await editor.fill("");
+  await editor.press("Escape");
+  await editor.waitFor({ state: "hidden" });
+  await page.keyboard.press("Tab");
+
+  const toggleTools: Locator = page.getByRole("button", { name: en.shell.collapseTools });
+
+  expect(await toggleTools.and(page.locator(":focus")).isVisible()).toBe(true);
+});
+
 test("moving to the next file does not redraw the commit rows in history", async (): Promise<void> => {
   const { page, directory } = await startWorkbench();
   const git = await gitRepoFixture(directory);

@@ -97,6 +97,7 @@ export function Workspace({
   onUpload,
   onOperation,
   onOpenWorkspace,
+  reviewHost,
   controlsHost,
   toolsHost,
   navigationOpen,
@@ -119,6 +120,7 @@ export function Workspace({
   onOpenWorkspace(target: WorkspaceTarget, origin: string): void;
   memory: WorkspaceRecord;
   onLayout(memory: WorkspaceRecord, layout: TerminalLayout): void;
+  reviewHost: HTMLDivElement | null;
   controlsHost: HTMLDivElement | null;
   toolsHost: HTMLDivElement | null;
   navigationOpen: boolean;
@@ -413,6 +415,9 @@ export function Workspace({
 
   const workPagesVisible = visibleMode !== "terminal";
 
+  const reviewing: boolean =
+    workPagesVisible && !!pages.activePage && pages.activePage.kind !== "file";
+
   const rightToolsVisible =
     !focusMode.active && !navigationOpen && (mobile ? mobileTools : presentation.rightToolsOpen);
 
@@ -423,7 +428,7 @@ export function Workspace({
     {
       files: rightToolsVisible && presentation.rightTool === "files" && !route.query.search,
       git: rightToolsVisible && presentation.rightTool === "git",
-      diff: workPagesVisible && !!pages.activePage && pages.activePage.kind !== "file",
+      diff: reviewing,
     },
     route.query.repo,
     (repoId) => actions.get({ deviceId: device.id, workspaceId: workspace.id, repoId }),
@@ -554,9 +559,6 @@ export function Workspace({
   const controls = (
     <>
       {!navigationOpen && !uploadInTools && uploadMenu}
-      {(!workPagesVisible || !pages.activePage || pages.activePage.kind === "file") && (
-        <ReviewDraft draft={composeDrafts.review(target)} />
-      )}
       {mobile ? (
         <IconButton
           label={
@@ -634,7 +636,7 @@ export function Workspace({
         {!terminalVisible && <DeviceOfflineNotice device={device} />}
         <Files
           search={search}
-          reviewing={workPagesVisible && !!pages.activePage && pages.activePage.kind !== "file"}
+          reviewing={reviewing}
           memory={memory}
           device={device}
           workspace={workspace}
@@ -732,6 +734,13 @@ export function Workspace({
 
   return (
     <>
+      {reviewHost &&
+        controlsHost &&
+        !reviewing &&
+        createPortal(
+          <ReviewDraft draft={composeDrafts.review(target)} titleControls={controlsHost} />,
+          reviewHost,
+        )}
       {controlsHost && createPortal(controls, controlsHost)}
       <ToolLayout header={fileHeader} sidebar={fileSidebar}>
         <Group

@@ -408,6 +408,7 @@ function SignedInWorkbench({
 }: SignedInWorkbenchProps): ReactElement {
   const { t } = useTranslation();
   const { devices, loaded: devicesLoaded, status: connectionStatus } = control;
+  const [workspaceReview, setWorkspaceReview] = useState<HTMLDivElement | null>(null);
   const [workspaceControls, setWorkspaceControls] = useState<HTMLDivElement | null>(null);
   const [workspaceTools, setWorkspaceTools] = useState<HTMLDivElement | null>(null);
   const navigationToggle = useRef<HTMLButtonElement>(null);
@@ -875,6 +876,7 @@ function SignedInWorkbench({
             onCliAttach={(target) => setCliDialog({ target })}
             store={drafts}
             actions={gitActions}
+            reviewHost={workspaceReview}
             controlsHost={workspaceControls}
             toolsHost={workspaceTools}
             navigationOpen={mobileNavigationOpen}
@@ -1083,11 +1085,11 @@ function SignedInWorkbench({
           <header
             hidden={terminalFocus.active && mobile}
             data-terminal-focus={terminalFocus.active || undefined}
-            className={`workbench-title hide-on-keyboard flex min-h-[var(--workbench-row-height)] shrink-0 items-center gap-2 border-b border-border bg-background px-1 max-desk:min-h-11 ${uploadMenu ? "max-desk:gap-0" : ""}`}
+            className={`workbench-title hide-on-keyboard flex min-h-[var(--workbench-row-height)] shrink-0 items-center gap-1 border-b border-border bg-background px-1 max-desk:min-h-11 ${uploadMenu ? "max-desk:gap-0" : ""}`}
           >
             {!terminalFocus.active && navigationButton}
             {workspace && (
-              <span className="hidden min-w-0 max-w-40 items-center gap-2 text-xs text-muted-foreground desk:flex">
+              <span className="mx-1 hidden min-w-0 max-w-40 items-center gap-2 text-xs text-muted-foreground desk:flex">
                 <span className="truncate">{device?.name}</span>
                 <ChevronRight size={12} className="shrink-0" />
               </span>
@@ -1111,16 +1113,14 @@ function SignedInWorkbench({
                 <TooltipContent>{t(($) => $.common.eventDisconnected)}</TooltipContent>
               </Tooltip>
             )}
+            <div ref={setWorkspaceReview} className="contents" />
             {!workspace && !mobileNavigationOpen && uploadMenu}
             <TerminalRoster
               terminals={terminals}
               navigation={rosterNavigation}
               unknownDevices={devices.filter((entry) => !deviceSessions[entry.id]?.loaded)}
             />
-            <div
-              ref={setWorkspaceControls}
-              className={`flex shrink-0 items-center gap-1 ${uploadMenu ? "max-desk:gap-0" : ""}`}
-            />
+            <div ref={setWorkspaceControls} className="contents" />
           </header>
           <div className="relative flex min-h-0 flex-1 flex-col">
             {route.valid && !route.tasks && device && (!route.workspaceId || workspace) && (
