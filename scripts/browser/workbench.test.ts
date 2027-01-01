@@ -9,6 +9,7 @@ import {
   type Dialog,
   type ElementHandle,
   type JSHandle,
+  type LaunchOptions,
   type Locator,
   type Page,
   type Request,
@@ -44,7 +45,7 @@ interface Workbench {
   workspaceId: string;
 }
 
-async function startWorkbench(browserArgs: string[] = []): Promise<Workbench> {
+async function startWorkbench(options: LaunchOptions = {}): Promise<Workbench> {
   const server = await serverFixture({ webDir: resolve("packages/web/dist") });
 
   onTestFinished(server.close);
@@ -73,8 +74,8 @@ async function startWorkbench(browserArgs: string[] = []): Promise<Workbench> {
   const executablePath = process.env.KITELINE_BROWSER;
 
   const browser: Browser = await chromium.launch({
+    ...options,
     ...(executablePath ? { executablePath } : { channel: "chrome" }),
-    args: browserArgs,
   });
 
   onTestFinished(() => browser.close());
@@ -573,6 +574,18 @@ test.each([
     await page.mouse.up();
     expect(await selection()).toBe(selected);
 
+    if (source === "worktree") {
+      const message: Locator = page.getByRole("textbox", { name: /Message for / });
+
+      await page.keyboard.press("ControlOrMeta+c");
+      await message.press("ControlOrMeta+v");
+      const pasted: string = await message.inputValue();
+
+      expect(pasted).toContain(lastChapter);
+      expect(pasted).not.toContain(filename(1));
+      expect(pasted).not.toContain(filename(chapterCount));
+    }
+
     const distance: number = await viewport.evaluate((view) => view.scrollHeight);
 
     await page.mouse.wheel(0, -distance);
@@ -981,7 +994,7 @@ test("dragging back to the summary keeps the ending in place when the chapter ar
   await review.getByText("Summary", { exact: true }).hover();
   await page.mouse.up();
   expect(await selectedText()).toContain("Conclusion");
-  expect(await selectedText()).toContain(en.common.reading);
+  expect(await review.getByText(en.common.reading, { exact: true }).isVisible()).toBe(true);
   const start: Point = await readCenter(ending);
 
   await loadChapter();
@@ -990,10 +1003,12 @@ test("dragging back to the summary keeps the ending in place when the chapter ar
   expect((await readCenter(ending)).y).toBe(start.y);
 });
 
-async function commitDraftAndReviseChapter(directory: string): Promise<GitCommand> {
+async function commitDraftAndReviseChapter(
+  directory: string,
+  paragraphs: number = 4,
+): Promise<GitCommand> {
   const git: GitCommand = await gitRepoFixture(directory);
   const chapterPath: string = join(directory, chapterName);
-  const paragraphs: number = 4;
 
   await writeFile(chapterPath, "Draft paragraph\n".repeat(paragraphs));
   await git("add", chapterName);
@@ -1002,6 +1017,139 @@ async function commitDraftAndReviseChapter(directory: string): Promise<GitComman
 
   return git;
 }
+
+test("dragging the review scrollbar preserves the selected column and text", async (): Promise<void> => {
+  const { page, directory }: Workbench = await startWorkbench({
+    ignoreDefaultArgs: ["--hide-scrollbars"],
+  });
+
+  const longChapter: number = 60;
+
+  await commitDraftAndReviseChapter(directory, longChapter);
+  await page.goto("git");
+  await page.getByText(chapterName, { exact: true }).click();
+  const review: Locator = page.getByRole("region", { name: en.git.diffRegion });
+  const viewport: Locator = review.locator(".scroll-area").first();
+  const draft: Locator = review.locator(".diff-split .diff-code-delete");
+  const paragraphsToDrag: number = 2;
+
+  await review.getByRole("button", { name: /switch to Split/ }).click();
+  await draft.first().locator(".inline-edit").first().waitFor();
+  await draft.first().hover();
+  await page.mouse.down();
+  await draft.nth(paragraphsToDrag).hover();
+  await page.mouse.up();
+
+  const selected = (): Promise<string | undefined> =>
+    page.evaluate((): string | undefined => window.getSelection()?.toString());
+
+  const text: string | undefined = await selected();
+
+  expect(text).toContain("Draft paragraph");
+
+  const thumb: Point = await viewport.evaluate((view: Element): Point => {
+    const box: DOMRect = view.getBoundingClientRect();
+    const width: number = box.width - view.clientWidth;
+    const scale: number = view.clientHeight / view.scrollHeight;
+
+    return {
+      x: box.right - width / 2,
+      y: box.top + (view.scrollTop + view.clientHeight / 2) * scale,
+    };
+  });
+
+  const scrollTop = (): Promise<number> =>
+    viewport.evaluate((view: Element): number => view.scrollTop);
+
+  const initialScroll: number = await scrollTop();
+  const center: Point = await readCenter(viewport);
+
+  await page.mouse.move(thumb.x, thumb.y);
+  await page.mouse.down();
+  expect(await selected()).toBe(text);
+  await page.mouse.move(thumb.x, center.y);
+  await expect.poll(scrollTop).toBeGreaterThan(initialScroll);
+  expect(await selected()).toBe(text);
+  await page.mouse.up();
+  expect(await selected()).toBe(text);
+
+  const message: Locator = page.getByRole("textbox", { name: /Message for / });
+
+  await page.keyboard.press("ControlOrMeta+c");
+  await message.press("ControlOrMeta+v");
+  const pasted: string = await message.inputValue();
+
+  expect(pasted).toContain("Draft paragraph");
+  expect(pasted).not.toContain("Final paragraph");
+});
+
+test("switching sides across split files copies the chosen version until Select All", async (): Promise<void> => {
+  const { page, directory }: Workbench = await startWorkbench();
+  const git: GitCommand = await gitRepoFixture(directory);
+  const ending: string = "ending.txt";
+  const credits: string = "credits.txt";
+  const dedication: string = join(directory, "dedication.txt");
+
+  await writeFile(join(directory, chapterName), "Draft chapter\n");
+  await writeFile(dedication, "Draft dedication\n");
+  await writeFile(join(directory, ending), "Draft ending\n");
+  await git("add", ".");
+  await git("commit", "-m", "Start the manuscript");
+  await writeFile(join(directory, chapterName), "Revised chapter");
+  await rm(dedication);
+  await writeFile(join(directory, credits), "Revised credits\n");
+  // Keep the addition in path order between the chapter and the ending.
+  await git("add", "--intent-to-add", credits);
+  await writeFile(join(directory, ending), "Revised ending\n");
+  await writeFile(join(directory, "notes.txt"), "New notes\n");
+  await page.goto("git");
+  await page.getByText(chapterName, { exact: true }).click();
+
+  const review: Locator = page.getByRole("region", { name: en.git.diffRegion });
+  const message: Locator = page.getByRole("textbox", { name: /Message for / });
+
+  await review.getByRole("button", { name: /switch to Split/ }).click();
+
+  // Begin in the ending's right column. The next drag reaches that file from the left column.
+  await review.getByText("Revised ending", { exact: true }).hover();
+  await page.mouse.down();
+  await review.getByText("Revised chapter", { exact: true }).hover();
+  await page.mouse.up();
+  await review.getByText("Draft chapter", { exact: true }).hover();
+  await page.mouse.down();
+  await review.getByText("Draft ending", { exact: true }).hover();
+  await page.mouse.up();
+  await page.keyboard.press("ControlOrMeta+c");
+  await message.press("ControlOrMeta+v");
+  const pasted: string = await message.inputValue();
+
+  expect(pasted).toContain("Draft dedication");
+  expect(pasted).toContain("Draft ending");
+  expect.soft(pasted).not.toContain("Revised");
+  expect(pasted).not.toContain(ending);
+  expect(pasted).not.toContain(en.git.noNewlineNew);
+  expect(pasted).not.toContain("\n\n");
+
+  // A newly added file fills the row. Dragging back from it selects the revised column.
+  await review.getByText("New notes", { exact: true }).hover();
+  await page.mouse.down();
+  await review.getByText("Revised chapter", { exact: true }).hover();
+  await page.mouse.up();
+  await page.keyboard.press("ControlOrMeta+c");
+  await message.press("ControlOrMeta+a");
+  await message.press("ControlOrMeta+v");
+  const fromNotes: string = await message.inputValue();
+
+  expect(fromNotes).toContain("Revised credits");
+  expect(fromNotes).toContain("Revised ending");
+  expect.soft(fromNotes).not.toContain("Draft");
+  await review.getByText("Draft chapter", { exact: true }).click();
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.press("ControlOrMeta+c");
+  await message.press("ControlOrMeta+a");
+  await message.press("ControlOrMeta+v");
+  expect(await message.inputValue()).toContain("Revised ending");
+});
 
 test.each(["Summary", en.common.reading])(
   "wheeling back to %s keeps that file in place and preserves the selection in the ending",
@@ -2461,7 +2609,9 @@ const tabletWithMouseSettings: string = [
   `availableHoverTypes=${hoverSupported}`,
 ].join(",");
 
-const tabletWithMouseArgs: string[] = [`--blink-settings=${tabletWithMouseSettings}`];
+const tabletWithMouseOptions: LaunchOptions = {
+  args: [`--blink-settings=${tabletWithMouseSettings}`],
+};
 
 for (const { resized, portrait, landscape, visibleHeight } of [
   {
@@ -2480,7 +2630,7 @@ for (const { resized, portrait, landscape, visibleHeight } of [
   test(`rotating with a keyboard that shrinks ${resized} keeps terminal input visible`, async ({
     signal,
   }: TestContext): Promise<void> => {
-    const workbench: Workbench = await startWorkbench(tabletWithMouseArgs);
+    const workbench: Workbench = await startWorkbench(tabletWithMouseOptions);
     const { page }: Workbench = workbench;
     const touch: CDPSession = await page.context().newCDPSession(page);
 
@@ -2521,7 +2671,7 @@ for (const { resized, portrait, landscape, visibleHeight } of [
 }
 
 test("a tablet with a mouse keeps the commit draft when switching Git layouts", async (): Promise<void> => {
-  const { page, directory }: Workbench = await startWorkbench(tabletWithMouseArgs);
+  const { page, directory }: Workbench = await startWorkbench(tabletWithMouseOptions);
   const git: GitCommand = await gitRepoFixture(directory);
 
   await git("commit", "--allow-empty", "-m", "Begin the book");
@@ -2614,7 +2764,7 @@ test("Git shows the staged count beside the page range only when the staged grou
 });
 
 test("touch Git hides the commit form only while files are checked", async (): Promise<void> => {
-  const { page, directory }: Workbench = await startWorkbench(tabletWithMouseArgs);
+  const { page, directory }: Workbench = await startWorkbench(tabletWithMouseOptions);
   const git: GitCommand = await gitRepoFixture(directory);
 
   await writeFile(join(directory, "outline.txt"), "Outline\n");
@@ -2670,7 +2820,7 @@ test("touch Git sync requires a separate click and respects pull cancellation", 
   signal,
 }: TestContext): Promise<void> => {
   const { agent, workspaceId, page, directory }: Workbench =
-    await startWorkbench(tabletWithMouseArgs);
+    await startWorkbench(tabletWithMouseOptions);
 
   const git: GitCommand = await gitRepoFixture(directory);
   const remote: string = resolve(directory, "..", "remote.git");
@@ -3247,7 +3397,7 @@ for (const { viewport, requiresTap } of [
     signal,
   }: TestContext): Promise<void> => {
     const { page, agent, workspaceId, directory }: Workbench =
-      await startWorkbench(tabletWithMouseArgs);
+      await startWorkbench(tabletWithMouseOptions);
 
     const receiver: Session = await agent.sessions.create(
       {

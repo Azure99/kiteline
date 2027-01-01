@@ -91,7 +91,7 @@ export function ReviewFile({
   }, [active, watch, path, deviceId, workspaceId, repoId]);
 
   if (path === undefined) {
-    return <p role="alert">{t(($) => $.git.invalidPath, { path: file.pathError })}</p>;
+    return <div role="alert">{t(($) => $.git.invalidPath, { path: file.pathError })}</div>;
   }
 
   const loading: boolean = !shown && !issue && !reader.error;
@@ -181,9 +181,9 @@ export function ReviewFile({
           ))}
       </header>
       {issue && (
-        <p className="p-2 text-xs text-muted-foreground">
+        <div role="note" className="p-2 text-xs text-muted-foreground">
           {t(($) => (issue === "changed" ? $.git.changeUnavailable : $.git.changeUnsupported))}
-        </p>
+        </div>
       )}
       {!!reader.error && !shown && !issue && (
         <div
@@ -199,11 +199,11 @@ export function ReviewFile({
         </div>
       )}
       {unsaved && isLiveDiff(source) && (
-        <p className="px-2 py-1 text-xs text-muted-foreground">
+        <div role="note" className="px-2 py-1 text-xs text-muted-foreground">
           {t(($) =>
             source.side === "staged" ? $.git.draftComparisonStaged : $.git.draftComparisonWorktree,
           )}
-        </p>
+        </div>
       )}
       {shown && (
         <Patch

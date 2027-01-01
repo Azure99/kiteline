@@ -371,7 +371,16 @@ body {
   color: var(--muted-foreground);
 }
 .kiteline-diff .diff-gutter,
-.kiteline-diff .diff-decoration {
+.kiteline-diff .diff-decoration,
+[data-selection-side]
+  [data-review-file]
+  :is(header, [role="note"], [role="status"], [role="alert"], pre),
+[data-selection-side="old"]
+  .kiteline-diff.diff-split
+  :is(.diff-code-insert, .diff-code ~ .diff-code),
+[data-selection-side="new"]
+  .kiteline-diff.diff-split
+  :is(.diff-code-delete, .diff-code:not(:last-child)) {
   -webkit-user-select: none;
 }
 .kiteline-diff .diff-gutter-marker {

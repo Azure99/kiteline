@@ -5,6 +5,7 @@ import {
   useLayoutEffect,
   useEffectEvent,
   type KeyboardEvent,
+  type MouseEvent,
   useRef,
   useState,
   type ReactElement,
@@ -216,7 +217,46 @@ function ContinuousReview({
     <section
       className="review-surface flex min-h-0 flex-1 flex-col"
       aria-label={t(($) => $.git.diffRegion)}
+      onMouseDown={(event: MouseEvent<HTMLElement>): void => {
+        if (event.button !== 0 || !(event.target instanceof Element)) {
+          return;
+        }
+
+        // A press on the native scrollbar targets the viewport itself.
+        if (event.target === scroll.current) {
+          return;
+        }
+
+        const cell: Element | null = event.target.closest(".kiteline-diff .diff-code");
+
+        if (!cell) {
+          // Otherwise a press on an excluded note can drag the old range with both columns.
+          if (event.currentTarget.dataset.selectionSide) {
+            window.getSelection()?.removeAllRanges();
+          }
+
+          delete event.currentTarget.dataset.selectionSide;
+
+          return;
+        }
+
+        if (layout === "unified") {
+          event.currentTarget.dataset.selectionSide = "unified";
+
+          return;
+        }
+
+        // Whole-file additions span the row. Other edits put new text on the right.
+        const revised: boolean = cell.matches(".diff-code-insert, .diff-code ~ .diff-code");
+
+        window.getSelection()?.removeAllRanges();
+        event.currentTarget.dataset.selectionSide = revised ? "new" : "old";
+      }}
       onKeyDown={(event) => {
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
+          delete event.currentTarget.dataset.selectionSide;
+        }
+
         if (event.key === "Escape") {
           comments.clearSelection();
         } else {
@@ -274,10 +314,10 @@ function ContinuousReview({
                   comments={comments.controlsFor(section)}
                 />
               ) : (
-                <div className="truncate bg-muted p-1 text-xs">
+                <header className="truncate bg-muted p-1 text-xs">
                   <span className={gitStatusColor(section.file.status)}>{section.file.status}</span>{" "}
                   {path}
-                </div>
+                </header>
               )}
             </section>
           );

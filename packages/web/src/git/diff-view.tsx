@@ -56,9 +56,9 @@ export function PatchLoading(): ReactElement {
   const { t } = useTranslation();
 
   return (
-    <p data-review-loading="" role="status" className="p-2 text-xs text-muted-foreground">
+    <div data-review-loading="" role="status" className="p-2 text-xs text-muted-foreground">
       {t(($) => $.common.reading)}
-    </p>
+    </div>
   );
 }
 
@@ -340,21 +340,21 @@ function PatchContents(props: PatchProps): ReactElement {
   return (
     <>
       {summary.binary && (
-        <p className="px-4 py-2 text-xs text-muted-foreground">
+        <div role="note" className="px-4 py-2 text-xs text-muted-foreground">
           {t(($) => $.git.binaryNamed, { path: summary.path })}
-        </p>
+        </div>
       )}
       {summary.oldMode && summary.newMode && summary.oldMode !== summary.newMode && (
-        <p className="px-4 py-2 text-xs text-muted-foreground">
+        <div role="note" className="px-4 py-2 text-xs text-muted-foreground">
           {t(($) => $.git.fileMode)} {summary.oldMode} → {summary.newMode}
-        </p>
+        </div>
       )}
       {parsed.reason ? (
         <>
-          <p role="status" className="px-4 py-2 text-xs">
+          <div role="status" className="px-4 py-2 text-xs">
             {t(($) => $.git[parsed.reason!])}
             {fallback?.truncated && <span className="ml-1">{t(($) => $.git.rawPatchLimited)}</span>}
-          </p>
+          </div>
           <pre className="w-max min-w-full px-4 py-3 font-mono text-xs">{fallback?.text}</pre>
         </>
       ) : (
@@ -518,7 +518,6 @@ function DiffBlock({
     >
       <Diff
         viewType={viewType}
-        optimizeSelection
         diffType={file.type}
         hunks={file.hunks}
         tokens={tokens}
@@ -687,7 +686,7 @@ function DiffBlock({
         }
       </Diff>
       {(file.oldEndingNewLine === false || file.newEndingNewLine === false) && (
-        <p className="border-t border-border px-4 py-2 text-xs text-muted-foreground">
+        <div role="note" className="border-t border-border px-4 py-2 text-xs text-muted-foreground">
           {t(($) => {
             if (file.oldEndingNewLine === false && file.newEndingNewLine === false) {
               return $.git.noNewlineBoth;
@@ -695,7 +694,7 @@ function DiffBlock({
 
             return file.oldEndingNewLine === false ? $.git.noNewlineOld : $.git.noNewlineNew;
           })}
-        </p>
+        </div>
       )}
     </div>
   );
