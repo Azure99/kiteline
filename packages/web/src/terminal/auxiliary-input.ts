@@ -79,11 +79,18 @@ export class AuxiliaryInput {
     private terminal: Terminal,
     private changed: (value: Modifiers) => void,
   ) {
+    const { element, textarea }: Terminal = terminal;
+
+    if (!element || !textarea) {
+      throw new Error("Open the terminal before attaching keyboard input");
+    }
+
     terminal.attachCustomKeyEventHandler(this.keyEvent);
     // Capture before xterm; a 229 key may forward the same text on its queued IME callback.
-    terminal.element!.addEventListener("input", this.inputEvent, true);
-    terminal.textarea!.addEventListener("compositionstart", this.compositionStart);
-    terminal.textarea!.addEventListener("compositionend", this.compositionEnd);
+    element.addEventListener("input", this.inputEvent, { capture: true });
+    textarea.addEventListener("compositionstart", this.compositionStart);
+    textarea.addEventListener("compositionend", this.compositionEnd);
+    textarea.addEventListener("focusout", this.endClearedComposition);
   }
 
   toggle(key: keyof Modifiers) {
@@ -186,11 +193,12 @@ export class AuxiliaryInput {
     }
   }
 
-  private keyEvent = (event: KeyboardEvent) => {
+  private keyEvent = (event: KeyboardEvent): boolean => {
     if (event.type === "keyup") {
       this.handled = false;
 
-      return true;
+      // xterm clears its keydown state before this hook, then refocuses unless we stop it.
+      return event.isTrusted || event.key !== "";
     }
 
     if (event.type === "keypress" && this.handled) {
@@ -270,6 +278,25 @@ export class AuxiliaryInput {
     this.composing = true;
   };
 
+  private endClearedComposition = (): void => {
+    const textarea: HTMLTextAreaElement | undefined = this.terminal.textarea;
+
+    // On iOS, xterm clearing the editor on blur can suppress the native compositionend.
+    if (!this.composing || textarea?.value !== "" || document.activeElement === textarea) {
+      return;
+    }
+
+    // xterm can already have finished on an ordinary key. End only the active range,
+    // synchronously, so a queued compositionend cannot pick up the next input.
+    if (this.terminal.element?.querySelector(".composition-view.active")) {
+      textarea.dispatchEvent(new KeyboardEvent("keydown"));
+      textarea.dispatchEvent(new KeyboardEvent("keyup"));
+    }
+
+    this.composing = false;
+    this.release();
+  };
+
   private compositionEnd = () => {
     this.composing = false;
     // xterm queues the committed text before this listener. Keep its input and modifiers until then.
@@ -283,9 +310,10 @@ export class AuxiliaryInput {
 
   dispose() {
     clearTimeout(this.inputTimer);
-    this.terminal.element?.removeEventListener("input", this.inputEvent, true);
+    this.terminal.element?.removeEventListener("input", this.inputEvent, { capture: true });
     this.terminal.textarea?.removeEventListener("compositionstart", this.compositionStart);
     this.terminal.textarea?.removeEventListener("compositionend", this.compositionEnd);
+    this.terminal.textarea?.removeEventListener("focusout", this.endClearedComposition);
     this.terminal.attachCustomKeyEventHandler(() => true);
     this.release();
   }

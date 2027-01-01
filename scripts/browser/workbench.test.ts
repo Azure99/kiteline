@@ -3032,5 +3032,37 @@ for (const { viewport, requiresTap } of [
     await page.waitForFunction((element: Element): boolean => !element.isConnected, previous);
     await typeInTerminal("next");
     await expect.poll(received).toBe("firstnext");
+
+    if (requiresTap) {
+      const preedit: string = "ni hao";
+      const candidate: Locator = page.getByText(preedit);
+      const control: Locator = page.getByRole("button", { name: "CTRL", exact: true });
+
+      // Dismissing the iOS keyboard can blur the textarea without a compositionend.
+      await focusedEditor.evaluate((textarea: HTMLTextAreaElement, word: string): void => {
+        textarea.dispatchEvent(new CompositionEvent("compositionstart"));
+        textarea.dispatchEvent(new CompositionEvent("compositionupdate", { data: word }));
+        textarea.value = word;
+
+        textarea.dispatchEvent(
+          new InputEvent("input", {
+            inputType: "insertCompositionText",
+            data: word,
+            isComposing: true,
+          }),
+        );
+      }, preedit);
+
+      await candidate.waitFor();
+      await focusedEditor.blur();
+      expect(await candidate.isVisible()).toBe(false);
+      expect(await focusedEditor.count()).toBe(0);
+      await tapButtonPosition(touch, screen);
+      await focusedEditor.waitFor({ state: "attached" });
+      await tapButtonPosition(touch, control);
+      await page.keyboard.press("a");
+      await expect.poll(received).toBe("firstnext\x01");
+      expect(await control.getAttribute("aria-pressed")).toBe("false");
+    }
   });
 }
