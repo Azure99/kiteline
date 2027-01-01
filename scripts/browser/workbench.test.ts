@@ -2670,6 +2670,115 @@ for (const { resized, portrait, landscape, visibleHeight } of [
   });
 }
 
+async function openComposerAndHoldSnapshot(page: Page, open: () => Promise<void>): Promise<Route> {
+  let snapshot: Route | undefined;
+
+  await page.route(
+    "**/api/devices/*/rpc*",
+    async (route: Route, request: Request): Promise<void> => {
+      const { method }: { method: string } = request.postDataJSON();
+
+      if (method === "sessions.snapshot" && !snapshot) {
+        snapshot = route;
+
+        return;
+      }
+
+      await route.continue();
+    },
+  );
+
+  await open();
+  await expect.poll((): boolean => !!snapshot).toBe(true);
+  assert.isDefined(snapshot);
+
+  return snapshot;
+}
+
+test("the compose shortcut keeps the draft focused in a narrow desktop window", async ({
+  signal,
+}: TestContext): Promise<void> => {
+  const workbench: Workbench = await startWorkbench();
+  const { page }: Workbench = workbench;
+
+  await page.setViewportSize({ width: 900, height: 800 });
+  await openTerminal(workbench, signal);
+
+  const editor: Locator = page.getByRole("textbox", { name: /^Draft for / });
+
+  const snapshot: Route = await openComposerAndHoldSnapshot(page, () =>
+    page.keyboard.press("Control+Shift+Enter"),
+  );
+
+  expect(await editor.and(page.locator(":focus")).count()).toBe(1);
+  expect(await editor.isEditable()).toBe(false);
+  await page.keyboard.type("early");
+  expect(await editor.inputValue()).toBe("");
+
+  await snapshot.continue();
+  await expect.poll((): Promise<boolean> => editor.isEditable()).toBe(true);
+
+  const draft: string = "Check the outline";
+
+  await page.keyboard.type(draft);
+  expect(await editor.inputValue()).toBe(draft);
+});
+
+test("the phone composer waits for a tap on first use and focuses a reopened draft", async ({
+  signal,
+}: TestContext): Promise<void> => {
+  const workbench: Workbench = await startWorkbench(tabletWithMouseOptions);
+  const { page }: Workbench = workbench;
+  const touch: CDPSession = await page.context().newCDPSession(page);
+
+  await page.setViewportSize(phoneViewport);
+  await openTerminal(workbench, signal);
+
+  const editor: Locator = page.getByRole("textbox", { name: /^Draft for / });
+  const focusedEditor: Locator = editor.and(page.locator(":focus"));
+  const draft: string = "Check the outline";
+
+  await page.locator(".xterm textarea:focus").waitFor({ state: "attached" });
+
+  // A key can arrive before the browser moves focus out of the covered terminal.
+  const terminalFocusOnClick: JSHandle<boolean[]> = await page.evaluateHandle((): boolean[] => {
+    const input: Element | null = document.activeElement;
+    const focused: boolean[] = [];
+
+    document.addEventListener(
+      "click",
+      (): void => {
+        focused.push(document.activeElement === input);
+      },
+      { once: true },
+    );
+
+    return focused;
+  });
+
+  const snapshot: Route = await openComposerAndHoldSnapshot(page, () =>
+    tapButtonPosition(touch, page.getByRole("button", { name: en.terminal.compose })),
+  );
+
+  expect(await terminalFocusOnClick.jsonValue()).toEqual([false]);
+  expect(await editor.isEditable()).toBe(false);
+  expect(await focusedEditor.count()).toBe(0);
+
+  await snapshot.continue();
+  await expect.poll((): Promise<boolean> => editor.isEditable()).toBe(true);
+  expect(await focusedEditor.count()).toBe(0);
+  await tapButtonPosition(touch, editor);
+  await focusedEditor.waitFor();
+  await page.keyboard.type(draft);
+  expect(await editor.inputValue()).toBe(draft);
+
+  await tapButtonPosition(touch, page.getByRole("button", { name: en.terminal.composeClose }));
+  await editor.waitFor({ state: "detached" });
+  await tapButtonPosition(touch, page.getByRole("button", { name: en.terminal.composeDraft }));
+  await focusedEditor.waitFor();
+  expect(await editor.inputValue()).toBe(draft);
+});
+
 test("a tablet with a mouse keeps the commit draft when switching Git layouts", async (): Promise<void> => {
   const { page, directory }: Workbench = await startWorkbench(tabletWithMouseOptions);
   const git: GitCommand = await gitRepoFixture(directory);

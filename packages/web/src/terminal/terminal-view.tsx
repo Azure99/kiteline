@@ -33,6 +33,7 @@ import { ErrorNotice } from "../components/error-notice";
 import { TouchControls } from "./touch-controls";
 import { terminalFileLinks } from "./file-links";
 import { showFile } from "../files/navigation";
+import { canHover } from "../lib/use-can-hover";
 import { useMobile } from "../lib/use-mobile";
 import { cn } from "../lib/utils";
 import { releasedModifiers, type Modifiers } from "./auxiliary-input";
@@ -204,7 +205,17 @@ export function TerminalView({
 
   function openCompose(): void {
     flushSync(() => draft.setOpen(true));
-    composeEditor.current?.focus();
+
+    const editor: HTMLTextAreaElement | null = composeEditor.current;
+
+    // A read-only editor can block the iOS keyboard. Inert alone can leave the next key in xterm.
+    if (mobile && !canHover() && editor?.readOnly) {
+      terminal?.blur();
+
+      return;
+    }
+
+    editor?.focus();
   }
 
   function composeFromMenu(): void {
