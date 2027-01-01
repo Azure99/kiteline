@@ -2292,6 +2292,63 @@ const tabletWithMouseSettings: string = [
 
 const tabletWithMouseArgs: string[] = [`--blink-settings=${tabletWithMouseSettings}`];
 
+for (const { resized, portrait, landscape, visibleHeight } of [
+  {
+    resized: "both viewports",
+    portrait: { width: 400, height: 715 },
+    landscape: { width: 776, height: 74 },
+    visibleHeight: 74,
+  },
+  {
+    resized: "only the visual viewport",
+    portrait: { width: 393, height: 793 },
+    landscape: { width: 852, height: 393 },
+    visibleHeight: 130,
+  },
+]) {
+  test(`rotating with a keyboard that shrinks ${resized} keeps terminal input visible`, async ({
+    signal,
+  }: TestContext): Promise<void> => {
+    const workbench: Workbench = await startWorkbench(tabletWithMouseArgs);
+    const { page }: Workbench = workbench;
+    const touch: CDPSession = await page.context().newCDPSession(page);
+
+    await page.setViewportSize(portrait);
+    const pane: Locator = await openTerminal(workbench, signal);
+    const editor: Locator = pane.locator("textarea:focus");
+
+    await tapButtonPosition(touch, pane);
+    await editor.waitFor({ state: "attached" });
+
+    // The first landscape measurement can already exclude the open keyboard.
+    if (visibleHeight !== landscape.height) {
+      await page.evaluate((height: number): void => {
+        Object.defineProperty(window.visualViewport, "height", { value: height });
+      }, visibleHeight);
+    }
+
+    await page.setViewportSize(landscape);
+    const tabKey: Locator = page.getByRole("button", { name: "TAB", exact: true });
+
+    await expect.poll((): Promise<boolean> => isInView(tabKey)).toBe(true);
+
+    const cursorVisible = (): Promise<boolean> =>
+      editor.evaluate((input: Element): boolean => {
+        const cursor: DOMRect = input.getBoundingClientRect();
+
+        const terminal: DOMRect | undefined = input
+          .closest(".terminal-canvas")
+          ?.getBoundingClientRect();
+
+        return !!terminal && cursor.top >= terminal.top && cursor.bottom <= terminal.bottom;
+      });
+
+    await expect.poll(cursorVisible).toBe(true);
+    await page.keyboard.insertText("你");
+    await pane.getByText("Original pane你").waitFor();
+  });
+}
+
 test("a tablet with a mouse keeps the commit draft when switching Git layouts", async (): Promise<void> => {
   const { page, directory }: Workbench = await startWorkbench(tabletWithMouseArgs);
   const git: GitCommand = await gitRepoFixture(directory);

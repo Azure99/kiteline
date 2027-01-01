@@ -625,6 +625,20 @@ body {
   line-height: 1;
   background: transparent;
 }
+:root[data-keyboard-open="compact"] .terminal-viewport {
+  padding-block: 0;
+}
+:root[data-keyboard-open="compact"] .terminal-aux:not([hidden]) {
+  display: flex;
+  border-top: 0;
+}
+:root[data-keyboard-open="compact"] .terminal-aux-row {
+  flex: 1;
+  height: min(28px, var(--app-height) / 2);
+}
+:root[data-keyboard-open="compact"] .terminal-aux .aux-key {
+  height: 100%;
+}
 .terminal-aux .aux-key[aria-pressed="true"],
 .terminal-aux .aux-key:active {
   background: var(--primary);

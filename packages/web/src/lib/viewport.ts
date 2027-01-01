@@ -10,6 +10,10 @@ export const virtualKeyboard = (navigator as Navigator & { virtualKeyboard?: Key
   .virtualKeyboard;
 
 const keyboardHeightThreshold: number = 100;
+
+// Two rows of auxiliary keys, terminal padding and one line at the mobile default.
+const minimumHeightForBothKeyRows: number = 90;
+
 let keyboardOpen = false;
 
 export const isKeyboardOpen = () => keyboardOpen;
@@ -20,7 +24,7 @@ export function trackViewport() {
   const keyboard = virtualKeyboard;
   let width = viewport?.width ?? window.innerWidth;
   let scale = viewport?.scale ?? 1;
-  let fullscreen = !!document.fullscreenElement;
+  const fullscreen: boolean = !!document.fullscreenElement;
   let fullHeight = viewport?.height ?? window.innerHeight;
   const fullHeights = new Map([[fullscreen, { width, scale, height: fullHeight }]]);
   let visibleHeight = fullHeight;
@@ -57,22 +61,21 @@ export function trackViewport() {
 
     const changedAxis = Math.abs(width - nextWidth) > 1 || scale !== nextScale;
 
-    if (changedAxis) {
-      fullHeight = height;
-    } else if (fullscreen !== nextFullscreen) {
-      fullHeight = knownHeight ?? fullHeight;
+    if (knownHeight !== undefined) {
+      fullHeight = knownHeight;
+    } else if (changedAxis) {
+      // After a turn the visual viewport can already exclude the keyboard.
+      fullHeight = nextScale === 1 ? document.documentElement.clientHeight : height;
     }
 
     // Narrow desktop windows can also shrink with an input focused, even on touch laptops.
     const softKeyboard = isMobile() && !canHover();
 
-    // Browser controls can leave a smaller viewport after the keyboard closes.
-    keyboardOpen =
-      softKeyboard &&
-      (occluded ||
-        (!changedAxis &&
-          (keyboardOpen || editing) &&
-          fullHeight - height > keyboardHeightThreshold));
+    // Android can turn directly to an empty layout viewport with the keyboard up.
+    const compact: boolean = nextScale === 1 && height < minimumHeightForBothKeyRows;
+    const reduced: boolean = compact || fullHeight - height > keyboardHeightThreshold;
+
+    keyboardOpen = softKeyboard && (occluded || ((keyboardOpen || editing) && reduced));
 
     // The address bar can retract before the fullscreen event reaches the page.
     if (
@@ -88,8 +91,13 @@ export function trackViewport() {
 
     width = nextWidth;
     scale = nextScale;
-    fullscreen = nextFullscreen;
-    document.documentElement.toggleAttribute("data-keyboard-open", keyboardOpen);
+
+    if (keyboardOpen) {
+      document.documentElement.setAttribute("data-keyboard-open", compact ? "compact" : "");
+    } else {
+      document.documentElement.removeAttribute("data-keyboard-open");
+    }
+
     document.documentElement.style.setProperty("--app-height", `${height}px`);
     document.documentElement.style.setProperty("--app-top", `${top}px`);
 
