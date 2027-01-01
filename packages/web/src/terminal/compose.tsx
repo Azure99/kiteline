@@ -12,6 +12,7 @@ import { Paperclip, X } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { IconButton } from "../components/icon-button";
 import { ErrorNotice } from "../components/error-notice";
+import { useRevisionGuard } from "../lib/activation";
 import { appModifier } from "../lib/app-modifier";
 import { cn } from "../lib/utils";
 import { CopyDraft, DraftSaveWarning, ReviewDraft } from "../workspace/review-draft";
@@ -74,7 +75,7 @@ export function ComposePanel({
   mobile: boolean;
   onSend?(action: ComposeAction): Promise<boolean>;
   editor: RefObject<HTMLTextAreaElement | null>;
-  onClose(reason: "dismissed" | "inserted"): void;
+  onClose(reason: "dismissed" | "inserted" | "inactive"): void;
 }): ReactNode {
   const { t } = useTranslation();
 
@@ -84,6 +85,19 @@ export function ComposePanel({
   const review = useComposeDrafts().review({ deviceId, workspaceId });
   const needsReview = mobile && (insertBlocked === "newInput" || insertBlocked === "unavailable");
   const reading = mobile && !input && !needsReview;
+  const canSend: boolean = !!text && !sending && !!onSend && !reading;
+
+  // Disabling a focused native button can move focus outside the panel before the receipt returns.
+  const actionTabIndex: number = canSend || sending ? 0 : -1;
+
+  // Key the button by its paste rules so a held Space cannot outlive a layout change.
+  const insertAction: ComposeAction = mobile ? "insertMobile" : "insert";
+
+  // A press can start before the draft is ready or before the previous send completes.
+  const actionGuard: ReturnType<typeof useRevisionGuard> = useRevisionGuard(
+    canSend ? text : undefined,
+  );
+
   const panel = useRef<HTMLDivElement>(null);
   const picker = useRef<HTMLInputElement>(null);
 
@@ -145,7 +159,8 @@ export function ComposePanel({
 
     // Keep later edits open; a closed panel must not close a later instance either.
     if (delivered && panel.current && !draft.snapshot().text && !draft.snapshot().storageError) {
-      onClose("inserted");
+      // A late receipt must not return keyboard input to a terminal the user left.
+      onClose(panel.current.contains(document.activeElement) ? "inserted" : "inactive");
     }
   }
 
@@ -227,25 +242,32 @@ export function ComposePanel({
         {!reading && <ReviewDraft draft={review} compose={draft} />}
         <div className="min-w-0 flex-1">{attachmentNotice}</div>
         {needsReview ? (
-          <Button disabled={checking} onClick={() => void close()}>
+          <Button {...actionGuard} disabled={checking} onClick={() => void close()}>
             {t(($) => $.terminal.reviewInput)}
           </Button>
         ) : (
           <Button
+            key={insertAction}
             variant={mobile ? "default" : "ghost"}
+            {...actionGuard}
+            focusableWhenDisabled
+            tabIndex={actionTabIndex}
             className="min-h-7 px-2.5 py-1"
             title={t(($) => $.terminal.composeInsertHint)}
-            disabled={!text || sending || !onSend || reading}
-            onClick={() => void send(mobile ? "insertMobile" : "insert")}
+            disabled={!canSend}
+            onClick={() => void send(insertAction)}
           >
             {t(($) => $.terminal.composeInsert)}
           </Button>
         )}
         {!mobile && (
           <Button
+            {...actionGuard}
+            focusableWhenDisabled
+            tabIndex={actionTabIndex}
             className="min-h-7 px-2.5 py-1"
             title={t(($) => $.terminal.composeSendHint, { key: `${appModifier}+Enter` })}
-            disabled={!text || sending || !onSend}
+            disabled={!canSend}
             onClick={() => void send("send")}
           >
             {t(($) => $.terminal.composeSend)}

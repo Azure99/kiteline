@@ -245,6 +245,176 @@ test("typing while a notification opens a terminal leaves the commit draft uncha
   expect(await message.inputValue()).toBe(draft);
 });
 
+async function sendAndHoldReceipt(page: Page, button: Locator): Promise<() => Promise<void>> {
+  let release: (() => Promise<void>) | undefined;
+
+  await page.route(
+    "**/api/devices/*/rpc*",
+    async (route: Route, request: Request): Promise<void> => {
+      const { method }: { method: string } = request.postDataJSON();
+
+      if (method === "sessions.send" && !release) {
+        const response: APIResponse = await route.fetch();
+
+        release = (): Promise<void> => route.fulfill({ response });
+
+        return;
+      }
+
+      await route.continue();
+    },
+  );
+
+  await button.click();
+  await expect.poll((): boolean => !!release).toBe(true);
+  assert.isDefined(release);
+
+  return release;
+}
+
+interface RecordingComposer {
+  page: Page;
+  draft: Locator;
+  send: Locator;
+  insert: Locator;
+  received(): Promise<string>;
+}
+
+async function openRecordingComposer(
+  signal: AbortSignal,
+  layout: "desktop" | "phone",
+): Promise<RecordingComposer> {
+  const { page, agent, workspaceId, directory }: Workbench = await startWorkbench();
+
+  if (layout === "phone") {
+    await page.setViewportSize(phoneViewport);
+  }
+
+  const terminal: Session = await agent.sessions.create(
+    {
+      workspaceId,
+      name: "Book index",
+      command: "stty raw -echo && printf 'Ready' && exec cat > received",
+    },
+    signal,
+  );
+
+  await page.goto(`terminal?session=${terminal.id}`);
+  await page.locator(".terminal-canvas").filter({ hasText: "Ready" }).click();
+  await page.keyboard.press("Control+Shift+Enter");
+
+  return {
+    page,
+    draft: page.getByRole("textbox", { name: /^Draft for / }),
+    send: page.getByRole("button", { name: en.terminal.composeSend, exact: true }),
+    insert: page.getByRole("button", { name: en.terminal.composeInsert, exact: true }),
+    received: (): Promise<string> => readFile(join(directory, "received"), "utf8"),
+  };
+}
+
+test("typing after a click on Send goes back to the terminal", async ({
+  signal,
+}: TestContext): Promise<void> => {
+  const { page, draft, send, received }: RecordingComposer = await openRecordingComposer(
+    signal,
+    "desktop",
+  );
+
+  const message: string = "Find references";
+
+  await draft.fill(message);
+  await send.click();
+  await draft.waitFor({ state: "hidden" });
+  await page.keyboard.type("next");
+  await expect.poll(received).toBe(message + "\rnext");
+});
+
+test("holding Send across a receipt cannot send the next draft", async ({
+  signal,
+}: TestContext): Promise<void> => {
+  const { page, draft, send, insert, received }: RecordingComposer = await openRecordingComposer(
+    signal,
+    "desktop",
+  );
+
+  const first: string = "Read the notes";
+  const next: string = "still writing";
+
+  await draft.fill(first);
+  const release: () => Promise<void> = await sendAndHoldReceipt(page, send);
+
+  await draft.fill(first + next);
+  expect(await send.isDisabled()).toBe(true);
+  const center: Point = await readCenter(send);
+
+  await page.mouse.move(center.x, center.y);
+  await page.mouse.down();
+  await release();
+  await expect.poll((): Promise<boolean> => send.isEnabled()).toBe(true);
+  await page.mouse.up();
+
+  await insert.click();
+  await draft.waitFor({ state: "hidden" });
+  await page.keyboard.type("!");
+  await expect.poll(received).toBe(first + "\r" + next + "!");
+});
+
+test("a phone Insert press cannot carry over to desktop paste rules", async ({
+  signal,
+}: TestContext): Promise<void> => {
+  const { page, draft, insert, send, received }: RecordingComposer = await openRecordingComposer(
+    signal,
+    "phone",
+  );
+
+  const text: string = "Read the notes\nWrite a review";
+
+  await draft.fill(text);
+  await insert.focus();
+  await page.keyboard.down("Space");
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await send.waitFor();
+  await page.keyboard.up("Space");
+
+  await draft.press("Escape");
+  await page.keyboard.type("next");
+  await expect.poll(received).toBe("next");
+
+  await page.keyboard.press("Control+Shift+Enter");
+  await draft.waitFor();
+  expect(await draft.inputValue()).toBe(text);
+});
+
+test("a late send receipt keeps typing in the terminal search field", async ({
+  signal,
+}: TestContext): Promise<void> => {
+  const { page, draft, send, received }: RecordingComposer = await openRecordingComposer(
+    signal,
+    "desktop",
+  );
+
+  const text: string = "Find references";
+
+  await draft.fill(text);
+  const release: () => Promise<void> = await sendAndHoldReceipt(page, send);
+
+  await expect.poll(received).toBe(text + "\r");
+  await page.getByRole("button", { name: en.terminal.regionActions }).click();
+  await page.getByRole("menuitem", { name: en.terminal.search, exact: true }).click();
+
+  const search: Locator = page.getByRole("textbox", {
+    name: `${en.terminal.search} · Book index`,
+    exact: true,
+  });
+
+  await search.pressSequentially("Sa");
+  await release();
+  await draft.waitFor({ state: "hidden" });
+  await page.keyboard.type("x");
+  expect(await search.inputValue()).toBe("Sax");
+  expect(await received()).toBe(text + "\r");
+});
+
 test("splitting right fits the original terminal into its narrower pane", async ({
   signal,
 }): Promise<void> => {
@@ -2376,6 +2546,42 @@ test("a tablet with a mouse keeps the commit draft when switching Git layouts", 
   await page.getByRole("button", { name: /^Begin the book/ }).waitFor();
   expect(await message.inputValue()).toBe(draft);
   expect(await commit.isDisabled()).toBe(true);
+});
+
+test("one click commits the current spelling during IME composition", async (): Promise<void> => {
+  const { page, directory }: Workbench = await startWorkbench();
+  const git: GitCommand = await gitRepoFixture(directory);
+
+  await writeFile(join(directory, "greeting.txt"), "你好\n");
+  await git("add", "greeting.txt");
+  await page.goto("git");
+  await page.getByText("Staged changes 1", { exact: true }).waitFor();
+
+  const message: Locator = page.getByPlaceholder(en.git.commitPlaceholder);
+  const keyboard: CDPSession = await page.context().newCDPSession(page);
+  const spelling: string = "nihao";
+
+  await message.focus();
+
+  await keyboard.send("Input.imeSetComposition", {
+    text: spelling,
+    selectionStart: spelling.length,
+    selectionEnd: spelling.length,
+  });
+
+  expect(await message.inputValue()).toBe(spelling);
+
+  const commit: Locator = page.getByRole("button", { name: en.git.commit, exact: true });
+  const center: Point = await readCenter(commit);
+
+  await page.mouse.move(center.x, center.y);
+  await page.mouse.down();
+  await page.mouse.up();
+
+  const readCommitMessages = async (): Promise<string> =>
+    (await git("log", "--all", "--format=%B")).stdout.trim();
+
+  await expect.poll(readCommitMessages).toBe(spelling);
 });
 
 test("Git shows the staged count beside the page range only when the staged group is elsewhere", async (): Promise<void> => {

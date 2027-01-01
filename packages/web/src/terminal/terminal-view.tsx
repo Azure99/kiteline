@@ -786,7 +786,7 @@ export function TerminalView({
             // Remove inert before returning focus to the terminal after insertion.
             flushSync(() => draft.setOpen(false));
             setDirectoryDrop(false);
-            if (hasOpenDialog()) {
+            if (reason === "inactive" || hasOpenDialog()) {
               return;
             }
 
