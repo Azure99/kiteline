@@ -1,34 +1,64 @@
-# Kiteline
+<p align="center"><img src="docs/assets/icon.svg" width="72" alt=""></p>
 
-[中文](README.md)
+<h1 align="center">Kiteline</h1>
 
-Kiteline is a self-hosted workbench for coding agents. Claude Code, Codex, and other command-line tools run with their native TUIs on your own machines. Manage multiple machines and projects from your browser, and continue the same terminal session on desktop, phone, or the remote CLI.
+<h3 align="center">One workbench for your coding agents, in their native TUIs, on every device</h3>
 
-<p align="center">
-  <a href="docs/assets/readme-desktop.png"><img src="docs/assets/readme-desktop.png" width="820" alt="Desktop: vertically split Codex and Checks, a short Git diff with additions and deletions, multiple work pages, the file tree, a status popover showing Codex Done in green, OpenCode Review Running in blue and OpenCode Docs Idle, and a notification badge for Media kit"></a>
-</p>
+<p align="center"><a href="#get-started">Get Started</a> · <a href="#documentation">Documentation</a> · <a href="README.md">中文</a></p>
 
 <table align="center">
   <tr>
-    <td nowrap>
-      <a href="docs/assets/readme-mobile-terminal.png"><img src="docs/assets/readme-mobile-terminal.png" width="260" alt="Continuing the same Codex session on a phone, with the native mobile terminal toolbar and a header count of 2 sessions needing attention"></a>
-      <a href="docs/assets/readme-mobile-files.png"><img src="docs/assets/readme-mobile-files.png" width="260" alt="Native Markdown preview of the project README.md on a phone, with a header count of 2 sessions needing attention"></a>
-      <a href="docs/assets/readme-mobile-git.png"><img src="docs/assets/readme-mobile-git.png" width="260" alt="The mobile Git Changes panel showing unstaged and staged changes, with the count of 2 sessions needing attention visible on the left"></a>
+    <td width="50%" valign="top">
+      <b>The TUI is the UI</b><br>
+      Run any command-line agent in its own interface, with no adapter to wait for.
+    </td>
+    <td width="50%" valign="top">
+      <b>Non-intrusive</b><br>
+      Kiteline keeps its hands off your environment: no hooks, skills, or MCP servers, and no changes to agent configuration.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <b>Agent collaboration</b><br>
+      An agent can use terminals on your other devices just like you do, and direct other agents too.
+    </td>
+    <td width="50%" valign="top">
+      <b>Self-hosted</b><br>
+      Browsers and devices connect directly to the server you deploy, with no vendor relay and no telemetry.
     </td>
   </tr>
 </table>
 
-- **Native TUIs**: agents run in real terminals, preserving their original interfaces and interactions and using each machine's existing toolchain and environment.
-- **Devices and workspaces**: connect Linux, Windows, and macOS machines and switch between project workspaces. Sessions keep running as you move between desktop and phone.
-- **Remote CLI**: attach to the same session from your local terminal, or use short commands to send input, inspect output, and upload or download files.
-- **Terminal notifications**: see notifications and waiting reports sent by programs in the workspace list, and return to the source terminal with a click.
-- **Terminals, files, and Git**: group and split terminals, edit files, preview images and Markdown/HTML drafts, and inspect Git changes while agent sessions keep running.
-- **Development previews**: access Web services on your machines from the browser, with WebSocket and hot reload support.
-- **Scheduled tasks**: run scripts or agents on a cron schedule with a record of each run. Agents can also create scheduled tasks themselves.
+<p align="center">
+  <a href="docs/assets/readme-desktop.png"><img src="docs/assets/readme-desktop.png" width="820" alt="Desktop"></a>
+</p>
+
+## Keep Working Away from Your Desk
+
+Sessions keep running after you close the page. Pick up the same session on another computer, on your phone, or from the command line.
+
+<table align="center">
+  <tr>
+    <td nowrap>
+      <a href="docs/assets/readme-mobile-terminal.png"><img src="docs/assets/readme-mobile-terminal.png" width="260" alt="Phone: terminal"></a>
+      <a href="docs/assets/readme-mobile-git.png"><img src="docs/assets/readme-mobile-git.png" width="260" alt="Phone: Git"></a>
+      <a href="docs/assets/readme-mobile-files.png"><img src="docs/assets/readme-mobile-files.png" width="260" alt="Phone: files"></a>
+    </td>
+  </tr>
+</table>
+
+- **Reminders in one place**: see which sessions on any machine are waiting, failed, done, or still running, and open the terminal with a click.
+- **Review and Git**: review multi-file diffs on one page, with uncommitted changes updating automatically. Take line comments back to the terminal, then commit, branch, and push.
+- **Files and development previews**: search, edit, and transfer files, and open Web services running on your machines, with hot reload.
+- **Scheduled tasks**: run agents or scripts on your machines on a [cron schedule](docs/guide/scheduled-tasks.en.md), with a history of past runs.
 
 ## Get Started
 
-Kiteline is for one developer. Use a Linux host with Docker for the server. On each development machine, install Git 2.25+, the shells your projects need, and a coding CLI you have signed in to. [System requirements](docs/guide/devices.en.md#supported-systems-and-prerequisites)
+Kiteline is for one developer. Before you start, prepare:
+
+- **Server**: a Linux host with Docker.
+- **Development machines**: Linux, macOS, or Windows, with Git 2.25+, the shells your projects need, and a coding CLI you have signed in to. See [system requirements](docs/guide/devices.en.md#supported-systems-and-prerequisites).
+- **Browser**: a recent version. Chromium-based browsers such as Chrome and Edge must be version 111 or later.
 
 ```sh
 mkdir kiteline && cd kiteline
@@ -45,7 +75,7 @@ The install command runs the agent in the foreground. For continued use, configu
 
 ## Documentation
 
-[Workbench](docs/guide/usage.en.md) · [Device maintenance](docs/guide/devices.en.md) · [Scheduled tasks](docs/guide/scheduled-tasks.en.md) · [Remote CLI](docs/guide/cli.en.md) · [Commands and configuration](docs/guide/reference.en.md) · [Development docs (Chinese)](docs/README.md)
+[Deployment and upgrades](docs/guide/server.en.md) · [Workbench](docs/guide/usage.en.md) · [Device maintenance](docs/guide/devices.en.md) · [Scheduled tasks](docs/guide/scheduled-tasks.en.md) · [Remote CLI](docs/guide/cli.en.md) · [Commands and configuration](docs/guide/reference.en.md) · [Development docs (Chinese)](docs/README.md)
 
 ## License
 

@@ -1,34 +1,64 @@
-# Kiteline
+<p align="center"><img src="docs/assets/icon.svg" width="72" alt=""></p>
 
-[English](README.en.md)
+<h1 align="center">Kiteline</h1>
 
-Kiteline 是一个自托管的 coding agent 工作台。Claude Code、Codex 等命令行工具以原生 TUI 运行在你自己的设备上，通过浏览器即可管理多台设备和项目；同一个终端会话可在电脑、手机与远程 CLI 之间接续。
+<h3 align="center">一个工作台，管理所有设备上的原生 coding agent</h3>
 
-<p align="center">
-  <a href="docs/assets/readme-desktop.png"><img src="docs/assets/readme-desktop.png" width="820" alt="桌面端：Codex 与 Checks 上下分屏，简短 Git diff 同时显示新增和删除，保留多个工作页与右侧文件树，程序状态悬浮窗中 Codex 的 Done 为绿色、OpenCode · Review 的 Running 为蓝色，OpenCode · Docs 为 Idle，Media kit 工作区显示通知角标"></a>
-</p>
+<p align="center"><a href="#开始使用">开始使用</a> · <a href="#文档">文档</a> · <a href="README.en.md">English</a></p>
 
 <table align="center">
   <tr>
-    <td nowrap>
-      <a href="docs/assets/readme-mobile-terminal.png"><img src="docs/assets/readme-mobile-terminal.png" width="260" alt="手机端接续同一个 Codex 会话，显示原生移动终端工具栏与主栏提醒会话数 2"></a>
-      <a href="docs/assets/readme-mobile-files.png"><img src="docs/assets/readme-mobile-files.png" width="260" alt="手机端原生预览同项目 README.md，主栏显示提醒会话数 2"></a>
-      <a href="docs/assets/readme-mobile-git.png"><img src="docs/assets/readme-mobile-git.png" width="260" alt="手机端 Git Changes 面板同时显示工作区与暂存区修改，左侧保留提醒会话数 2"></a>
+    <td width="50%" valign="top">
+      <b>TUI 就是 UI</b><br>
+      直接运行 CLI 原本的界面，支持任何命令行 agent，无需等待适配。
+    </td>
+    <td width="50%" valign="top">
+      <b>零侵入</b><br>
+      不安装 hook、skill 或 MCP，不改动 agent 配置，不乱动你的环境。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <b>Agent 协作</b><br>
+      agent 能像你一样操作其他设备上的终端，以及指挥另一个 agent。
+    </td>
+    <td width="50%" valign="top">
+      <b>自托管</b><br>
+      浏览器和设备直接连接你部署的 server，不经过官方中转，没有遥测。
     </td>
   </tr>
 </table>
 
-- **原生 TUI**：agent 运行在真实终端中，保留其原有界面与交互，沿用设备已有的工具链与环境。
-- **多设备与工作区**：接入 Linux、Windows 和 macOS 设备，按项目切换工作区；切换电脑或手机时，会话继续运行。
-- **远程 CLI**：在本机终端接续同一个会话，也可用短命令发送输入、查看输出和上传下载文件。
-- **终端通知**：在工作区列表查看程序主动发出的通知与等待报告，点击来源回到对应终端。
-- **终端、文件与 Git**：终端分组和分屏，编辑文件、预览图片与 Markdown/HTML 草稿，查看 Git 改动；agent 会话保持运行。
-- **开发预览**：在浏览器中访问设备上的 Web 服务，支持 WebSocket 与热更新。
-- **定时任务**：按 cron 计划在设备上运行脚本或 agent，并保留运行记录；agent 也可自行创建任务。
+<p align="center">
+  <a href="docs/assets/readme-desktop.png"><img src="docs/assets/readme-desktop.png" width="820" alt="桌面端"></a>
+</p>
+
+## 离开电脑，也能接着处理
+
+关闭网页后，会话继续运行。换一台电脑、拿起手机，或回到命令行，接续的都是同一个会话。
+
+<table align="center">
+  <tr>
+    <td nowrap>
+      <a href="docs/assets/readme-mobile-terminal.png"><img src="docs/assets/readme-mobile-terminal.png" width="260" alt="手机端：终端"></a>
+      <a href="docs/assets/readme-mobile-git.png"><img src="docs/assets/readme-mobile-git.png" width="260" alt="手机端：Git"></a>
+      <a href="docs/assets/readme-mobile-files.png"><img src="docs/assets/readme-mobile-files.png" width="260" alt="手机端：文件"></a>
+    </td>
+  </tr>
+</table>
+
+- **集中提醒**：汇总各设备上等待回答、出错、已完成与仍在运行的会话，点击即可进入对应终端。
+- **审阅与 Git**：连续审阅多文件 diff，未提交的改动自动更新；将行内意见带回终端，并完成提交、分支与推送。
+- **文件与开发预览**：搜索、编辑和传输文件，在浏览器中访问设备上的 Web 服务，支持热更新。
+- **定时任务**：按 [cron 计划](docs/guide/scheduled-tasks.md)在设备上运行 agent 或脚本，并保留运行记录。
 
 ## 开始使用
 
-Kiteline 面向个人使用。准备一台安装了 Docker 的 Linux 主机部署 server；开发设备需安装 Git 2.25+、所需 Shell，以及已登录的 coding CLI。[系统要求](docs/guide/devices.md#支持的系统与准备)
+Kiteline 面向个人使用。开始前请准备：
+
+- **服务器**：安装了 Docker 的 Linux 主机。
+- **开发设备**：Linux、macOS 或 Windows，装有 Git 2.25+、所需 Shell 与已登录的 coding CLI，详见[系统要求](docs/guide/devices.md#支持的系统与准备)。
+- **浏览器**：较新版本即可，Chrome、Edge 等 Chromium 内核的浏览器需 111 或更高版本。
 
 ```sh
 mkdir kiteline && cd kiteline
@@ -45,7 +75,7 @@ docker compose logs server
 
 ## 文档
 
-[工作台使用](docs/guide/usage.md) · [设备维护](docs/guide/devices.md) · [定时任务](docs/guide/scheduled-tasks.md) · [远程 CLI](docs/guide/cli.md) · [命令与配置](docs/guide/reference.md) · [开发文档](docs/README.md)
+[部署与升级](docs/guide/server.md) · [工作台使用](docs/guide/usage.md) · [设备维护](docs/guide/devices.md) · [定时任务](docs/guide/scheduled-tasks.md) · [远程 CLI](docs/guide/cli.md) · [命令与配置](docs/guide/reference.md) · [开发文档](docs/README.md)
 
 ## 许可证
 
