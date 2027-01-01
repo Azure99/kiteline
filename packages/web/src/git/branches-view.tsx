@@ -9,7 +9,7 @@ import {
   ArrowRightLeft,
   FolderGit2,
 } from "lucide-react";
-import type { Branch, Workspace } from "@kiteline/shared/protocol";
+import type { Branch, RpcResult, Workspace } from "@kiteline/shared/protocol";
 import { IconButton } from "../components/icon-button";
 import { Button } from "../components/ui/button";
 import { useRevisionGuard } from "../lib/activation";
@@ -19,6 +19,7 @@ import { useWorkspaceChanges } from "../lib/use-workspace-refresh";
 import { useRepoRead, type RepoReadPrerequisite } from "./use-repos";
 import type { GitActions, GitWriteTarget } from "./actions";
 import { switchBranch } from "./branch-switch";
+import { reuseGitRows } from "./reuse-rows";
 
 export function useBranches({
   deviceId,
@@ -42,7 +43,9 @@ export function useBranches({
     dependencies: [deviceId, workspaceId, repoId],
     resource,
     read: ({ signal }) => rpc(deviceId, "git.branches", { workspaceId, repoId }, signal),
-    receive: (result) => setItems(result.branches),
+    receive: ({ branches }: RpcResult<"git.branches">): void => {
+      setItems((previous: Branch[]): Branch[] => reuseGitRows({ previous, received: branches }));
+    },
   });
 
   useWorkspaceChanges({ deviceId, workspaceId, repoId, active, handle });

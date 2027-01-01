@@ -1674,9 +1674,41 @@ test("a drag pauses updates until a new action outside the diff", async (): Prom
   await diff.getByText("Continuing to follow", { exact: true }).waitFor();
 });
 
-test("moving to the next file does not redraw the commit rows in history", async (): Promise<void> => {
-  const { page, directory } = await startWorkbench();
-  const git = await gitRepoFixture(directory);
+test("the history menu keeps its commit after a branch moves", async (): Promise<void> => {
+  const { page, directory }: Workbench = await startWorkbench();
+  const git: GitCommand = await gitRepoFixture(directory);
+
+  await git("commit", "--allow-empty", "-m", "Start the book");
+  const originalOid: string = (await git("rev-parse", "HEAD")).stdout.trim();
+
+  await git("branch", "proofreading");
+  await git("commit", "--allow-empty", "-m", "Revise the book");
+  await writeFile(join(directory, chapterName), "Chapter draft\n");
+  await page.goto("git");
+
+  const original: Locator = page.getByRole("button", { name: /^Start the book/ });
+  const latest: Locator = page.getByRole("button", { name: /^Revise the book/ });
+
+  await original.getByText("proofreading").waitFor();
+  await page.getByRole("tab", { name: en.common.files }).click();
+  await page.getByRole("tab", { name: en.common.git }).click();
+  await page.locator(".git-changes").getByText(chapterName, { exact: true }).hover();
+  await page.getByRole("button", { name: `Stage ${chapterName}`, exact: true }).click();
+  await page.getByRole("button", { name: `Unstage ${chapterName}`, exact: true }).waitFor();
+
+  await git("branch", "-f", "proofreading", "HEAD");
+  await page.getByRole("button", { name: en.git.refresh }).last().click();
+  await latest.getByText("proofreading").waitFor();
+  expect(await original.getByText("proofreading").count()).toBe(0);
+
+  await original.click({ button: "right" });
+  await page.getByRole("menuitem", { name: en.git.branchFromCommit }).click();
+  await page.getByRole("dialog").getByText(originalOid, { exact: true }).waitFor();
+});
+
+test("moving to the next file, returning to Git and staging keep history rows unchanged", async (): Promise<void> => {
+  const { page, directory }: Workbench = await startWorkbench();
+  const git: GitCommand = await gitRepoFixture(directory);
 
   await git("commit", "--allow-empty", "-m", "Begin the book");
   await writeFile(join(directory, "first.txt"), "First chapter\n");
@@ -1687,16 +1719,50 @@ test("moving to the next file does not redraw the commit rows in history", async
   await page.getByRole("button", { name: /^Add two chapters/ }).click();
   await page.locator(".diff-line").filter({ hasText: "Second chapter" }).waitFor();
 
-  const reading = page.locator('button[aria-current="true"]');
+  const reading: Locator = page.locator('button[aria-current="true"]');
 
   await reading.filter({ hasText: "first.txt" }).waitFor();
-  const redrawnRows = await page.evaluateHandle(observeRows, ".list-row:has(time)");
+
+  const redrawnRows: JSHandle<() => number> = await page.evaluateHandle(
+    observeRows,
+    ".list-row:has(time)",
+  );
+
+  const countRedrawnRows = (): Promise<number> =>
+    redrawnRows.evaluate((count: () => number): number => count());
 
   await page.getByRole("button", { name: en.git.nextFile }).click();
   await reading.filter({ hasText: "second.txt" }).waitFor();
-  const redrawn = await redrawnRows.evaluate((count) => count());
+  expect(await countRedrawnRows(), "commit rows redrawn while reading").toBe(0);
 
-  expect(redrawn, "commit rows redrawn while reading").toBe(0);
+  // The change list can update before both reads that supply the history rows finish.
+  const waitForRead = (method: "git.history" | "git.branches"): Promise<Request> =>
+    page.waitForEvent("requestfinished", (request: Request): boolean => {
+      const rpc: { method: string } | null = request.postDataJSON();
+
+      return rpc?.method === method;
+    });
+
+  async function clickAndWaitForHistory(control: Locator): Promise<void> {
+    await Promise.all([waitForRead("git.history"), waitForRead("git.branches"), control.click()]);
+  }
+
+  await page.getByRole("tab", { name: en.common.files }).click();
+  await page.getByRole("tab", { name: en.common.files, selected: true }).waitFor();
+  await writeFile(join(directory, chapterName), "Third chapter\n");
+  await clickAndWaitForHistory(page.getByRole("tab", { name: en.common.git }));
+  await page.locator(".git-changes").getByText(chapterName, { exact: true }).hover();
+  expect.soft(await countRedrawnRows(), "commit rows redrawn on return to Git").toBe(0);
+
+  const stage: Locator = page.getByRole("button", { name: `Stage ${chapterName}`, exact: true });
+
+  await clickAndWaitForHistory(stage);
+
+  await page
+    .getByRole("button", { name: `Unstage ${chapterName}`, exact: true, disabled: false })
+    .waitFor();
+
+  expect(await countRedrawnRows(), "commit rows redrawn after staging").toBe(0);
 });
 
 // Cover both the 300 ms hover delay and the 200 ms dismissal delay.

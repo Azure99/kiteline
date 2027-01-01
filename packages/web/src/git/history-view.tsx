@@ -1,7 +1,10 @@
 import { ErrorNotice } from "../components/error-notice";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import {
+  createContext,
   memo,
+  useContext,
   useImperativeHandle,
   useLayoutEffect,
   useMemo,
@@ -26,6 +29,7 @@ import { comparisonTarget } from "./comparison-target";
 import { shortOidLength } from "./diff-source-label";
 import { PageFooter } from "./page-footer";
 import { HistoryPages, type HistoryPage } from "./history-pages";
+import { reuseGitRows } from "./reuse-rows";
 
 export interface HistoryViewHandle {
   refresh(): void;
@@ -46,7 +50,12 @@ interface Props {
   resource: object;
 }
 
-type RowProps = Omit<Props, "ref" | "activeDiff" | "onTarget">;
+type HistoryAccess = Pick<Props, "active" | "onBranch">;
+
+// Only mounted popups need to react when the panel closes or a write starts.
+const HistoryAccessContext = createContext<HistoryAccess>({ active: false });
+
+type RowProps = Omit<Props, "ref" | "activeDiff" | "onTarget" | keyof HistoryAccess>;
 
 type CommitTarget = Extract<DiffTarget, { side: "commit" }>;
 
@@ -154,8 +163,14 @@ function relativeTime(time: string, format: Intl.RelativeTimeFormat): string {
 
 export function HistoryView({ ref, ...props }: Props): ReactElement {
   const { t, i18n } = useTranslation();
-  const { activeDiff, onTarget, ...rowProps } = props;
-  const { deviceId, workspaceId, repoId, active, headOid } = props;
+  const { activeDiff, onTarget, active, onBranch, ...rowProps }: Props = props;
+
+  const access: HistoryAccess = useMemo(
+    (): HistoryAccess => ({ active, onBranch }),
+    [active, onBranch],
+  );
+
+  const { deviceId, workspaceId, repoId, headOid }: Props = props;
   const [shown, setShown] = useState<HistoryPage>();
   const [pages] = useState(() => new HistoryPages(deviceId, workspaceId, repoId));
   const [collapsed, setCollapsed] = useState<string>();
@@ -166,7 +181,8 @@ export function HistoryView({ ref, ...props }: Props): ReactElement {
   const offset = shown?.offset ?? 0;
   const current = activeDiff?.target.side === "commit" ? activeDiff.target.commitOid : undefined;
   const expandedOid = current === collapsed ? undefined : current;
-  const rows = useMemo(() => historyRows(value?.commits ?? []), [value]);
+  const commits: Commit[] | undefined = value?.commits;
+  const rows: CommitRow[] = useMemo((): CommitRow[] => historyRows(commits ?? []), [commits]);
 
   const format = new Intl.RelativeTimeFormat(i18n.resolvedLanguage, {
     style: "narrow",
@@ -191,7 +207,8 @@ export function HistoryView({ ref, ...props }: Props): ReactElement {
     dependencies: [deviceId, workspaceId, repoId, headOid],
     resource: props.resource,
     read: (io) => pages.read(io, headOid),
-    receive: (page) => {
+    receive: (page: HistoryPage): void => {
+      page.value.commits = reuseGitRows({ previous: commits, received: page.value.commits });
       pages.receive(page);
       setShown(page);
     },
@@ -251,7 +268,7 @@ export function HistoryView({ ref, ...props }: Props): ReactElement {
   });
 
   return (
-    <>
+    <HistoryAccessContext value={access}>
       {!!error && (
         <div
           role="alert"
@@ -311,7 +328,7 @@ export function HistoryView({ ref, ...props }: Props): ReactElement {
           />
         )}
       </div>
-    </>
+    </HistoryAccessContext>
   );
 }
 
@@ -330,7 +347,7 @@ const HistoryRow = memo(function HistoryRow({
   handlers: RefObject<RowHandlers>;
 }): ReactElement {
   const { t } = useTranslation();
-  const { active, headOid, onBranch } = props;
+  const { headOid }: RowProps = props;
   const { commit } = row;
   const branches = props.branches.filter((branch) => !branch.current && branch.oid === commit.oid);
 
@@ -355,10 +372,7 @@ const HistoryRow = memo(function HistoryRow({
         {t(($) => $.git.fromHereToLatest)}
       </MenuItem>
       <MenuItem onClick={() => onCompare({ base })}>{t(($) => $.git.fromHereToWorktree)}</MenuItem>
-      <MenuItem disabled={!active || !onBranch} onClick={() => onBranch?.(commit.oid)}>
-        <GitBranch />
-        {t(($) => $.git.branchFromCommit)}
-      </MenuItem>
+      <BranchFromCommitItem commitOid={commit.oid} />
     </>
   );
 
@@ -431,16 +445,28 @@ const HistoryRow = memo(function HistoryRow({
   );
 });
 
+function BranchFromCommitItem({ commitOid }: { commitOid: string }): ReactElement {
+  const { t }: { t: TFunction } = useTranslation();
+  const { active, onBranch }: HistoryAccess = useContext(HistoryAccessContext);
+
+  return (
+    <MenuItem disabled={!active || !onBranch} onClick={(): void => onBranch?.(commitOid)}>
+      <GitBranch />
+      {t(($) => $.git.branchFromCommit)}
+    </MenuItem>
+  );
+}
+
 function CommitDetails({
   deviceId,
   workspaceId,
   repoId,
   commit,
-  active,
   discovery,
   resource,
 }: RowProps & { commit: Commit }): ReactElement {
   const { t, i18n } = useTranslation();
+  const { active }: HistoryAccess = useContext(HistoryAccessContext);
   const [message, setMessage] = useState<string>();
 
   const { error } = useRepoRead(repoId, discovery, {

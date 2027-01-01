@@ -7,6 +7,7 @@ import { GitReadRefresh } from "./automatic-refresh";
 import { isConnectionFailure } from "../lib/read-failure";
 import type { ReadHandle, ReadIO, ReadOptions, ReadSnapshot } from "../lib/read-controller";
 import type { RepoReadPrerequisite } from "./use-repos";
+import { reuseGitRows } from "./reuse-rows";
 
 type StatusRead =
   | { mode: "refresh" }
@@ -88,12 +89,10 @@ export class GitStatusState {
       this.selected = retained;
     }
 
-    // Identical status reads are common while editing a file that is already modified.
-    const previous = this.current?.value.entries;
-
-    if (previous && JSON.stringify(previous) === JSON.stringify(page.value.entries)) {
-      page.value.entries = previous;
-    }
+    page.value.entries = reuseGitRows({
+      previous: this.current?.value.entries,
+      received: page.value.entries,
+    });
 
     this.current = {
       value: page.value,
