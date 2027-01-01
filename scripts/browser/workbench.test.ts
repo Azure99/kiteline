@@ -1,14 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import {
   chromium,
+  type APIResponse,
   type Browser,
   type CDPSession,
   type Dialog,
+  type JSHandle,
   type Locator,
   type Page,
   type Request,
+  type Response as PlaywrightResponse,
+  type Route,
   type ViewportSize,
 } from "playwright-core";
 import { assert, expect, onTestFinished, test, vi, type TestContext } from "vitest";
@@ -18,7 +22,9 @@ import { gitRepoFixture, isolateGitEnvironment } from "../../packages/agent/test
 import { serverFixture } from "../../packages/server/test/fixture.js";
 import {
   isGitWriteMethod,
+  type GitDiff,
   type GitWriteMethod,
+  type Reply,
   type Session,
   type Workspace,
 } from "../../packages/shared/src/protocol/index.js";
@@ -186,6 +192,884 @@ test("typing does not redraw diff rows and updating keeps the unfinished comment
   expect(await editor.inputValue()).toBe("Check the wording");
 });
 
+test.each([
+  { source: "history", layout: "unified" },
+  { source: "history", layout: "split" },
+  { source: "worktree", layout: "unified" },
+  { source: "worktree", layout: "split" },
+])(
+  "dragging and selecting all reveal later $source files in $layout view",
+  async ({ source, layout }): Promise<void> => {
+    const { page, directory }: Workbench = await startWorkbench();
+    const git: GitCommand = await gitRepoFixture(directory);
+    // Leave at least five unopened chapters beyond the first screen in either layout.
+    const chapterCount: number = 12;
+    const paragraphsPerChapter: number = 6;
+    const filename = (chapter: number): string => `chapter-${String(chapter).padStart(2, "0")}.txt`;
+
+    for (const version of ["draft", "approved"]) {
+      for (let chapter = 1; chapter <= chapterCount; chapter++) {
+        const text: string = `Chapter ${chapter} is ${version}.\n`.repeat(paragraphsPerChapter);
+
+        await writeFile(join(directory, filename(chapter)), text);
+      }
+
+      if (version === "draft" || source === "history") {
+        await git("add", ".");
+        await git("commit", "-m", `Manuscript ${version}`);
+      }
+    }
+
+    await page.goto("git");
+    if (source === "history") {
+      await page.getByRole("button", { name: /^Manuscript approved/ }).click();
+    } else {
+      await page.getByText(filename(1), { exact: true }).click();
+    }
+
+    const review: Locator = page.getByRole("region", { name: en.git.diffRegion });
+    const viewport: Locator = review.locator(".scroll-area").first();
+
+    if (layout === "split") {
+      await review.getByRole("button", { name: /switch to Split/ }).click();
+    }
+
+    const code: Locator = review.locator(`.diff-${layout} .diff-code`);
+    const firstChapter: string = "Chapter 1 is approved.";
+    const opening: Locator = code.filter({ hasText: firstChapter }).first();
+    const lastChapter: string = `Chapter ${chapterCount} is approved.`;
+
+    const selection = (): Promise<string | undefined> =>
+      page.evaluate(() => window.getSelection()?.toString());
+
+    await opening.hover();
+    expect(await code.filter({ hasText: lastChapter }).count()).toBe(0);
+
+    const start: Point = await readCenter(opening);
+
+    const lastPixel: number = await viewport.evaluate(
+      (view) => view.getBoundingClientRect().bottom - 1,
+    );
+
+    await page.mouse.down();
+    await page.mouse.move(start.x, lastPixel);
+
+    await expect
+      .poll(() =>
+        viewport.evaluate((view) => view.scrollHeight - view.scrollTop - view.clientHeight),
+      )
+      .toBe(0);
+
+    await expect.poll(selection).toContain(lastChapter);
+
+    const selected: string | undefined = await selection();
+
+    await page.mouse.up();
+    expect(await selection()).toBe(selected);
+
+    const distance: number = await viewport.evaluate((view) => view.scrollHeight);
+
+    await page.mouse.wheel(0, -distance);
+    await opening.click();
+    await page.keyboard.press("ControlOrMeta+a");
+    expect(await selection()).toContain(firstChapter);
+    await page.mouse.wheel(0, distance);
+    await expect.poll(selection).toContain(lastChapter);
+  },
+);
+
+const chapterName: string = "chapter.txt";
+
+async function openReviewAndHoldFileRead(
+  page: Page,
+  openReview: () => Promise<void>,
+  fileName: string = chapterName,
+): Promise<Route> {
+  let delayed: Route | undefined;
+
+  await page.route(
+    "**/api/devices/*/rpc*",
+    async (route: Route, request: Request): Promise<void> => {
+      const { method, params }: { method: string; params: { path?: string } } =
+        request.postDataJSON();
+
+      if (!delayed && method === "git.diff" && params.path === fileName) {
+        delayed = route;
+
+        return;
+      }
+
+      await route.continue();
+    },
+  );
+
+  await openReview();
+  await expect.poll((): boolean => !!delayed).toBe(true);
+  assert.isDefined(delayed);
+
+  return delayed;
+}
+
+async function openReviewWithDelayedChapter({
+  source,
+  chapterLines,
+}: {
+  source: "history" | "worktree";
+  chapterLines: number;
+}): Promise<{
+  page: Page;
+  summaryPath: string;
+  review: Locator;
+  ending: Locator;
+  loadChapter(): Promise<void>;
+}> {
+  const { page, directory }: Workbench = await startWorkbench();
+  const git: GitCommand = await gitRepoFixture(directory);
+  const summaryPath: string = join(directory, "abstract.txt");
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await git("commit", "--allow-empty", "-m", "Start the manuscript");
+  await writeFile(summaryPath, "Summary\n");
+  await writeFile(join(directory, chapterName), "Paragraph\n".repeat(chapterLines));
+  await writeFile(join(directory, "ending.txt"), "Conclusion\nCheck this line\n");
+
+  if (source === "history") {
+    await git("add", ".");
+    await git("commit", "-m", "Complete the manuscript");
+  }
+
+  const delayedChapter: Route = await openReviewAndHoldFileRead(page, async (): Promise<void> => {
+    await page.goto("git");
+    if (source === "history") {
+      await page.getByRole("button", { name: /^Complete the manuscript/ }).click();
+    } else {
+      await page.getByText(basename(summaryPath), { exact: true }).click();
+    }
+  });
+
+  const review: Locator = page.getByRole("region", { name: en.git.diffRegion });
+  const ending: Locator = review.getByText("Conclusion", { exact: true });
+
+  async function loadChapter(): Promise<void> {
+    await delayedChapter.continue();
+    await review.getByText("Paragraph", { exact: true }).last().waitFor();
+  }
+
+  return { page, summaryPath, review, ending, loadChapter };
+}
+
+async function jumpToChapterAndReadLastParagraph(position: "middle" | "last"): Promise<{
+  page: Page;
+  directory: string;
+  review: Locator;
+  lastParagraph: Locator;
+}> {
+  const { page, directory }: Workbench = await startWorkbench();
+  const git: GitCommand = await gitRepoFixture(directory);
+  const chapter: string = join(directory, chapterName);
+  const abstract: string = join(directory, "abstract.txt");
+  const paragraphCount: number = 60;
+
+  const chapterText = (state: string): string =>
+    Array.from(
+      { length: paragraphCount },
+      (_, index) => `Paragraph ${index + 1} is ${state}.\n`,
+    ).join("");
+
+  await writeFile(abstract, "Draft summary\n");
+  await writeFile(chapter, chapterText("draft"));
+  await git("add", ".");
+  await git("commit", "-m", "Start the manuscript");
+  await writeFile(abstract, "New summary\n");
+  await writeFile(chapter, chapterText("complete"));
+
+  if (position === "middle") {
+    await writeFile(join(directory, "ending.txt"), "The end\n");
+  }
+
+  await page.goto("git");
+  await page.getByText("abstract.txt", { exact: true }).click();
+  const review: Locator = page.getByRole("region", { name: en.git.diffRegion });
+
+  const chapterNumber: string = position === "middle" ? "2/3" : "2/2";
+
+  await review.getByRole("button", { name: en.git.nextFile }).click();
+  await review.getByRole("button", { name: chapterNumber }).waitFor();
+
+  const lastParagraph: Locator = review
+    .locator(".diff-code")
+    .filter({ hasText: `Paragraph ${paragraphCount} is complete.` });
+
+  await lastParagraph.click();
+  expect(await isInView(lastParagraph)).toBe(true);
+
+  return { page, directory, review, lastParagraph };
+}
+
+test("switching a long chapter to split view keeps its last paragraph readable", async (): Promise<void> => {
+  const { review, lastParagraph } = await jumpToChapterAndReadLastParagraph("middle");
+
+  await lastParagraph.locator(".inline-edit").first().waitFor();
+  await review.getByRole("button", { name: /switch to Split/ }).click();
+  await review.locator(".diff-split .diff-code").filter({ hasText: "The end" }).waitFor();
+  expect(await lastParagraph.isVisible()).toBe(true);
+  expect(await isInView(lastParagraph)).toBe(true);
+});
+
+test("returning to a history tab after changing layout keeps its last line readable", async (): Promise<void> => {
+  const { page, directory }: Workbench = await startWorkbench();
+  const git: GitCommand = await gitRepoFixture(directory);
+  const chapterGroups: number = 90;
+
+  const manuscriptFiles: Array<{ name: string; groups: number }> = [
+    { name: "abstract.txt", groups: 1 },
+    { name: chapterName, groups: chapterGroups },
+    { name: "ending.txt", groups: 240 },
+  ];
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  for (const version of ["draft", "approved"]) {
+    for (const file of manuscriptFiles) {
+      // Context between changes makes the default split rows shorter than unified rows.
+      const lines: string[] = Array.from(
+        { length: file.groups },
+        (_, index) =>
+          `${file.name} row ${index + 1} is ${version}.\nUnchanged ${file.name} row ${index + 1}.\n`,
+      );
+
+      await writeFile(join(directory, file.name), lines.join(""));
+    }
+
+    await git("add", ".");
+    await git("commit", "-m", `Manuscript ${version}`);
+  }
+
+  await writeFile(join(directory, "abstract.txt"), "Second summary\n");
+  await git("add", ".");
+  await git("commit", "-m", "Another manuscript");
+  await page.goto("git");
+  await page.getByRole("button", { name: /^Manuscript approved/ }).click();
+  const review: Locator = page.getByRole("region", { name: en.git.diffRegion });
+
+  await review.getByRole("button", { name: en.git.nextFile }).click();
+  await review.getByRole("button", { name: "2/3" }).waitFor();
+
+  const lastLine: Locator = review
+    .locator(".diff-code")
+    .filter({ hasText: `Unchanged ${chapterName} row ${chapterGroups}.` })
+    .last();
+
+  await lastLine.click();
+  expect(await isInView(lastLine)).toBe(true);
+  const tabs: Locator = page.getByRole("group", { name: en.shell.openWorkPages });
+
+  const originalTabName: string | null = await tabs
+    .locator('button[aria-current="true"]')
+    .getAttribute("aria-label");
+
+  assert.isNotNull(originalTabName);
+  await page.getByRole("button", { name: /^Another manuscript/ }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: en.git.openHistoryTab }).click();
+  await review.getByText("Second summary", { exact: true }).waitFor();
+  await review.getByRole("button", { name: /switch to Split/ }).click();
+  await review.getByRole("button", { name: /switch to Unified/ }).waitFor();
+  await tabs.getByRole("button", { name: originalTabName, exact: true }).click();
+  await review.locator(".diff-split").first().waitFor();
+  expect(await lastLine.isVisible(), "the cached last line remains available").toBe(true);
+  // Pairing can replace the cell between resolving the locator and reading its bounds.
+  await expect.poll((): Promise<boolean> => isInView(lastLine)).toBe(true);
+  expect(await review.getByRole("button", { name: "2/3" }).isVisible()).toBe(true);
+});
+
+test("a shorter change list keeps the file reached with Next file even if it becomes binary", async (): Promise<void> => {
+  const { page, directory, review } = await jumpToChapterAndReadLastParagraph("middle");
+
+  await writeFile(join(directory, "abstract.txt"), "Draft summary\n");
+  await writeFile(join(directory, chapterName), "\0");
+  await review.getByRole("button", { name: en.git.updateReview }).click();
+
+  const binaryNotice: Locator = review.getByText(`${chapterName} · binary`, { exact: true });
+
+  await binaryNotice.waitFor();
+  expect(await isInView(binaryNotice)).toBe(true);
+  await review.getByRole("button", { name: "1/2" }).waitFor();
+  await page.locator('button[aria-current="true"]').filter({ hasText: chapterName }).waitFor();
+});
+
+test("updating a split review keeps the end of a shorter chapter after its predecessor disappears", async (): Promise<void> => {
+  const { page, directory }: Workbench = await startWorkbench();
+  const git: GitCommand = await gitRepoFixture(directory);
+  const shortChapter: number = 8;
+  const longChapter: number = 55;
+  const files: string[] = ["abstract.txt", chapterName, "ending.txt", "notes.txt"];
+
+  async function writeChapter(name: string, version: string, paragraphs: number): Promise<void> {
+    const lines: string[] = Array.from(
+      { length: paragraphs },
+      (_, index) => `${name} paragraph ${index + 1} is ${version}.\n`,
+    );
+
+    await writeFile(join(directory, name), lines.join(""));
+  }
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  for (const name of files) {
+    await writeChapter(name, "draft", shortChapter);
+  }
+
+  await git("add", ".");
+  await git("commit", "-m", "Start the manuscript");
+  for (const name of files) {
+    await writeChapter(name, "approved", name === chapterName ? longChapter : shortChapter);
+  }
+
+  await page.goto("git");
+  await page.getByText("abstract.txt", { exact: true }).click();
+
+  const review: Locator = page.getByRole("region", { name: en.git.diffRegion });
+  const code: Locator = review.locator(".diff-code");
+
+  await review.getByRole("button", { name: /switch to Split/ }).click();
+  await code.filter({ hasText: `${chapterName} paragraph ${longChapter} is approved.` }).click();
+
+  // Once revised, the chapter will be as tall as its visible successor.
+  const ending: Locator = code.filter({ hasText: "ending.txt paragraph 1 is approved." });
+
+  await ending.locator(".inline-edit").first().waitFor();
+  expect(await isInView(ending)).toBe(true);
+  await writeChapter("abstract.txt", "draft", shortChapter);
+  await writeChapter(chapterName, "revised", shortChapter);
+  await review.getByRole("button", { name: en.git.updateReview }).click();
+
+  const revised: Locator = code.filter({
+    hasText: `${chapterName} paragraph ${shortChapter} is revised.`,
+  });
+
+  await review.getByRole("button", { name: "1/3" }).waitFor();
+  expect(await isInView(revised)).toBe(true);
+});
+
+async function closeReviewFromWorktreeFile(page: Page, review: Locator): Promise<void> {
+  await review.locator("header").getByRole("button", { name: en.git.openWorktree }).first().click();
+  await review.waitFor({ state: "hidden" });
+  const tabs: Locator = page.getByRole("group", { name: en.shell.openWorkPages });
+
+  await tabs.getByRole("button", { name: /^Close.*Worktree/ }).click();
+}
+
+test("reopening a shorter chapter leaves the ending readable while loading", async (): Promise<void> => {
+  const { page, directory, review } = await jumpToChapterAndReadLastParagraph("middle");
+
+  await closeReviewFromWorktreeFile(page, review);
+  await writeFile(join(directory, chapterName), "Abridged chapter\n");
+
+  const delayed: Route = await openReviewAndHoldFileRead(page, async (): Promise<void> => {
+    await page.goBack();
+  });
+
+  const ending: Locator = review.getByText("The end", { exact: true });
+
+  await ending.waitFor();
+  expect(await isInView(ending)).toBe(true);
+  await delayed.continue();
+
+  const revised: Locator = review.getByText("Abridged chapter", { exact: true });
+
+  await revised.waitFor();
+  expect(await isInView(revised)).toBe(true);
+});
+
+test("reopening the last file restores a paragraph deep in the chapter", async (): Promise<void> => {
+  const { page, review, lastParagraph } = await jumpToChapterAndReadLastParagraph("last");
+
+  await closeReviewFromWorktreeFile(page, review);
+  await page.goBack();
+  await lastParagraph.waitFor();
+  expect(await isInView(lastParagraph)).toBe(true);
+});
+
+test.each(["click", "keyboard"] as const)(
+  "choosing a line by %s keeps it in place when an earlier file arrives",
+  async (input): Promise<void> => {
+    const { page, review, ending, loadChapter } = await openReviewWithDelayedChapter({
+      source: "worktree",
+      chapterLines: 20,
+    });
+
+    await ending.waitFor();
+    if (input === "click") {
+      await ending.click();
+    } else {
+      const header: Locator = review.locator("header").filter({ hasText: chapterName });
+
+      await header.getByRole("button", { name: en.git.openWorktree }).focus();
+      // Tab through the next file's header into its diff.
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("ArrowDown");
+    }
+
+    const endingFile: Locator = review
+      .locator("[data-review-file]")
+      .filter({ has: page.getByText("Conclusion", { exact: true }) });
+
+    await endingFile.getByRole("button", { name: en.git.comment, exact: true }).waitFor();
+    const top: number = await ending.evaluate((line) => line.getBoundingClientRect().top);
+    const viewport: Locator = review.locator(".scroll-area").first();
+    const loadingHeight: number = await viewport.evaluate((view) => view.scrollHeight);
+
+    await loadChapter();
+    expect(await viewport.evaluate((view) => view.scrollHeight)).toBeGreaterThan(loadingHeight);
+    expect(await ending.evaluate((line) => line.getBoundingClientRect().top)).toBe(top);
+  },
+);
+
+test.each(["worktree", "history"] as const)(
+  "dragging from the footer in %s keeps the selection when an earlier file arrives",
+  async (source): Promise<void> => {
+    const { page, review, ending, loadChapter } = await openReviewWithDelayedChapter({
+      source,
+      chapterLines: 40,
+    });
+
+    const selectedLine: Locator = review.getByText("Check this line", { exact: true });
+
+    const selected = (): Promise<boolean> =>
+      selectedLine.evaluate((line) => window.getSelection()?.containsNode(line) ?? false);
+
+    if (source === "history") {
+      // A committed chapter has a full-size placeholder. Scroll past it before it arrives.
+      const viewport: Locator = review.locator(".scroll-area").first();
+
+      await review.getByText("Summary", { exact: true }).hover();
+      await page.mouse.wheel(0, await viewport.evaluate((element) => element.clientHeight));
+    }
+
+    await ending.waitFor();
+    await expect.poll(() => isInView(selectedLine)).toBe(true);
+    await review.getByRole("status").last().hover();
+    await page.mouse.down();
+    await ending.hover();
+    await page.mouse.up();
+
+    const top: number = await ending.evaluate((line) => line.getBoundingClientRect().top);
+
+    expect(await selected()).toBe(true);
+    await loadChapter();
+    expect(await ending.evaluate((line) => line.getBoundingClientRect().top)).toBe(top);
+    expect(await selected()).toBe(true);
+  },
+);
+
+test("dragging back to the summary keeps the ending in place when the chapter arrives", async (): Promise<void> => {
+  const { page, review, ending, loadChapter } = await openReviewWithDelayedChapter({
+    source: "worktree",
+    chapterLines: 20,
+  });
+
+  const selectedText = (): Promise<string | undefined> =>
+    page.evaluate(() => window.getSelection()?.toString());
+
+  await ending.hover();
+  await page.mouse.down();
+  await review.getByText("Summary", { exact: true }).hover();
+  await page.mouse.up();
+  expect(await selectedText()).toContain("Conclusion");
+  expect(await selectedText()).toContain(en.common.reading);
+  const start: Point = await readCenter(ending);
+
+  await loadChapter();
+  expect(await selectedText()).toContain("Paragraph");
+  expect(await selectedText()).toContain("Conclusion");
+  expect((await readCenter(ending)).y).toBe(start.y);
+});
+
+async function commitDraftAndReviseChapter(directory: string): Promise<GitCommand> {
+  const git: GitCommand = await gitRepoFixture(directory);
+  const chapterPath: string = join(directory, chapterName);
+  const paragraphs: number = 4;
+
+  await writeFile(chapterPath, "Draft paragraph\n".repeat(paragraphs));
+  await git("add", chapterName);
+  await git("commit", "-m", "Start the chapter");
+  await writeFile(chapterPath, "Final paragraph\n".repeat(paragraphs));
+
+  return git;
+}
+
+test.each(["Summary", en.common.reading])(
+  "wheeling back to %s keeps that file in place and preserves the selection in the ending",
+  async (target): Promise<void> => {
+    const { page, review, ending, loadChapter } = await openReviewWithDelayedChapter({
+      source: "worktree",
+      chapterLines: 20,
+    });
+
+    const viewport: Locator = review.locator(".scroll-area").first();
+    const scrollTop = (): Promise<number> => viewport.evaluate((element) => element.scrollTop);
+
+    const selectedText = (): Promise<string | undefined> =>
+      page.evaluate(() => window.getSelection()?.toString());
+
+    await ending.click({ clickCount: 3 });
+    const selection: string | undefined = await selectedText();
+
+    expect(selection).toContain("Conclusion");
+    await review.getByText(target, { exact: true }).hover();
+    const distanceToTop: number = await scrollTop();
+
+    expect(distanceToTop).toBeGreaterThan(0);
+    await page.mouse.wheel(0, -distanceToTop);
+    await expect.poll(scrollTop).toBe(0);
+    await loadChapter();
+    expect(await scrollTop()).toBe(0);
+    expect(await selectedText()).toBe(selection);
+  },
+);
+
+test("wheeling over the ending keeps its position when a shorter chapter arrives above it", async (): Promise<void> => {
+  const { page, review, ending, loadChapter } = await openReviewWithDelayedChapter({
+    source: "history",
+    chapterLines: 1,
+  });
+
+  await review.getByText("Summary", { exact: true }).click();
+  await review.getByRole("button", { name: en.git.comment, exact: true }).click();
+
+  const comment: Locator = review.getByRole("textbox", { name: en.git.comment });
+  const viewport: Locator = review.locator(".scroll-area").first();
+
+  await comment.waitFor();
+  await page.keyboard.type("Check the summary");
+  expect(await isInView(comment)).toBe(true);
+  await ending.hover();
+
+  // Scroll the editor behind its sticky header, then back to the viewport top.
+  // It reappears with enough scroll left to offset the shorter chapter.
+  const viewportTop: number = await viewport.evaluate(
+    (view): number => view.getBoundingClientRect().top,
+  );
+
+  const commentBox: Awaited<ReturnType<Locator["boundingBox"]>> = await comment.boundingBox();
+
+  assert.isNotNull(commentBox);
+
+  const distance: number = Math.round(commentBox.y - viewportTop);
+  const scrollToHideComment: number = Math.round(distance + commentBox.height / 2);
+  const scrollTop = (): Promise<number> => viewport.evaluate((view): number => view.scrollTop);
+
+  await page.mouse.wheel(0, scrollToHideComment);
+  await expect.poll(scrollTop).toBe(scrollToHideComment);
+  expect(await isInView(comment)).toBe(false);
+
+  await ending.hover();
+  await page.mouse.wheel(0, distance - scrollToHideComment);
+  await expect.poll(scrollTop).toBe(distance);
+  expect(await isInView(comment)).toBe(true);
+  expect(await comment.evaluate((field): boolean => field === document.activeElement)).toBe(true);
+
+  const reviewHeight = (): Promise<number> =>
+    viewport.evaluate((view): number => view.scrollHeight);
+
+  const endingTop = (): Promise<number> =>
+    ending.evaluate((line): number => line.getBoundingClientRect().top);
+
+  const loadingHeight: number = await reviewHeight();
+  const readingPosition: number = await endingTop();
+
+  await loadChapter();
+
+  const shrinkage: number = loadingHeight - (await reviewHeight());
+
+  expect(shrinkage).toBeGreaterThan(0);
+  expect(shrinkage).toBeLessThan(distance);
+  expect(await endingTop()).toBe(readingPosition);
+  expect(await comment.inputValue()).toBe("Check the summary");
+});
+
+test("scrolling past another file keeps the inline comment ready for typing", async (): Promise<void> => {
+  const { page, directory }: Workbench = await startWorkbench();
+  const git: GitCommand = await gitRepoFixture(directory);
+
+  const paragraphs: string[] = Array.from(
+    { length: 100 },
+    (_, index) => `Paragraph ${index + 1}\n`,
+  );
+
+  await git("commit", "--allow-empty", "-m", "Start the manuscript");
+  await writeFile(join(directory, "chapter.txt"), paragraphs.join(""));
+  await writeFile(join(directory, "ending.txt"), "The end\n");
+  await page.goto("git");
+  await page.getByText("chapter.txt", { exact: true }).click();
+
+  const review: Locator = page.getByRole("region", { name: en.git.diffRegion });
+  const first: Locator = review.getByText("Paragraph 1", { exact: true });
+  const last: Locator = review.getByText("The end", { exact: true });
+
+  await first.waitFor();
+  await review.getByRole("button", { name: en.git.nextFile }).click();
+  await last.click();
+  await review.getByRole("button", { name: en.git.comment, exact: true }).click();
+  const comment: Locator = review.getByRole("textbox", { name: en.git.comment });
+
+  await comment.waitFor();
+  await page.keyboard.type("Check ");
+  await last.hover();
+  const viewport: Locator = review.locator(".scroll-area").first();
+  const distance: number = await viewport.evaluate((element) => element.scrollTop);
+
+  expect(distance).toBeGreaterThan(await viewport.evaluate((element) => element.clientHeight));
+  await page.mouse.wheel(0, -distance);
+  await first.waitFor();
+  await expect.poll(() => viewport.evaluate((element) => element.scrollTop)).toBe(0);
+  await page.mouse.wheel(0, distance);
+  await expect.poll(() => viewport.evaluate((element) => element.scrollTop)).toBe(distance);
+  await page.keyboard.type("ending");
+  expect(await comment.inputValue()).toBe("Check ending");
+});
+
+async function delayReviewWorkers(page: Page): Promise<() => Promise<void>> {
+  // Keep the ordinary rows on screen until the reader has started interacting.
+  const releaseWorkers: JSHandle<() => void> = await page.evaluateHandle(() => {
+    const post: Worker["postMessage"] = Worker.prototype.postMessage;
+    const pending: Array<() => void> = [];
+
+    Worker.prototype.postMessage = function (
+      this: Worker,
+      message: unknown,
+      options?: Transferable[] | StructuredSerializeOptions,
+    ): void {
+      const settings: StructuredSerializeOptions | undefined = Array.isArray(options)
+        ? { transfer: options }
+        : options;
+
+      pending.push((): void => post.call(this, message, settings));
+    };
+
+    return (): void => {
+      Worker.prototype.postMessage = post;
+      for (const send of pending) {
+        send();
+      }
+    };
+  });
+
+  return (): Promise<void> => releaseWorkers.evaluate((release) => release());
+}
+
+test("switching to split while writing keeps the unfinished comment editable", async (): Promise<void> => {
+  const { page, directory }: Workbench = await startWorkbench();
+
+  await commitDraftAndReviseChapter(directory);
+  await page.goto("git");
+  const releaseWorkers: () => Promise<void> = await delayReviewWorkers(page);
+
+  await page.getByText(chapterName, { exact: true }).click();
+  const review: Locator = page.getByRole("region", { name: en.git.diffRegion });
+
+  await review.getByText("Final paragraph", { exact: true }).first().click();
+  await review.getByRole("button", { name: en.git.comment, exact: true }).click();
+  const comment: Locator = review.getByRole("textbox", { name: en.git.comment });
+
+  await comment.fill("Check ");
+  await review.getByRole("button", { name: /switch to Split/ }).click();
+  await review.getByRole("button", { name: /switch to Unified/ }).waitFor();
+  expect(await comment.isVisible()).toBe(true);
+  await comment.press("End");
+  await page.keyboard.type("the wording");
+  await releaseWorkers();
+  expect(await comment.inputValue()).toBe("Check the wording");
+});
+
+test("waiting for a split chapter does not displace the ending below it", async (): Promise<void> => {
+  const { page, directory }: Workbench = await startWorkbench();
+
+  await commitDraftAndReviseChapter(directory);
+  await writeFile(join(directory, "ending.txt"), "The end\n");
+  await page.goto("git");
+
+  const releaseWorkers: () => Promise<void> = await delayReviewWorkers(page);
+
+  await page.getByText(chapterName, { exact: true }).click();
+
+  const review: Locator = page.getByRole("region", { name: en.git.diffRegion });
+  const ending: Locator = review.getByText("The end", { exact: true });
+
+  const endingTop = (): Promise<number> =>
+    ending.evaluate((line): number => line.getBoundingClientRect().top);
+
+  await review.getByText("Final paragraph", { exact: true }).first().waitFor();
+  await ending.click();
+  const originalTop: number = await endingTop();
+
+  await review.getByRole("button", { name: /switch to Split/ }).click();
+  await review.locator(".diff-split .diff-code").filter({ hasText: "The end" }).waitFor();
+  expect(await endingTop()).toBe(originalTop);
+  await releaseWorkers();
+  await review.locator(".diff-split .inline-edit").first().waitFor();
+});
+
+test("wheeling back over the ending keeps its line in place as the chapter reloads", async (): Promise<void> => {
+  const { page, directory }: Workbench = await startWorkbench();
+  const git: GitCommand = await commitDraftAndReviseChapter(directory);
+
+  await writeFile(join(directory, "ending.txt"), "The end\n");
+  await git("add", ".");
+  await git("commit", "-m", "Finish the chapter");
+  await page.goto("git");
+  await page.getByRole("button", { name: /^Finish the chapter/ }).click();
+
+  const review: Locator = page.getByRole("region", { name: en.git.diffRegion });
+  const ending: Locator = review.getByText("The end", { exact: true });
+  const chapter: Locator = review.getByText("Final paragraph", { exact: true }).first();
+  const paired: Locator = review.locator(".diff-split .inline-edit").first();
+  const viewport: Locator = review.locator(".scroll-area").first();
+
+  await review.getByRole("button", { name: /switch to Split/ }).click();
+  await paired.waitFor();
+  const original: Point = await readCenter(ending);
+
+  await review.getByRole("button", { name: en.git.nextFile }).click();
+  await chapter.waitFor({ state: "detached" });
+  await ending.click();
+  const distance: number = await viewport.evaluate((view): number => view.scrollTop);
+  const releaseWorkers: () => Promise<void> = await delayReviewWorkers(page);
+
+  // A passive wheel can reach the chapter's empty space after the browser has scrolled.
+  await page.mouse.wheel(0, -distance);
+  await chapter.waitFor();
+  expect((await readCenter(ending)).y).toBe(original.y);
+  await releaseWorkers();
+  await paired.waitFor();
+  expect((await readCenter(ending)).y).toBe(original.y);
+});
+
+test.each(["comment", "selection"] as const)(
+  "split rows align independently of a %s in another file",
+  async (interaction): Promise<void> => {
+    const { page, directory }: Workbench = await startWorkbench();
+    const git: GitCommand = await gitRepoFixture(directory);
+    const chapters: string[] = ["Introduction", "Outline"];
+
+    for (const version of ["draft", "approved"]) {
+      for (const chapter of chapters) {
+        const text: string = [1, 2, 3]
+          .map((line: number): string => `${chapter} paragraph ${line} is ${version}.\n`)
+          .join("");
+
+        await writeFile(join(directory, `${chapter}.txt`), text);
+      }
+
+      await git("add", ".");
+      await git("commit", "-m", `Manuscript ${version}`);
+    }
+
+    await page.goto("git");
+
+    const releaseWorkers = await delayReviewWorkers(page);
+
+    await page.getByRole("button", { name: /^Manuscript approved/ }).click();
+    const review: Locator = page.getByRole("region", { name: en.git.diffRegion });
+
+    await review.getByRole("button", { name: /switch to Split/ }).click();
+
+    // Adjacent changes can already share a row before the worker matches the paragraphs.
+    await review
+      .locator(".diff-split .diff-line")
+      .filter({ hasText: "Outline paragraph 3 is draft." })
+      .filter({ hasText: "Outline paragraph 1 is approved." })
+      .waitFor();
+
+    const introduction: Locator = review
+      .locator(".diff-code")
+      .filter({ hasText: "Introduction paragraph 1 is approved." });
+
+    const pairedRow = (chapter: string): Locator =>
+      review
+        .locator(".diff-line")
+        .filter({ hasText: `${chapter} paragraph 1 is draft.` })
+        .filter({ hasText: `${chapter} paragraph 1 is approved.` });
+
+    const comment: Locator = review.getByRole("textbox", { name: en.git.comment });
+
+    const selectedText = (): Promise<string | undefined> =>
+      page.evaluate(() => window.getSelection()?.toString());
+
+    if (interaction === "comment") {
+      await introduction.click();
+      await review.getByRole("button", { name: en.git.comment, exact: true }).click();
+      await comment.pressSequentially("Verify");
+    } else {
+      await introduction.selectText();
+      await expect.poll(selectedText).toContain("Introduction paragraph 1 is approved.");
+    }
+
+    const selection: string | undefined = await selectedText();
+
+    await releaseWorkers();
+
+    await pairedRow("Outline").waitFor();
+    expect(await pairedRow("Introduction").count()).toBe(0);
+
+    if (interaction === "comment") {
+      await introduction.locator(".inline-edit").first().waitFor();
+      await page.keyboard.type(" title");
+      expect(await comment.inputValue()).toBe("Verify title");
+
+      // Select the paragraph after matching finishes and submit the comment by keyboard.
+      await introduction.selectText();
+      await comment.press("Control+Enter");
+      await comment.waitFor({ state: "detached" });
+      expect(await selectedText()).toContain("Introduction paragraph 1 is approved.");
+    } else {
+      expect(await selectedText()).toBe(selection);
+    }
+
+    await introduction.click();
+    await pairedRow("Introduction").waitFor();
+  },
+);
+
+test("following a split diff never clears the old rows before the new rows are ready", async (): Promise<void> => {
+  const { page, directory }: Workbench = await startWorkbench();
+  const git: GitCommand = await gitRepoFixture(directory);
+  const path: string = join(directory, "chapter.txt");
+
+  await writeFile(path, "This chapter is incomplete.\n");
+  await git("add", ".");
+  await git("commit", "-m", "Start the chapter");
+  await writeFile(path, "This chapter is ready.\n");
+  await page.goto("git");
+  await page.getByText("chapter.txt", { exact: true }).click();
+  const review: Locator = page.getByRole("region", { name: en.git.diffRegion });
+
+  await review.getByRole("button", { name: /switch to Split/ }).click();
+  await review.locator(".diff-split .inline-edit").first().waitFor();
+  await page.getByRole("textbox", { name: /Message for / }).click();
+
+  const checkRows = await review.evaluateHandle((region): (() => boolean) => {
+    let cleared: boolean = false;
+
+    const observer = new MutationObserver(() => {
+      if (!region.querySelector(".diff-split .diff-line")) {
+        cleared = true;
+      }
+    });
+
+    observer.observe(region, { childList: true, subtree: true });
+
+    return (): boolean => {
+      observer.disconnect();
+
+      return cleared;
+    };
+  });
+
+  await writeFile(path, "This chapter is approved.\n");
+  await review.locator(".diff-split .diff-code").filter({ hasText: "approved" }).waitFor();
+  expect(await checkRows.evaluate((wasCleared) => wasCleared())).toBe(false);
+});
+
 test("clearing the review draft hides its title bar button but keeps the editor open", async ({
   signal,
 }: TestContext): Promise<void> => {
@@ -256,6 +1140,386 @@ test("switching file tabs keeps the current file distinct from a multi-selection
     expect(await selected.getAttribute("aria-current")).toBeNull();
     expect(await selected.getAttribute("aria-pressed")).toBe("true");
   }
+});
+
+async function openWorktreeReview(related?: {
+  name: string;
+  contents: string;
+}): Promise<{ page: Page; diff: Locator; path: string }> {
+  const { page, directory }: Workbench = await startWorkbench();
+  const git: GitCommand = await gitRepoFixture(directory);
+  const filename: string = "review.txt";
+  const path: string = join(directory, filename);
+
+  await git("commit", "--allow-empty", "-m", "Start the review");
+  await writeFile(path, "First draft\n");
+  if (related) {
+    await writeFile(join(directory, related.name), related.contents);
+  }
+
+  await page.goto("git");
+  await page.getByText(filename, { exact: true }).click();
+
+  const diff: Locator = page.getByRole("region", { name: en.git.diffRegion });
+
+  await diff.getByText("First draft", { exact: true }).waitFor();
+
+  return { page, diff, path };
+}
+
+test("an edit before the first patch arrives still reaches the review", async (): Promise<void> => {
+  const { page, directory }: Workbench = await startWorkbench();
+  const git: GitCommand = await gitRepoFixture(directory);
+  const path: string = join(directory, chapterName);
+
+  await git("commit", "--allow-empty", "-m", "Begin the book");
+  await writeFile(path, "Early draft\n");
+
+  const delayed: Route = await openReviewAndHoldFileRead(page, async (): Promise<void> => {
+    await page.goto("git");
+    await page.getByText(chapterName, { exact: true }).click();
+  });
+
+  const firstPatch: APIResponse = await delayed.fetch();
+
+  const nextCheck: Promise<PlaywrightResponse> = page.waitForResponse((response): boolean => {
+    const request: { method: string } | null = response.request().postDataJSON();
+
+    return request?.method === "git.diffFiles";
+  });
+
+  await writeFile(path, "Revised chapter\n");
+  await nextCheck;
+  await delayed.fulfill({ response: firstPatch });
+  const diff: Locator = page.getByRole("region", { name: en.git.diffRegion });
+
+  await expect
+    .poll((): Promise<string> => diff.locator(".diff-code").innerText())
+    .toBe("Revised chapter");
+});
+
+test("leaving the diff during a change check shows the new text without another edit", async (): Promise<void> => {
+  const { page, diff, path } = await openWorktreeReview();
+
+  await diff.getByText("First draft", { exact: true }).click();
+
+  const check: Route = await openReviewAndHoldFileRead(
+    page,
+    () => writeFile(path, "Revised while reading\n"),
+    basename(path),
+  );
+
+  await page.locator("header strong").filter({ hasText: "project" }).click();
+  await check.continue();
+
+  await expect
+    .poll((): Promise<string> => diff.locator(".diff-code").innerText())
+    .toBe("Revised while reading");
+});
+
+test("resuming updates still shows the revision when a neighboring file arrives first", async (): Promise<void> => {
+  const { page, summaryPath, review, loadChapter } = await openReviewWithDelayedChapter({
+    source: "worktree",
+    chapterLines: 1,
+  });
+
+  await review.getByText("Summary", { exact: true }).click();
+  await writeFile(summaryPath, "Revised summary\n");
+  await review.getByRole("button", { name: en.git.updateChanges }).waitFor();
+
+  const summaryRead: Route = await openReviewAndHoldFileRead(
+    page,
+    () => page.locator("header strong").filter({ hasText: "project" }).click(),
+    basename(summaryPath),
+  );
+
+  await loadChapter();
+  await summaryRead.continue();
+  await expect.poll((): Promise<string> => review.innerText()).toContain("Revised summary");
+  expect(await review.getByText("Paragraph", { exact: true }).isVisible()).toBe(true);
+});
+
+test("worktree updates pause for selected text and resume on return", async (): Promise<void> => {
+  const { page, diff, path } = await openWorktreeReview({
+    name: "summary.txt",
+    contents: "Related notes\n",
+  });
+
+  await diff.getByText("Related notes", { exact: true }).waitFor();
+
+  await writeFile(path, "Ready to read\n");
+
+  const sentence: Locator = diff.getByText("Ready to read", { exact: true });
+
+  await sentence.selectText();
+  await writeFile(path, "Another edit\n");
+  await diff.getByRole("button", { name: en.git.updateChanges }).waitFor();
+  expect(await sentence.isVisible()).toBe(true);
+
+  expect(await page.evaluate((): string | undefined => window.getSelection()?.toString())).toBe(
+    "Ready to read",
+  );
+
+  await diff.locator("header").getByRole("button", { name: en.git.openWorktree }).first().click();
+  await diff.waitFor({ state: "hidden" });
+  await writeFile(path, "Revised while away\n");
+
+  const tabs: Locator = page.getByRole("group", { name: en.shell.openWorkPages });
+
+  await tabs.getByText(en.git.worktree, { exact: true }).click();
+  await diff.getByText("Revised while away", { exact: true }).waitFor();
+  await writeFile(path, "Still following\n");
+  await diff.getByText("Still following", { exact: true }).waitFor();
+});
+
+test.each(["a right click", "a cancelled touch", "a press interrupted by focus loss"] as const)(
+  "%s pauses updates until the next wheel outside the diff",
+  async (interruption): Promise<void> => {
+    const { page, diff, path } = await openWorktreeReview();
+    const sentence: Locator = diff.getByText("First draft", { exact: true });
+    const input: CDPSession = await page.context().newCDPSession(page);
+
+    if (interruption === "a cancelled touch") {
+      const point: Point = await readCenter(sentence);
+
+      await input.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+      await input.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
+    } else {
+      await sentence.hover();
+      if (interruption === "a right click") {
+        await page.mouse.down({ button: "right" });
+      } else {
+        await page.mouse.down();
+
+        // Replay the window event when another application takes the release.
+        await page.evaluate((): void => {
+          window.dispatchEvent(new FocusEvent("blur"));
+        });
+      }
+    }
+
+    await writeFile(path, "Ready for review\n");
+    await diff.getByRole("button", { name: en.git.updateChanges }).waitFor();
+
+    // Wheel outside without sending a pointer move or release back to the page.
+    const title: Point = await readCenter(
+      page.locator("header strong").filter({ hasText: "project" }),
+    );
+
+    await input.send("Input.dispatchMouseEvent", {
+      type: "mouseWheel",
+      ...title,
+      deltaX: 0,
+      deltaY: await sentence.evaluate((element): number => element.clientHeight),
+    });
+
+    await expect
+      .poll((): Promise<string> => diff.locator(".diff-code").innerText())
+      .toBe("Ready for review");
+  },
+);
+
+async function wheelDownOneLine(line: Locator): Promise<void> {
+  await line.hover();
+  const height: number = await line.evaluate((element: Element): number => element.clientHeight);
+
+  await line.page().mouse.wheel(0, height);
+}
+
+test("the first wheel event pauses a patch ready to replace the text", async (): Promise<void> => {
+  const { page, diff, path } = await openWorktreeReview();
+  const sentence: Locator = diff.getByText("First draft", { exact: true });
+
+  // Deliver the parsed response during the wheel event, before the next render.
+  const response: JSHandle<{ ready: Promise<void> }> = await page.evaluateHandle(() => {
+    const ready: Promise<void> = new Promise<void>((notify) => {
+      const send: typeof fetch = window.fetch;
+
+      window.fetch = async (
+        resource: RequestInfo | URL,
+        options?: RequestInit,
+      ): Promise<Response> => {
+        const result: Response = await send(resource, options);
+
+        if (typeof options?.body !== "string") {
+          return result;
+        }
+
+        const request: { method: string } = JSON.parse(options.body);
+
+        if (request.method !== "git.diff") {
+          return result;
+        }
+
+        window.fetch = send;
+        const reply: Reply<GitDiff> = await result.json();
+
+        result.json = (): Promise<Reply<GitDiff>> =>
+          new Promise<Reply<GitDiff>>((release) => {
+            window.addEventListener("wheel", () => release(reply), { once: true, passive: true });
+            notify();
+          });
+
+        return result;
+      };
+    });
+
+    return { ready };
+  });
+
+  await writeFile(path, "Ready for publication\n");
+  await response.evaluate(({ ready }): Promise<void> => ready);
+  await wheelDownOneLine(sentence);
+  const notice: Locator = diff.getByRole("button", { name: en.git.updateChanges });
+
+  await notice.or(diff.getByText("Ready for publication", { exact: true })).waitFor();
+  expect(await sentence.isVisible()).toBe(true);
+  expect(await notice.isVisible()).toBe(true);
+});
+
+test("a failed automatic update still follows the next worktree edit", async (): Promise<void> => {
+  const { page, diff, path } = await openWorktreeReview();
+
+  await diff.getByText("First draft", { exact: true }).click();
+  await writeFile(path, "Ready for review\n");
+  await diff.getByRole("button", { name: en.git.updateChanges }).waitFor();
+
+  let dropped: boolean = false;
+
+  await page.route(
+    "**/api/devices/*/rpc*",
+    async (route: Route, request: Request): Promise<void> => {
+      const { method }: { method: string } = request.postDataJSON();
+
+      if (method === "git.diffFiles" && !dropped) {
+        dropped = true;
+        await route.abort();
+
+        return;
+      }
+
+      await route.continue();
+    },
+  );
+
+  await page.locator("header strong").filter({ hasText: "project" }).click();
+  await expect.poll((): boolean => dropped).toBe(true);
+  expect(await diff.getByText("First draft", { exact: true }).isVisible()).toBe(true);
+
+  await writeFile(path, "Revised after feedback\n");
+  await diff.getByText("Revised after feedback", { exact: true }).waitFor();
+});
+
+test("modifier keys alone keep updates paused after scrolling the diff", async (): Promise<void> => {
+  const { page, diff, path } = await openWorktreeReview();
+  const editor: Locator = page.getByRole("textbox", { name: /Message for / });
+  const sentence: Locator = diff.getByText("First draft", { exact: true });
+  const notice: Locator = diff.getByRole("button", { name: en.git.updateChanges });
+
+  await editor.click();
+  await wheelDownOneLine(sentence);
+  await writeFile(path, "Ready to publish\n");
+  await notice.waitFor();
+
+  for (const key of ["Shift", "Control", "Alt", "Meta"]) {
+    await page.keyboard.press(key);
+    expect(await notice.isVisible(), key).toBe(true);
+  }
+
+  await editor.press("ArrowRight");
+  await diff.getByText("Ready to publish", { exact: true }).waitFor();
+});
+
+test.each(["Control+f", "Meta+f"])(
+  "%s keeps worktree updates paused or running regardless of keyboard focus",
+  async (shortcut: string): Promise<void> => {
+    const { page, diff, path } = await openWorktreeReview();
+    const original: Locator = diff.getByText("First draft", { exact: true });
+    const revised: Locator = diff.getByText("Revised draft", { exact: true });
+    const notice: Locator = diff.getByRole("button", { name: en.git.updateChanges });
+
+    await wheelDownOneLine(original);
+    await page.keyboard.press(shortcut);
+    await writeFile(path, "Revised draft\n");
+    await notice.or(revised).waitFor();
+    expect(await diff.locator(".diff-code").innerText()).toBe("First draft");
+    expect(await notice.isVisible()).toBe(true);
+
+    await page.locator("header strong").filter({ hasText: "project" }).click();
+    await revised.waitFor();
+    await diff.locator("header").getByRole("button", { name: en.git.openWorktree }).press(shortcut);
+    await writeFile(path, "Final draft\n");
+    await diff.getByText("Final draft", { exact: true }).waitFor();
+    expect(await notice.isVisible()).toBe(false);
+  },
+);
+
+test("selecting all while pressed in the diff keeps the selected text through an edit", async (): Promise<void> => {
+  const { page, diff, path } = await openWorktreeReview();
+
+  const selected = (): Promise<string | undefined> =>
+    page.evaluate((): string | undefined => window.getSelection()?.toString());
+
+  await diff.getByText("First draft", { exact: true }).hover();
+  await page.mouse.down();
+  await page.keyboard.press("Control+a");
+  await expect.poll(selected).toContain("First draft");
+  await writeFile(path, "Another edit\n");
+
+  const notice: Locator = diff.getByRole("button", { name: en.git.updateChanges });
+
+  await notice.or(diff.getByText("Another edit", { exact: true })).waitFor();
+  await page.mouse.up();
+  expect(await selected()).toContain("First draft");
+});
+
+test("a drag pauses updates until a new action outside the diff", async (): Promise<void> => {
+  const { page, diff, path } = await openWorktreeReview();
+  const title: Locator = page.locator("header strong").filter({ hasText: "project" });
+
+  await writeFile(path, "Read this line\nStart dragging here\n");
+
+  const line: Locator = diff.getByText("Start dragging here", { exact: true });
+
+  const selected = (): Promise<string | undefined> =>
+    page.evaluate((): string | undefined => window.getSelection()?.toString());
+
+  await line.hover();
+  await page.mouse.down();
+  await title.hover();
+  const selection: string | undefined = await selected();
+
+  expect(selection).toContain("Read this line");
+  await writeFile(path, "Changed during selection\n");
+  await diff.getByRole("button", { name: en.git.updateChanges }).waitFor();
+  expect(await selected()).toBe(selection);
+
+  // The wheel targets the title while the same drag is still in progress.
+  await page.mouse.wheel(0, await line.evaluate((element) => element.clientHeight));
+  await page.mouse.up();
+  await writeFile(path, "Read this line\nChanged after release\n");
+
+  // Wait for the Git panel to see this round of changes.
+  const added: string = "appendix.txt";
+
+  await writeFile(join(dirname(path), added), "Appendix\n");
+  await page.getByText(added, { exact: true }).waitFor();
+  expect(await selected()).toBe(selection);
+  expect(await line.isVisible()).toBe(true);
+  expect(await diff.getByRole("button", { name: en.git.updateChanges }).isVisible()).toBe(true);
+
+  await page.mouse.wheel(0, await line.evaluate((element) => element.clientHeight));
+  await diff.getByText("Changed after release", { exact: true }).waitFor();
+
+  // Some engines report the same selection again when the selected nodes change.
+  expect(await selected()).toBeTruthy();
+
+  await page.evaluate((): void => {
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+
+  await writeFile(path, "Continuing to follow\n");
+  await diff.getByText("Continuing to follow", { exact: true }).waitFor();
 });
 
 test("moving to the next file does not redraw the commit rows in history", async (): Promise<void> => {
@@ -367,13 +1631,13 @@ test("a workspace lists running terminals once and the bell keeps them collapsed
   await expectTerminalDetails(bellRoster, ["Compile"]);
 });
 
-interface TouchPoint {
+interface Point {
   x: number;
   y: number;
 }
 
-async function readButtonCenter(button: Locator): Promise<TouchPoint> {
-  const box: Awaited<ReturnType<Locator["boundingBox"]>> = await button.boundingBox();
+async function readCenter(element: Locator): Promise<Point> {
+  const box: Awaited<ReturnType<Locator["boundingBox"]>> = await element.boundingBox();
 
   assert.isNotNull(box);
 
@@ -382,7 +1646,7 @@ async function readButtonCenter(button: Locator): Promise<TouchPoint> {
 
 // Inject touch without changing the laptop's hover capability.
 async function tapButtonPosition(touch: CDPSession, button: Locator): Promise<void> {
-  const center: TouchPoint = await readButtonCenter(button);
+  const center: Point = await readCenter(button);
 
   await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [center] });
   await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
@@ -552,7 +1816,7 @@ test("a tap cannot switch between the running dot and workspace when status chan
   // Wait for the mobile sidebar to finish sliding into view before reading coordinates.
   await dot.click({ trial: true });
 
-  const center: TouchPoint = await readButtonCenter(dot);
+  const center: Point = await readCenter(dot);
   const originalUrl: string = page.url();
 
   for (const state of ["hidden", "visible"] as const) {

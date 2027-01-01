@@ -19,11 +19,16 @@ export function useReviewViewport(
   scroll: RefObject<HTMLDivElement | null>;
   visible: VisibleSections;
   heights: Map<string, number>;
+  recordPosition(section: ReviewSection, block: HTMLElement): void;
+  anchorSelection(selection: Selection): void;
+  restoreScrollAndRecordPosition(): void;
 } {
   const scroll = useRef<HTMLDivElement>(null);
   const [heights] = useState(() => new Map<string, number>());
+  const lastHeight = useRef(0);
   const list = page.review?.list;
   const [measured, setMeasured] = useState<VisibleSections & { list?: GitDiffFiles }>();
+
   let visible: VisibleSections;
 
   if (measured && measured.list === list) {
@@ -38,9 +43,86 @@ export function useReviewViewport(
     visible = { first, last: first, estimated: true };
   }
 
-  const lastHeight = useRef(0);
+  function recordPosition(
+    section: ReviewSection | undefined,
+    block: HTMLElement | undefined,
+  ): void {
+    const viewport = scroll.current;
+    const file: DiffLocation | undefined = section && fileLocation(section.file);
 
-  function measure(intent: "resize" | "scroll"): void {
+    if (!viewport || !file || !block) {
+      return;
+    }
+
+    const distance: number =
+      viewport.getBoundingClientRect().top - block.getBoundingClientRect().top;
+
+    // Changing the position object would turn a measurement into a scroll command.
+    page.position.file = file;
+    page.position.offset = Math.abs(distance) < minVisiblePixels ? 0 : distance;
+  }
+
+  function restoreScroll(
+    viewport: HTMLElement,
+    block: HTMLElement | undefined,
+    current: number,
+  ): void {
+    const position = page.position;
+
+    if (block && position.file) {
+      if (position.offset > 0) {
+        const placeholder: HTMLElement | null = block.querySelector("[data-review-loading]");
+        const last: boolean = current === sections.length - 1;
+        const requiredHeight: number = position.offset + (last ? viewport.clientHeight : 0);
+
+        // Only the last file needs room for the viewport below the saved position.
+        if (placeholder && placeholder.offsetHeight < requiredHeight) {
+          placeholder.style.minHeight = `${requiredHeight}px`;
+        }
+      }
+
+      const bounds: DOMRect = block.getBoundingClientRect();
+      let offset: number = position.offset;
+      const previousHeight: number | undefined = heights.get(locationKey(position.file));
+
+      if (offset > 0 && (previousHeight === undefined || bounds.height < previousHeight)) {
+        const lines = block.querySelectorAll(".diff-line");
+        const lastLine: Element | undefined = lines[lines.length - 1];
+
+        if (lastLine) {
+          const headerHeight: number = block.querySelector("header")?.offsetHeight ?? 0;
+          const lastTop: number = lastLine.getBoundingClientRect().top - bounds.top;
+
+          offset = Math.min(offset, Math.max(0, lastTop - headerHeight));
+        } else if (offset >= bounds.height) {
+          offset = 0;
+        }
+      }
+
+      const distance: number = bounds.top - viewport.getBoundingClientRect().top + offset;
+
+      if (Math.abs(distance) >= minVisiblePixels) {
+        viewport.scrollTop += distance;
+      }
+    }
+
+    if (viewport.clientHeight !== lastHeight.current) {
+      lastHeight.current = viewport.clientHeight;
+      const editor: Element | null = viewport.querySelector("textarea:focus");
+
+      editor?.parentElement?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  }
+
+  function dismissMissingFileNotice(): void {
+    if (page.update?.status === "missing") {
+      onReplace(page.id, (current) =>
+        current.update === page.update ? { ...current, update: undefined } : current,
+      );
+    }
+  }
+
+  function syncScrollAndRecordPosition(intent: "restore" | "scroll"): void {
     const viewport = scroll.current;
 
     if (!viewport || !viewport.clientHeight) {
@@ -48,67 +130,17 @@ export function useReviewViewport(
     }
 
     const blocks = viewport.querySelectorAll<HTMLElement>("[data-review-file]");
-    const top = viewport.getBoundingClientRect().top;
-    const position = page.position;
-    const positionKey = position.file && locationKey(position.file);
+    const file: DiffLocation | undefined = page.position.file;
+    const current: number = file ? reviewFileIndex(sections, file) : -1;
 
-    if (intent === "resize" && position.file) {
-      const index: number = reviewFileIndex(sections, position.file);
-      const block = blocks[index];
-
-      if (block) {
-        if (position.offset > 0) {
-          const placeholder = block.querySelector<HTMLElement>("[data-review-loading]");
-          const requiredHeight = position.offset + viewport.clientHeight;
-
-          // At the end of the list the placeholder must also fit the viewport.
-          if (placeholder && placeholder.offsetHeight < requiredHeight) {
-            placeholder.style.minHeight = `${requiredHeight}px`;
-          }
-        }
-
-        const bounds = block.getBoundingClientRect();
-        let offset: number = position.offset;
-
-        // Clamp a shorter patch on replacement only. Scrolling must still reach the next file.
-        const previousHeight: number | undefined = positionKey
-          ? heights.get(positionKey)
-          : undefined;
-
-        if (visible.estimated && offset > 0 && bounds.height !== previousHeight) {
-          const lastLine: Element | undefined = Array.from(block.querySelectorAll(".diff-line")).at(
-            -1,
-          );
-
-          if (lastLine) {
-            const headerHeight: number = block.querySelector("header")?.offsetHeight ?? 0;
-            const lastTop: number = lastLine.getBoundingClientRect().top - bounds.top;
-
-            offset = Math.min(offset, Math.max(0, lastTop - headerHeight));
-          } else if (offset >= bounds.height) {
-            offset = 0;
-          }
-        }
-
-        const distance: number = bounds.top - top + offset;
-
-        if (Math.abs(distance) >= minVisiblePixels) {
-          viewport.scrollTop += distance;
-        }
-      }
+    if (intent === "restore") {
+      restoreScroll(viewport, blocks[current], current);
     }
 
-    if (intent === "resize" && viewport.clientHeight !== lastHeight.current) {
-      lastHeight.current = viewport.clientHeight;
-      const editor = viewport.querySelector("textarea:focus");
-
-      editor?.parentElement?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    }
-
-    let first = 0;
-    let last = 0;
-    let visiblePosition: number | undefined;
-    const bottom = top + viewport.clientHeight;
+    const top: number = viewport.getBoundingClientRect().top;
+    const bottom: number = top + viewport.clientHeight;
+    let first: number = 0;
+    let last: number = 0;
 
     for (const [index, block] of blocks.entries()) {
       const bounds = block.getBoundingClientRect();
@@ -121,10 +153,6 @@ export function useReviewViewport(
       } else {
         last = index;
         const section = sections[index];
-
-        if (section?.key === positionKey) {
-          visiblePosition = index;
-        }
 
         if (section && page.comment?.sectionKey !== section.key) {
           heights.set(section.key, bounds.height);
@@ -145,40 +173,24 @@ export function useReviewViewport(
       return { list, first, last };
     });
 
-    if (intent === "scroll" && first !== visible.first && page.update?.status === "missing") {
-      onReplace(page.id, (current) =>
-        current.update === page.update ? { ...current, update: undefined } : current,
-      );
+    if (intent === "scroll" && first !== visible.first) {
+      dismissMissingFileNotice();
     }
 
-    // Keep the visible file anchored until the placeholder above it has its real height.
-    const anchorIndex = sections[first]?.shown ? first : (visiblePosition ?? first);
-    const anchor = sections[anchorIndex];
-    const block = blocks[anchorIndex];
+    const reading: number = current >= first && current <= last ? current : first;
 
-    if (anchor && block) {
-      const distance: number = top - block.getBoundingClientRect().top;
-      const offset: number = Math.abs(distance) < minVisiblePixels ? 0 : distance;
-
-      const file: DiffLocation | undefined = fileLocation(anchor.file);
-
-      if (!file || (positionKey === anchor.key && position.offset === offset)) {
-        return;
-      }
-
-      // Keep this position object even when dismissing a notice. A new one
-      // would turn a previous frame into a new scroll command.
-      position.file = file;
-      position.offset = offset;
-    }
+    recordPosition(sections[reading], blocks[reading]);
   }
 
-  const resize = useEffectEvent(() => measure("resize"));
-  const onScroll = useEffectEvent(() => measure("scroll"));
+  const restoreScrollAndRecordPosition = useEffectEvent(() =>
+    syncScrollAndRecordPosition("restore"),
+  );
+
+  const onScroll = useEffectEvent(() => syncScrollAndRecordPosition("scroll"));
 
   useLayoutEffect(() => {
-    resize();
-  }, [list, page.position]);
+    restoreScrollAndRecordPosition();
+  }, [sections, page.position]);
 
   useLayoutEffect(() => {
     const viewport = scroll.current;
@@ -187,7 +199,7 @@ export function useReviewViewport(
       return;
     }
 
-    const observer = new ResizeObserver(() => resize());
+    const observer = new ResizeObserver(() => restoreScrollAndRecordPosition());
 
     observer.observe(viewport);
     for (const child of viewport.children) {
@@ -204,5 +216,25 @@ export function useReviewViewport(
     };
   }, [list]);
 
-  return { scroll, visible, heights };
+  return {
+    scroll,
+    visible,
+    heights,
+    recordPosition,
+    anchorSelection(selection) {
+      const blocks = scroll.current?.querySelectorAll<HTMLElement>("[data-review-file]") ?? [];
+
+      // A drag from the footer or a different pane has no file at its starting point.
+      for (const node of [selection.anchorNode, selection.focusNode]) {
+        for (const [index, block] of blocks.entries()) {
+          if (block.contains(node)) {
+            recordPosition(sections[index], block);
+
+            return;
+          }
+        }
+      }
+    },
+    restoreScrollAndRecordPosition: () => syncScrollAndRecordPosition("restore"),
+  };
 }

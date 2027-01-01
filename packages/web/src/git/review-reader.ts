@@ -28,6 +28,7 @@ import {
   sameReviewFile,
   showReviewFile,
   type ReviewBody,
+  type ReviewPatch,
   type ReviewSection,
   type ReviewSnapshot,
 } from "./review";
@@ -159,6 +160,7 @@ export async function readReviewFile(
   source: GitDiffSource,
   file: GitDiffFile,
   signal: AbortSignal,
+  unavailable: "show" | "fail" = "show",
 ): Promise<ReviewBody> {
   const { deviceId, workspaceId, repoId } = repo;
   const { path, oldPath, status } = file;
@@ -181,7 +183,7 @@ export async function readReviewFile(
       return { issue: "unsupported" };
     }
 
-    if (changeUnavailable(error)) {
+    if (unavailable === "show" && changeUnavailable(error)) {
       return { issue: "changed" };
     }
 
@@ -315,10 +317,14 @@ function replaceReviewList(
     review = { ...review, becameEmpty: true };
   }
 
-  return { ...page, target, review, position, update: undefined };
+  const update: ReviewUpdate | undefined =
+    page.update?.status === "missing" ? page.update : undefined;
+
+  return { ...page, target, review, position, update };
 }
 
 type ReviewReadResult =
+  | { changed: boolean }
   | { next: ReviewList }
   | { target: DiffTarget; review: ReviewSnapshot }
   | { error: unknown };
@@ -329,76 +335,124 @@ export interface ReviewReadOptions {
   active: boolean;
   visible: { first: number; last: number };
   onReplace: ReplaceReview;
+  prepare?(patch: ReviewPatch, signal: AbortSignal): Promise<ReviewPatch>;
+  observe?(): Pick<ReviewReadOptions, "visible" | "prepare"> & { following: boolean };
 }
 
-export function reviewReadOptions({
-  repo,
-  page,
-  active,
-  visible,
-  onReplace,
-}: ReviewReadOptions): ReadOptions<ReviewReadResult> {
-  const pending: ReviewUpdate | undefined =
-    page.update?.status === "pending" ? page.update : undefined;
+interface LoadedChange {
+  file: GitDiffFile;
+  body: ReviewBody;
+  changed: boolean;
+}
 
+function requestedUpdate(page: DiffPage): ReviewUpdate | undefined {
+  // Dismissing a missing-file notice does not supersede an in-flight check.
+  return page.update?.status === "missing" ? undefined : page.update;
+}
+
+export function sameReviewRequest(request: DiffPage, current: DiffPage): boolean {
+  return (
+    requestedUpdate(request) === requestedUpdate(current) &&
+    request.review?.list === current.review?.list
+  );
+}
+
+export function reviewReadOptions(options: ReviewReadOptions): ReadOptions<ReviewReadResult> {
+  const { repo, page, active, visible, onReplace, prepare, observe } = options;
+
+  const update = requestedUpdate(page);
+  const pending = update?.status === "pending" ? update : undefined;
   const initial: boolean = !page.review && !page.update;
   const next: ReviewList | undefined = pending?.next;
   const requestedFile: DiffLocation | undefined = pending?.requestedFile;
-  const reading: ReviewSection[] = [];
+  let sectionsToRefresh: ReviewSection[] = [];
 
-  if (next && page.review) {
-    for (const section of page.review.sections.slice(visible.first, visible.last + 1)) {
-      if (section.shown) {
-        reading.push(section);
-      }
-    }
+  if ((next || observe) && page.review) {
+    const sections: ReviewSection[] = page.review.sections.slice(visible.first, visible.last + 1);
+
+    sectionsToRefresh = sections.filter(
+      (section) => section.shown || (observe && section.issue === "changed"),
+    );
   }
 
+  async function readVisibleChanges(
+    { target, list }: ReviewList,
+    signal: AbortSignal,
+  ): Promise<ReviewReadResult> {
+    const previous: ReviewSnapshot | undefined = observe ? page.review : undefined;
+    let changed: boolean = !!previous?.changed || list.listToken !== previous?.list.listToken;
+
+    if (!changed && target.side === "staged") {
+      return { changed: false };
+    }
+
+    const source: GitDiffSource = diffSource(target);
+    let review: ReviewSnapshot = reviewSnapshot(list);
+
+    async function readBody({ file, shown }: ReviewSection): Promise<LoadedChange | undefined> {
+      const location: DiffLocation | undefined = fileLocation(file);
+
+      const section: ReviewSection | undefined =
+        location && review.sections[reviewFileIndex(review.sections, location)];
+
+      if (!section) {
+        return;
+      }
+
+      const body: ReviewBody = await readReviewFile(repo, source, section.file, signal, "fail");
+
+      // A change elsewhere must not restart or replace this file's split layout.
+      if (shown && shown.version === body.shown?.version) {
+        return { file: section.file, body: { shown }, changed: false };
+      }
+
+      if (body.shown && prepare) {
+        const prepared: ReviewPatch = await prepare(body.shown, signal);
+
+        return { file: section.file, body: { shown: prepared }, changed: true };
+      }
+
+      return { file: section.file, body, changed: !!shown || !!body.shown };
+    }
+
+    // The version check already reads the patch. Apply that same result if still following.
+    for (const loaded of await Promise.all(sectionsToRefresh.map(readBody))) {
+      if (loaded) {
+        changed ||= loaded.changed;
+        review = showReviewFile(review, loaded.file, loaded.body);
+      }
+    }
+
+    if (!changed) {
+      return { changed: false };
+    }
+
+    return { target, review };
+  }
+
+  // Only an explicit update restarts when its visible set changes.
+  const manualInputs: ReadOptions["dependencies"] = next ? [prepare, ...sectionsToRefresh] : [];
+
   return {
-    enabled: active && (initial || !!pending),
-    // Scrolling can change which bodies need protection, never which list to read.
-    dependencies: [page.target, page.update, ...reading],
+    enabled: active && (initial || !!pending || !!observe),
+    dependencies: [page.target, update, !!observe, ...manualInputs],
     async read({ signal }): Promise<ReviewReadResult> {
+      if (observe && page.review && !observe().following) {
+        return { changed: await checkReview(repo, page.target, page.review, signal) };
+      }
+
       try {
-        const { target, list }: ReviewList = next ?? (await readReviewList(repo, page, signal));
+        const list: ReviewList = next ?? (await readReviewList(repo, page, signal));
 
-        if (!next && page.review && !requestedFile) {
-          return { next: { target, list } };
+        if (pending && !next && page.review && !requestedFile) {
+          return { next: list };
         }
 
-        let review: ReviewSnapshot = reviewSnapshot(list);
-
-        const bodies: ({ file: GitDiffFile; body: ReviewBody } | undefined)[] = await Promise.all(
-          reading.map(async ({ file }) => {
-            const location: DiffLocation | undefined = fileLocation(file);
-
-            const section: ReviewSection | undefined =
-              location && review.sections[reviewFileIndex(review.sections, location)];
-
-            if (section) {
-              const body: ReviewBody = await readReviewFile(
-                repo,
-                diffSource(target),
-                section.file,
-                signal,
-              );
-
-              return { file: section.file, body };
-            }
-          }),
-        );
-
-        for (const loaded of bodies) {
-          if (loaded) {
-            review = showReviewFile(review, loaded.file, loaded.body);
-          }
-        }
-
-        return { target, review };
+        return await readVisibleChanges(list, signal);
       } catch (error) {
         signal.throwIfAborted();
 
-        if (initial) {
+        if (!pending) {
           throw error;
         }
 
@@ -406,8 +460,14 @@ export function reviewReadOptions({
       }
     },
     receive(result: ReviewReadResult): void {
+      if ("changed" in result && !result.changed) {
+        return;
+      }
+
+      const latest = observe?.();
+
       onReplace(page.id, (current) => {
-        if (current.update !== page.update || current.review?.list !== page.review?.list) {
+        if (!sameReviewRequest(page, current)) {
           return current;
         }
 
@@ -417,6 +477,30 @@ export function reviewReadOptions({
 
         if ("next" in result) {
           return { ...current, update: { status: "pending", next: result.next } };
+        }
+
+        // A body can arrive or the view can change while the new rows are being prepared.
+        let holdPage: boolean = false;
+
+        if (latest && current.review) {
+          const { first, last } = latest.visible;
+          const visibleNow: ReviewSection[] = current.review.sections.slice(first, last + 1);
+
+          const incomplete: boolean = visibleNow.some(
+            (section) => section.shown && !sectionsToRefresh.includes(section),
+          );
+
+          const layoutChanged: boolean = latest.prepare !== prepare;
+
+          holdPage = !latest.following || !!current.comment || layoutChanged || incomplete;
+        }
+
+        if ("changed" in result || holdPage) {
+          if (!current.review || current.review.changed) {
+            return current;
+          }
+
+          return { ...current, review: { ...current.review, changed: true } };
         }
 
         return replaceReviewList(current, result.target, result.review, requestedFile);

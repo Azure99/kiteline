@@ -909,7 +909,6 @@ export const en = {
     workspaceRoot: "Workspace root",
     unsavedDraft: "Unsaved draft",
     draftComparisonWorktree: "Excludes unsaved changes",
-    openWorktreeLine: "Open worktree file at line {{line}}",
     openDraftFromDiff: "Open unsaved draft without line positioning",
     draftComparisonStaged: "Excludes unsaved changes",
     historyStale: "History refresh failed",

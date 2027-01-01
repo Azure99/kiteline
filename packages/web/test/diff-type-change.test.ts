@@ -1,4 +1,4 @@
-import { createElement } from "react";
+import { createElement, createRef } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ViewType } from "react-diff-view";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
@@ -69,6 +69,9 @@ function renderTypeChange({
   return renderToStaticMarkup(
     createElement(Patch, {
       value: typeChange,
+      committed: false,
+      onSplitReady(): void {},
+      fileRoot: createRef<HTMLDivElement>(),
       viewType,
       onOpenLine(): void {},
       openLineLabel: "Open file",

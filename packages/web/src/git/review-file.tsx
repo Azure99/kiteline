@@ -1,4 +1,4 @@
-import { useEffect, type ReactElement } from "react";
+import { useEffect, useRef, type CSSProperties, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { FilePenLine, FileText, MoreHorizontal } from "lucide-react";
 import type { GitDiffSource, Repo } from "@kiteline/shared/protocol";
@@ -11,13 +11,14 @@ import { childPath } from "../files/paths";
 import { browserConnection } from "../lib/browser-connection";
 import type { GitTarget } from "./actions";
 import type { DiffCommentControls } from "./diff-comment";
-import { Patch } from "./diff-view";
+import { Patch, PatchLoading } from "./diff-view";
 import { isLiveDiff, revisionAt, type ReviewBody, type ReviewSection } from "./review";
 import { readReviewFile } from "./review-reader";
 import { gitStatusColor } from "./status-label";
 import { useRepoRead, type RepoReadPrerequisite } from "./use-repos";
 
 export interface ReviewFileActions {
+  restoreScrollAndRecordPosition(): void;
   openRevision(repo: Repo, location: { commitOid: string; path: string; line?: number }): void;
   openContent(focusContent?: boolean): void;
   receive(section: ReviewSection, body: ReviewBody): void;
@@ -69,6 +70,7 @@ export function ReviewFile({
   actions: ReviewFileActions;
 }): ReactElement {
   const { t } = useTranslation();
+  const fileRoot = useRef<HTMLDivElement>(null);
   const { deviceId, workspaceId, repoId } = target;
   const { file, shown, issue } = section;
   const { path } = file;
@@ -76,7 +78,7 @@ export function ReviewFile({
   const reader = useRepoRead(repoId, discovery, {
     enabled: active && !shown && !issue && !!path,
     dependencies: [file],
-    read: ({ signal }) => readReviewFile(target, source, file, signal),
+    read: ({ signal }): Promise<ReviewBody> => readReviewFile(target, source, file, signal),
     receive: (body) => actions.receive(section, body),
   });
 
@@ -109,10 +111,15 @@ export function ReviewFile({
     }
   }
 
+  const fileStyle: CSSProperties & { "--review-file-height": string } = {
+    "--review-file-height": `${estimate}px`,
+  };
+
   return (
     <div
-      data-review-loading={loading || undefined}
-      style={{ minHeight: loading ? estimate : undefined }}
+      ref={fileRoot}
+      className="has-[[data-review-loading]]:min-h-(--review-file-height)"
+      style={fileStyle}
     >
       <header className="sticky top-0 z-20 flex h-8 items-center gap-1 border-y border-border bg-muted px-1 text-xs">
         <span className={`font-mono ${gitStatusColor(summary.status)}`}>{summary.status}</span>
@@ -163,7 +170,7 @@ export function ReviewFile({
               >
                 <MoreHorizontal />
               </MenuTrigger>
-              <MenuContent>
+              <MenuContent portalClassName="review-surface">
                 <p className="max-w-80 p-2 text-xs break-all">{displayPath}</p>
                 {revision && (
                   <MenuItem onClick={openRevision}>{t(($) => $.git.readRevision)}</MenuItem>
@@ -202,6 +209,9 @@ export function ReviewFile({
         <Patch
           value={shown}
           viewType={view}
+          committed={!isLiveDiff(source)}
+          onSplitReady={actions.restoreScrollAndRecordPosition}
+          fileRoot={fileRoot}
           comments={comments}
           openLineLabel={isLiveDiff(source) ? worktreeLabel : t(($) => $.git.readRevision)}
           onOpenLine={({ line, side, focusContent }) => {
@@ -216,11 +226,7 @@ export function ReviewFile({
           }}
         />
       )}
-      {loading && (
-        <p role="status" className="p-2 text-xs text-muted-foreground">
-          {t(($) => $.common.reading)}
-        </p>
-      )}
+      {loading && <PatchLoading />}
     </div>
   );
 }

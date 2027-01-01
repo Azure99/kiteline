@@ -891,7 +891,6 @@ export const zhCN = {
     workspaceRoot: "工作区根目录",
     unsavedDraft: "未保存草稿",
     draftComparisonWorktree: "不含未保存的修改",
-    openWorktreeLine: "打开工作区文件第 {{line}} 行",
     openDraftFromDiff: "打开未保存草稿，不按行定位",
     draftComparisonStaged: "不含未保存的修改",
     historyStale: "历史刷新失败",

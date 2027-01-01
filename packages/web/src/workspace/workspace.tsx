@@ -668,7 +668,7 @@ export function Workspace({
             onActiveDiff={setActiveDiff}
             view={diffView}
             onView={setDiffView}
-            active={workPagesVisible && device.status === "online"}
+            displayed={workPagesVisible}
           />
         )}
         {pages.activePage?.kind === "revision" && (

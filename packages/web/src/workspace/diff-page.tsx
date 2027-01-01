@@ -23,11 +23,11 @@ import { useDrafts, type DraftStore } from "../files/drafts";
 import { childPath } from "../files/paths";
 import type { GitTarget } from "../git/actions";
 import { useDiffComments } from "../git/diff-comment";
-import { diffRenderLines } from "../git/diff-view";
+import { diffRenderLines, prepareSplitPatch } from "../git/diff-view";
 import { branchName, diffSourceLabel, shortOidLength } from "../git/diff-source-label";
 import { hasUnsavedDraft } from "../git/drafts";
 import { diffSource, fileLocation, type ReviewSection } from "../git/review";
-import { useReview } from "../git/use-review";
+import { useReview, useReviewInput } from "../git/use-review";
 import { ReviewFile, type ReviewFileActions } from "../git/review-file";
 import { gitStatusColor } from "../git/status-label";
 import { useReviewViewport } from "../git/use-review-viewport";
@@ -48,7 +48,7 @@ interface DiffPageProps {
   onReplace: ReplaceReview;
   view: "unified" | "split";
   onView(view: "unified" | "split"): void;
-  active: boolean;
+  displayed: boolean;
   repositories: WorkspaceGitView;
   store: DraftStore;
   onDiff: ReturnType<typeof useWorkPages>["openDiff"];
@@ -66,21 +66,21 @@ const defaultLineHeight = 18;
 const estimatedContextLines = 8;
 
 function estimatedHeight(section: ReviewSection): number {
-  const { additions, deletions } = section.file;
-
-  const lineCount = estimatedContextLines + (additions ?? 0) + (deletions ?? 0);
+  const { additions = 0, deletions = 0 } = section.file;
+  const lineCount: number = estimatedContextLines + additions + deletions;
 
   return defaultLineHeight * Math.min(lineCount, diffRenderLines);
 }
 
 export function DiffPageView(props: DiffPageProps): ReactElement {
-  const { page, repositories, device, active } = props;
+  const { page, repositories, device, displayed } = props;
+  const active: boolean = displayed && device.status === "online";
   const { t } = useTranslation();
   const displayState = useDeviceDisplayStates();
   const repo = repositories.repos.find((item) => item.id === page.repoId);
 
   if (repo?.available) {
-    return <ContinuousReview {...props} repo={repo} />;
+    return <ContinuousReview {...props} active={active} repo={repo} />;
   }
 
   let message: ReactNode;
@@ -117,6 +117,7 @@ function ContinuousReview({
   view,
   onView,
   active,
+  displayed,
   repositories,
   store,
   onDiff,
@@ -125,7 +126,7 @@ function ContinuousReview({
   onOpenContent,
   onLookup,
   onReplace,
-}: DiffPageProps & { repo: Repo }): ReactElement {
+}: DiffPageProps & { repo: Repo; active: boolean }): ReactElement {
   const { t } = useTranslation();
   const deviceId = device.id;
   const hover = useCanHover();
@@ -138,13 +139,20 @@ function ContinuousReview({
   const sections: ReviewSection[] = review?.sections ?? [];
   const list = review?.list;
 
-  const { scroll, visible, heights } = useReviewViewport(page, sections, onReplace);
+  const viewport = useReviewViewport(page, sections, onReplace);
+
+  const { scroll, visible, heights, recordPosition, restoreScrollAndRecordPosition } = viewport;
+
+  const reading: boolean = useReviewInput({ displayed, anchorSelection: viewport.anchorSelection });
+  const layout = mobile ? "unified" : view;
 
   const reader = useReview({
     repo: target,
     page,
     active,
+    reading,
     discovery: repositories.read,
+    prepare: layout === "split" ? prepareSplitPatch : undefined,
     visible,
     onReplace,
   });
@@ -189,6 +197,7 @@ function ContinuousReview({
   }, [onActiveDiff, repo.id, page.target, currentFile, list]);
 
   const fileActions: ReviewFileActions = {
+    restoreScrollAndRecordPosition,
     openRevision: onRevision,
     openContent: onOpenContent,
     receive: reader.receive,
@@ -197,17 +206,15 @@ function ContinuousReview({
   const controls = (
     <ReviewControls
       {...{ device, page, sections, view, mobile, onView, added }}
-      jumpTo={reader.jumpTo}
+      reader={reader}
       index={visible.first}
       disabled={!active || reader.busy}
-      onUpdate={reader.update}
-      error={reader.error}
     />
   );
 
   return (
     <section
-      className="flex min-h-0 flex-1 flex-col"
+      className="review-surface flex min-h-0 flex-1 flex-col"
       aria-label={t(($) => $.git.diffRegion)}
       onKeyDown={(event) => {
         if (event.key === "Escape") {
@@ -235,7 +242,7 @@ function ContinuousReview({
         )}
         {sections.map((section, index) => {
           const render: boolean = showBody(section, index);
-          const estimate = heights.get(section.key) ?? estimatedHeight(section);
+          const estimate: number = heights.get(section.key) ?? estimatedHeight(section);
           const placeholderHeight = render ? undefined : estimate;
           const last = index === sections.length - 1;
           const path = section.file.path;
@@ -244,6 +251,14 @@ function ContinuousReview({
             <section
               key={section.key}
               data-review-file={path ?? ""}
+              onPointerDownCapture={(event) => recordPosition(section, event.currentTarget)}
+              onKeyDownCapture={(event) => recordPosition(section, event.currentTarget)}
+              onWheelCapture={(event) => {
+                // A passive wheel can land on a placeholder after the viewport has moved.
+                if (render) {
+                  recordPosition(section, event.currentTarget);
+                }
+              }}
               style={{ minHeight: last ? undefined : placeholderHeight }}
               className={last ? "min-h-full" : undefined}
             >
@@ -253,7 +268,7 @@ function ContinuousReview({
                   {...{ repo, target, source, section, hover }}
                   active={active}
                   discovery={repositories.read}
-                  view={mobile ? "unified" : view}
+                  view={layout}
                   unsaved={!!path && hasUnsavedDraft(drafts, target, repo.path, [path])}
                   actions={fileActions}
                   comments={comments.controlsFor(section)}
@@ -336,33 +351,31 @@ function ReviewControls({
   sections,
   index,
   disabled,
+  reader,
   mobile,
   added,
-  error,
-  onUpdate,
-  jumpTo,
   view,
   onView,
 }: Pick<DiffPageProps, "device" | "page" | "view" | "onView"> & {
   sections: ReviewSection[];
   index: number;
   disabled: boolean;
+  reader: ReturnType<typeof useReview>;
   mobile: boolean;
   added: boolean;
-  error?: unknown;
-  onUpdate(requestedFile?: DiffLocation): void;
-  jumpTo(file: DiffLocation): void;
 }): ReactElement {
   const nextView = view === "unified" ? "split" : "unified";
   const { t } = useTranslation();
   const current = sections[index];
   const updateButton = useRef<HTMLButtonElement>(null);
   const update: DiffPage["update"] = page.update;
+  const newChanges: boolean = !!page.review?.changed && !reader.following;
+  const showMissing: boolean = update?.status === "missing" && !newChanges && !reader.error;
   let notice: ReactNode;
 
   if (update?.status === "pending") {
     notice = t(($) => (device.status === "offline" ? $.common.offline : $.git.updatingReview));
-  } else if (update || page.review?.changed) {
+  } else if (update?.status === "failed" || newChanges || showMissing) {
     let label: string = t(($) => $.git.updateChanges);
     let failure: unknown;
     let requestedFile: DiffLocation | undefined;
@@ -371,7 +384,7 @@ function ReviewControls({
       label = t(($) => $.git.reviewUpdateFailed);
       failure = update.error;
       requestedFile = update.requestedFile;
-    } else if (update?.status === "missing") {
+    } else if (showMissing) {
       label = t(($) => $.git.reviewFileMissing);
     }
 
@@ -380,20 +393,20 @@ function ReviewControls({
         type="button"
         title={failure ? errorMessage(failure) : undefined}
         disabled={disabled}
-        className="text-primary underline"
+        className="max-w-full shrink-0 rounded bg-primary-soft px-1 py-0.5 font-semibold whitespace-normal text-primary underline underline-offset-2 can-hover:whitespace-nowrap"
         onClick={(event) => {
           if (!isPointerClick(event)) {
             updateButton.current?.focus({ preventScroll: true });
           }
 
-          onUpdate(requestedFile);
+          reader.update(requestedFile);
         }}
       >
         {label}
       </button>
     );
-  } else if (error) {
-    notice = errorMessage(error);
+  } else if (reader.error) {
+    notice = errorMessage(reader.error);
   } else if (current?.shown && !mobile && !added) {
     notice = (
       <span className="hidden text-muted-foreground can-hover:inline">
@@ -407,7 +420,7 @@ function ReviewControls({
     const file: DiffLocation | undefined = section && fileLocation(section.file);
 
     if (file) {
-      jumpTo(file);
+      reader.jumpTo(file);
     }
   }
 
@@ -427,7 +440,7 @@ function ReviewControls({
         >
           {current ? index + 1 : 0}/{sections.length}
         </MenuTrigger>
-        <MenuContent>
+        <MenuContent portalClassName="review-surface">
           {sections.map((section, index) => (
             <MenuItem key={section.key} disabled={!section.file.path} onClick={() => goTo(index)}>
               <span className={gitStatusColor(section.file.status)}>{section.file.status}</span>{" "}
@@ -444,7 +457,10 @@ function ReviewControls({
       >
         <ChevronRight />
       </IconButton>
-      <span role="status" className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap">
+      <span
+        role="status"
+        className="flex h-11 min-w-23 flex-1 items-center overflow-x-auto whitespace-nowrap can-hover:h-7 can-hover:min-w-40"
+      >
         {notice}
         {added && <span className="ms-1">{t(($) => $.git.addedToReview)}</span>}
       </span>
@@ -454,7 +470,7 @@ function ReviewControls({
         focusableWhenDisabled
         className="size-11 can-hover:size-7"
         disabled={disabled}
-        onClick={() => onUpdate()}
+        onClick={() => reader.update()}
       >
         <RefreshCw />
       </IconButton>
@@ -482,7 +498,8 @@ function ReviewHeading({
   active,
   repositories,
   onDiff,
-}: Pick<DiffPageProps, "active" | "repositories" | "onDiff"> & {
+}: Pick<DiffPageProps, "repositories" | "onDiff"> & {
+  active: boolean;
   repo: Repo;
   target: GitTarget;
   list?: GitDiffFiles;

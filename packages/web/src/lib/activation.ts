@@ -1,11 +1,10 @@
-import { useRef, type DOMAttributes, type MouseEvent } from "react";
+import { useRef, type DOMAttributes, type MouseEvent as ReactMouseEvent } from "react";
 
 // Chromium 111 touch clicks can have detail 0. Keyboard clicks have no pointer type.
-export function isPointerClick(event: MouseEvent): boolean {
-  return (
-    event.detail > 0 ||
-    (event.nativeEvent instanceof PointerEvent && event.nativeEvent.pointerType !== "")
-  );
+export function isPointerClick(event: ReactMouseEvent | MouseEvent): boolean {
+  const native: MouseEvent = "nativeEvent" in event ? event.nativeEvent : event;
+
+  return native.detail > 0 || (native instanceof PointerEvent && native.pointerType !== "");
 }
 
 export function useRevisionGuard(

@@ -14,12 +14,13 @@ export function DialogContent({
   className,
   children,
   closeLabel,
+  portalClassName,
   ...props
-}: Primitive.Popup.Props & { closeLabel?: string }): ReactElement {
+}: Primitive.Popup.Props & { closeLabel?: string; portalClassName?: string }): ReactElement {
   const { t } = useTranslation();
 
   return (
-    <Primitive.Portal>
+    <Primitive.Portal className={portalClassName}>
       <Primitive.Backdrop className="dialog-backdrop fixed inset-0 z-40 bg-black/25" />
       <Primitive.Popup
         render={(props, state) => <div {...props} inert={!state.open} />}

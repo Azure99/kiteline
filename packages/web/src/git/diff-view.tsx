@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import {
   Fragment,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -10,6 +11,7 @@ import {
   type CSSProperties,
   type ReactElement,
   type ReactNode,
+  type RefObject,
 } from "react";
 import {
   Decoration,
@@ -24,7 +26,7 @@ import type { LanguageSupport } from "@codemirror/language";
 import { codeLanguage } from "../lib/code-language";
 import { diffTokens } from "./highlight";
 import type { InlineHunk } from "./inline-diff";
-import type { GitDiff } from "@kiteline/shared/protocol";
+import type { ReviewPatch } from "./review";
 import { useCanHover } from "../lib/use-can-hover";
 import {
   diffCommentLine,
@@ -40,33 +42,45 @@ interface OpenLine {
 }
 
 interface PatchProps {
-  value: GitDiff;
+  value: ReviewPatch;
   viewType: ViewType;
+  committed: boolean;
+  onSplitReady(): void;
+  fileRoot: RefObject<HTMLDivElement | null>;
   onOpenLine: OpenLine;
   openLineLabel: string;
   comments: DiffCommentControls;
 }
 
-export function Patch({
-  value,
-  viewType,
-  onOpenLine,
-  openLineLabel,
-  comments,
-}: PatchProps): ReactElement {
-  const handlers = useRef({ onOpenLine, comments });
+export function PatchLoading(): ReactElement {
+  const { t } = useTranslation();
+
+  return (
+    <p data-review-loading="" role="status" className="p-2 text-xs text-muted-foreground">
+      {t(($) => $.common.reading)}
+    </p>
+  );
+}
+
+export function Patch(props: PatchProps): ReactElement {
+  const { value, viewType, committed, fileRoot, openLineLabel, comments } = props;
+  const handlers = useRef(props);
   const { selected, widget, button } = comments;
 
   useLayoutEffect(() => {
-    handlers.current = { onOpenLine, comments };
+    handlers.current = props;
   });
 
   // Refreshing the surrounding file list must not repaint every unchanged row.
   return useMemo(
     () => (
       <PatchContents
+        key={value.version}
         value={value}
         viewType={viewType}
+        committed={committed}
+        onSplitReady={() => handlers.current.onSplitReady()}
+        fileRoot={fileRoot}
         openLineLabel={openLineLabel}
         onOpenLine={(location) => handlers.current.onOpenLine(location)}
         comments={{
@@ -78,117 +92,206 @@ export function Patch({
         }}
       />
     ),
-    [value, viewType, openLineLabel, selected, widget, button],
+    [value, viewType, committed, fileRoot, openLineLabel, selected, widget, button],
   );
 }
 
-function PatchContents({
-  value,
-  viewType,
-  onOpenLine,
-  openLineLabel,
-  comments,
-}: PatchProps): ReactElement {
-  const { t } = useTranslation();
+// Redrawing existing lines can remove a selection endpoint.
+function afterDiffSelection(
+  root: HTMLElement | null,
+  apply: () => void,
+  signal?: AbortSignal,
+): () => void {
+  function update(): void {
+    const selection: Selection | null = window.getSelection();
 
-  const parsed = useMemo(() => {
-    if (value.truncated) {
-      return { reason: "diffTruncated" as const };
-    }
-
-    if (value.patch.split("\n").length > diffRenderLines) {
-      return { reason: "diffLineLimit" as const };
-    }
-
-    try {
-      const files = parseDiff(value.patch);
-
-      if (!files.length && value.patch.trim()) {
-        return { reason: "diffUnstructured" as const };
-      }
-
-      if (
-        !files.some((file) => file.hunks.length) &&
-        value.patch
-          .split("\n")
-          .some(
-            (line) =>
-              line &&
-              !/^(diff --git |old mode |new mode |deleted file mode |new file mode |similarity index |dissimilarity index |rename from |rename to |copy from |copy to |index |Binary files )/.test(
-                line,
-              ),
-          )
-      ) {
-        return { reason: "diffUnparsed" as const };
-      }
-
-      return { files };
-    } catch {
-      return { reason: "diffParseFailed" as const };
-    }
-  }, [value.patch, value.truncated]);
-
-  const files = parsed.files;
-  const resourceRetry = useResourceRetry();
-
-  const [inline, setInline] = useState<
-    { files: FileData[] } & (
-      | { result: InlineHunk[][]; error?: never }
-      | { result?: never; error: unknown }
-    )
-  >();
-
-  const [aligned, setAligned] = useState<typeof inline>();
-  const editing = !!comments.widget;
-
-  useLayoutEffect(() => {
-    // Realigning split rows remounts an editor that is already receiving keystrokes.
-    if (!editing) {
-      setAligned(inline);
-    }
-  }, [editing, inline]);
-
-  const matching = aligned?.files === files ? aligned : undefined;
-
-  useEffect(() => {
-    if (!files?.some((file) => file.hunks.length)) {
+    // A drag may cover an entire file with both endpoints outside it.
+    if (root && selection && !selection.isCollapsed && selection.containsNode(root, true)) {
       return;
     }
 
+    document.removeEventListener("selectionchange", update);
+    apply();
+  }
+
+  document.addEventListener("selectionchange", update, { signal });
+  if (!signal?.aborted) {
+    update();
+  }
+
+  return () => document.removeEventListener("selectionchange", update);
+}
+
+function hasReplacements(file: FileData): boolean {
+  return file.hunks.some(({ changes }) =>
+    changes.some(
+      (change, index) => change.type === "insert" && changes[index - 1]?.type === "delete",
+    ),
+  );
+}
+
+type PatchFallback =
+  | "diffTruncated"
+  | "diffLineLimit"
+  | "diffUnstructured"
+  | "diffUnparsed"
+  | "diffParseFailed";
+
+type ParsedPatch =
+  | { files: FileData[]; canPair: boolean; reason?: never }
+  | { files?: never; canPair?: never; reason: PatchFallback };
+
+function parsePatch(value: ReviewPatch): ParsedPatch {
+  if (value.alignment) {
+    return { files: value.alignment.files, canPair: true };
+  }
+
+  if (value.truncated) {
+    return { reason: "diffTruncated" };
+  }
+
+  if (value.patch.split("\n").length > diffRenderLines) {
+    return { reason: "diffLineLimit" };
+  }
+
+  try {
+    const files = parseDiff(value.patch);
+
+    if (!files.length && value.patch.trim()) {
+      return { reason: "diffUnstructured" };
+    }
+
+    if (
+      !files.some((file) => file.hunks.length) &&
+      value.patch
+        .split("\n")
+        .some(
+          (line) =>
+            line &&
+            !/^(diff --git |old mode |new mode |deleted file mode |new file mode |similarity index |dissimilarity index |rename from |rename to |copy from |copy to |index |Binary files )/.test(
+              line,
+            ),
+        )
+    ) {
+      return { reason: "diffUnparsed" };
+    }
+
+    return { files, canPair: files.some(hasReplacements) };
+  } catch {
+    return { reason: "diffParseFailed" };
+  }
+}
+
+type Alignment = NonNullable<ReviewPatch["alignment"]>;
+
+function alignPatch(files: FileData[], signal: AbortSignal): Promise<Alignment> {
+  return new Promise((resolve) => {
     let worker: Worker | undefined;
 
-    const dispose = () => {
-      if (!worker) {
-        return;
-      }
+    function finish(result: Alignment["result"]): void {
+      signal.removeEventListener("abort", unavailable);
+      worker?.terminate();
+      resolve({ files, result });
+    }
 
-      worker.onmessage = null;
-      worker.onerror = null;
-      worker.terminate();
-    };
+    function unavailable(): void {
+      finish("unavailable");
+    }
 
     try {
+      signal.throwIfAborted();
       worker = new Worker(new URL("./inline-diff.worker.ts", import.meta.url), { type: "module" });
-
-      worker.onmessage = ({ data }: MessageEvent<InlineHunk[][]>) => {
-        setInline({ files, result: data });
-        dispose();
-      };
+      worker.onmessage = ({ data }: MessageEvent<InlineHunk[][]>) => finish(data);
 
       worker.onerror = (event) => {
         event.preventDefault();
-        setInline({ files, error: event.error ?? new Error(event.message) });
-        dispose();
+        unavailable();
       };
 
+      signal.addEventListener("abort", unavailable);
       worker.postMessage(files);
-    } catch (error) {
-      setInline({ files, error });
-      dispose();
+    } catch {
+      unavailable();
+    }
+  });
+}
+
+// Prepare only an incoming patch. The current rows stay interactive until it is ready.
+export async function prepareSplitPatch(
+  patch: ReviewPatch,
+  signal: AbortSignal,
+): Promise<ReviewPatch> {
+  const parsed: ParsedPatch = parsePatch(patch);
+
+  return parsed.canPair ? { ...patch, alignment: await alignPatch(parsed.files, signal) } : patch;
+}
+
+function PatchContents(props: PatchProps): ReactElement {
+  const { value, viewType, fileRoot, comments } = props;
+  const { t } = useTranslation();
+  const [parsed] = useState(() => parsePatch(value));
+  const files = parsed.files;
+  const resourceRetry = useResourceRetry();
+  const [inline, setInline] = useState<Alignment>();
+  const matching = inline ?? value.alignment;
+  const unavailable: boolean = matching?.result === "unavailable";
+  const ready: boolean = !!matching && !unavailable;
+  const [unpaired, setUnpaired] = useState(false);
+  const splitPairs: boolean = viewType === "split" && !!parsed.canPair;
+  const canAlign: boolean = splitPairs && !unpaired;
+  const editing: boolean = !!comments.widget;
+
+  const waitingForPairs: boolean = !props.committed && canAlign && !matching && !editing;
+
+  const aligned: boolean = canAlign && ready;
+  const restorePosition = useEffectEvent(props.onSplitReady);
+
+  useLayoutEffect(() => {
+    // Restore a local pairing before the next keystroke. A replacement list already
+    // has its rows paired and must be positioned by the viewport with the new indices.
+    if (aligned && inline) {
+      restorePosition();
+    }
+  }, [aligned, inline]);
+
+  useLayoutEffect(() => {
+    // Pin only rows already shown in split view, such as a failed worker's fallback.
+    if (viewType !== "split" || !ready) {
+      setUnpaired(splitPairs && !waitingForPairs);
+    } else if (unpaired && !editing) {
+      return afterDiffSelection(fileRoot.current, () => setUnpaired(false));
+    }
+  }, [viewType, splitPairs, waitingForPairs, ready, unpaired, editing, fileRoot]);
+
+  const showInline = useEffectEvent((alignment: Alignment, signal: AbortSignal): void => {
+    if (signal.aborted) {
+      return;
     }
 
-    return dispose;
-  }, [files, resourceRetry]);
+    if (waitingForPairs || alignment.result === "unavailable") {
+      setInline(alignment);
+    } else {
+      afterDiffSelection(fileRoot.current, () => setInline(alignment), signal);
+    }
+  });
+
+  useEffect(() => {
+    // Reconnecting must not invalidate rows already aligned for this patch.
+    if (ready || !files?.some((file) => file.hunks.length)) {
+      return;
+    }
+
+    if (value.alignment && !resourceRetry) {
+      return;
+    }
+
+    const controller = new AbortController();
+    const { signal } = controller;
+
+    void alignPatch(files, signal).then((alignment: Alignment) => showInline(alignment, signal));
+
+    return () => controller.abort();
+  }, [files, ready, value.alignment, resourceRetry]);
 
   const fallback = useMemo(() => {
     if (!parsed.reason) {
@@ -203,6 +306,10 @@ function PatchContents({
       truncated,
     };
   }, [parsed.reason, value.patch]);
+
+  if (waitingForPairs) {
+    return <PatchLoading />;
+  }
 
   const summary = value.summary;
   const referencePaths = { oldPath: summary.oldPath ?? summary.path, newPath: summary.path };
@@ -242,11 +349,6 @@ function PatchContents({
           {t(($) => $.git.fileMode)} {summary.oldMode} → {summary.newMode}
         </p>
       )}
-      {matching && !matching.result && (
-        <div role="status" className="px-4 py-2 text-xs text-muted-foreground">
-          {t(($) => $.git.inlineUnavailable)}
-        </div>
-      )}
       {parsed.reason ? (
         <>
           <p role="status" className="px-4 py-2 text-xs">
@@ -260,11 +362,10 @@ function PatchContents({
           <DiffBlock
             key={index}
             file={file}
-            viewType={viewType}
-            inline={matching?.result?.[index]}
-            onOpenLine={onOpenLine}
-            openLineLabel={openLineLabel}
-            comments={comments}
+            patch={props}
+            inline={matching?.result === "unavailable" ? undefined : matching?.result[index]}
+            inlineUnavailable={unavailable}
+            aligned={aligned}
             commentRows={rows}
             selectedCommentRow={file === selectedBlock?.file ? selectedBlock.row : undefined}
             referencePaths={referencePaths}
@@ -278,21 +379,19 @@ function PatchContents({
 
 function DiffBlock({
   file,
-  viewType,
+  patch,
   inline,
-  onOpenLine,
-  openLineLabel,
-  comments,
+  inlineUnavailable,
+  aligned,
   referencePaths,
   commentRows,
   selectedCommentRow,
 }: {
   file: FileData;
-  viewType: ViewType;
+  patch: Pick<PatchProps, "viewType" | "onOpenLine" | "openLineLabel" | "comments">;
   inline?: InlineHunk[];
-  onOpenLine?: OpenLine;
-  openLineLabel?: string;
-  comments: DiffCommentControls;
+  inlineUnavailable: boolean;
+  aligned: boolean;
   referencePaths: Pick<FileData, "oldPath" | "newPath">;
   commentRows: DiffCommentRow[];
   selectedCommentRow?: DiffCommentRow;
@@ -300,6 +399,7 @@ function DiffBlock({
   const { t } = useTranslation();
   const resourceRetry = useResourceRetry();
   const block = useRef<HTMLDivElement>(null);
+  const { viewType, onOpenLine, openLineLabel, comments } = patch;
 
   const pointer = useRef<{ id: number; x: number; y: number; dragged: boolean; started: number }>(
     undefined,
@@ -313,56 +413,43 @@ function DiffBlock({
   const widgetChange = findDiffCommentRow(commentRows, widget?.line)?.line.change;
 
   const [support, setSupport] = useState<{
-    oldPath: string;
-    newPath: string;
     old?: LanguageSupport;
     new?: LanguageSupport;
     error?: unknown;
   }>();
 
-  const { oldPath, newPath } = file;
-  const oldLanguage = codeLanguage(oldPath);
-  const newLanguage = codeLanguage(newPath);
+  const oldLanguage = codeLanguage(file.oldPath);
+  const newLanguage = codeLanguage(file.newPath);
+
+  // Check the cache only on entry. A later load must wait for any text selection.
+  const cached = useMemo((): { old?: LanguageSupport; new?: LanguageSupport } | undefined => {
+    if ((oldLanguage && !oldLanguage.support) || (newLanguage && !newLanguage.support)) {
+      return;
+    }
+
+    return { old: oldLanguage?.support, new: newLanguage?.support };
+  }, [oldLanguage, newLanguage]);
 
   useEffect(() => {
-    let active = true;
+    if (cached) {
+      return;
+    }
+
+    const controller = new AbortController();
+
+    function show(result: NonNullable<typeof support>): void {
+      afterDiffSelection(block.current, () => setSupport(result), controller.signal);
+    }
 
     void Promise.all([oldLanguage?.load(), newLanguage?.load()]).then(
-      ([old, next]) => {
-        if (active) {
-          setSupport({ oldPath, newPath, old, new: next });
-        }
-      },
-      (error) => {
-        if (active) {
-          setSupport({ oldPath, newPath, error });
-        }
-      },
+      ([old, next]) => show({ old, new: next }),
+      (error: unknown) => show({ error }),
     );
 
-    return () => {
-      active = false;
-    };
-  }, [oldPath, newPath, oldLanguage, newLanguage, resourceRetry]);
+    return () => controller.abort();
+  }, [oldLanguage, newLanguage, cached, resourceRetry]);
 
-  const matching =
-    support?.oldPath === file.oldPath && support?.newPath === file.newPath ? support : undefined;
-
-  // Reuse loaded support so warm diffs do not rebuild a plain-text table before highlighting.
-  const languagesLoaded =
-    (!oldLanguage || oldLanguage.support !== undefined) &&
-    (!newLanguage || newLanguage.support !== undefined);
-
-  let oldSupport: LanguageSupport | undefined;
-  let newSupport: LanguageSupport | undefined;
-
-  if (matching) {
-    oldSupport = matching.old;
-    newSupport = matching.new;
-  } else if (languagesLoaded) {
-    oldSupport = oldLanguage?.support;
-    newSupport = newLanguage?.support;
-  }
+  const { old: oldSupport, new: newSupport } = support ?? cached ?? {};
 
   const tokens = useMemo(
     () => diffTokens(file, oldSupport, newSupport, inline),
@@ -429,11 +516,6 @@ function DiffBlock({
         }
       }}
     >
-      {!!matching?.error && (
-        <div role="status" className="px-4 py-2 text-xs text-muted-foreground">
-          {t(($) => $.common.syntaxUnavailable)}
-        </div>
-      )}
       <Diff
         viewType={viewType}
         optimizeSelection
@@ -526,7 +608,7 @@ function DiffBlock({
             );
           }
 
-          if (!canHover || !onOpenLine || !lineNumber) {
+          if (!canHover || !lineNumber) {
             return content;
           }
 
@@ -536,13 +618,11 @@ function DiffBlock({
             return content;
           }
 
-          const label = openLineLabel ?? t(($) => $.git.openWorktreeLine, { line });
-
           return (
             <button
               type="button"
-              aria-label={label}
-              title={label}
+              aria-label={openLineLabel}
+              title={openLineLabel}
               className="w-full cursor-pointer hover:bg-primary-soft hover:text-primary focus-visible:outline-2 focus-visible:outline-primary"
               onClick={() => onOpenLine({ line, side })}
               onKeyDown={(event) => {
@@ -572,9 +652,22 @@ function DiffBlock({
           hunks.map((hunk, index) => (
             <Fragment key={hunk.content}>
               <Decoration className="bg-primary-soft text-muted-foreground">
-                <span className="block px-2 py-1">{hunk.content}</span>
+                {/* Resource failures must not insert a row above the text being read. */}
+                <span className="flex gap-2 overflow-x-auto px-2 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                  {index === 0 && inlineUnavailable && (
+                    <span role="status" className="font-sans whitespace-nowrap">
+                      {t(($) => $.git.inlineUnavailable)}
+                    </span>
+                  )}
+                  {index === 0 && !!support?.error && (
+                    <span role="status" className="font-sans whitespace-nowrap">
+                      {t(($) => $.common.syntaxUnavailable)}
+                    </span>
+                  )}
+                  <span className="max-w-full flex-none">{hunk.content}</span>
+                </span>
               </Decoration>
-              {viewType === "split" && inline ? (
+              {inline && aligned ? (
                 inline[index]!.rows.map(([old, next], row) => (
                   <Hunk
                     key={row}

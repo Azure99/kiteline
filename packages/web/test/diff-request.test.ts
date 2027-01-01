@@ -6,6 +6,7 @@ import {
   revisionAt,
   showReviewFile,
   type ReviewSnapshot,
+  type ReviewPatch,
   type ReviewBody,
 } from "../src/git/review";
 import {
@@ -55,9 +56,10 @@ interface ReviewReader {
   current(): DiffPage;
   show(page: DiffPage, firstVisible?: number): void;
   idle(): Promise<void>;
+  queueRefresh(): void;
 }
 
-function reviewReader(initial: DiffPage): ReviewReader {
+function reviewReader(initial: DiffPage, mode: "manual" | "follow" = "manual"): ReviewReader {
   const host: ReadControllerFixture = createReadControllerFixture();
 
   onTestFinished(host.dispose);
@@ -65,11 +67,14 @@ function reviewReader(initial: DiffPage): ReviewReader {
   let first: number = 0;
 
   function options(): ReturnType<typeof reviewReadOptions> {
+    const visible = { first, last: first };
+
     return reviewReadOptions({
       repo,
       page,
       active: true,
-      visible: { first, last: first },
+      visible,
+      observe: mode === "follow" ? () => ({ following: true, visible }) : undefined,
       onReplace(id, change) {
         expect(id).toBe(initial.id);
         show(change(page));
@@ -87,7 +92,12 @@ function reviewReader(initial: DiffPage): ReviewReader {
 
   show(initial);
 
-  return { current: () => page, show, idle: () => reader.idle() };
+  return {
+    current: () => page,
+    show,
+    idle: () => reader.idle(),
+    queueRefresh: reader.queueRefresh,
+  };
 }
 
 test("a stale page offset restarts the review without mixing lists", async () => {
@@ -278,6 +288,174 @@ test("a worktree edit changes the open patch without changing the list token", a
   );
 });
 
+test.each([
+  { decision: "follow", jump: "none" },
+  { decision: "pause", jump: "none" },
+  { decision: "follow", jump: "listed file" },
+  { decision: "pause", jump: "listed file" },
+] as const)(
+  "a worktree check reads the patch once and respects $decision (jump to $jump)",
+  async ({ decision, jump }): Promise<void> => {
+    const host: ReadControllerFixture = createReadControllerFixture();
+
+    onTestFinished(host.dispose);
+
+    const list: GitDiffFiles = fileList([file]);
+    const replacement: GitDiff = { ...patch, patch: "-old\n+revised", version: "revised" };
+    let page: DiffPage = diffPage(repo.repoId, { side: "worktree" });
+
+    page.review = showReviewFile(reviewSnapshot(list), file, { shown: patch });
+
+    if (jump === "listed file") {
+      page.update = { status: "missing" };
+    }
+
+    let following: boolean = true;
+    const reads: string[] = [];
+
+    await serveRpc(
+      (request, response) => {
+        reads.push(request.method);
+        if (request.method === "git.diffFiles") {
+          succeed(response, request, list);
+
+          return;
+        }
+
+        if (page.update?.status === "missing") {
+          page = selectReviewFile(page, file);
+        }
+
+        following = decision === "follow";
+        succeed(response, request, replacement);
+      },
+      async (): Promise<void> => {
+        const reader: ReadHandle = host.register(
+          reviewReadOptions({
+            repo,
+            page,
+            active: true,
+            visible: { first: 0, last: 0 },
+            observe: () => ({ following, visible: { first: 0, last: 0 } }),
+            onReplace(id, change) {
+              expect(id).toBe(page.id);
+              page = change(page);
+            },
+          }),
+        );
+
+        await reader.idle();
+        expect(reads).toEqual(["git.diffFiles", "git.diff"]);
+        expect(page.update).toBeUndefined();
+        expect(page.review?.changed).toBe(decision === "pause");
+        expect(page.review?.sections[0]?.shown).toEqual(decision === "pause" ? patch : replacement);
+      },
+    );
+  },
+);
+
+test("a list change does not repeat split layout for an unchanged visible file", async (): Promise<void> => {
+  const host: ReadControllerFixture = createReadControllerFixture();
+
+  onTestFinished(host.dispose);
+
+  const list: GitDiffFiles = fileList([file]);
+  const next: GitDiffFile = { path: "src/types.ts", status: "M" };
+  const expanded: GitDiffFiles = { ...fileList([file, next]), listToken: "expanded" };
+  const review: ReviewSnapshot = showReviewFile(reviewSnapshot(list), file, { shown: patch });
+  const visible = { first: 0, last: 0 };
+  const prepare = vi.fn(async (value: ReviewPatch): Promise<ReviewPatch> => value);
+  let page: DiffPage = { ...diffPage(repo.repoId, { side: "worktree" }), review };
+
+  await serveRpc(
+    (request, response) => {
+      succeed(response, request, request.method === "git.diffFiles" ? expanded : patch);
+    },
+    async (): Promise<void> => {
+      const reader: ReadHandle = host.register(
+        reviewReadOptions({
+          repo,
+          page,
+          active: true,
+          visible,
+          prepare,
+          observe: () => ({ following: true, visible, prepare }),
+          onReplace(id, apply) {
+            expect(id).toBe(page.id);
+            page = apply(page);
+          },
+        }),
+      );
+
+      await reader.idle();
+      expect(page.review?.list).toEqual(expanded);
+      expect(page.review?.sections[0]?.shown).toEqual(patch);
+      expect(prepare).not.toHaveBeenCalled();
+    },
+  );
+});
+
+test.each(["layout", "visible content"] as const)(
+  "a change in %s while preparing split rows keeps the old review",
+  async (change): Promise<void> => {
+    const host: ReadControllerFixture = createReadControllerFixture();
+
+    onTestFinished(host.dispose);
+
+    const next: GitDiffFile = { path: "src/types.ts", status: "M" };
+    const list: GitDiffFiles = fileList([file, next]);
+    const visible = { first: 0, last: 1 };
+    const replacement: GitDiff = { ...patch, version: "revised", patch: "-old\n+revised" };
+    const initial: ReviewSnapshot = showReviewFile(reviewSnapshot(list), file, { shown: patch });
+    let page: DiffPage = { ...diffPage(repo.repoId, { side: "worktree" }), review: initial };
+    let split: boolean = true;
+
+    async function prepare(value: ReviewPatch): Promise<ReviewPatch> {
+      expect(page.review).toBe(initial);
+      if (change === "layout") {
+        split = false;
+
+        return value;
+      }
+
+      const shown: GitDiff = { ...patch, summary: { ...patch.summary, ...next } };
+
+      page = { ...page, review: showReviewFile(initial, next, { shown }) };
+
+      return value;
+    }
+
+    await serveRpc(
+      (request, response) => {
+        succeed(response, request, request.method === "git.diffFiles" ? list : replacement);
+      },
+      async (): Promise<void> => {
+        const reader: ReadHandle = host.register(
+          reviewReadOptions({
+            repo,
+            page,
+            active: true,
+            visible,
+            prepare,
+            observe: () => ({ following: true, visible, prepare: split ? prepare : undefined }),
+            onReplace(id, apply) {
+              expect(id).toBe(page.id);
+              page = apply(page);
+            },
+          }),
+        );
+
+        await reader.idle();
+        expect(page.review?.changed).toBe(true);
+        expect(page.review?.sections[0]?.shown).toEqual(patch);
+        if (change === "visible content") {
+          expect(page.review?.sections[1]?.shown?.summary.path).toBe(next.path);
+        }
+      },
+    );
+  },
+);
+
 test.each(["initial load", "update"])(
   "a new path clicked during %s requires a fresh list and takes precedence over scrolling",
   async (phase: string): Promise<void> => {
@@ -366,6 +544,33 @@ test("an absent selection keeps the old review until an ordinary update", async 
       expect(reader.current().review?.list.files).toEqual([]);
       expect(reader.current().review?.becameEmpty).toBe(true);
       expect(reader.current().update).toBeUndefined();
+    },
+  );
+});
+
+test("following changes keeps the current position and the missing file notice", async (): Promise<void> => {
+  const page: DiffPage = diffPage(repo.repoId, { side: "worktree" });
+  const replacement: GitDiff = { ...patch, version: "revised", patch: "-old\n+revised" };
+
+  page.review = showReviewFile(reviewSnapshot(fileList([file])), file, { shown: patch });
+  page.position = { file, offset: lineHeight };
+  page.update = { status: "missing" };
+
+  await serveRpc(
+    (request, response) => {
+      succeed(
+        response,
+        request,
+        request.method === "git.diffFiles" ? fileList([file]) : replacement,
+      );
+    },
+    async (): Promise<void> => {
+      const reader: ReviewReader = reviewReader(page, "follow");
+
+      await reader.idle();
+      expect(reader.current().position).toEqual(page.position);
+      expect(reader.current().review?.sections[0]?.shown).toEqual(replacement);
+      expect(reader.current().update?.status).toBe("missing");
     },
   );
 });
@@ -575,6 +780,78 @@ test.each(["failed", "succeeded"])(
         expect(afterDelivery.position).toEqual({ file: next, offset: 0 });
         expect(afterDelivery.review?.list.files).toEqual([added, next]);
         expect(afterDelivery.update).toBeUndefined();
+      },
+    );
+  },
+);
+
+test.each(["manual", "follow"] as const)(
+  "a file lost during a %s refresh keeps the previous patch available for retry",
+  async (mode): Promise<void> => {
+    const page: DiffPage = diffPage(repo.repoId, { side: "worktree" });
+
+    if (mode === "manual") {
+      page.update = { status: "pending" };
+    }
+
+    const replacement: GitDiff = { ...patch, version: "revised", patch: "-old\n+revised" };
+    let unavailable: boolean = true;
+    const reads: string[] = [];
+
+    page.review = showReviewFile(reviewSnapshot(fileList([file])), file, { shown: patch });
+    page.review.changed = true;
+
+    await serveRpc(
+      (request, response) => {
+        reads.push(request.method);
+        if (request.method === "git.diffFiles") {
+          succeed(response, request, fileList([file]));
+
+          return;
+        }
+
+        if (!unavailable) {
+          succeed(response, request, replacement);
+
+          return;
+        }
+
+        unavailable = false;
+
+        response.end(
+          JSON.stringify({
+            id: request.id,
+            outcome: "failed",
+            error: {
+              code: "conflict",
+              message: "Outdated",
+              details: { reason: "change_unavailable" },
+            },
+          }),
+        );
+      },
+      async (): Promise<void> => {
+        const reader: ReviewReader = reviewReader(page, mode);
+
+        await reader.idle();
+        const failure: DiffPage = reader.current();
+
+        expect(reads).toEqual(["git.diffFiles", "git.diff"]);
+        expect(failure.review?.list.files).toEqual([file]);
+        expect(failure.review?.sections[0]?.shown).toEqual(patch);
+
+        if (mode === "manual") {
+          expect(failure.update?.status).toBe("failed");
+          reader.show({ ...failure, update: { status: "pending" } });
+        } else {
+          expect(failure.update).toBeUndefined();
+          reader.queueRefresh();
+        }
+
+        await reader.idle();
+
+        expect(reader.current().update).toBeUndefined();
+        expect(reader.current().review?.sections[0]?.shown).toEqual(replacement);
       },
     );
   },

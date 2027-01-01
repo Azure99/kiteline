@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useEffectEvent } from "react";
 import type { WorkspaceTarget } from "./navigation";
 import { browserConnection } from "./browser-connection";
 import { watchWorkspaceChanges } from "./workspace-refresh";
@@ -10,11 +10,13 @@ export function useWorkspaceChanges({
   repoId,
   path,
   active,
+  debounce,
   handle,
 }: WorkspaceTarget & {
   repoId?: string;
   path?: string;
   active: boolean;
+  debounce?: number;
   handle: Pick<ReadHandle, "queueRefresh">;
 }): void {
   useEffect(() => {
@@ -31,6 +33,8 @@ export function useWorkspaceChanges({
     }
   }, [deviceId, workspaceId, repoId, path, active]);
 
+  const refresh = useEffectEvent(() => handle.queueRefresh());
+
   // Browsing into another folder must not discard pending or periodic tree refreshes.
   useEffect(() => {
     if (!active) {
@@ -40,7 +44,8 @@ export function useWorkspaceChanges({
     return watchWorkspaceChanges({
       deviceId,
       workspaceId,
-      invalidate: handle.queueRefresh,
+      invalidate: refresh,
+      debounce,
     });
-  }, [deviceId, workspaceId, active, handle]);
+  }, [deviceId, workspaceId, active, debounce]);
 }

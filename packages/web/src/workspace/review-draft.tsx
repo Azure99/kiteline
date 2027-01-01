@@ -136,7 +136,7 @@ export function ReviewDraft({
               {editor}
             </>
           )}
-          <div className="hide-on-keyboard flex h-11 shrink-0 items-center gap-1 bg-muted px-1 text-xs shadow-[inset_0_1px_var(--color-border)] can-hover:h-7 [&>button]:max-h-full [&>button]:min-h-0">
+          <div className="hide-on-keyboard flex shrink-0 flex-wrap items-center gap-x-1 bg-muted px-1 text-xs can-hover:gap-x-0.5 shadow-[inset_0_1px_var(--color-border)] [&>button]:h-11 [&>button]:min-h-0 can-hover:[&>button]:h-7">
             {footer.controls}
             {storageError && <DraftSaveWarning />}
             {inline && (
@@ -174,6 +174,7 @@ export function ReviewDraft({
       {open && !inline && (
         <Dialog open onOpenChange={setOpen}>
           <DialogContent
+            portalClassName={footer ? "review-surface" : undefined}
             ref={popup}
             finalFocus={titleButtonHidden ? focusTargetAfterClear : undefined}
           >

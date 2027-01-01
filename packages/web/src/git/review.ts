@@ -1,5 +1,7 @@
 import type { GitDiff, GitDiffFile, GitDiffFiles, GitDiffSource } from "@kiteline/shared/protocol";
+import type { FileData } from "react-diff-view";
 import type { DiffLocation, DiffTarget } from "../workspace/pages";
+import type { InlineHunk } from "./inline-diff";
 
 export interface ReviewSnapshot {
   list: GitDiffFiles;
@@ -8,14 +10,18 @@ export interface ReviewSnapshot {
   becameEmpty?: boolean;
 }
 
+export interface ReviewPatch extends GitDiff {
+  alignment?: { files: FileData[]; result: InlineHunk[][] | "unavailable" };
+}
+
 export type ReviewBody =
-  | { shown: GitDiff; issue?: never }
+  | { shown: ReviewPatch; issue?: never }
   | { issue: "changed" | "unsupported"; shown?: never };
 
 export interface ReviewSection {
   key: string;
   file: GitDiffFile;
-  shown?: GitDiff;
+  shown?: ReviewPatch;
   issue?: ReviewBody["issue"];
   previousVersion?: string;
 }
