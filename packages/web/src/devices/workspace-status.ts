@@ -162,6 +162,35 @@ export function reminderCount(terminals: readonly TerminalStatus[]): TerminalCou
   return { count, unseen };
 }
 
+function isRunning(terminal: TerminalStatus): boolean {
+  return terminal.status?.state === "working";
+}
+
+export interface RunningCount {
+  current: number;
+  previous: number;
+}
+
+// A working terminal can also have a notice in the reminder group.
+export function runningCount(terminals: readonly TerminalStatus[]): RunningCount {
+  let current: number = 0;
+  let previous: number = 0;
+
+  for (const terminal of terminals) {
+    if (!isRunning(terminal)) {
+      continue;
+    }
+
+    if (terminal.current) {
+      current++;
+    } else {
+      previous++;
+    }
+  }
+
+  return { current, previous };
+}
+
 export function failedSession({ explicit, exitCode }: EndedSession): boolean {
   return !explicit && exitCode !== null && exitCode !== 0;
 }
@@ -180,6 +209,7 @@ function hasEnded(terminal: TerminalStatus): terminal is EndedTerminal {
 
 export interface Roster {
   reminders: Reminder[];
+  running: TerminalStatus[];
   others: TerminalStatus[];
   ended: EndedTerminal[];
 }
@@ -189,13 +219,15 @@ export function roster(
   viewing: string | undefined,
   visits: readonly string[],
 ): Roster {
-  const result: Roster = { reminders: [], others: [], ended: [] };
+  const result: Roster = { reminders: [], running: [], others: [], ended: [] };
 
   for (const terminal of terminals) {
     if (hasEnded(terminal)) {
       result.ended.push(terminal);
     } else if (isReminder(terminal)) {
       result.reminders.push(terminal);
+    } else if (isRunning(terminal)) {
+      result.running.push(terminal);
     } else {
       result.others.push(terminal);
     }
@@ -245,11 +277,6 @@ export function roster(
     return leftReport && rightReport ? leftReport.receivedAt - rightReport.receivedAt : 0;
   });
 
-  result.others.sort(
-    (left, right) =>
-      Number(right.status?.state === "working") - Number(left.status?.state === "working"),
-  );
-
   result.ended.sort((left, right) => right.ended.endedAt - left.ended.endedAt);
 
   return result;
@@ -272,21 +299,21 @@ export function updateRows(
   );
 }
 
-// Summary counts describe the terminals outside the fixed reminder rows. A change of
+// Summary counts describe the terminals outside the fixed rows. A change of
 // group updates the controls without moving a terminal that was already expanded.
 export function rosterSummary({
   latest,
-  reminders,
+  fixed,
   expanded,
 }: {
   latest: ReadonlyMap<string, TerminalStatus>;
-  reminders: readonly TerminalStatus[];
+  fixed: readonly TerminalStatus[];
   expanded: readonly TerminalStatus[];
 }): Roster & { visible: TerminalStatus[] } {
-  const listed = new Set(reminders.map(reportKey));
-  const outsideReminders = (row: TerminalStatus): boolean => !listed.has(reportKey(row));
-  const remaining = [...latest.values()].filter(outsideReminders);
-  const visible = updateRows(expanded.filter(outsideReminders), latest);
+  const listed = new Set<string>(fixed.map(reportKey));
+  const outsideFixedRows = (row: TerminalStatus): boolean => !listed.has(reportKey(row));
+  const remaining: TerminalStatus[] = [...latest.values()].filter(outsideFixedRows);
+  const visible: TerminalStatus[] = updateRows(expanded.filter(outsideFixedRows), latest);
 
   return { ...roster(remaining, undefined, []), visible };
 }

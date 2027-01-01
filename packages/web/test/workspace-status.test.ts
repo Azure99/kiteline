@@ -6,8 +6,10 @@ import {
   reminderCount,
   roster,
   rosterSummary,
+  runningCount,
   terminalPreview,
   updateRows,
+  type Roster,
   type TerminalStatus,
 } from "../src/devices/workspace-status";
 
@@ -42,14 +44,15 @@ const notice = terminal("Tests", "notice", "2026-12-24T08:00Z");
 const running = terminal("Deploy", "working", "2026-12-24T08:02Z");
 
 test("the visible priority order is the exact cycle for a repeated jump", () => {
-  const { reminders, others } = roster(
-    [notice, error, second, done, first, running],
-    undefined,
-    [],
-  );
+  const {
+    reminders,
+    running: runningRows,
+    others,
+  }: Roster = roster([notice, error, second, done, first, running], undefined, []);
 
   expect(reminders).toEqual([first, second, error, done, notice]);
-  expect(others).toEqual([running]);
+  expect(runningRows).toEqual([running]);
+  expect(others).toEqual([]);
 
   let after: string | undefined;
 
@@ -128,13 +131,23 @@ test("when the only running terminal exits, the summary changes groups without m
   };
 
   const latest = new Map([[reportKey(finished), finished]]);
-  const closed = rosterSummary({ latest, reminders: [], expanded: [] });
 
+  const closed: ReturnType<typeof rosterSummary> = rosterSummary({
+    latest,
+    fixed: [],
+    expanded: [],
+  });
+
+  expect(closed.running).toEqual([]);
   expect(closed.others).toEqual([]);
   expect(closed.ended).toEqual([finished]);
   expect(closed.visible).toEqual([]);
 
-  const expanded = rosterSummary({ latest, reminders: [], expanded: [running] });
+  const expanded: ReturnType<typeof rosterSummary> = rosterSummary({
+    latest,
+    fixed: [],
+    expanded: [running],
+  });
 
   expect(expanded.visible).toEqual([finished]);
   expect(expanded.ended).toEqual([finished]);
@@ -143,8 +156,14 @@ test("when the only running terminal exits, the summary changes groups without m
 test("an already visible reminder is not counted again in a summary after it starts running", () => {
   const resumed = { ...first, status: running.status, reminder: undefined };
   const latest = new Map([[reportKey(resumed), resumed]]);
-  const summary = rosterSummary({ latest, reminders: [first], expanded: [] });
 
+  const summary: ReturnType<typeof rosterSummary> = rosterSummary({
+    latest,
+    fixed: [first],
+    expanded: [],
+  });
+
+  expect(summary.running).toEqual([]);
   expect(summary.others).toEqual([]);
   expect(summary.visible).toEqual([]);
 });
@@ -162,7 +181,7 @@ test("a running program keeps its state while its unvisited notice supplies the 
   expect(terminalPreview(deployment)).toEqual(notice.pendingNotice);
   expect(terminalPreview(seen)).toEqual(notice.pendingNotice);
   expect(reminderCount([seen])).toEqual({ count: 1, unseen: 0 });
-  expect(roster([visited], undefined, []).others).toEqual([visited]);
+  expect(roster([visited], undefined, []).running).toEqual([visited]);
   expect(terminalPreview(visited)).toEqual(running.status);
 });
 
@@ -173,4 +192,29 @@ test("offline waits and errors precede older completions even when a completion 
 
   expect(reminders.map((row) => row.reminder)).toEqual(["error", "blocked", "notice", "done"]);
   expect(nextReminder(reminders)).toBeUndefined();
+});
+
+test("a working terminal with a notice counts toward the dot but appears only once", (): void => {
+  const compiling: TerminalStatus = { ...notice, status: running.status };
+  const previous: TerminalStatus = { ...running, current: false };
+  const entries: TerminalStatus[] = [previous, done, compiling];
+
+  expect(runningCount(entries)).toEqual({ current: 1, previous: 1 });
+  expect(reminderCount(entries)).toEqual({ count: 2, unseen: 2 });
+
+  expect(roster(entries, undefined, [])).toEqual({
+    reminders: [done, compiling],
+    running: [previous],
+    others: [],
+    ended: [],
+  });
+});
+
+test("a newly blocked program stays on its open running row without a duplicate reminder", (): void => {
+  const blocked: TerminalStatus = { ...running, status: first.status, reminder: "blocked" };
+  const latest = new Map<string, TerminalStatus>([[reportKey(blocked), blocked]]);
+  const fixed: TerminalStatus[] = updateRows([running], latest);
+
+  expect(fixed).toEqual([blocked]);
+  expect(rosterSummary({ latest, fixed, expanded: [] }).reminders).toEqual([]);
 });

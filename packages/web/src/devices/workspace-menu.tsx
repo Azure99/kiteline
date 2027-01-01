@@ -14,6 +14,7 @@ export function WorkspaceMenu({
   navigation = false,
   accessory,
   onOpen,
+  onMenuOpenChange,
   onAction,
 }: {
   device: Device;
@@ -23,8 +24,9 @@ export function WorkspaceMenu({
   /** Rendered between the row and its touch-only more button. */
   accessory?: ReactNode;
   onOpen: () => void;
+  onMenuOpenChange?(open: boolean): void;
   onAction: (action: DeviceAction) => void;
-}) {
+}): ReactElement {
   const { t } = useTranslation();
 
   const items = (
@@ -33,12 +35,12 @@ export function WorkspaceMenu({
 
   return (
     <>
-      <ContextMenu>
+      <ContextMenu onOpenChange={onMenuOpenChange}>
         <ContextMenuTrigger render={children} />
         <ContextMenuContent>{items}</ContextMenuContent>
       </ContextMenu>
       {accessory}
-      <Menu>
+      <Menu onOpenChange={onMenuOpenChange}>
         <MenuTrigger
           render={
             <Button

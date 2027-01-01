@@ -6,6 +6,7 @@ import { IconButton } from "../components/icon-button";
 import { Input } from "../components/ui/input";
 import { TerminalRoster, type RosterNavigation } from "./workspace-badge";
 import type { WorkspaceStatus } from "./workspace-status";
+import { isPointerClick } from "../lib/activation";
 import { devicePath, workspaceDestination, type WorkspaceTool } from "../lib/navigation";
 import { isDirty, useDrafts, type DraftStore } from "../files/drafts";
 import type { DeviceActions } from "./device-actions";
@@ -159,109 +160,136 @@ export function DeviceNavigation({
           {t(($) => $.devices.noMatchingWorkspaces)}
         </p>
       )}
-      {matches.map(({ device: d, workspaces }) => (
-        <div key={d.id}>
+      {matches.map(({ device, workspaces }) => (
+        <div key={device.id}>
           <div
-            className={`flex items-center rounded ${deviceId === d.id && !tool ? "bg-primary-soft" : ""}`}
+            className={`flex items-center rounded ${deviceId === device.id && !tool ? "bg-primary-soft" : ""}`}
           >
             <IconButton
               label={t(
                 ($) =>
-                  visibleCollapsed.includes(d.id) ? $.common.expandNamed : $.common.collapseNamed,
+                  visibleCollapsed.includes(device.id)
+                    ? $.common.expandNamed
+                    : $.common.collapseNamed,
                 {
-                  name: d.name,
+                  name: device.name,
                 },
               )}
               className="size-6 max-desk:w-8"
-              aria-expanded={!visibleCollapsed.includes(d.id)}
+              aria-expanded={!visibleCollapsed.includes(device.id)}
               disabled={!!filter}
               onClick={() =>
                 setCollapsed((previous) =>
-                  previous.includes(d.id)
-                    ? previous.filter((id) => id !== d.id)
-                    : [...previous, d.id],
+                  previous.includes(device.id)
+                    ? previous.filter((id) => id !== device.id)
+                    : [...previous, device.id],
                 )
               }
             >
-              {visibleCollapsed.includes(d.id) ? <ChevronRight /> : <ChevronDown />}
+              {visibleCollapsed.includes(device.id) ? <ChevronRight /> : <ChevronDown />}
             </IconButton>
-            <DeviceMenu device={d} actions={actions}>
+            <DeviceMenu device={device} actions={actions}>
               <button
-                className={`sidebar-item flex min-h-9 min-w-0 flex-1 items-center gap-1.5 rounded text-left text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring max-desk:min-h-11 max-desk:text-sm ${deviceId === d.id && !tool ? "" : "hover:bg-muted"} ${d.status === "online" ? "" : "text-muted-foreground/70"}`}
-                aria-description={t(($) => $.common[displayState(d).text])}
+                className={`sidebar-item flex min-h-9 min-w-0 flex-1 items-center gap-1.5 rounded text-left text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring max-desk:min-h-11 max-desk:text-sm ${deviceId === device.id && !tool ? "" : "hover:bg-muted"} ${device.status === "online" ? "" : "text-muted-foreground/70"}`}
+                aria-description={t(($) => $.common[displayState(device).text])}
                 onClick={(event) =>
-                  actions.navigate(devicePath(d.id), { keyboard: event.detail === 0 })
+                  actions.navigate(devicePath(device.id), { keyboard: event.detail === 0 })
                 }
               >
                 <Server size={15} className="shrink-0 opacity-70" />
                 <span
                   className="min-w-0 flex-1 truncate max-desk:whitespace-normal max-desk:break-all"
-                  title={d.name}
+                  title={device.name}
                 >
-                  {d.name}
+                  {device.name}
                 </span>
               </button>
             </DeviceMenu>
-            <DeviceMenu device={d} actions={actions} triggerClassName="workspace-navigation-more" />
+            <DeviceMenu
+              device={device}
+              actions={actions}
+              triggerClassName="workspace-navigation-more"
+            />
           </div>
-          {!visibleCollapsed.includes(d.id) &&
-            workspaces.map((w) => {
-              const status = statuses.get(`${d.id}/${w.id}`);
+          {!visibleCollapsed.includes(device.id) &&
+            workspaces.map((workspace) => {
+              const status: WorkspaceStatus | undefined = statuses.get(
+                `${device.id}/${workspace.id}`,
+              );
+
+              const selected: boolean = deviceId === device.id && workspaceId === workspace.id;
+
+              const pathMatches: boolean =
+                filter.length > 0 && workspace.path.toLowerCase().includes(filter);
+
+              const unsaved: boolean = openDrafts.some(
+                (draft) =>
+                  draft.deviceId === device.id &&
+                  draft.workspaceId === workspace.id &&
+                  isDirty(draft),
+              );
 
               const path = workspaceDestination(
-                { deviceId: d.id, workspaceId: w.id },
+                { deviceId: device.id, workspaceId: workspace.id },
                 tool ?? "terminal",
               );
 
-              const open = (keyboard = false) => actions.navigate(path, { keyboard });
-
               return (
-                <div key={w.id} className="group flex items-center">
-                  <WorkspaceMenu
-                    navigation
-                    device={d}
-                    workspace={w}
-                    onOpen={() => open()}
-                    onAction={actions.openAction}
-                    accessory={
-                      status && (
-                        <TerminalRoster
-                          workspace={w.name}
-                          terminals={status.terminals}
-                          navigation={rosterNavigation}
-                        />
-                      )
-                    }
-                  >
-                    <button
-                      aria-current={deviceId === d.id && workspaceId === w.id ? "page" : undefined}
-                      className={`sidebar-item flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded border-l-2 pl-3 pr-1 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring ${deviceId === d.id && workspaceId === w.id ? "border-primary bg-primary-soft text-primary" : "border-transparent hover:bg-muted"} ${d.status === "online" ? "" : "text-muted-foreground/70"}`}
-                      onClick={(event) => open(event.detail === 0)}
+                <TerminalRoster
+                  key={workspace.id}
+                  workspace={workspace.name}
+                  terminals={status?.terminals ?? []}
+                  navigation={rosterNavigation}
+                >
+                  {(roster) => (
+                    <WorkspaceMenu
+                      navigation
+                      device={device}
+                      workspace={workspace}
+                      onOpen={() => actions.navigate(path)}
+                      onAction={actions.openAction}
+                      onMenuOpenChange={roster.onMenuOpenChange}
+                      accessory={roster.badge}
                     >
-                      <span className="min-w-0 flex-1" title={w.name}>
-                        <span className="block truncate">{w.name}</span>
-                        {filter && w.path.toLowerCase().includes(filter) && (
+                      <div
+                        className={`workspace-entry flex min-w-0 flex-1 items-center rounded border-l-2 ${selected ? "border-primary bg-primary-soft text-primary" : "border-transparent hover:bg-muted"}`}
+                      >
+                        {roster.runningButton}
+                        <button
+                          {...roster.buttonGuard}
+                          aria-current={selected ? "page" : undefined}
+                          className={`sidebar-item flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded pr-1 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring ${device.status === "online" ? "" : "text-muted-foreground/70"}`}
+                          onClick={(event) => {
+                            roster.dismissForNavigation();
+                            actions.navigate(path, { keyboard: !isPointerClick(event) });
+                          }}
+                        >
                           <span
-                            className="block whitespace-normal break-all text-xs text-muted-foreground"
-                            title={w.path}
+                            className="min-w-0 flex-1"
+                            title={roster.showTitle ? workspace.name : undefined}
                           >
-                            {w.path}
+                            <span className="block truncate">{workspace.name}</span>
+                            {pathMatches && (
+                              <span
+                                className="block whitespace-normal break-all text-xs text-muted-foreground"
+                                title={roster.showTitle ? workspace.path : undefined}
+                              >
+                                {workspace.path}
+                              </span>
+                            )}
                           </span>
-                        )}
-                      </span>
-                      {openDrafts.some(
-                        (draft) =>
-                          draft.deviceId === d.id && draft.workspaceId === w.id && isDirty(draft),
-                      ) && (
-                        <Circle
-                          size={7}
-                          fill="currentColor"
-                          aria-label={t(($) => $.files.unsaved)}
-                        />
-                      )}
-                    </button>
-                  </WorkspaceMenu>
-                </div>
+                          {unsaved && (
+                            <Circle
+                              size={7}
+                              fill="currentColor"
+                              aria-label={t(($) => $.files.unsaved)}
+                            />
+                          )}
+                        </button>
+                      </div>
+                    </WorkspaceMenu>
+                  )}
+                </TerminalRoster>
               );
             })}
         </div>

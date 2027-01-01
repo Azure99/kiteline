@@ -16,7 +16,12 @@ import { Agent } from "../../packages/agent/src/agent.js";
 import { testConfig } from "../../packages/agent/test/support/config.js";
 import { gitRepoFixture, isolateGitEnvironment } from "../../packages/agent/test/support/git.js";
 import { serverFixture } from "../../packages/server/test/fixture.js";
-import { isGitWriteMethod, type GitWriteMethod } from "../../packages/shared/src/protocol/index.js";
+import {
+  isGitWriteMethod,
+  type GitWriteMethod,
+  type Session,
+  type Workspace,
+} from "../../packages/shared/src/protocol/index.js";
 import { en } from "../../packages/web/src/i18n/en.js";
 
 type GitCommand = Awaited<ReturnType<typeof gitRepoFixture>>;
@@ -278,6 +283,90 @@ test("moving to the next file does not redraw the commit rows in history", async
   expect(redrawn, "commit rows redrawn while reading").toBe(0);
 });
 
+// Cover both the 300 ms hover delay and the 200 ms dismissal delay.
+const rosterObservationMs: number = 600;
+
+async function expectTerminalDetails(roster: Locator, terminalNames: string[]): Promise<void> {
+  const details: Locator = roster.getByRole("button", { name: /^Details · / });
+
+  expect(await details.count()).toBe(terminalNames.length);
+
+  for (const [index, terminal] of terminalNames.entries()) {
+    const name: string = `Details · ${terminal}`;
+    const expected: Locator = roster.getByRole("button", { name, exact: true, disabled: false });
+
+    expect(await details.nth(index).and(expected).isVisible(), name).toBe(true);
+  }
+}
+
+test("a workspace lists running terminals once and the bell keeps them collapsed", async ({
+  signal,
+}: TestContext): Promise<void> => {
+  const { page, agent, workspaceId }: Workbench = await startWorkbench();
+
+  await agent.sessions.create(
+    {
+      workspaceId,
+      name: "Compile",
+      command: String.raw`printf '\033]7501;state=working\007\033]777;notify;Compile;Pass 1\007'; exec cat`,
+    },
+    signal,
+  );
+
+  await agent.sessions.create(
+    {
+      workspaceId,
+      name: "Lint",
+      command: String.raw`printf '\033]7501;state=working\007'; exec cat`,
+    },
+    signal,
+  );
+
+  await page.goto("files");
+
+  const project: Locator = page.getByRole("button", { name: "project", exact: true });
+  const running: Locator = page.getByRole("button", { name: "project · 2 terminals running" });
+  const reminder: Locator = page.getByRole("button", { name: "project · 1 notice" });
+  const roster: Locator = page.getByRole("region", { name: "project", exact: true });
+  const bell: Locator = page.getByRole("button", { name: /1 terminal with reminders/ });
+  const focused: Locator = page.locator(":focus");
+
+  await running.waitFor();
+  await bell.waitFor();
+
+  for (const { trigger, exitKey, expectedFocus } of [
+    { trigger: running, exitKey: "Escape", expectedFocus: running },
+    { trigger: reminder, exitKey: "Shift+Tab", expectedFocus: project },
+  ]) {
+    await trigger.focus();
+    await page.keyboard.press("ArrowDown");
+    await roster.getByRole("button").and(focused).waitFor();
+    await page.keyboard.press("Shift+Tab");
+    expect(await trigger.and(focused).isVisible()).toBe(true);
+    await page.keyboard.press(exitKey);
+    await roster.waitFor({ state: "hidden" });
+    expect(await expectedFocus.and(focused).isVisible()).toBe(true);
+  }
+
+  await project.hover();
+  await roster.waitFor();
+  await expectTerminalDetails(roster, ["Compile", "Lint"]);
+  await project.click();
+  await roster.waitFor({ state: "hidden" });
+  await page.waitForTimeout(rosterObservationMs);
+  expect(await roster.isVisible()).toBe(false);
+
+  await bell.hover();
+
+  const bellRoster: Locator = page.getByRole("region", { name: en.status.all });
+
+  await bellRoster
+    .getByRole("button", { name: "Running 1", exact: true, expanded: false })
+    .waitFor();
+
+  await expectTerminalDetails(bellRoster, ["Compile"]);
+});
+
 interface TouchPoint {
   x: number;
   y: number;
@@ -298,6 +387,190 @@ async function tapButtonPosition(touch: CDPSession, button: Locator): Promise<vo
   await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [center] });
   await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
 }
+
+test("tapping a reminder keeps its roster visible when the mouse hovers elsewhere", async ({
+  signal,
+}: TestContext): Promise<void> => {
+  const { page, agent, workspaceId }: Workbench = await startWorkbench();
+
+  await agent.sessions.create(
+    {
+      workspaceId,
+      command: String.raw`printf '\033]7501;state=blocked:kind=question\007Continue?'; exec cat`,
+    },
+    signal,
+  );
+
+  await page.goto("files");
+
+  const touch: CDPSession = await page.context().newCDPSession(page);
+  const bell: Locator = page.getByRole("button", { name: /1 terminal with reminders/ });
+  const reminder: Locator = page.getByRole("button", { name: /project · 1 waiting/ });
+
+  for (const { trigger, title, otherTrigger } of [
+    { trigger: bell, title: en.status.all, otherTrigger: reminder },
+    { trigger: reminder, title: "project", otherTrigger: bell },
+  ]) {
+    const roster: Locator = page.getByRole("region", { name: title, exact: true });
+
+    await page.getByRole("main").hover();
+    await trigger.click({ trial: true });
+    await tapButtonPosition(touch, trigger);
+    await page.waitForTimeout(rosterObservationMs);
+    expect(await roster.isVisible()).toBe(true);
+    await otherTrigger.hover();
+    await page.waitForTimeout(rosterObservationMs);
+    expect(await roster.isVisible()).toBe(true);
+    expect(await otherTrigger.getAttribute("aria-expanded")).toBe("false");
+    await page.keyboard.press("Escape");
+    await roster.waitFor({ state: "hidden" });
+  }
+});
+
+test("moving through a workspace context menu cannot start a roster hover", async ({
+  signal,
+}: TestContext): Promise<void> => {
+  const { page, agent, workspaceId }: Workbench = await startWorkbench();
+
+  await agent.sessions.create(
+    {
+      workspaceId,
+      command: String.raw`printf '\033]7501;state=working\007'; exec cat`,
+    },
+    signal,
+  );
+
+  await page.goto("files");
+  await page.getByRole("button", { name: "project · 1 terminal running" }).waitFor();
+
+  const project: Locator = page.getByRole("button", { name: "project", exact: true });
+  const roster: Locator = page.getByRole("region", { name: "project", exact: true });
+  const menu: Locator = page.getByRole("menu");
+
+  await project.click({ button: "right" });
+  await menu.getByRole("menuitem", { name: en.common.rename }).hover();
+
+  // Dismiss after the row's leave delay but before a hover could open its roster.
+  const dismissMenuAfterMs: number = 250;
+
+  await page.waitForTimeout(dismissMenuAfterMs);
+  await page.keyboard.press("Escape");
+  await menu.waitFor({ state: "hidden" });
+  await page.waitForTimeout(rosterObservationMs);
+  expect(await roster.isVisible()).toBe(false);
+  await project.hover();
+  await roster.waitFor();
+  await page.getByRole("main").hover();
+  await roster.waitFor({ state: "hidden" });
+});
+
+test("a workspace count opens a new reminder while the visible rows stay fixed", async ({
+  signal,
+}: TestContext): Promise<void> => {
+  const { page, agent, workspaceId }: Workbench = await startWorkbench();
+
+  await agent.sessions.create(
+    {
+      workspaceId,
+      name: "Build",
+      command: String.raw`printf '\033]7501;state=working\007'; exec cat`,
+    },
+    signal,
+  );
+
+  const pending: Session = await agent.sessions.create(
+    {
+      workspaceId,
+      command: String.raw`read start; printf '\033]7501;state=blocked:kind=question\007Continue?'; exec cat`,
+    },
+    signal,
+  );
+
+  await page.goto("files");
+  await page.getByRole("button", { name: "project · 1 terminal running" }).hover();
+
+  const roster: Locator = page.getByRole("region", { name: "project", exact: true });
+
+  await roster.getByRole("button", { name: "Details · Build" }).waitFor();
+
+  await agent.sessions.send(
+    { workspaceId, sessionId: pending.id, input: { type: "key", key: "Enter" } },
+    signal,
+  );
+
+  await roster.getByRole("button", { name: "1 more waiting" }).waitFor();
+  await expectTerminalDetails(roster, ["Build"]);
+  await page.getByRole("button", { name: "project · 1 waiting" }).click();
+  await page.waitForURL(`terminal?session=${pending.id}`);
+  await page.waitForTimeout(rosterObservationMs);
+  expect(await roster.isVisible()).toBe(false);
+
+  const project: Locator = page.getByRole("button", { name: "project", exact: true });
+
+  await project.hover();
+  await page.waitForTimeout(rosterObservationMs);
+  expect(await roster.isVisible()).toBe(false);
+  await page.getByRole("main").hover();
+  await project.hover();
+  await roster.waitFor();
+});
+
+test("a tap cannot switch between the running dot and workspace when status changes", async ({
+  signal,
+}: TestContext): Promise<void> => {
+  const { page, agent, directory }: Workbench = await startWorkbench();
+  const folder: string = join(directory, "../other");
+
+  await mkdir(folder);
+
+  const workspace: Workspace = await agent.metadata.add(folder);
+
+  const session: Session = await agent.sessions.create(
+    {
+      workspaceId: workspace.id,
+      command: String.raw`
+        printf '\033]7501;state=working\007'
+        read stop
+        printf '\033]7501;state=blocked:kind=question\007'
+        read restart
+        printf '\033]7501;state=working\007'
+        exec cat
+      `,
+    },
+    signal,
+  );
+
+  const touch: CDPSession = await page.context().newCDPSession(page);
+
+  await touch.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  await page.setViewportSize(phoneViewport);
+  await page.goto("files");
+  await page.getByRole("button", { name: en.shell.expandSidebar }).click();
+
+  const dot: Locator = page.getByRole("button", { name: "other · 1 terminal running" });
+
+  // Wait for the mobile sidebar to finish sliding into view before reading coordinates.
+  await dot.click({ trial: true });
+
+  const center: TouchPoint = await readButtonCenter(dot);
+  const originalUrl: string = page.url();
+
+  for (const state of ["hidden", "visible"] as const) {
+    await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [center] });
+
+    await agent.sessions.send(
+      { workspaceId: workspace.id, sessionId: session.id, input: { type: "key", key: "Enter" } },
+      signal,
+    );
+
+    await dot.waitFor({ state });
+    await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await page.waitForTimeout(rosterObservationMs);
+    expect(page.url()).toBe(originalUrl);
+    expect(await page.getByRole("menu").isVisible()).toBe(false);
+    expect(await page.getByRole("dialog", { name: "other" }).isVisible()).toBe(false);
+  }
+});
 
 test("Escape dismisses the roster before a waiting program receives the next Escape", async ({
   signal,

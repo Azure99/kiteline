@@ -6,6 +6,9 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent,
   type ReactElement,
   type ReactNode,
 } from "react";
@@ -13,6 +16,7 @@ import { useTranslation } from "react-i18next";
 import { reportKey, stripBidiControls, type TerminalActivity } from "@kiteline/shared/protocol";
 import { ErrorNotice } from "../components/error-notice";
 import { Button } from "../components/ui/button";
+import { isPointerClick, useRevisionGuard } from "../lib/activation";
 import { rpc } from "../lib/api";
 import { useCanHover } from "../lib/use-can-hover";
 import { useMobile } from "../lib/use-mobile";
@@ -27,13 +31,17 @@ import {
   terminalPreview,
   roster,
   rosterSummary,
+  runningCount,
   updateRows,
   type BadgeBucket,
+  type Roster,
+  type RunningCount,
   type TerminalStatus,
 } from "./workspace-status";
 import { programRecords, statusEntries, type RecordsReading } from "./workspace-status-entries";
 
-const hoverDelay = 150;
+const bellHoverDelay: number = 150;
+const workspaceHoverDelay: number = 300;
 const leaveDelay = 200;
 const popupMargin = 8;
 const minimumListHeight = 260;
@@ -47,33 +55,93 @@ export interface RosterNavigation {
 
 interface OpenRoster {
   reminders: TerminalStatus[];
+  running: TerminalStatus[];
   after?: string;
-  keyboard?: boolean;
-  sheet: boolean;
-  top?: number;
+  opener?: { method: "keyboard" | "tap"; button: HTMLButtonElement };
+  triggerTop?: number;
 }
+
+function firstRosterControl(popup: HTMLDivElement | null): HTMLElement | null {
+  return popup?.querySelector<HTMLButtonElement>("button:not(:disabled)") ?? popup;
+}
+
+function hasExplicitlyOpenedRoster(): boolean {
+  // Each workspace and the bell expose their own opener. Hover must yield to any of them.
+  return document.querySelector("[data-roster-opener]") !== null;
+}
+
+function isInsideTrigger(event: MouseEvent<HTMLElement>): boolean {
+  // The workspace menu portal bubbles through the row in React, outside its DOM subtree.
+  return event.target instanceof Node && event.currentTarget.contains(event.target);
+}
+
+interface WorkspaceRow {
+  buttonGuard: ReturnType<typeof useRevisionGuard>;
+  runningButton: ReactNode;
+  badge: ReactNode;
+  showTitle: boolean;
+  dismissForNavigation(): void;
+  onMenuOpenChange(open: boolean): void;
+}
+
+export function runningIndicator(
+  t: TFunction,
+  terminals: readonly TerminalStatus[],
+): { label: string; dot: ReactElement } | undefined {
+  const { current, previous }: RunningCount = runningCount(terminals);
+  const labels: string[] = [];
+
+  if (current) {
+    labels.push(t(($) => $.status.runningTerminals, { count: current }));
+  }
+
+  if (previous) {
+    labels.push(t(($) => $.status.previousRunning, { count: previous }));
+  }
+
+  if (labels.length) {
+    return {
+      label: labels.join(" · "),
+      dot: <span className="running-dot" data-offline={!current} aria-hidden="true" />,
+    };
+  }
+}
+
+type RosterLocation =
+  | { workspace: string; children(row: WorkspaceRow): ReactElement }
+  | { workspace?: undefined; children?: undefined };
 
 export function TerminalRoster({
   workspace,
+  children,
   terminals,
   navigation,
   unknownDevices = [],
-}: {
-  workspace?: string;
+}: RosterLocation & {
   terminals: readonly TerminalStatus[];
   navigation: RosterNavigation;
   unknownDevices?: { id: string; name: string }[];
-}): ReactElement | null {
+}): ReactElement {
   const { t } = useTranslation();
   const canHover = useCanHover();
   const mobile = useMobile();
   const [open, setOpen] = useState<OpenRoster>();
-  const trigger = useRef<HTMLButtonElement>(null);
+  const trigger = useRef<HTMLElement>(null);
+  // A status update can put a different button under a finger before release.
+  const buttonGuard: WorkspaceRow["buttonGuard"] = useRevisionGuard(undefined);
   const [popup, setPopup] = useState<HTMLDivElement | null>(null);
-  const touch = useRef(false);
+  const waitForReentry = useRef<boolean>(false);
   const bell = workspace === undefined;
   const title = workspace ?? t(($) => $.status.all);
+  const sheet: boolean = mobile && (!canHover || open?.opener?.method === "tap");
+  const atSide: boolean = !bell && !sheet;
   const count = reminderCount(terminals);
+
+  const working: ReturnType<typeof runningIndicator> = bell
+    ? undefined
+    : runningIndicator(t, terminals);
+
+  const hasRoster: boolean = bell || count.count > 0 || !!working;
 
   const counts = badgeBuckets
     .map((bucket) => ({
@@ -86,32 +154,36 @@ export function TerminalRoster({
     counts.find((item) => item.unseen > 0)?.bucket ?? counts.at(0)?.bucket;
 
   const latest = new Map(terminals.map((row) => [reportKey(row), row]));
-  const rows = open && updateRows(open.reminders, latest);
+  const reminders: TerminalStatus[] = open ? updateRows(open.reminders, latest) : [];
+  const running: TerminalStatus[] = open ? updateRows(open.running, latest) : [];
 
   useLayoutEffect(() => {
-    if (open?.keyboard) {
-      const list = popup;
-
-      const destination = list?.querySelector<HTMLElement>(
-        ".status-row-main:not(:disabled), button:not(:disabled)",
-      );
-
-      (destination ?? list)?.focus();
+    if (open?.opener?.method === "keyboard") {
+      firstRosterControl(popup)?.focus();
     }
-  }, [open?.keyboard, popup]);
+  }, [open?.opener, popup]);
 
   useEffect(() => {
     if (!open) {
       return;
     }
 
+    const opener: HTMLButtonElement | undefined = open.opener?.button;
+
     function closeRoster(): void {
       setOpen(undefined);
     }
 
-    function dismiss(event: KeyboardEvent): void {
-      const inside: boolean =
-        popup?.contains(document.activeElement) || trigger.current === document.activeElement;
+    function focusOpener(): void {
+      const fallback: HTMLElement | null =
+        trigger.current?.querySelector("button") ?? trigger.current;
+
+      (opener?.isConnected ? opener : fallback)?.focus();
+    }
+
+    function onKeyDown(event: KeyboardEvent): void {
+      const focused: Element | null = document.activeElement;
+      const inside: boolean = !!popup?.contains(focused) || !!trigger.current?.contains(focused);
 
       if (event.key === "Escape") {
         // The focused terminal may interpret Escape as an answer to a pending question.
@@ -120,28 +192,32 @@ export function TerminalRoster({
         closeRoster();
 
         if (inside) {
-          trigger.current?.focus();
+          focusOpener();
         }
       } else if (!inside) {
         closeRoster();
+      } else if (!sheet && event.key === "Tab" && event.shiftKey) {
+        // Base UI only knows the row anchor, not which button opened the list.
+        if (focused === firstRosterControl(popup)) {
+          event.preventDefault();
+          focusOpener();
+        } else if (focused === opener) {
+          closeRoster();
+        }
       }
     }
 
-    document.addEventListener("keydown", dismiss, true);
+    document.addEventListener("keydown", onKeyDown, { capture: true });
 
-    if (open.sheet) {
+    if (sheet) {
       window.addEventListener("popstate", closeRoster);
     }
 
     return () => {
-      document.removeEventListener("keydown", dismiss, true);
+      document.removeEventListener("keydown", onKeyDown, { capture: true });
       window.removeEventListener("popstate", closeRoster);
     };
-  }, [open, popup]);
-
-  if (!bell && !count.count && !open) {
-    return null;
-  }
+  }, [open, popup, sheet]);
 
   const labels = [bell ? t(($) => $.status.nextReminder) : title];
 
@@ -154,21 +230,13 @@ export function TerminalRoster({
   }
 
   function freezeRows(): OpenRoster {
-    const { reminders } = roster(terminals, navigation.viewing, navigation.visits);
-    const sheet = mobile && (!canHover || touch.current);
+    const groups: Roster = roster(terminals, navigation.viewing, navigation.visits);
 
-    if (!bell && !mobile && trigger.current) {
-      const upperLimit = window.innerHeight - minimumListHeight - popupMargin;
-
-      const top = Math.max(
-        popupMargin,
-        Math.min(trigger.current.getBoundingClientRect().top, upperLimit),
-      );
-
-      return { reminders, sheet, top };
-    }
-
-    return { reminders, sheet };
+    return {
+      reminders: groups.reminders,
+      running: bell ? [] : groups.running,
+      triggerTop: bell ? undefined : trigger.current?.getBoundingClientRect().top,
+    };
   }
 
   function enter(terminal: TerminalStatus): void {
@@ -176,33 +244,117 @@ export function TerminalRoster({
     setOpen(undefined);
   }
 
+  function dismissUntilReentry(): void {
+    waitForReentry.current = true;
+    setOpen(undefined);
+  }
+
   function jump(): void {
-    const frozen = open ?? freezeRows();
-    const next = nextReminder(rows ?? frozen.reminders, frozen.after);
+    // Only the bell cycles through fixed rows. A workspace count includes new reminders.
+    const cycle: OpenRoster | undefined = bell ? open : undefined;
+    const frozen: OpenRoster = cycle ?? freezeRows();
+
+    const next: TerminalStatus | undefined = nextReminder(
+      cycle ? reminders : frozen.reminders,
+      cycle?.after,
+    );
 
     if (!next) {
-      setOpen(frozen);
+      setOpen(open ?? frozen);
 
       return;
     }
 
     if (bell && canHover) {
-      setOpen({ ...frozen, keyboard: false, after: reportKey(next) });
-      navigation.open(next);
+      setOpen({ ...frozen, opener: undefined, after: reportKey(next) });
     } else {
-      enter(next);
+      dismissUntilReentry();
+    }
+
+    navigation.open(next);
+  }
+
+  function openAndFocusRoster(button: HTMLButtonElement): void {
+    setOpen({ ...(open ?? freezeRows()), opener: { method: "keyboard", button } });
+  }
+
+  function activate(event: MouseEvent<HTMLButtonElement>, target: "reminder" | "running"): void {
+    const keyboard: boolean = !isPointerClick(event);
+
+    const touch: boolean =
+      event.nativeEvent instanceof PointerEvent && event.nativeEvent.pointerType === "touch";
+
+    if (!keyboard && (!canHover || touch)) {
+      const opener: OpenRoster["opener"] = { method: "tap", button: event.currentTarget };
+
+      setOpen(open ? undefined : { ...freezeRows(), opener });
+    } else if (target === "reminder") {
+      jump();
+    } else if (keyboard) {
+      openAndFocusRoster(event.currentTarget);
+    } else {
+      setOpen(open ?? freezeRows());
     }
   }
+
+  function onTriggerKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>): void {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      openAndFocusRoster(event.currentTarget);
+    }
+  }
+
+  const runningButton: ReactNode = working && (
+    <button
+      type="button"
+      className="workspace-running"
+      aria-label={`${title} · ${working.label}`}
+      aria-expanded={!!open}
+      aria-controls={popup?.id}
+      {...buttonGuard}
+      // The dot can disappear before touchend reaches the workspace long-press menu.
+      onTouchStart={(event) => event.stopPropagation()}
+      onClick={(event) => activate(event, "running")}
+      onKeyDown={onTriggerKeyDown}
+    >
+      {working.dot}
+    </button>
+  );
+
+  const badge: ReactNode = !bell && count.count > 0 && (
+    <button
+      type="button"
+      className="workspace-badge"
+      aria-label={labels.join(" · ")}
+      aria-expanded={!!open}
+      aria-controls={popup?.id}
+      {...buttonGuard}
+      onClick={(event) => activate(event, "reminder")}
+      onKeyDown={onTriggerKeyDown}
+    >
+      {counts.map(({ bucket, count, unseen }) => (
+        <span key={bucket} data-bucket={bucket} className="status-count" data-hollow={!unseen}>
+          {unseen || count}
+        </span>
+      ))}
+    </button>
+  );
 
   return (
     <Popover.Root
       open={!!open}
-      modal={open?.sheet}
+      modal={sheet}
       onOpenChange={(next, details) => {
-        if (details.reason === "trigger-press") {
-          details.cancel();
+        if (details.reason === "trigger-hover") {
+          const blocked: boolean = next
+            ? waitForReentry.current || !hasRoster || hasExplicitlyOpenedRoster()
+            : !!open?.opener;
 
-          return;
+          if (blocked) {
+            details.cancel();
+
+            return;
+          }
         }
 
         if (!next && details.reason === "focus-out" && open?.after) {
@@ -214,34 +366,45 @@ export function TerminalRoster({
         setOpen(next ? (open ?? freezeRows()) : undefined);
       }}
     >
+      {/* The entire workspace anchors hover. Only its individual buttons are interactive. */}
       <Popover.Trigger
-        ref={trigger}
-        openOnHover={canHover}
-        delay={hoverDelay}
-        closeDelay={leaveDelay}
-        aria-label={labels.join(" · ")}
-        className={bell ? "reminder-bell" : "workspace-badge"}
-        onPointerDown={(event) => {
-          touch.current = event.pointerType === "touch";
+        ref={(element: HTMLElement | null) => {
+          trigger.current = element;
         }}
+        nativeButton={bell}
+        render={
+          bell ? undefined : (
+            <div
+              role="group"
+              tabIndex={undefined}
+              aria-haspopup={undefined}
+              aria-expanded={undefined}
+            />
+          )
+        }
+        openOnHover={canHover}
+        delay={bell ? bellHoverDelay : workspaceHoverDelay}
+        closeDelay={leaveDelay}
+        aria-label={bell ? labels.join(" · ") : undefined}
+        className={bell ? "reminder-bell" : "flex items-center"}
         onPointerEnter={(event) => {
-          touch.current = event.pointerType === "touch";
+          if (event.pointerType === "mouse" && isInsideTrigger(event)) {
+            waitForReentry.current = false;
+          }
+        }}
+        onMouseMove={(event) => {
+          if (!isInsideTrigger(event)) {
+            event.preventBaseUIHandler();
+          }
         }}
         onClick={(event) => {
           event.preventBaseUIHandler();
 
-          if (event.detail === 0 || (canHover && !touch.current)) {
-            jump();
-          } else {
-            setOpen(open ? undefined : freezeRows());
+          if (bell) {
+            activate(event, "reminder");
           }
         }}
-        onKeyDown={(event) => {
-          if (event.key === "ArrowDown") {
-            event.preventDefault();
-            setOpen({ ...(open ?? freezeRows()), keyboard: true });
-          }
-        }}
+        onKeyDown={bell ? onTriggerKeyDown : undefined}
       >
         {bell ? (
           <>
@@ -253,53 +416,70 @@ export function TerminalRoster({
             )}
           </>
         ) : (
-          counts.map(({ bucket, count, unseen }) => (
-            <span key={bucket} data-bucket={bucket} className="status-count" data-hollow={!unseen}>
-              {unseen || count}
-            </span>
-          ))
+          children({
+            buttonGuard,
+            runningButton,
+            badge,
+            showTitle: !open,
+            dismissForNavigation: dismissUntilReentry,
+            onMenuOpenChange(shown: boolean): void {
+              if (shown) {
+                dismissUntilReentry();
+              }
+            },
+          })
         )}
       </Popover.Trigger>
       {/* Base UI needs the popup through close to remove the trigger's Tab guards. */}
       <Popover.Portal>
-        {open?.sheet && <Popover.Backdrop className="fixed inset-0 z-40 bg-black/25" />}
+        {sheet && <Popover.Backdrop className="fixed inset-0 z-40 bg-black/25" />}
         <Popover.Positioner
           positionMethod="fixed"
-          side={bell || mobile ? "bottom" : "right"}
-          align={bell || mobile ? "end" : "start"}
-          alignOffset={
-            open?.top === undefined
-              ? 0
-              : open.top - (trigger.current?.getBoundingClientRect().top ?? 0)
-          }
-          collisionAvoidance={{ side: "none", align: bell || mobile ? "shift" : "none" }}
+          side={atSide ? "right" : "bottom"}
+          align={atSide ? "start" : "end"}
+          alignOffset={({ side }): number => {
+            if (side !== "right" || open?.triggerTop === undefined) {
+              return 0;
+            }
+
+            // Keep rows still as reports arrive, but recalculate the available room on resize.
+            const upperLimit: number = window.innerHeight - minimumListHeight - popupMargin;
+            const top: number = Math.max(popupMargin, Math.min(open.triggerTop, upperLimit));
+
+            return top - (trigger.current?.getBoundingClientRect().top ?? 0);
+          }}
+          collisionAvoidance={{
+            side: atSide && mobile ? "flip" : "none",
+            align: atSide ? "none" : "shift",
+          }}
           collisionPadding={popupMargin}
-          className={open?.sheet ? "roster-sheet" : "z-50"}
+          className={sheet ? "roster-sheet" : "z-50"}
         >
           <Popover.Popup
             ref={setPopup}
             hidden={!open}
-            role={open?.sheet ? "dialog" : "region"}
+            role={sheet ? "dialog" : "region"}
             aria-label={title}
             initialFocus={false}
             finalFocus={false}
             className="status-popup"
-            style={
-              open?.top === undefined
-                ? undefined
-                : { maxHeight: `calc(100dvh - ${open.top + popupMargin}px)` }
+            data-roster-opener={open?.opener?.method}
+            // Above the trigger, changing the height would move every visible row.
+            style={({ side }): CSSProperties | undefined =>
+              side === "top" ? { height: minimumListHeight } : undefined
             }
           >
-            {open && rows && (
+            {open && (
               <RosterList
                 title={title}
                 bell={bell}
-                sheet={open.sheet}
-                rows={rows}
+                sheet={sheet}
+                reminders={reminders}
+                running={running}
                 latest={latest}
                 unknownDevices={unknownDevices}
                 navigation={navigation}
-                onUpdate={() => setOpen(freezeRows())}
+                onUpdate={() => setOpen({ ...freezeRows(), opener: open.opener })}
                 onEnter={enter}
               />
             )}
@@ -314,7 +494,8 @@ function RosterList({
   title,
   bell,
   sheet,
-  rows,
+  reminders,
+  running,
   latest,
   unknownDevices,
   navigation,
@@ -324,7 +505,8 @@ function RosterList({
   title: string;
   bell: boolean;
   sheet: boolean;
-  rows: TerminalStatus[];
+  reminders: TerminalStatus[];
+  running: TerminalStatus[];
   latest: ReadonlyMap<string, TerminalStatus>;
   unknownDevices: { id: string; name: string }[];
   navigation: RosterNavigation;
@@ -337,14 +519,16 @@ function RosterList({
 
   const {
     reminders: added,
+    running: moreRunning,
     others,
     ended,
     visible,
-  } = rosterSummary({ latest, reminders: rows, expanded });
+  } = rosterSummary({ latest, fixed: [...reminders, ...running], expanded });
 
   const priority = badgeBuckets.find((bucket) => added.some((row) => row.reminder === bucket));
-  const running = others.filter((row) => row.status?.state === "working").length;
-  const other = others.length - running;
+  const collapsed: TerminalStatus[] = bell ? [...moreRunning, ...others] : others;
+  const { current, previous }: RunningCount = runningCount(running);
+  const stillRunning: number = current + previous;
   const failed = ended.filter((row) => failedSession(row.ended)).length;
 
   function changeGroup(next: TerminalStatus[], firstNew?: TerminalStatus): void {
@@ -385,6 +569,11 @@ function RosterList({
             })}
           </button>
         )}
+        {!priority && !bell && moreRunning.length > 0 && (
+          <button type="button" onClick={onUpdate} data-level-text="working">
+            {t(($) => $.status.added_working, { count: moreRunning.length })}
+          </button>
+        )}
         {sheet && (
           <Popover.Close aria-label={t(($) => $.common.close)}>
             <X size={16} />
@@ -392,8 +581,14 @@ function RosterList({
         )}
       </div>
       <div className="scroll-area min-h-0 overflow-y-auto">
-        {rows.map((terminal) => renderRow(terminal, "reminders"))}
-        {!rows.length && !unknownDevices.length && (
+        {reminders.map((terminal) => renderRow(terminal, "reminders"))}
+        {running.length > 0 && (
+          <div className="status-groups">
+            {stillRunning > 0 && t(($) => $.status.running, { count: stillRunning })}
+          </div>
+        )}
+        {running.map((terminal) => renderRow(terminal, "summary"))}
+        {!reminders.length && !running.length && !unknownDevices.length && (
           <p className="px-2 py-4">{t(($) => $.status.noWaiting)}</p>
         )}
         {unknownDevices.map(({ id, name }) => (
@@ -401,11 +596,15 @@ function RosterList({
             {t(($) => $.status.unknown, { name })}
           </p>
         ))}
-        {(others.length > 0 || ended.length > 0 || visible.length > 0) && (
+        {(collapsed.length > 0 || ended.length > 0 || visible.length > 0) && (
           <div className="status-groups">
-            <SummaryGroup members={others} visible={visible} onChange={changeGroup}>
-              {running > 0 && <span>{t(($) => $.status.running, { count: running })}</span>}
-              {other > 0 && <span>{t(($) => $.status.other, { count: other })}</span>}
+            <SummaryGroup members={collapsed} visible={visible} onChange={changeGroup}>
+              {bell && moreRunning.length > 0 && (
+                <span>{t(($) => $.status.running, { count: moreRunning.length })}</span>
+              )}
+              {others.length > 0 && (
+                <span>{t(($) => $.status.other, { count: others.length })}</span>
+              )}
             </SummaryGroup>
             <SummaryGroup
               members={ended}

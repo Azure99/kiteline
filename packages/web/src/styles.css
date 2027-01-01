@@ -748,6 +748,58 @@ body {
   background: var(--primary);
 }
 
+.running-dot {
+  display: block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--primary);
+}
+.running-dot[data-offline="true"] {
+  background: var(--muted-foreground);
+}
+button[aria-controls="device-sidebar"] .running-dot {
+  position: absolute;
+  right: calc(50% - 12px);
+  top: calc(50% - 12px);
+  outline: 1px solid var(--background);
+}
+/* The leading space belongs to the name when there is no running button. */
+.workspace-entry {
+  --running-width: 44px;
+}
+.workspace-entry > :first-child {
+  margin-left: -8px;
+}
+.workspace-entry > .sidebar-item:only-child {
+  padding-left: var(--running-width);
+}
+.workspace-running {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--running-width);
+  height: var(--sidebar-row-height, 44px);
+  border-radius: 4px;
+}
+@variant desk {
+  :root:not([data-can-hover]) .workspace-running {
+    padding-right: 8px;
+  }
+}
+:root[data-can-hover] {
+  .running-dot {
+    width: 6px;
+    height: 6px;
+  }
+  .workspace-entry {
+    --running-width: 12px;
+  }
+  .workspace-entry > :first-child {
+    margin-left: 0;
+  }
+}
+
 /* Both entry points use the same status shapes and counts. */
 .reminder-bell,
 .workspace-badge {
@@ -821,7 +873,7 @@ body {
 :is(.reminder-bell, .workspace-badge):is(:hover, [aria-expanded="true"]) {
   background: var(--background);
 }
-:is(.reminder-bell, .workspace-badge, .status-popup button):focus-visible {
+:is(.reminder-bell, .workspace-running, .workspace-badge, .status-popup button):focus-visible {
   outline: 2px solid var(--color-ring);
   outline-offset: -2px;
 }
@@ -894,6 +946,9 @@ body {
   background: var(--count-unseen-fill);
 }
 
+[data-level-text="working"] {
+  --status-color: var(--primary);
+}
 [data-level-text="blocked"] {
   --status-color: var(--color-warning);
 }

@@ -74,7 +74,7 @@ import { WorkspaceMemories, workspaceKey } from "./workspace/memory";
 import { reportKey, type ReportTarget } from "./terminal/reports";
 import { selectedReportIds, type useTerminalView } from "./terminal/use-terminal-view";
 import { reminderCount, workspaceStatuses, type TerminalStatus } from "./devices/workspace-status";
-import { TerminalRoster, type RosterNavigation } from "./devices/workspace-badge";
+import { runningIndicator, TerminalRoster, type RosterNavigation } from "./devices/workspace-badge";
 import type { TerminalTarget } from "./terminal/display";
 import { GitActions } from "./git/actions";
 import { DraftStore, isDirty } from "./files/drafts";
@@ -761,10 +761,15 @@ function SignedInWorkbench({
     ? t(($) => $.shell.collapseSidebar)
     : t(($) => $.shell.expandSidebar);
 
+  const running: ReturnType<typeof runningIndicator> = navigationVisible
+    ? undefined
+    : runningIndicator(t, terminals);
+
   const navigationButton = (
     <IconButton
       ref={navigationToggle}
       label={navigationLabel}
+      aria-description={running?.label}
       aria-expanded={navigationVisible}
       aria-controls="device-sidebar"
       className="relative"
@@ -781,6 +786,7 @@ function SignedInWorkbench({
       }}
     >
       {navigationVisible ? <PanelLeftClose /> : <PanelLeftOpen />}
+      {running?.dot}
     </IconButton>
   );
 
