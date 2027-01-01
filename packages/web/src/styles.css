@@ -370,6 +370,10 @@ body {
   white-space: nowrap;
   color: var(--muted-foreground);
 }
+.kiteline-diff .diff-gutter,
+.kiteline-diff .diff-decoration {
+  -webkit-user-select: none;
+}
 .kiteline-diff .diff-gutter-marker {
   display: inline-block;
   width: 1ch;
