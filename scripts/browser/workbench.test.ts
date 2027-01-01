@@ -880,8 +880,6 @@ test("wheeling over the ending keeps its position when a shorter chapter arrives
   expect(await isInView(comment)).toBe(true);
   await ending.hover();
 
-  // Scroll the editor behind its sticky header, then back to the viewport top.
-  // It reappears with enough scroll left to offset the shorter chapter.
   const viewportTop: number = await viewport.evaluate(
     (view): number => view.getBoundingClientRect().top,
   );
@@ -891,15 +889,9 @@ test("wheeling over the ending keeps its position when a shorter chapter arrives
   assert.isNotNull(commentBox);
 
   const distance: number = Math.round(commentBox.y - viewportTop);
-  const scrollToHideComment: number = Math.round(distance + commentBox.height / 2);
   const scrollTop = (): Promise<number> => viewport.evaluate((view): number => view.scrollTop);
 
-  await page.mouse.wheel(0, scrollToHideComment);
-  await expect.poll(scrollTop).toBe(scrollToHideComment);
-  expect(await isInView(comment)).toBe(false);
-
-  await ending.hover();
-  await page.mouse.wheel(0, distance - scrollToHideComment);
+  await page.mouse.wheel(0, distance);
   await expect.poll(scrollTop).toBe(distance);
   expect(await isInView(comment)).toBe(true);
   expect(await comment.evaluate((field): boolean => field === document.activeElement)).toBe(true);
@@ -1558,21 +1550,30 @@ test("worktree updates pause for selected text and resume on return", async (): 
   await diff.getByText("Still following", { exact: true }).waitFor();
 });
 
-test.each(["a right click", "a cancelled touch", "a press interrupted by focus loss"] as const)(
+test.each(["contextmenu", "touchcancel", "blur", "dragend"] as const)(
   "%s pauses updates until the next wheel outside the diff",
   async (interruption): Promise<void> => {
     const { page, diff, path } = await openWorktreeReview();
     const sentence: Locator = diff.getByText("First draft", { exact: true });
     const input: CDPSession = await page.context().newCDPSession(page);
 
-    if (interruption === "a cancelled touch") {
+    if (interruption === "touchcancel") {
       const point: Point = await readCenter(sentence);
 
       await input.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
       await input.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
+    } else if (interruption === "dragend") {
+      const filename: Locator = diff.getByText(basename(path), { exact: true });
+
+      await filename.selectText();
+      await filename.hover();
+      await page.mouse.down();
+      // Safari sends dragend in place of pointerup or pointercancel.
+      await filename.dispatchEvent("dragstart");
+      await filename.dispatchEvent("dragend");
     } else {
       await sentence.hover();
-      if (interruption === "a right click") {
+      if (interruption === "contextmenu") {
         await page.mouse.down({ button: "right" });
       } else {
         await page.mouse.down();

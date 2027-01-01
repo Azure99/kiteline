@@ -240,6 +240,8 @@ export function useReviewInput({
     document.addEventListener("pointerdown", handleInput, options);
     document.addEventListener("pointerup", endDrag, options);
     document.addEventListener("pointercancel", endDrag, options);
+    // Safari can finish a native drag without sending either pointer event.
+    document.addEventListener("dragend", endDrag, options);
     window.addEventListener("blur", endDrag, { signal: listeners.signal });
     document.addEventListener("click", handleInput, options);
     document.addEventListener("keydown", handleInput, options);
