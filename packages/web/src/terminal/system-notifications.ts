@@ -10,7 +10,7 @@ import {
 import { browserConnection, type BrowserConnectionSnapshot } from "../lib/browser-connection";
 import { i18n } from "../i18n";
 import { emit } from "../lib/events";
-import { navigate, workspaceDestination } from "../lib/navigation";
+import { currentRoute, isWorkspaceRoute, navigate, workspaceDestination } from "../lib/navigation";
 import { noticeTime, type ReceivedReport } from "./reports";
 import type { useTerminalView } from "./use-terminal-view";
 
@@ -23,6 +23,28 @@ type WorkerReply =
 // Keep snapshots in order even while the worker is being installed.
 let serverEventDelivery = Promise.resolve();
 
+function releasePreviousFocus(target: TerminalTarget): void {
+  const focused: Element | null = document.activeElement;
+
+  if (!(focused instanceof HTMLElement)) {
+    return;
+  }
+
+  if (
+    focused.matches(".xterm-helper-textarea, [data-terminal-composer] textarea") &&
+    isWorkspaceRoute(currentRoute(), target)
+  ) {
+    const pane: HTMLElement | null = focused.closest<HTMLElement>("[data-session-id]");
+
+    if (pane?.dataset.sessionId === target.sessionId) {
+      return;
+    }
+  }
+
+  // Restoring the window can send focus and keys back to the previous pane.
+  focused.blur();
+}
+
 export function useNotificationClick(
   requestView: ReturnType<typeof useTerminalView>["requestView"],
 ): void {
@@ -34,12 +56,17 @@ export function useNotificationClick(
 
       const target = data.report;
 
+      // Never transfer focus from the composer to xterm. Its Send shortcut is also Enter.
+      const focusInput: boolean = !document.activeElement?.closest("[data-terminal-composer]");
+
+      releasePreviousFocus(target);
+
       navigate(workspaceDestination(target, "terminal", { session: target.sessionId }));
 
       // App receives clicks even before login or the lazy Workbench has finished loading.
       requestView({
         ...target,
-        focusInput: true,
+        focusInput,
         reportIds: target.noticeId ? [target.noticeId] : [],
       });
 

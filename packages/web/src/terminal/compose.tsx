@@ -152,6 +152,7 @@ export function ComposePanel({
   return (
     <div
       ref={panel}
+      data-terminal-composer=""
       className={cn(
         "absolute z-20 flex flex-col bg-background text-foreground",
         mobile ? "inset-0" : "inset-x-2 bottom-2 mx-auto max-w-[960px] rounded-md border shadow-lg",

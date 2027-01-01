@@ -38,6 +38,7 @@ const phoneViewport: ViewportSize = { width: 390, height: 844 };
 
 interface Workbench {
   agent: Agent;
+  deviceId: string;
   directory: string;
   page: Page;
   workspaceId: string;
@@ -91,7 +92,7 @@ async function startWorkbench(browserArgs: string[] = []): Promise<Workbench> {
     data: { setupToken: server.store.ensureSetupToken(), password: randomUUID() },
   });
 
-  return { agent, directory, page, workspaceId: workspace.id };
+  return { agent, deviceId: identity.deviceId, directory, page, workspaceId: workspace.id };
 }
 
 async function openTerminal(
@@ -110,6 +111,139 @@ async function openTerminal(
 
   return pane;
 }
+
+async function openTerminalFromNotification(
+  { page, deviceId, workspaceId }: Workbench,
+  sessionId: string,
+): Promise<void> {
+  // Replay the worker message while the browser has yet to restore the window.
+  await page.evaluate((): boolean => window.dispatchEvent(new PageTransitionEvent("pagehide")));
+
+  await page.evaluate(
+    (report: { deviceId: string; workspaceId: string; sessionId: string }): void => {
+      navigator.serviceWorker.dispatchEvent(
+        new MessageEvent("message", { data: { type: "open-terminal", report } }),
+      );
+    },
+    { deviceId, workspaceId, sessionId },
+  );
+}
+
+for (const previousFocus of ["pane", "menu", "composer"] as const) {
+  test(`a notification releases the old ${previousFocus} before input goes to the target`, async ({
+    signal,
+  }: TestContext): Promise<void> => {
+    const workbench: Workbench = await startWorkbench();
+    const { agent, page, workspaceId, directory }: Workbench = workbench;
+
+    const original: Session = await agent.sessions.create(
+      {
+        workspaceId,
+        name: "Original",
+        command: "stty raw -echo && printf 'Original ready' && exec cat > original-input",
+      },
+      signal,
+    );
+
+    const target: Session = await agent.sessions.create(
+      {
+        workspaceId,
+        name: "Requested",
+        command: "stty raw -echo && printf 'Requested ready' && exec cat > requested-input",
+      },
+      signal,
+    );
+
+    await page.goto(`terminal?session=${original.id}`);
+    await page.getByRole("button", { name: en.terminal.selectSession }).click();
+    await page.getByRole("menuitem", { name: "Actions for Requested", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Move to group 1" }).click();
+    await page.locator(".terminal-canvas").filter({ hasText: "Requested ready" }).waitFor();
+    await page.locator(".terminal-canvas").filter({ hasText: "Original ready" }).click();
+
+    const draft: Locator = page.getByRole("textbox", { name: /^Draft for Original/ });
+    const message: string = "Wait for the review";
+
+    if (previousFocus === "composer") {
+      await page.keyboard.press("Control+Shift+Enter");
+      await draft.fill(message);
+    } else if (previousFocus === "menu") {
+      await page.getByRole("button", { name: en.terminal.selectSession }).click();
+      await page.getByRole("menuitem", { name: "Original", exact: true }).focus();
+    }
+
+    await openTerminalFromNotification(workbench, target.id);
+    await page.getByRole("button", { name: "Requested", exact: true, pressed: true }).waitFor();
+
+    if (previousFocus === "menu") {
+      await page.keyboard.press("Space");
+    } else {
+      await page.evaluate((): void => {
+        document.activeElement?.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+      });
+    }
+
+    await page.evaluate((): boolean => window.dispatchEvent(new PageTransitionEvent("pageshow")));
+
+    if (previousFocus === "composer") {
+      await page.keyboard.press("Control+Enter");
+      expect(await draft.inputValue()).toBe(message);
+      await page.locator(".terminal-canvas").filter({ hasText: "Requested ready" }).click();
+    }
+
+    await page.locator(".xterm textarea:focus").waitFor({ state: "attached" });
+    await page.keyboard.type("answer");
+    await page.keyboard.press("Control+a");
+
+    const received = (): Promise<string> => readFile(join(directory, "requested-input"), "utf8");
+
+    await expect.poll(received).toBe("answer\x01");
+    expect(await readFile(join(directory, "original-input"), "utf8")).toBe("");
+  });
+}
+
+test("a notification for the current terminal keeps the draft insertion point", async ({
+  signal,
+}: TestContext): Promise<void> => {
+  const workbench: Workbench = await startWorkbench();
+  const { page }: Workbench = workbench;
+
+  await openTerminal(workbench, signal);
+  const sessionId: string | null = new URL(page.url()).searchParams.get("session");
+
+  assert.isNotNull(sessionId);
+  await page.keyboard.press("Control+Shift+Enter");
+  const draft: Locator = page.getByRole("textbox", { name: /^Draft for / });
+
+  await draft.fill("Ready?");
+  await page.keyboard.press("ArrowLeft");
+  await openTerminalFromNotification(workbench, sessionId);
+  await page.evaluate((): boolean => window.dispatchEvent(new PageTransitionEvent("pageshow")));
+  await page.keyboard.type(" for review");
+  expect(await draft.inputValue()).toBe("Ready for review?");
+});
+
+test("typing while a notification opens a terminal leaves the commit draft unchanged", async ({
+  signal,
+}: TestContext): Promise<void> => {
+  const workbench: Workbench = await startWorkbench();
+  const { agent, page, workspaceId, directory }: Workbench = workbench;
+  const target: Session = await agent.sessions.create({ workspaceId, command: "exec cat" }, signal);
+  const git: GitCommand = await gitRepoFixture(directory);
+
+  await writeFile(join(directory, "abstract.txt"), "Summary\n");
+  await git("add", "abstract.txt");
+  await page.goto("git");
+  const message: Locator = page.getByPlaceholder(en.git.commitPlaceholder);
+  const draft: string = "Add the abstract";
+
+  await message.pressSequentially(draft);
+  await openTerminalFromNotification(workbench, target.id);
+  await page.keyboard.type("xy");
+  await page.evaluate((): boolean => window.dispatchEvent(new PageTransitionEvent("pageshow")));
+  await page.locator(".xterm textarea:focus").waitFor({ state: "attached" });
+  expect(await message.inputValue()).toBe(draft);
+});
 
 test("splitting right fits the original terminal into its narrower pane", async ({
   signal,
