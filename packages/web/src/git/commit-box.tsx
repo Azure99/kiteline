@@ -34,12 +34,11 @@ export function CommitBox({
     return null;
   }
 
-  const count: number | undefined = status?.stagedCount;
   let reason: string | undefined;
 
   if (status?.hasConflicts) {
     reason = t(($) => $.git.commitConflicts);
-  } else if (count === 0) {
+  } else if (status?.stagedCount === 0) {
     reason = t(($) => $.git.commitNoStaged);
   } else if (status && !indexToken) {
     reason = t(($) => $.git.commitUnverified);
@@ -87,7 +86,7 @@ export function CommitBox({
           title={reason}
           onClick={submit}
         >
-          {count ? t(($) => $.git.commitStaged, { count }) : t(($) => $.git.commit)}
+          {t(($) => $.git.commit)}
         </Button>
       </div>
     </div>

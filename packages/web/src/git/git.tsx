@@ -20,6 +20,7 @@ import {
   type Device,
   type DiscardScope,
   type GitEntry,
+  type GitStatus,
   type Repo,
   type Workspace,
 } from "@kiteline/shared/protocol";
@@ -430,6 +431,26 @@ function RepoView({
   const request = actions.pending(actionTarget);
   const disabled = !ready || !!request;
 
+  function changePageSummary(status: GitStatus): string {
+    const locale: string | undefined = i18n.resolvedLanguage;
+    let range: string = "0";
+
+    if (status.entries.length) {
+      const first: number = status.offset + 1;
+      const last: number = status.offset + status.entries.length;
+
+      range = `${first.toLocaleString(locale)}–${last.toLocaleString(locale)}`;
+    }
+
+    const summary: string = `${range} / ${status.totalCount.toLocaleString(locale)}`;
+
+    if (!status.stagedCount || status.entries.some((entry) => isGitChangeOnSide(entry, "staged"))) {
+      return summary;
+    }
+
+    return `${summary} · ${t(($) => $.git.stagedTotal, { count: status.stagedCount })}`;
+  }
+
   const changeActions = createChangeActions({
     actions,
     target: actionTarget,
@@ -682,23 +703,14 @@ function RepoView({
                     ))}
                 </div>
               </div>
-              {(!!value?.offset || value?.nextOffset !== undefined) && (
+              {value && (value.offset > 0 || value.nextOffset !== undefined) && (
                 <PageFooter
-                  summary={
-                    value && (
-                      <>
-                        {value.entries.length
-                          ? `${(value.offset + 1).toLocaleString(i18n.resolvedLanguage)}–${(value.offset + value.entries.length).toLocaleString(i18n.resolvedLanguage)}`
-                          : "0"}{" "}
-                        / {value.totalCount.toLocaleString(i18n.resolvedLanguage)}
-                      </>
-                    )
-                  }
+                  summary={changePageSummary(value)}
                   previousLabel={t(($) => $.git.previousPage)}
-                  previousDisabled={!ready || !value?.offset || state.busy}
+                  previousDisabled={!ready || !value.offset || state.busy}
                   onPrevious={state.previous}
                   nextLabel={t(($) => $.git.nextPage)}
-                  nextDisabled={!ready || value?.nextOffset === undefined || state.busy}
+                  nextDisabled={!ready || value.nextOffset === undefined || state.busy}
                   onNext={state.next}
                 />
               )}

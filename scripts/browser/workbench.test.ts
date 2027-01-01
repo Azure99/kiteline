@@ -17,6 +17,7 @@ import {
 } from "playwright-core";
 import { assert, expect, onTestFinished, test, vi, type TestContext } from "vitest";
 import { Agent } from "../../packages/agent/src/agent.js";
+import { agentLimits } from "../../packages/agent/src/limits.js";
 import { testConfig } from "../../packages/agent/test/support/config.js";
 import { gitRepoFixture, isolateGitEnvironment } from "../../packages/agent/test/support/git.js";
 import { serverFixture } from "../../packages/server/test/fixture.js";
@@ -2109,9 +2110,42 @@ test("a tablet with a mouse keeps the commit draft when switching Git layouts", 
   const draft: string = "Add the opening chapter";
 
   await message.fill(draft);
+  const commit: Locator = page.getByRole("button", { name: en.git.commit, exact: true });
+
+  expect(await commit.isDisabled()).toBe(true);
   await page.setViewportSize({ width: desktopWidth, height: tabletHeight });
   await page.getByRole("button", { name: /^Begin the book/ }).waitFor();
   expect(await message.inputValue()).toBe(draft);
+  expect(await commit.isDisabled()).toBe(true);
+});
+
+test("Git shows the staged count beside the page range only when the staged group is elsewhere", async (): Promise<void> => {
+  const { page, directory }: Workbench = await startWorkbench();
+  const git: GitCommand = await gitRepoFixture(directory);
+
+  await writeFile(join(directory, "abstract.txt"), "Summary\n");
+  await git("add", "abstract.txt");
+  for (let chapter = 1; chapter <= agentLimits.listPageEntries; chapter++) {
+    await writeFile(join(directory, `chapter-${chapter}.txt`), `Chapter ${chapter}\n`);
+  }
+
+  await page.goto("git");
+  const message: Locator = page.getByPlaceholder(en.git.commitPlaceholder);
+  const commit: Locator = page.getByRole("button", { name: en.git.commit, exact: true });
+  const staged: Locator = page.getByText("Staged changes 1", { exact: true });
+  const total: Locator = page.getByText(/ · 1 staged$/);
+  const draft: string = "Add the abstract";
+
+  await staged.waitFor();
+  await message.pressSequentially(draft);
+  expect(await total.isVisible()).toBe(false);
+  await expect.poll((): Promise<boolean> => commit.isEnabled()).toBe(true);
+
+  await page.getByRole("button", { name: en.git.nextPage }).click();
+  await total.waitFor();
+  expect(await staged.isVisible()).toBe(false);
+  expect(await message.inputValue()).toBe(draft);
+  await expect.poll((): Promise<boolean> => commit.isEnabled()).toBe(true);
 });
 
 test("touch Git sync requires a separate click and respects pull cancellation", async ({
