@@ -52,6 +52,7 @@ interface MeasuredViewport extends ITerminalDimensions {
   height: number;
   font: number;
   keyboardLayout?: "open" | "rotated";
+  rotationOrigin?: Pick<MeasuredViewport, "width" | "font" | "rows">;
 }
 
 interface DisplayOptions {
@@ -1035,9 +1036,20 @@ export class TerminalDisplay {
     // leaves a shortened grid until the keyboard closes.
     let keyboardLayout: MeasuredViewport["keyboardLayout"] = before?.keyboardLayout;
 
-    if (before?.keyboardLayout && before.width !== width) {
-      keyboardLayout = "rotated";
-    } else if (!keyboard && before?.height !== height) {
+    let rotationOrigin: MeasuredViewport["rotationOrigin"] = before?.rotationOrigin;
+
+    const returningToOrigin: boolean = rotationOrigin?.width === width;
+    const heightChanged: boolean = before?.height !== height;
+
+    if (before && before.width !== width) {
+      if (keyboard || before.keyboardLayout || (returningToOrigin && !heightChanged)) {
+        // Safe-area insets and viewport width can change in separate frames.
+        rotationOrigin ??= { width: before.width, font: before.font, rows: before.rows };
+        keyboardLayout = "rotated";
+      } else {
+        rotationOrigin = undefined;
+      }
+    } else if (!keyboard && heightChanged) {
       keyboardLayout = undefined;
     }
 
@@ -1045,10 +1057,26 @@ export class TerminalDisplay {
       keyboardLayout ??= "open";
       if (!before) {
         rows = terminal.rows;
-      } else if (Math.abs(before.width - width) < 1 && before.font === font) {
-        cols = before.cols;
-        rows = before.rows;
+      } else if (before.font === font) {
+        if (Math.abs(before.width - width) < 1) {
+          cols = before.cols;
+        }
+
+        // The width can turn before the visible height. Never shrink the grid to
+        // the strip above the keyboard, and let the second resize fill the pane.
+        rows = keyboardLayout === "rotated" ? Math.max(before.rows, rows) : before.rows;
+
+        // Closing and reopening the keyboard in landscape can leave a much shorter grid.
+        if (returningToOrigin && rotationOrigin?.font === font) {
+          rows = Math.max(rows, rotationOrigin.rows);
+        }
       }
+    }
+
+    // A pending fit can see the portrait width with the previous landscape height.
+    // Keep the original rows until the keyboard or the new height is reported.
+    if (returningToOrigin && (keyboard || heightChanged)) {
+      rotationOrigin = undefined;
     }
 
     // xterm rounds its cell dimensions against the current grid, even in an unchanged pane.
@@ -1063,6 +1091,7 @@ export class TerminalDisplay {
       height,
       font,
       keyboardLayout,
+      rotationOrigin,
     };
 
     this.reportClippedColumns();

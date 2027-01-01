@@ -1366,6 +1366,144 @@ describe("fitting visible terminal panes", () => {
     ]);
   });
 
+  test("turning back after reopening the keyboard restores portrait rows before input", async (): Promise<void> => {
+    vi.spyOn(pointer, "canHover").mockReturnValue(false);
+    const keyboard: Mock<typeof viewport.isKeyboardOpen> = vi.spyOn(viewport, "isKeyboardOpen");
+    const pane: Pane = await openPane(new TerminalLayoutFit());
+    const wide: typeof initialGrid = { ...initialGrid, cols: initialGrid.cols * 2 };
+    const landscape: typeof initialGrid = { ...wide, rows: initialGrid.rows / 2 };
+    const strip: typeof initialGrid = { ...wide, rows: 1 };
+    const sideInsets: number = 2;
+
+    keyboard.mockReturnValue(true);
+    // The home screen app applies the safe area before changing the viewport width.
+    pane.resize({ ...initialGrid, cols: initialGrid.cols - sideInsets });
+    pane.resize(strip);
+    vi.advanceTimersByTime(settleMs);
+    await pane.receive(wide);
+
+    keyboard.mockReturnValue(false);
+    pane.resize(landscape);
+    vi.advanceTimersByTime(settleMs);
+    await pane.receive(landscape);
+
+    keyboard.mockReturnValue(true);
+    pane.resize(strip);
+    pane.resize({ ...strip, cols: strip.cols + sideInsets });
+    pane.resize({ ...initialGrid, rows: 1 });
+    vi.advanceTimersByTime(settleMs);
+
+    expect(pane.sent()).toEqual([
+      { type: "resize", ...wide },
+      { type: "resize", ...landscape },
+      { type: "resize", ...initialGrid },
+    ]);
+  });
+
+  test("retracting the address bar after a full return to portrait leaves the grid alone", async (): Promise<void> => {
+    vi.spyOn(pointer, "canHover").mockReturnValue(false);
+    const keyboard: Mock<typeof viewport.isKeyboardOpen> = vi.spyOn(viewport, "isKeyboardOpen");
+    const pane: Pane = await openPane(new TerminalLayoutFit());
+    const half: typeof initialGrid = { ...initialGrid, rows: initialGrid.rows / 2 };
+    const landscape: typeof initialGrid = { cols: initialGrid.cols * 2, rows: 1 };
+    const tallerLandscape: typeof initialGrid = { ...landscape, rows: half.rows };
+
+    keyboard.mockReturnValue(true);
+    pane.resize(half);
+    vi.advanceTimersByTime(settleMs);
+
+    keyboard.mockReturnValue(false);
+    for (const grid of [landscape, tallerLandscape, initialGrid]) {
+      pane.resize(grid);
+      vi.advanceTimersByTime(settleMs);
+      await pane.receive(grid);
+    }
+
+    pane.resize({ ...initialGrid, rows: initialGrid.rows + 1 });
+    vi.advanceTimersByTime(settleMs);
+
+    expect(pane.sent()).toEqual([
+      { type: "resize", ...landscape },
+      { type: "resize", ...tallerLandscape },
+      { type: "resize", ...initialGrid },
+    ]);
+  });
+
+  test("a fit at portrait width with the old landscape height keeps the original rows for the keyboard", async (): Promise<void> => {
+    vi.spyOn(pointer, "canHover").mockReturnValue(false);
+    const keyboard: Mock<typeof viewport.isKeyboardOpen> = vi.spyOn(viewport, "isKeyboardOpen");
+    const pane: Pane = await openPane(new TerminalLayoutFit());
+    const half: typeof initialGrid = { ...initialGrid, rows: initialGrid.rows / 2 };
+    const landscape: typeof initialGrid = { cols: initialGrid.cols * 2, rows: 1 };
+
+    keyboard.mockReturnValue(true);
+    pane.resize(half);
+    keyboard.mockReturnValue(false);
+    pane.resize(landscape);
+    vi.advanceTimersByTime(settleMs);
+    await pane.receive(landscape);
+
+    // Android can briefly stop reporting the keyboard before turning back.
+    keyboard.mockReturnValue(true);
+    pane.resize(landscape);
+    keyboard.mockReturnValue(false);
+    pane.resize({ ...landscape, rows: half.rows });
+    pane.resize(half);
+    vi.advanceTimersByTime(settleMs);
+    await pane.receive(half);
+
+    keyboard.mockReturnValue(true);
+    pane.resize({ ...initialGrid, rows: initialGrid.rows - 1 });
+    vi.advanceTimersByTime(settleMs);
+
+    expect(pane.sent()).toEqual([
+      { type: "resize", ...landscape },
+      { type: "resize", ...half },
+      { type: "resize", ...initialGrid },
+    ]);
+  });
+
+  test("a keyboard reported on the first portrait frame restores the full grid on close", async (): Promise<void> => {
+    vi.spyOn(pointer, "canHover").mockReturnValue(false);
+    const keyboard: Mock<typeof viewport.isKeyboardOpen> = vi.spyOn(viewport, "isKeyboardOpen");
+    const pane: Pane = await openPane(new TerminalLayoutFit());
+
+    const landscape: typeof initialGrid = {
+      cols: initialGrid.cols * 2,
+      rows: initialGrid.rows / 2,
+    };
+
+    const turning: typeof initialGrid = { ...initialGrid, rows: landscape.rows };
+    const portrait: typeof initialGrid = { ...initialGrid, rows: initialGrid.rows - 1 };
+
+    // Android briefly shows a taller landscape pane before the width turns back.
+    keyboard.mockReturnValue(false);
+    pane.resize(landscape);
+    vi.advanceTimersByTime(settleMs);
+    await pane.receive(landscape);
+
+    // Safari can report the portrait width while only one line is visible.
+    keyboard.mockReturnValue(true);
+    pane.resize({ ...initialGrid, rows: 1 });
+    vi.advanceTimersByTime(settleMs);
+    await pane.receive(turning);
+
+    pane.resize(portrait);
+    vi.advanceTimersByTime(settleMs);
+    await pane.receive(portrait);
+
+    keyboard.mockReturnValue(false);
+    pane.resize(initialGrid);
+    vi.advanceTimersByTime(settleMs);
+
+    expect(pane.sent()).toEqual([
+      { type: "resize", ...landscape },
+      { type: "resize", ...turning },
+      { type: "resize", ...portrait },
+      { type: "resize", ...initialGrid },
+    ]);
+  });
+
   test("touch height changes leave the grid alone except when restoring a rotated pane", async (): Promise<void> => {
     vi.spyOn(pointer, "canHover").mockReturnValue(false);
     const keyboard = vi.spyOn(viewport, "isKeyboardOpen");
