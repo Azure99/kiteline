@@ -137,6 +137,7 @@ test("a directory refresh error identifies its folder outside the retained file 
       browsing: true,
       contentVisible: false,
       searchActionRef: { current: null },
+      revealRequest: { current: undefined },
       navigationHost: null,
       onOpenContent(): void {},
       onShowNavigationResults(): void {},

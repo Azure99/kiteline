@@ -1225,6 +1225,9 @@ button[aria-controls="device-sidebar"] .running-dot {
 .list-entry:has([aria-current="true"]) {
   box-shadow: inset 2px 0 var(--primary);
 }
+.list-entry[data-revealed] {
+  box-shadow: inset 0 0 0 1px var(--primary);
+}
 [data-can-hover] .list-entry:hover {
   /* Tint selected rows without covering their background. */
   background-image: linear-gradient(var(--list-hover), var(--list-hover));

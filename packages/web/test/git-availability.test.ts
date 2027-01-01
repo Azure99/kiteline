@@ -99,6 +99,7 @@ test.each([
       programStatuses: new Map(),
       onDiff() {},
       onOpenContent() {},
+      onLocate(): void {},
       onTerminal() {},
       onOpenWorkspace() {},
     }),

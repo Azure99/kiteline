@@ -42,6 +42,7 @@ export function Files({
   page,
   onOpenContent,
   onOpenSearch,
+  revealRequest,
   search,
   onResolvePath,
   store,
@@ -60,6 +61,7 @@ export function Files({
   page?: FilePage;
   onOpenContent(focusContent?: boolean): void;
   onOpenSearch(): void;
+  revealRequest: RefObject<string | undefined>;
   search: RefObject<FileSearchHandle | null>;
   reviewing: boolean;
   onResolvePath(pageId: string, from: string, to: string): void;
@@ -286,6 +288,7 @@ export function Files({
       gitMarkers={gitMarkers}
       onOpenContent={onOpenContent}
       searchActionRef={search}
+      revealRequest={revealRequest}
       navigationHost={navigationHost}
       onShowNavigationResults={showNavigationResults}
       onOpenFile={(request) => {

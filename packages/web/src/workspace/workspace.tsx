@@ -41,6 +41,7 @@ import type { ReportTarget, RecordTerminalView } from "../terminal/reports";
 import type { CliAttachTarget } from "../cli/cli-dialog";
 import type { DraftStore } from "../files/drafts";
 import { fileNavigationView } from "../files/navigation";
+import { parentPath } from "../files/paths";
 import { endFileNavigation } from "../files/file-search-state";
 import type { FileAction } from "../files/operation-dialog";
 import type { GitActions } from "../git/actions";
@@ -206,6 +207,7 @@ export function Workspace({
   const pages = useWorkPages(store, memory, device.id, workspace.id);
 
   const search = useRef<FileSearchHandle>(null);
+  const revealRequest = useRef<string>(undefined);
 
   function lookupReviewedName(
     path: string,
@@ -248,7 +250,7 @@ export function Workspace({
     });
   }
 
-  function openSearch() {
+  function showFileTools(): void {
     if (focusMode.active) {
       focusMode.exit();
     }
@@ -260,6 +262,25 @@ export function Workspace({
     }));
 
     setMobileTools(true);
+  }
+
+  function locateFile(path: string): void {
+    // Switching the sidebar back to Git leaves the previous reveal URL intact.
+    revealRequest.current = path;
+    showFileTools();
+
+    navigateWorkspace(
+      target,
+      "files",
+      {
+        folder: parentPath(path),
+        reveal: path,
+        file: undefined,
+        draft: undefined,
+        search: undefined,
+      },
+      fileNavigationView(memory),
+    );
   }
 
   const previousRoute = useRef<typeof route>(undefined);
@@ -647,7 +668,8 @@ export function Workspace({
           gitMarkers={gitMarkers}
           contentVisible={workPagesVisible && pages.activePage?.kind === "file"}
           onOpenContent={revealWorkPages}
-          onOpenSearch={openSearch}
+          onOpenSearch={showFileTools}
+          revealRequest={revealRequest}
           onResolvePath={pages.resolvePath}
           onUpload={onUpload}
           onOperation={onOperation}
@@ -834,6 +856,7 @@ export function Workspace({
               programStatuses={programStatuses}
               onOpenWorkspace={onOpenWorkspace}
               selected={presentation.rightTool === "git"}
+              onLocate={locateFile}
               visible={rightToolsVisible && presentation.rightTool === "git"}
               activeDiff={
                 pages.activePage?.kind === "diff" && pages.activePage.target === activeDiff?.target

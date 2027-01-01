@@ -61,7 +61,7 @@ import {
   updateWorkspaceQuery,
   useRoute,
 } from "../lib/navigation";
-import { childPath, parentPath } from "../files/paths";
+import { childPath } from "../files/paths";
 import { type GitActions, type GitWriteTarget, useGitActivity } from "./actions";
 import { DiscardDialog, SelectedChangeActions, type ChangeOperations } from "./change-actions";
 import { createChangeActions } from "./selection-actions";
@@ -94,6 +94,7 @@ export function GitTool({
   actions,
   onDiff,
   onOpenContent,
+  onLocate,
   onTerminal,
   onOpenWorkspace,
   activeDiff,
@@ -112,6 +113,7 @@ export function GitTool({
   onTerminal(): void;
   onOpenWorkspace(target: WorkspaceTarget, origin: string): void;
   onOpenContent(focusContent?: boolean): void;
+  onLocate(path: string): void;
   activeDiff?: ActiveDiff;
   saved: Map<string, GitBrowseState>;
   repositories: ReturnType<typeof useRepos>;
@@ -166,27 +168,6 @@ export function GitTool({
       workspaceId: workspace.id,
       path: childPath(repo.path, path),
     });
-  }
-
-  function locateFile(path: string) {
-    if (!repo) {
-      return;
-    }
-
-    const full = childPath(repo.path, path);
-
-    navigateWorkspace(
-      { deviceId: device.id, workspaceId: workspace.id },
-      "files",
-      {
-        folder: parentPath(full),
-        reveal: full,
-        file: undefined,
-        draft: undefined,
-        search: undefined,
-      },
-      fileNavigationView(memory),
-    );
   }
 
   const repoLabel = (path: string) => (path === "." ? t(($) => $.git.workspaceRoot) : path);
@@ -313,7 +294,7 @@ export function GitTool({
           singleRepository={repos.length === 1}
           onRediscover={() => void discover()}
           onFile={openFile}
-          onLocate={locateFile}
+          onLocate={(path) => onLocate(childPath(repo.path, path))}
         />
       ) : (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-4 text-sm text-muted-foreground">

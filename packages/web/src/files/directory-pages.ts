@@ -2,7 +2,7 @@ import type { Entry, FileListing } from "@kiteline/shared/protocol";
 import { cursorRpc, releaseCursor } from "../lib/cursors";
 import { classifyReadFailure } from "../lib/read-failure";
 import { readController, type ReadHandle, type ReadIO } from "../lib/read-controller";
-import { isWithin } from "./paths";
+import { isWithin, parentPath } from "./paths";
 import { deviceFilesResource } from "./read-resource";
 
 type LoadedListing = Omit<FileListing, "entries"> & {
@@ -43,6 +43,7 @@ export function createDirectoryPages({
   onResolved?(requested: string, actual: string): void;
 }): {
   snapshot(): Record<string, DirectoryPage>;
+  isMissingFromListing(path: string): boolean;
   subscribe(listener: () => void): () => void;
   load(path: string, mode: DirectoryReadMode, scope?: AbortSignal): Promise<void>;
   forget(path: string): void;
@@ -424,6 +425,17 @@ export function createDirectoryPages({
 
   return {
     snapshot: () => pages,
+    isMissingFromListing(path: string): boolean {
+      const folder: string = parentPath(path);
+      const entries: LoadedListing["entries"] | undefined = pages[folder]?.listing?.entries;
+
+      // Inactive directories retain their last listing, even when the new read fails.
+      if (!entries || entries.truncated || !reads.get(folder)?.handle.snapshot().valid) {
+        return false;
+      }
+
+      return !entries.items.some((entry: Entry): boolean => entry.path === path);
+    },
     subscribe(listener: () => void): () => void {
       listeners.add(listener);
 

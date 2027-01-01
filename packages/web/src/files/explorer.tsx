@@ -86,6 +86,7 @@ export function FileExplorer({
   selected,
   selectedCount,
   currentFile,
+  reveal,
   mobile,
   selecting,
   hover,
@@ -103,6 +104,7 @@ export function FileExplorer({
   selected: ReadonlyMap<string, SelectedEntry>;
   selectedCount: number;
   currentFile?: string;
+  reveal?: string;
   mobile: boolean;
   selecting: boolean;
   hover: boolean;
@@ -248,11 +250,13 @@ export function FileExplorer({
 
         const chosen = selectable && selected.has(entry.path);
         const current: boolean = currentFile !== undefined && currentFile === entry.path;
+        const located: boolean = !!reveal && reveal === entry.path && !current;
 
         return (
           <div key={entry.path ?? `invalid-${index}`}>
             <div
               data-entry-path={entry.path}
+              data-revealed={located || undefined}
               className="list-row list-entry group flex items-center pr-1"
               style={rowStyle}
             >
@@ -355,6 +359,7 @@ export function FileExplorer({
                   selected,
                   selectedCount,
                   currentFile,
+                  reveal,
                   mobile,
                   selecting,
                   hover,

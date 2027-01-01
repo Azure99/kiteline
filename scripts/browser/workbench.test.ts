@@ -1142,6 +1142,156 @@ test("switching file tabs keeps the current file distinct from a multi-selection
   }
 });
 
+async function stageNotesDirectory(directory: string): Promise<string> {
+  const git: GitCommand = await gitRepoFixture(directory);
+  const notes: string = join(directory, "notes");
+  const target: string = "notes/summary.txt";
+
+  // Restoring the original file would overwrite the new directory.
+  await writeFile(notes, "Outline\n");
+  await git("add", "notes");
+  await git("commit", "-m", "Start the outline");
+  await rm(notes);
+  await mkdir(notes);
+  await writeFile(join(directory, target), "Summary\n");
+  await git("add", "-A");
+
+  const chapterCount: number = 50;
+
+  for (let chapter = 1; chapter <= chapterCount; chapter++) {
+    await writeFile(join(notes, `chapter-${chapter}.txt`), `Chapter ${chapter}\n`);
+  }
+
+  return target;
+}
+
+test("Git results and discard details reveal the same file without opening or selecting it", async (): Promise<void> => {
+  const { page, directory }: Workbench = await startWorkbench();
+  const target: string = await stageNotesDirectory(directory);
+
+  await page.goto("files");
+  const files: Locator = page.getByRole("complementary", { name: en.files.list });
+  const current: Locator = files.getByRole("button", { name: /^chapter-1\.txt/ });
+  const summary: Locator = files.getByRole("button", { name: /^summary\.txt/ });
+  const gitTab: Locator = page.getByRole("tab", { name: en.common.git });
+  const deletion: Locator = page.getByRole("button", { name: /^notes · Staged changes/ });
+
+  await files.getByRole("button", { name: /^notes\b/ }).click();
+  await current.click();
+  expect(await isInView(summary)).toBe(false);
+  await gitTab.click();
+  await deletion.hover();
+  await page.getByRole("button", { name: "Unstage notes", exact: true }).click();
+  await page.getByRole("button", { name: target, exact: true }).click();
+
+  const rowShadow = (file: Locator): Promise<string> =>
+    file.evaluate((button: HTMLElement): string => {
+      const row: Element | null = button.closest(".list-row");
+
+      if (!row) {
+        throw new Error("The file button has no list row");
+      }
+
+      return getComputedStyle(row).boxShadow;
+    });
+
+  await expect.poll(() => isInView(summary)).toBe(true);
+  expect(await rowShadow(summary)).not.toBe("none");
+  expect(await rowShadow(summary)).not.toBe(await rowShadow(current));
+  expect(await current.getAttribute("aria-current")).toBe("true");
+  expect(await current.getAttribute("aria-pressed")).toBe("true");
+  expect(await summary.getAttribute("aria-current")).toBeNull();
+  expect(await summary.getAttribute("aria-pressed")).toBe("false");
+  expect(await summary.and(page.locator(":focus")).isVisible()).toBe(false);
+
+  await current.scrollIntoViewIfNeeded();
+  expect(await isInView(summary)).toBe(false);
+  await gitTab.click();
+  await deletion.hover();
+
+  await deletion
+    .locator("..")
+    .getByRole("button", { name: /^Discard all changes/ })
+    .click();
+
+  await page.getByRole("dialog").getByRole("button", { name: target, exact: true }).click();
+  await expect.poll(() => isInView(summary)).toBe(true);
+  expect(await current.getAttribute("aria-current")).toBe("true");
+});
+
+test("a completed Git reveal does not scroll to a new file at the missing path", async (): Promise<void> => {
+  const { page, directory }: Workbench = await startWorkbench();
+  const target: string = await stageNotesDirectory(directory);
+  const path: string = join(directory, target);
+
+  await page.goto("git");
+  await page.getByRole("button", { name: /^notes · Staged changes/ }).hover();
+  await page.getByRole("button", { name: "Unstage notes", exact: true }).click();
+  const link: Locator = page.getByRole("button", { name: target, exact: true });
+
+  await link.waitFor();
+  await rm(path);
+  await link.click();
+
+  const files: Locator = page.getByRole("complementary", { name: en.files.list });
+  const first: Locator = files.getByRole("button", { name: /^chapter-1\.txt/ });
+  const summary: Locator = files.getByRole("button", { name: /^summary\.txt/ });
+
+  await first.waitFor();
+  expect(await summary.count()).toBe(0);
+  expect(await isInView(first)).toBe(true);
+
+  await writeFile(path, "A different summary\n");
+  await summary.waitFor();
+  expect(await isInView(first)).toBe(true);
+  expect(await isInView(summary)).toBe(false);
+});
+
+test("a phone clears file selections only when a Git reveal changes folders", async (): Promise<void> => {
+  const { page, directory }: Workbench = await startWorkbench();
+  const target: string = await stageNotesDirectory(directory);
+  const touch: CDPSession = await page.context().newCDPSession(page);
+
+  await touch.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  await page.setViewportSize(phoneViewport);
+  await page.goto("files");
+  await page.getByRole("button", { name: en.shell.expandTools }).click();
+
+  const multiSelect: Locator = page.getByRole("menuitem", { name: en.common.multiSelect });
+  const clearSelection: Locator = page.getByRole("button", { name: en.common.clearSelection });
+  const summary: Locator = page.getByRole("button", { name: /^summary\.txt/ });
+  const summaryCheck: Locator = page.getByRole("checkbox", { name: "Select summary.txt" });
+
+  async function revealSummary(): Promise<void> {
+    await page.getByRole("tab", { name: en.common.git }).click();
+    await page.getByRole("button", { name: "Unstage notes", exact: true }).click();
+    await page.getByRole("button", { name: target, exact: true }).click();
+    await expect.poll(() => isInView(summary)).toBe(true);
+  }
+
+  await page.getByRole("button", { name: "File actions for notes", exact: true }).click();
+  await multiSelect.click();
+  expect(await page.getByRole("checkbox", { name: "Select notes" }).isChecked()).toBe(true);
+  await revealSummary();
+  expect(await clearSelection.isVisible()).toBe(false);
+
+  await page.getByRole("button", { name: "File actions for summary.txt" }).click();
+  await multiSelect.click();
+  await revealSummary();
+  expect(await summaryCheck.isChecked()).toBe(true);
+  await page.getByRole("button", { name: en.files.moveSelected }).click();
+
+  const dialog: Locator = page.getByRole("dialog");
+
+  const parent: Locator = dialog.getByRole("textbox", {
+    name: "Destination for notes",
+    exact: true,
+  });
+
+  await dialog.getByRole("textbox", { name: `Destination for ${target}` }).waitFor();
+  expect(await parent.isVisible()).toBe(false);
+});
+
 async function openWorktreeReview(related?: {
   name: string;
   contents: string;

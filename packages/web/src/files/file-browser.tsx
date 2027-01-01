@@ -31,7 +31,7 @@ import {
 import type { Device, Entry, FileListing, Workspace } from "@kiteline/shared/protocol";
 import { IconButton } from "../components/icon-button";
 import { ErrorNotice } from "../components/error-notice";
-import { rpc } from "../lib/api";
+import { ApiError, rpc } from "../lib/api";
 import { ToolHeader, ToolSidebar } from "../components/tool-layout";
 import { Button } from "../components/ui/button";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../components/ui/menu";
@@ -44,6 +44,7 @@ import {
   updateWorkspaceQuery,
   useRoute,
   type WorkspaceQuery,
+  type WorkspaceTarget,
   type NavigationOptions,
 } from "../lib/navigation";
 import { FileExplorer, explorerRows, type FileExplorerActions } from "./explorer";
@@ -83,6 +84,7 @@ export function FileBrowser({
   browsing,
   contentVisible,
   currentFile,
+  revealRequest,
   onOpenContent,
   searchActionRef,
   navigationHost,
@@ -100,6 +102,7 @@ export function FileBrowser({
   browsing: boolean;
   contentVisible: boolean;
   currentFile?: string;
+  revealRequest: RefObject<string | undefined>;
   onOpenContent(): void;
   searchActionRef: RefObject<FileSearchHandle | null>;
   navigationHost: HTMLElement | null;
@@ -117,6 +120,7 @@ export function FileBrowser({
   const hover = useCanHover();
 
   const route = useRoute();
+  const target: WorkspaceTarget = { deviceId: device.id, workspaceId: workspace.id };
   const searching = route.query.search === true;
   const directoryVisible = browsing && !searching;
   const mobile = useMobile();
@@ -166,30 +170,44 @@ export function FileBrowser({
     });
   }, []);
 
-  const onResolved = useCallback(
-    (requested: string, actual: string) => {
-      const current = currentRoute();
-      const target = { deviceId: device.id, workspaceId: workspace.id };
+  function replaceResolvedPaths(
+    previous: WorkspaceQuery,
+    resolved: { folder: string; reveal: string | undefined },
+  ): void {
+    // The directory listing and the file inspection can resolve spelling in either order.
+    if (revealRequest.current === previous.reveal) {
+      revealRequest.current = resolved.reveal;
+    }
 
-      if (
-        current.tool !== "files" ||
-        !isWorkspaceRoute(current, target) ||
-        current.query.folder !== requested
-      ) {
-        return;
-      }
+    updateWorkspaceQuery(target, resolved, { replace: true });
+  }
 
-      setExpanded((old) => new Set([...old].map((path) => movedPath(path, requested, actual))));
-      updateWorkspaceQuery(target, { folder: actual }, { replace: true });
-    },
-    [device.id, workspace.id],
-  );
+  function resolveListedFolder(requested: string, actual: string): void {
+    const current: ReturnType<typeof currentRoute> = currentRoute();
+
+    if (
+      current.tool !== "files" ||
+      !isWorkspaceRoute(current, target) ||
+      current.query.folder !== requested
+    ) {
+      return;
+    }
+
+    const revealedPath: string | undefined = current.query.reveal;
+
+    setExpanded((old) => new Set([...old].map((path) => movedPath(path, requested, actual))));
+
+    replaceResolvedPaths(current.query, {
+      folder: actual,
+      reveal: revealedPath && movedPath(revealedPath, requested, actual),
+    });
+  }
 
   const { pages, load, forget, source } = useFileBrowser(
     device.id,
     workspace.id,
     onListed,
-    onResolved,
+    resolveListedFolder,
   );
 
   const explorerPath = rootTree ? "." : folder;
@@ -206,15 +224,76 @@ export function FileBrowser({
 
   const directoryUnavailable = deviceState.status !== "online" && !pages[explorerPath]?.listing;
 
-  useEffect(() => {
-    const previous = previousFolder.current;
+  const inspectPath: boolean = device.environment?.os === "macos";
 
-    if (previous === folder) {
+  const {
+    error: revealError,
+    valid: inspected,
+    busy: inspecting,
+  } = useRead({
+    enabled: directoryActive && !!reveal && inspectPath,
+    resource: deviceFilesResource(device.id),
+    dependencies: [device.id, workspace.id, reveal],
+    read: ({ signal }) =>
+      reveal
+        ? rpc(device.id, "files.inspect", { workspaceId: workspace.id, path: reveal }, signal)
+        : Promise.resolve(undefined),
+    receive: (result) => {
+      const actual: Entry["path"] | undefined = result?.entry.path;
+
+      if (!actual || !reveal || actual === reveal) {
+        return;
+      }
+
+      const current: ReturnType<typeof currentRoute> = currentRoute();
+
+      if (current.tool !== "files" || !isWorkspaceRoute(current, target)) {
+        return;
+      }
+
+      if (current.query.reveal !== reveal || (current.query.folder ?? ".") !== parentPath(reveal)) {
+        return;
+      }
+
+      replaceResolvedPaths(current.query, { reveal: actual, folder: parentPath(actual) });
+    },
+  });
+
+  const missing: boolean = revealError instanceof ApiError && revealError.code === "not_found";
+  const pathChecked: boolean = !inspectPath || inspected || (!inspecting && missing);
+
+  function listedRow(path: string): HTMLElement | undefined {
+    return Array.from(list.current?.querySelectorAll<HTMLElement>("[data-entry-path]") ?? []).find(
+      (element) => element.dataset.entryPath === path,
+    );
+  }
+
+  useLayoutEffect(() => {
+    const previous: string = previousFolder.current;
+    const folderChanged: boolean = previous !== folder;
+    const requested: string | undefined = revealRequest.current;
+
+    if (mobile && folderChanged) {
+      clearSelection();
+    }
+
+    if (requested && reveal === requested && folder === parentPath(requested)) {
+      // A Git request can also take us to the parent of the last phone directory.
+      previousFolder.current = folder;
+      const row: HTMLElement | undefined = directoryVisible ? listedRow(requested) : undefined;
+
+      if (row || (pathChecked && source.isMissingFromListing(requested))) {
+        row?.scrollIntoView({ block: "nearest" });
+        revealRequest.current = undefined;
+      }
+
       return;
     }
 
-    if (mobile) {
-      clearSelection();
+    revealRequest.current = undefined;
+
+    if (!folderChanged) {
+      return;
     }
 
     const returning = mobile && parentPath(previous) === folder;
@@ -225,17 +304,11 @@ export function FileBrowser({
     }
 
     previousFolder.current = folder;
-    if (!returning) {
-      return;
+
+    if (returning) {
+      listedRow(previous)?.scrollIntoView({ block: "center" });
     }
-
-    // The parent URL cannot identify the child just left; use its existing full path once.
-    const row = Array.from(
-      list.current?.querySelectorAll<HTMLElement>("[data-entry-path]") ?? [],
-    ).find((element) => element.dataset.entryPath === previous);
-
-    row?.scrollIntoView({ block: "center" });
-  }, [folder, mobile, pages]);
+  }, [folder, mobile, pages, reveal, revealRequest, directoryVisible, pathChecked, source]);
 
   useWorkspaceChanges({
     deviceId: device.id,
@@ -243,41 +316,6 @@ export function FileBrowser({
     path: folder,
     active: directoryActive,
     handle: source,
-  });
-
-  const { error: revealError } = useRead({
-    enabled: directoryActive && !!reveal && device.environment?.os === "macos",
-    resource: deviceFilesResource(device.id),
-    dependencies: [device.id, workspace.id, reveal],
-    read: ({ signal }) =>
-      reveal
-        ? rpc(device.id, "files.inspect", { workspaceId: workspace.id, path: reveal }, signal)
-        : Promise.resolve(undefined),
-    receive: (result) => {
-      if (!result) {
-        return;
-      }
-
-      const { entry } = result;
-      const target = { deviceId: device.id, workspaceId: workspace.id };
-      const current = currentRoute();
-
-      if (
-        !entry.path ||
-        entry.path === reveal ||
-        !isWorkspaceRoute(current, target) ||
-        current.tool !== "files" ||
-        current.query.reveal !== reveal
-      ) {
-        return;
-      }
-
-      updateWorkspaceQuery(
-        target,
-        { reveal: entry.path, folder: parentPath(entry.path) },
-        { replace: true },
-      );
-    },
   });
 
   useEffect(() => {
@@ -299,8 +337,6 @@ export function FileBrowser({
       window.removeEventListener("kiteline:file-written", written);
     };
   }, [device.id, workspace.id, source, shownPaths]);
-
-  const target = { deviceId: device.id, workspaceId: workspace.id };
 
   function updateQuery(query: WorkspaceQuery, options: NavigationOptions = {}) {
     updateWorkspaceQuery(target, query, { ...fileNavigationView(memory), ...options });
@@ -753,6 +789,7 @@ export function FileBrowser({
                 selectedCount={selectedEntries.length}
                 {...{ pages, expanded, selected, mobile, selecting, hover }}
                 currentFile={currentFile}
+                reveal={reveal}
                 disabled={!enabled}
                 actions={explorerActions}
               />
