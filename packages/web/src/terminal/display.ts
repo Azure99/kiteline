@@ -794,8 +794,11 @@ export class TerminalDisplay {
     this.paste(event.clipboardData?.getData("text/plain") ?? "");
   };
 
-  focus() {
-    this.terminal?.focus();
+  focus(): void {
+    // On Android, focusing before a tap can leave the keyboard without an input connection.
+    if (!isMobile() || canHover()) {
+      this.terminal?.focus();
+    }
   }
 
   activateKeyboard(): void {
@@ -877,7 +880,7 @@ export class TerminalDisplay {
       this.scrollToBottom();
     }
 
-    this.focus();
+    this.terminal.focus();
   };
 
   private onRelease = (event: MouseEvent) => {

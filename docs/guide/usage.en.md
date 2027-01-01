@@ -6,7 +6,7 @@
 
 Open the workbench in Chromium 111 or later. Sign in separately for each hostname and protocol. Two addresses for the same server that differ only by port share a login. Each browser stores language, appearance, font sizes, last workspace and system notification preferences separately for each origin, including the port. Forgot your password? See [Reset the setup token or password](server.en.md#reset-the-setup-token-or-password).
 
-A tablet with a mouse can still use touch controls in a narrow window. With touch controls, you can lose text typed before the terminal is ready. Clicking a file in multi-select mode toggles its selection. After staging a file, check the next row before clicking again. A second click in the same spot can stage another file.
+A tablet with a mouse can still use touch controls in a narrow window. In a narrow touch layout, wait for the terminal to be ready, then tap it before typing. This also applies after reconnecting and when using an external keyboard. Clicking a file in multi-select mode toggles its selection. After staging a file, check the next row before clicking again. A second click in the same spot can stage another file.
 
 [Connect a device](devices.en.md), then choose “Add workspace” while the device is online. After entering a path, select “Go to directory” and wait for the project directory to load before selecting it. Kiteline registers the actual directory after resolving symbolic links. You can also register an existing Git worktree separately. **A workspace does not limit access.** The terminal, Files and Git use the permissions of the account running the agent. Symbolic links can lead outside the workspace.
 

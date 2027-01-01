@@ -7,6 +7,7 @@ import {
   type Browser,
   type CDPSession,
   type Dialog,
+  type ElementHandle,
   type JSHandle,
   type Locator,
   type Page,
@@ -2718,3 +2719,65 @@ test("a tap cannot activate a hidden branch action even after dragging off its b
 
   await expect.poll(readCurrentBranch).toBe("revisions");
 });
+
+for (const { viewport, requiresTap } of [
+  { viewport: phoneViewport, requiresTap: true },
+  { viewport: { width: 960, height: 820 }, requiresTap: false },
+]) {
+  const focusTiming: string = requiresTap ? "on tap" : "immediately";
+
+  test(`terminal selection and reconnect at ${viewport.width}px focus input ${focusTiming}`, async ({
+    signal,
+  }: TestContext): Promise<void> => {
+    const { page, agent, workspaceId, directory }: Workbench =
+      await startWorkbench(tabletWithMouseArgs);
+
+    const receiver: Session = await agent.sessions.create(
+      {
+        workspaceId,
+        name: "Receiver",
+        command: "stty raw -echo && printf 'Ready' && exec cat > received",
+      },
+      signal,
+    );
+
+    await page.setViewportSize(viewport);
+    await page.goto(`terminal?session=${receiver.id}`);
+
+    const touch: CDPSession = await page.context().newCDPSession(page);
+    const picker: Locator = page.getByRole("button", { name: en.terminal.selectSession });
+    const choice: Locator = page.getByRole("menuitem", { name: receiver.name, exact: true });
+    const screen: Locator = page.locator(".xterm-screen").filter({ hasText: "Ready" });
+    const editor: Locator = page.locator(".xterm textarea:not([readonly])");
+    const focusedEditor: Locator = page.locator(".xterm textarea:focus");
+    const received = (): Promise<string> => readFile(join(directory, "received"), "utf8");
+
+    async function typeInTerminal(text: string): Promise<void> {
+      await screen.waitFor();
+      await editor.waitFor({ state: "attached" });
+      if (requiresTap) {
+        expect(await focusedEditor.count()).toBe(0);
+        await tapButtonPosition(touch, screen);
+      }
+
+      await focusedEditor.waitFor({ state: "attached" });
+      await page.keyboard.type(text);
+    }
+
+    await screen.waitFor();
+    await tapButtonPosition(touch, picker);
+    await choice.waitFor();
+    await tapButtonPosition(touch, choice);
+    await choice.waitFor({ state: "detached" });
+    await typeInTerminal("first");
+    await expect.poll(received).toBe("first");
+
+    const previous: ElementHandle<Element> = await editor.elementHandle();
+
+    assert.isDefined(agent.socket);
+    agent.socket.terminate();
+    await page.waitForFunction((element: Element): boolean => !element.isConnected, previous);
+    await typeInTerminal("next");
+    await expect.poll(received).toBe("firstnext");
+  });
+}
