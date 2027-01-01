@@ -718,6 +718,7 @@ function RepoView({
                 draft={activity.message}
                 status={value}
                 branch={branchLabel}
+                hideForm={selecting && selected.length > 0}
                 disabled={disabled || state.busy}
                 onCommit={(params) => void actions.run(actionTarget, "git.commit", params)}
               />

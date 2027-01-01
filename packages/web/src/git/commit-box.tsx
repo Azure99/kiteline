@@ -11,24 +11,29 @@ export function CommitBox({
   draft,
   status,
   branch,
+  hideForm,
   disabled,
   onCommit,
 }: {
   draft: TextDraft;
   status?: GitStatus;
   branch: string;
+  hideForm: boolean;
   disabled: boolean;
   onCommit(params: Pick<RpcParams<"git.commit">, "message" | "indexToken">): void;
 }): ReactElement | null {
   const { t } = useTranslation();
 
-  const { text: message, storageError }: TextDraftState = useSyncExternalStore(
-    draft.subscribe,
-    draft.snapshot,
-  );
+  const draftState: TextDraftState = useSyncExternalStore(draft.subscribe, draft.snapshot);
+  const message: string = draftState.text;
+  const warning: ReactElement | null = draftState.storageError ? <DraftSaveWarning /> : null;
 
   const indexToken: string | undefined = status?.indexToken;
   const guard: ReturnType<typeof useRevisionGuard> = useRevisionGuard(indexToken);
+
+  if (hideForm) {
+    return warning;
+  }
 
   if (!status?.totalCount && !message) {
     return null;
@@ -54,7 +59,7 @@ export function CommitBox({
 
   return (
     <div className="commit-strip shrink-0 border-t border-border p-1">
-      {storageError && <DraftSaveWarning />}
+      {warning}
       <div className="commit-form">
         <div className="commit-message" data-text={message}>
           <Textarea

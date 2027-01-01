@@ -2149,6 +2149,59 @@ test("Git shows the staged count beside the page range only when the staged grou
   await expect.poll((): Promise<boolean> => commit.isEnabled()).toBe(true);
 });
 
+test("touch Git hides the commit form only while files are checked", async (): Promise<void> => {
+  const { page, directory }: Workbench = await startWorkbench(tabletWithMouseArgs);
+  const git: GitCommand = await gitRepoFixture(directory);
+
+  await writeFile(join(directory, "outline.txt"), "Outline\n");
+  await git("add", "outline.txt");
+  await writeFile(join(directory, "intro.txt"), "Introduction\n");
+  await writeFile(join(directory, "ending.txt"), "Conclusion\n");
+  await page.setViewportSize(phoneViewport);
+  await page.goto("git");
+
+  const tools: Locator = page.getByRole("button", { name: en.shell.expandTools });
+  const message: Locator = page.getByPlaceholder(en.git.commitPlaceholder);
+  const commit: Locator = page.getByRole("button", { name: en.git.commit, exact: true });
+  const draft: string = "  Outline the book\n\nInclude the introduction and conclusion.  ";
+
+  await tools.click();
+  await message.fill(draft);
+  await page.getByText("intro.txt", { exact: true }).click();
+  await tools.click();
+  expect(await message.inputValue()).toBe(draft);
+  await expect.poll((): Promise<boolean> => commit.isEnabled()).toBe(true);
+
+  await page.evaluate((): void => {
+    Object.defineProperty(window, "sessionStorage", {
+      get(): never {
+        throw new DOMException("Storage disabled", "SecurityError");
+      },
+    });
+  });
+
+  const unsaved: string = draft + "Check the outline.";
+  const warning: Locator = page.getByRole("alert").filter({ hasText: en.terminal.draftNotSaved });
+
+  await message.fill(unsaved);
+  await warning.waitFor();
+  await page.getByRole("button", { name: "Git actions for intro.txt" }).click();
+  await page.getByRole("menuitem", { name: en.common.multiSelect }).click();
+  expect(await message.isVisible()).toBe(false);
+  expect(await commit.isVisible()).toBe(false);
+  expect(await warning.isVisible()).toBe(true);
+
+  await page.getByRole("checkbox", { name: "Select ending.txt in Unstaged changes" }).click();
+  expect(await message.isVisible()).toBe(false);
+  expect(await commit.isVisible()).toBe(false);
+
+  await page.getByRole("button", { name: "Stage 2 selected" }).click();
+  await page.getByText("Staged changes 3", { exact: true }).waitFor();
+  expect(await message.inputValue()).toBe(unsaved);
+  expect(await warning.isVisible()).toBe(true);
+  await expect.poll((): Promise<boolean> => commit.isEnabled()).toBe(true);
+});
+
 test("touch Git sync requires a separate click and respects pull cancellation", async ({
   signal,
 }: TestContext): Promise<void> => {
